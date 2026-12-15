@@ -139,6 +139,20 @@ pub trait LegalAuxiliaryReadPorts {
     ) -> LegalAuxiliaryFuture<'a, Value>;
 }
 
+/// Commercial purchase-controls derivation for the public register/detail
+/// merge, supplied by composition over the same Holding connection (the
+/// commercial capability reader; legal never re-derives grants itself).
+/// Returns the TS `LegalPurchaseControls` object for the five Legal
+/// capabilities. Absent port in a non-disabled enforcement mode fails
+/// closed in the owner adapter; disabled mode never calls this port.
+pub trait LegalPurchaseControlsPort: Send + Sync {
+    fn controls<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a LegalAuxiliaryActor,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+}
+
 /// The single read entry point used by the HTTP adapter and composition.
 pub async fn read_auxiliary<P: LegalAuxiliaryReadPorts>(
     ports: &mut P,

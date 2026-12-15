@@ -27,8 +27,8 @@ pub use crate::adapters::postgres_retention::{
     PgLegalRetention, execute_retention, legal_retention, legal_retention_business_error,
 };
 pub use crate::application::auxiliary::{
-    LegalAuxiliaryError, LegalAuxiliaryFuture, LegalAuxiliaryReadPorts, parse_auxiliary_path,
-    read_auxiliary, validate_citation_ingress,
+    LegalAuxiliaryError, LegalAuxiliaryFuture, LegalAuxiliaryReadPorts, LegalPurchaseControlsPort,
+    parse_auxiliary_path, read_auxiliary, validate_citation_ingress,
 };
 pub use crate::application::retention::{
     LegalRetentionPorts, RetentionCommand, RetentionDestructionRow, RetentionError,

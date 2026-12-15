@@ -271,6 +271,12 @@ impl LegalAuxiliaryHttpService {
             ));
         };
         let host = target.host.clone();
+        // The retained route downloaded register exports and evidence
+        // bundles as JSON attachments; hold previews stayed inline.
+        let attachment = matches!(
+            read,
+            LegalAuxiliaryRead::RegisterExport { .. } | LegalAuxiliaryRead::EvidenceBundle { .. }
+        );
         match target
             .backend
             .read(LegalAuxiliaryHttpRequest {
@@ -281,7 +287,16 @@ impl LegalAuxiliaryHttpService {
             })
             .await
         {
-            Ok(data) => private_json(&data),
+            Ok(data) => {
+                let mut response = private_json(&data);
+                if attachment {
+                    response.headers_mut().insert(
+                        header::CONTENT_DISPOSITION,
+                        HeaderValue::from_static("attachment; filename=\"legal-export.json\""),
+                    );
+                }
+                response
+            }
             Err(error) => error_response(error),
         }
     }
@@ -476,7 +491,18 @@ mod tests {
                     LegalAuxiliaryQueryWire::default(),
                 )
                 .await;
-            assert_eq!(response.into_parts().0.status, StatusCode::OK, "{path}");
+            let parts = response.into_parts().0;
+            assert_eq!(parts.status, StatusCode::OK, "{path}");
+            let disposition = parts.headers.get(header::CONTENT_DISPOSITION);
+            if path.starts_with("export/") || path.starts_with("evidence/") {
+                assert_eq!(
+                    disposition.unwrap(),
+                    "attachment; filename=\"legal-export.json\"",
+                    "{path}"
+                );
+            } else {
+                assert!(disposition.is_none(), "{path}");
+            }
             assert_eq!(backend.0.lock().unwrap().last().unwrap(), operation);
         }
     }

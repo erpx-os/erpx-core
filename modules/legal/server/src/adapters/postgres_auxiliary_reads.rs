@@ -9,8 +9,12 @@ use crate::{
     adapters::legal_runtime_gate_sources::{
         legal_runtime_health_sql, render_legal_capability_probe, render_legal_runtime_predicate,
     },
-    application::auxiliary::{LegalAuxiliaryError, LegalAuxiliaryFuture, LegalAuxiliaryReadPorts},
+    application::auxiliary::{
+        LegalAuxiliaryError, LegalAuxiliaryFuture, LegalAuxiliaryReadPorts,
+        LegalPurchaseControlsPort,
+    },
     domain::auxiliary::*,
+    domain::record_policy::legal_kind_capability,
 };
 use erpx_platform_runtime_server::public::postgres::PersistenceError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -351,6 +355,7 @@ pub struct PgLegalAuxiliaryReads<'c> {
     citation_rows: Vec<(String, String)>,
     ai_history_purchase_mode: Option<AiHistoryPurchaseMode>,
     runtime_health_feature_predicate: Option<String>,
+    purchase_controls: Option<std::sync::Arc<dyn LegalPurchaseControlsPort>>,
 }
 
 impl<'c> PgLegalAuxiliaryReads<'c> {
@@ -360,7 +365,19 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
             citation_rows: Vec::new(),
             ai_history_purchase_mode: None,
             runtime_health_feature_predicate: None,
+            purchase_controls: None,
         }
+    }
+
+    /// Composition binds the commercial purchase-controls derivation for
+    /// the public register/detail merge. Without it, a non-disabled
+    /// enforcement mode fails closed; disabled mode never reads it.
+    pub fn with_purchase_controls(
+        mut self,
+        controls: std::sync::Arc<dyn LegalPurchaseControlsPort>,
+    ) -> Self {
+        self.purchase_controls = Some(controls);
+        self
     }
 
     /// Composition may pin the code-owned scheduled-feature predicate for
@@ -431,6 +448,57 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
         require_transaction(self.connection).await
     }
 
+    /// Purchases merge for the public register/detail reads. Disabled
+    /// enforcement omits the key (TS `undefined`); any other mode needs
+    /// the composition-bound commercial derivation and fails closed
+    /// without it. Mode resolution mirrors the AI-history owner read.
+    async fn purchase_controls_value(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+    ) -> Result<Option<Value>, LegalAuxiliaryError> {
+        let mode = match self.ai_history_purchase_mode {
+            Some(mode) => Ok(mode),
+            None => resolve_ai_history_purchase_mode(
+                std::env::var("ERPX_LEGAL_PACKAGE_ENFORCEMENT")
+                    .ok()
+                    .as_deref(),
+                std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+            ),
+        }
+        .map_err(LegalAuxiliaryError::from)?;
+        if mode == AiHistoryPurchaseMode::Disabled {
+            return Ok(None);
+        }
+        let controls = self.purchase_controls.clone().ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "LEGAL_PURCHASES_UNAVAILABLE",
+                "Legal purchase controls are unavailable in this runtime.",
+            )
+        })?;
+        Ok(Some(controls.controls(&mut *self.connection, actor).await?))
+    }
+
+    /// Retained item purchase-history admission, applied after visibility
+    /// exactly as `requireLegalItemPurchasedRead` did: disabled enforcement
+    /// (no controls) never gates, while any present controls must retain
+    /// history for the item kind capability plus every additional one.
+    async fn require_purchased_read(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+        kind: &str,
+        additional: &[&str],
+    ) -> Result<(), LegalAuxiliaryError> {
+        let controls = self.purchase_controls_value(actor).await?;
+        let Some(controls) = controls.as_ref() else {
+            return Ok(());
+        };
+        let kind_capability = legal_kind_capability(kind).map_err(LegalAuxiliaryError::from)?;
+        let mut capabilities = vec![kind_capability];
+        capabilities.extend(additional.iter().copied());
+        require_purchase_history(Some(controls), &capabilities).map_err(LegalAuxiliaryError::from)
+    }
+
     async fn require_item(
         &mut self,
         actor: &LegalAuxiliaryActor,
@@ -485,13 +553,15 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
     }
 
     /// The retained non-read item access gate: visible first, then the
-    /// Company must be enabled or Legal stays read-only.
-    async fn require_access(
+    /// Company must be enabled or Legal stays read-only, returning the
+    /// visible item kind for the purchase admission that followed it in
+    /// the retained access helper.
+    async fn require_access_kind(
         &mut self,
         actor: &LegalAuxiliaryActor,
         item_id: &str,
-    ) -> Result<(), LegalAuxiliaryError> {
-        self.require_item(actor, item_id).await?;
+    ) -> Result<String, LegalAuxiliaryError> {
+        let kind = self.require_item_kind(actor, item_id).await?;
         let enabled = sqlx::query_scalar::<_, bool>(
             "SELECT enabled FROM legal_settings WHERE company_id=$1 AND enabled=true",
         )
@@ -507,7 +577,7 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
             )
             .into());
         }
-        Ok(())
+        Ok(kind)
     }
 
     async fn insert_access_event(
@@ -654,6 +724,34 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
             .await?;
         }
         Ok(())
+    }
+}
+
+/// Pure form of the retained purchase-history check: absent controls admit
+/// (disabled enforcement), present controls must retain history for every
+/// required capability, and a missing capability entry never retains it.
+fn require_purchase_history(
+    controls: Option<&Value>,
+    capabilities: &[&str],
+) -> Result<(), BusinessError> {
+    let Some(controls) = controls else {
+        return Ok(());
+    };
+    let retained = capabilities.iter().all(|capability| {
+        controls
+            .get(*capability)
+            .and_then(|entry| entry.get("history"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    if retained {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "This Legal source requires its purchased capability or retained history.",
+        ))
     }
 }
 
@@ -1651,12 +1749,11 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
         Box::pin(async move {
             self.ready().await?;
             // The item lookup re-applies the retained visibility predicate
-            // and supplies both scope dimensions. Purchase admission stays
-            // with composition, as for every auxiliary read.
+            // and supplies both scope dimensions and the item kind.
             let item = match &query.item_id {
                 Some(id) => {
                     let sql = format!(
-                        "SELECT i.branch_id,i.department_id FROM legal_items i \
+                        "SELECT i.kind,i.branch_id,i.department_id FROM legal_items i \
                          WHERE i.id=$5 AND {}",
                         self.visibility(actor)
                     );
@@ -1676,13 +1773,20 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
                             )
                         })?;
                     Some((
+                        row.try_get::<String, _>("kind")?,
                         row.try_get::<Option<String>, _>("branch_id")?,
                         row.try_get::<Option<String>, _>("department_id")?,
                     ))
                 }
                 None => None,
             };
-            let (branch, department) = people_scope(actor, query, item)?;
+            // The retained item lookup admitted purchase history for the
+            // item kind before any scope validation of the picker units.
+            if let Some((kind, _, _)) = &item {
+                self.require_purchased_read(actor, kind, &[]).await?;
+            }
+            let item_scope = item.map(|(_, branch, department)| (branch, department));
+            let (branch, department) = people_scope(actor, query, item_scope)?;
             for (unit, kind) in [
                 (query.branch_id.as_deref(), "branch"),
                 (query.department_id.as_deref(), "department"),
@@ -1916,6 +2020,10 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
         Box::pin(async move {
             self.ready().await?;
             let kind = self.require_item_kind(actor, &query.item_id).await?;
+            // The retained detail admitted the kind capability plus
+            // `legal.obligations` whenever enforcement was not disabled.
+            self.require_purchased_read(actor, &kind, &["legal.obligations"])
+                .await?;
             let offset = (query.page - 1) * FEATURE_PAGE_SIZE;
             let mut groups = Vec::new();
             for (category, table) in feature_groups(&kind, query.category.as_deref()) {
@@ -2022,7 +2130,11 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
     ) -> LegalAuxiliaryFuture<'a, Value> {
         Box::pin(async move {
             self.ready().await?;
-            self.require_access(actor, item_id).await?;
+            let kind = self.require_access_kind(actor, item_id).await?;
+            // The retained bundle admitted the kind capability plus both
+            // document and obligation history outside disabled enforcement.
+            self.require_purchased_read(actor, &kind, &["legal.documents", "legal.obligations"])
+                .await?;
             let envelopes = self
                 .item_rows(
                     "SELECT jsonb_build_object('id',e.id,'item_id',e.item_id, \
@@ -2111,7 +2223,8 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
     ) -> LegalAuxiliaryFuture<'a, Value> {
         Box::pin(async move {
             self.ready().await?;
-            self.require_access(actor, item_id).await?;
+            let kind = self.require_access_kind(actor, item_id).await?;
+            self.require_purchased_read(actor, &kind, &[]).await?;
             let sql = format!(
                 "WITH RECURSIVE linked(id) AS (SELECT $5::text UNION \
                  SELECT l.target_id FROM linked t JOIN legal_links l ON l.source_id=t.id \
@@ -2225,6 +2338,7 @@ mod inspection_source_tests {
         PEOPLE_DEPARTMENT_IN_BRANCH_SQL, PEOPLE_SQL, RELEASE_AUTHORITY_SQL, RELEASE_BRANCHES_SQL,
         RELEASE_CURRENCY_SQL, RELEASE_REVIEWS_SQL, RELEASE_REVISION_SQL, RELEASE_ROW_SQL,
         RELEASE_SETUP_SQL, RUNTIME_HEALTH_NOTICE, dedupe_people, release_acceptance_payload,
+        require_purchase_history,
     };
     use serde_json::{Value, json};
 
@@ -2315,6 +2429,29 @@ mod inspection_source_tests {
             dedupe_people(rows, "user-one", None)[1]["name"],
             json!("Legal Name")
         );
+    }
+
+    /// Disabled enforcement admits without controls; present controls must
+    /// retain history for the kind capability and every additional one.
+    #[test]
+    fn purchase_history_gate_mirrors_the_retained_item_read() {
+        assert!(require_purchase_history(None, &["legal.matters"]).is_ok());
+        let controls = json!({
+            "legal.matters": {"history": true},
+            "legal.obligations": {"history": false},
+            "legal.documents": {"history": true},
+        });
+        assert!(require_purchase_history(Some(&controls), &["legal.matters"]).is_ok());
+        let denied =
+            require_purchase_history(Some(&controls), &["legal.matters", "legal.obligations"])
+                .unwrap_err();
+        assert_eq!(denied.code, "PACKAGE_REQUIRED");
+        assert_eq!(
+            denied.kind,
+            erpx_platform_shared_server::public::FailureKind::Forbidden
+        );
+        let missing = require_purchase_history(Some(&controls), &["legal.access"]).unwrap_err();
+        assert_eq!(missing.code, "PACKAGE_REQUIRED");
     }
 
     /// The retained task statement is fixed and read-only, and the Company

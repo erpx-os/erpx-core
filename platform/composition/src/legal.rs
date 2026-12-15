@@ -13,10 +13,80 @@ use erpx_legal_server::public::LegalTrustActor;
 use erpx_legal_server::public::LegalTrustReceipt;
 use erpx_legal_server::public::RustTrustMaterialInspector;
 use erpx_legal_server::public::auxiliary::{
-    LegalAuxiliaryActor, LegalAuxiliaryHttpBackend, LegalAuxiliaryHttpFuture,
-    LegalAuxiliaryHttpRequest, LegalAuxiliaryHttpTarget, LegalAuxiliaryRead, PgLegalAuxiliaryReads,
-    read_auxiliary,
+    LegalAuxiliaryActor, LegalAuxiliaryFuture, LegalAuxiliaryHttpBackend,
+    LegalAuxiliaryHttpFuture, LegalAuxiliaryHttpRequest,
+    LegalAuxiliaryHttpTarget, LegalAuxiliaryRead, LegalPurchaseControlsPort,
+    PgLegalAuxiliaryReads, read_auxiliary,
 };
+use crate::records::package_mode;
+use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, current_package_catalogue,
+};
+
+/// TS `capabilities` (`adapters/purchases.ts:27`), in TS order.
+const LEGAL_PURCHASE_CAPABILITIES: [&str; 5] = [
+    "legal.contracts",
+    "legal.documents",
+    "legal.matters",
+    "legal.obligations",
+    "legal.access",
+];
+
+/// Commercial purchase-controls derivation for the owner auxiliary reads.
+/// The binding site samples one `now` per Holding unit from the service
+/// clock; the company comes from the already-authorized actor.
+struct LegalPurchaseControls {
+    now: TimestampMillis,
+}
+
+impl LegalPurchaseControlsPort for LegalPurchaseControls {
+    fn controls<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a LegalAuxiliaryActor,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            let mode = package_mode("ERPX_LEGAL_PACKAGE_ENFORCEMENT")
+                .map_err(PgTransactionError::Business)?;
+            // Unreachable under the owner gate (disabled mode never calls
+            // this port); fail closed if a future mode pin diverges.
+            if mode == PackageEnforcementMode::Disabled {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "LEGAL_PURCHASES_UNAVAILABLE",
+                    "Legal purchase controls are unavailable in this runtime.",
+                )
+                .into());
+            }
+            let catalogue = current_package_catalogue().map_err(PgTransactionError::Business)?;
+            let mut reader =
+                PgCapabilityDecisionReader::new(actor.company_id.clone(), connection, &catalogue);
+            let mut controls = serde_json::Map::with_capacity(LEGAL_PURCHASE_CAPABILITIES.len());
+            for capability in LEGAL_PURCHASE_CAPABILITIES {
+                let access = reader.access(capability, mode, self.now).await?;
+                controls.insert(
+                    capability.to_owned(),
+                    json!({
+                        "newWork": access.new_work,
+                        "settleExisting": access.settle_existing,
+                        "history": access.history,
+                        "revision": access.revision,
+                    }),
+                );
+            }
+            Ok(Value::Object(controls))
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Binding lines: replace HEAD `platform/composition/src/legal.rs:628`
+//   let mut ports = PgLegalAuxiliaryReads::new(connection);
+// inside `LegalService::auxiliary` (the `clock` clone captured at HEAD
+// line 574 is in scope) with:
+//
+
 use erpx_legal_server::public::auxiliary::{
     LegalRetentionActorFuture, LegalRetentionHttpBackend, LegalRetentionHttpCommandRequest,
     LegalRetentionHttpFuture, LegalRetentionHttpSessionRequest, LegalRetentionHttpTarget,
@@ -38,7 +108,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
-    IdentifierSource, UserId,
+    IdentifierSource, TimestampMillis, UserId,
 };
 use erpx_records_server::public::employee_request_save::{SaveEmployeeRequestInput, SaveItem};
 use erpx_workflow_server::public::commands::{
@@ -625,7 +695,18 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
                         } else {
                             None
                         };
-                        let mut ports = PgLegalAuxiliaryReads::new(connection);
+                        let purchase_controls: Arc<dyn LegalPurchaseControlsPort> =
+                            Arc::new(LegalPurchaseControls { now: clock.now() });
+                        let runtime_health_feature_predicate: String =
+                            erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+                                "runtime_legal_settings.company_id",
+                                "legal",
+                            );
+                        let mut ports = PgLegalAuxiliaryReads::new(connection)
+                            .with_purchase_controls(purchase_controls)
+                            .with_runtime_health_feature_predicate(
+                                runtime_health_feature_predicate,
+                            );
                         let data = read_auxiliary(&mut ports, &actor, read, clock.as_ref())
                             .await
                             .map_err(|error| match error {
