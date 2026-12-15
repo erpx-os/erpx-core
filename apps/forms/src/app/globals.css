@@ -53,10 +53,8 @@
 @source "../../../../modules/collaboration/server/src/adapters/messaging-purchases.ts";
 @source "../../../../modules/collaboration/server/src/adapters/messaging-read.ts";
 @source "../../../../modules/collaboration/server/src/adapters/messaging-source-policy.ts";
-@source "../../../../modules/collaboration/server/src/adapters/native-collaboration-command.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-collaboration-lock.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-command-assertions.ts";
-@source "../../../../modules/collaboration/server/src/adapters/native-command-commit.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-expansion-evidence.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-inbox-statements.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-notification-statement.ts";
@@ -178,7 +176,6 @@
 @source "../../../../modules/commercial/server/src/adapters/native-wave2.ts";
 @source "../../../../modules/commercial/server/src/adapters/package-grants.ts";
 @source "../../../../modules/commercial/server/src/adapters/package-locks.ts";
-@source "../../../../modules/commercial/server/src/adapters/purchase-command-boundary.ts";
 @source "../../../../modules/commercial/server/src/adapters/purchased-capability-sql.ts";
 @source "../../../../modules/commercial/server/src/application/package-grant-batches.ts";
 @source "../../../../modules/commercial/server/src/application/package-grants.ts";
@@ -188,7 +185,7 @@
 @source "../../../../modules/commercial/server/src/public/package-locks.ts";
 @source "../../../../modules/commercial/server/src/public/packages.ts";
 @source "../../../../modules/commercial/server/src/public/product-registry.ts";
-@source "../../../../modules/commercial/server/src/public/purchase-command-boundary.ts";
+@source "../../../../modules/commercial/server/src/public/purchase-boundary-client.ts";
 @source "../../../../modules/commercial/server/src/public/purchased-capability-sql.ts";
 @source "../../../../modules/commercial/server/src/public/rules/product-registry.ts";
 @source "../../../../modules/crm/server/src/adapters/attachment-purchases.ts";
@@ -1107,7 +1104,6 @@
 @source "../../../../modules/talent/server/src/domain/product-entry.ts";
 @source "../../../../modules/talent/server/src/public/attachment-purchases.ts";
 @source "../../../../modules/talent/server/src/public/attachment-read.ts";
-@source "../../../../modules/talent/server/src/public/native-talent-read.ts";
 @source "../../../../modules/talent/server/src/public/rules/product-entry.ts";
 @source "../../../../modules/work-projection/server/src/adapters/list-page.ts";
 @source "../../../../modules/work-projection/server/src/adapters/native-account-preferences.ts";
@@ -1333,6 +1329,7 @@
 @source "../../../../platform/workplace/src/entries/public.tsx";
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
+@source "../../../../platform/workplace/src/routes/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";
