@@ -9,25 +9,17 @@ const application = src('application/inbox_write.rs');
 const pg = src('adapters/inbox_write.rs');
 const http = src('adapters/inbox_post_http.rs');
 const planner = src('adapters/notification_statement.rs');
-const retainedApp = src('application/inbox.ts');
 const retainedDomain = src('domain/inbox.ts');
-const retainedRoute = readFileSync(
-  resolve(process.cwd(), 'products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route.ts'),
-  'utf8',
-);
 
 describe('native inbox POSTs (W11)', () => {
   it('mounts both retained POST routes with origin and key guards', () => {
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/inbox/notices"');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/inbox/notifications/{notification_id}/state"');
-    expect(retainedRoute).toContain('path[0]==="notices"');
-    // TS state arm deleted (N507): gateway pin owns POST notifications/{id}/state.
-    expect(retainedRoute).not.toContain('changeInboxState');
+    // The stub catch-all route is retired: gateway pins own POST notices/{id}/state.
     // Absent Origin passes; a present one must equal the target origin.
     expect(http).toContain('Some(value) if value == target.origin => Ok(())');
     expect(http).toContain('"ORIGIN_FORBIDDEN",\n            "Use the application origin."');
     expect(http).toContain('"IDEMPOTENCY_KEY_REQUIRED",\n                "Idempotency-Key is required."');
-    expect(retainedRoute).toContain('throw new ApiError(422,"IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key is required.")');
     // Success stays in the retained {data} envelope.
     expect(http).toContain('bounded(receipt)');
   });
@@ -51,7 +43,6 @@ describe('native inbox POSTs (W11)', () => {
   });
 
   it('keeps send sequencing: replay, broadcast, rate limit, audience, active, writes, commit', () => {
-    expect(retainedApp).toContain('const id = `notice-${key}`, operation = "inbox.notice.send";');
     expect(application).toContain('pub const NOTICE_SEND_OPERATION: &str = "inbox.notice.send";');
     expect(application).toContain('format!("notice-{key}")');
     expect(application).toContain('"BROADCAST_FORBIDDEN"');
@@ -59,16 +50,14 @@ describe('native inbox POSTs (W11)', () => {
     expect(application).toContain('"NOTICE_RATE_LIMIT"');
     expect(application).toContain('recent >= 20');
     expect(application).toContain('now - 3_600_000');
-    expect(retainedApp).toContain('now - 3600000');
     expect(application).toContain('"AUDIENCE_TOO_LARGE"');
     expect(application).toContain('resolved.len() > 10_000');
     expect(application).toContain('"NO_RECIPIENTS"');
     expect(application).toContain('"RECIPIENT_UNAVAILABLE"');
-    expect(retainedApp).toContain('"RECIPIENT_UNAVAILABLE", "Choose active accounts in this Company."');
+    expect(application).toContain('"RECIPIENT_UNAVAILABLE",\n            "Choose active accounts in this Company."');
     // Preview joins title and body with an em dash.
     expect(application).toContain('notice_preview(&input.title, &input.body)');
     expect(domain).toContain('format!("{title} \\u{2014} {body}")');
-    expect(retainedApp).toContain('preview: `${input.title} — ${input.body}`');
     // HTTP layer maps the retained 429 for the rate-limit code.
     expect(http).toContain('error.code == "NOTICE_RATE_LIMIT"');
     expect(http).toContain('StatusCode::TOO_MANY_REQUESTS');
@@ -78,14 +67,10 @@ describe('native inbox POSTs (W11)', () => {
     expect(application).toContain('delivery_native_owned');
     expect(application).toContain('change_field_state');
         expect(domain).toContain('"INBOX_ITEM_NOT_FOUND",\n        "This update is unavailable."');
-    expect(retainedApp).toContain('"INBOX_ITEM_NOT_FOUND", "This update is unavailable."');
     expect(domain).toContain('"NATIVE_FIELD_INBOX_REQUIRED"');
-    expect(retainedApp).toContain("'NATIVE_FIELD_INBOX_REQUIRED'");
     expect(application).toContain('candidate.event_id.starts_with("legacy:")');
-    expect(retainedApp).toContain('row.event_id.startsWith("legacy:")');
     expect(domain).toContain('pub fn project_timestamps');
     expect(domain).toContain('Some(true) => Some(current_read_at.unwrap_or(now))');
-    expect(retainedApp).toContain('state.read ? (row.read_at ?? ports.clock.now()) : null');
     // Calendar branch keeps appointment + recipient visibility.
     expect(application).toContain('calendar_appointment_exists');
     expect(application).toContain('calendar_recipient_exists');

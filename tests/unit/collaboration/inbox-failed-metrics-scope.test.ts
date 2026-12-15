@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 
 // The TS createInboxApplication.inboxOperationalMetrics scope threading
 // (pendingMetrics + unresolvedMetrics + holding-scoped failedMetrics) is
-// retired with the Patch B deletion of application/inbox.ts +
-// adapters/inbox.ts: the function has zero production callers, and the
+// retired with the Patch B deletion of the TS inbox application/adapter
+// files: the function has zero production callers, and the
 // surviving metrics are the system-scoped native statements below (no
 // caller-company or holding scope is threaded).
 const calls: Array<{ company: string; input: Record<string, unknown> }> = [];
