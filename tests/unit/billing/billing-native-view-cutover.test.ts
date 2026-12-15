@@ -48,7 +48,6 @@ describe('billing native-authoritative view cutover', () => {
     const ports = {
       ready: async () => {},
       repository: {
-        platformAccounts: async () => ({ rows: [] }),
         holdingSlug: async () => ({ rows: [{ slug: 'acme' }] }),
       },
       platformActor: async () => ({ userId: 'admin', email: 'admin@test', role: 'platform_admin' }),
@@ -74,7 +73,6 @@ describe('billing native-authoritative view cutover', () => {
     const ports = {
       ready: async () => {},
       repository: {
-        platformAccounts: async () => ({ rows: [] }),
         holdingSlug: async () => ({ rows: [{ slug: 'acme' }] }),
       },
       platformActor: async () => ({ userId: 'admin', email: 'admin@test', role: 'platform_admin' }),

@@ -13,6 +13,8 @@ const handlers = [
   'products/admin/ui/src/routes/api/v1/platform/billing/ai-gateway/route.ts',
   'products/admin/ui/src/routes/api/v1/platform/billing/target/route.ts',
   'products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/billing/forecast/route.ts',
+  'products/admin/ui/src/routes/api/v1/platform/billing/[[...path]]/route.ts',
+  'products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route.ts',
 ];
 
 const reExports = [
@@ -22,6 +24,8 @@ const reExports = [
   'apps/compat/src/app/api/v1/platform/billing/ai-gateway/route.ts',
   'apps/compat/src/app/api/v1/platform/billing/target/route.ts',
   'apps/compat/src/app/api/v1/holdings/[holdingSlug]/billing/forecast/route.ts',
+  'apps/admin/src/app/api/v1/platform/billing/[[...path]]/route.ts',
+  'apps/admin/src/app/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route.ts',
 ];
 
 describe('L05 billing TS handlers retired', () => {
@@ -61,5 +65,39 @@ describe('L05 billing TS handlers retired', () => {
       host: 'erpx-internal.jesadakorn.com',
       path: '/api/v1/platform/billing/ai-gateway',
     });
+    expect(cfg.platform ?? []).toContainEqual({
+      host: 'admin.jesadakorn.com',
+      method: 'GET',
+      path: '/api/v1/platform/billing',
+    });
+    expect(cfg.platform ?? []).toContainEqual({
+      host: 'erpx-internal.jesadakorn.com',
+      method: 'GET',
+      path: '/api/v1/platform/billing',
+    });
+    for (const path of [
+      'billing/stripe/portal',
+      'billing/stripe/setup',
+      'billing/stripe/resolve-legacy',
+      'billing/payment-mode',
+    ])
+      expect(cfg.holdingPaths).toContainEqual({ method: 'POST', path });
+  });
+
+  it('registers the Rust accounts route and the payment mount', async () => {
+    const accounts = await read(
+      'modules/billing/server/src/adapters/platform_accounts_http.rs',
+    );
+    expect(accounts).toContain('"/api/v1/platform/billing"');
+
+    const composition = await read(
+      'platform/composition/src/private_development_api.rs',
+    );
+    expect(composition).toContain('billing_payment_command_router');
+    expect(composition).toContain('BillingPaymentBackend');
+    expect(composition).not.toContain('PgBillingPaymentCommand');
+
+    const billingStripe = await read('platform/composition/src/billing_stripe.rs');
+    expect(billingStripe).toContain('CompositionStripePayment');
   });
 });

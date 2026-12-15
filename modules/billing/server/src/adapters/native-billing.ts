@@ -45,7 +45,7 @@ type NativeBillingTransport = (
 type NativeBillingCommandInput = Readonly<{
   holdingId: string;
   holdingSlug: string;
-  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target" | "enroll" | "change-plan" | "cancel-hosted" | "withdraw" | "revise-plan" | "assign-target";
+  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target" | "enroll" | "change-plan" | "cancel-hosted" | "withdraw" | "revise-plan" | "assign-target" | "portal" | "setup" | "resolve-legacy" | "payment-mode";
   key: string;
   body: Readonly<Record<string, unknown>>;
 }>;
@@ -74,7 +74,14 @@ type NativeBillingCommandInput = Readonly<{
  * same mounted enrollment router (`require_target_command`), and
  * `revise-plan` / `assign-target` dispatch to the mounted admin router
  * (`require_cost_command`, exactly the retained `adminActions` set).
- * Every other remaining action returns `undefined`.
+ * `portal`, `setup`, `resolve-legacy` and `payment-mode` dispatch to
+ * the native payment router (`require_payment_command`: a platform
+ * administrator for any customer Holding, a Holding owner only for
+ * their own — exactly the retained non-admin set). Composition mounts
+ * that router with real Stripe customer and payment ports; an absent
+ * transport fails closed at the caller, never on a TS writer.
+ * `approve` / `void` keep their separate invoice command and return
+ * `undefined` here.
  *
  * The owner request structs deny unknown fields, so this carries each accepted
  * field exactly once and never projects a subset.
@@ -283,6 +290,36 @@ export function nativeBillingCommandRequest(
           priceId: input.priceId,
         },
       };
+    // LinkBody is exactly {version, reason} for all three link
+    // commands; the return URL is a composition-side fact.
+    case "portal":
+      return {
+        action: "portal",
+        body: { ...common },
+      };
+    case "setup":
+      return {
+        action: "setup",
+        body: { ...common },
+      };
+    case "resolve-legacy":
+      return {
+        action: "resolve-legacy",
+        body: { ...common },
+      };
+    // PaymentModeBody is exactly {version, reason, paymentMode?,
+    // consent?}. Absent optionals are dropped by JSON serialization
+    // and the native domain answers MODE_REQUIRED /
+    // CONSENT_REQUIRED, as the retained command did.
+    case "payment-mode":
+      return {
+        action: "payment-mode",
+        body: {
+          ...common,
+          paymentMode: input.paymentMode,
+          consent: input.consent,
+        },
+      };
     default:
       return undefined;
   }
@@ -326,6 +363,19 @@ const rows = (value: unknown, max: number): value is UnknownRow[] =>
   array(value, max) && value.every(record);
 const month = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+// The retained Stripe session-link allow-list, byte-exact with the
+// native domain judgement: an `https:` URL whose hostname (after any
+// userinfo) is one of the two Stripe session hosts.
+const stripeSessionUrl = (value: unknown): value is string => {
+  if (typeof value !== "string" || /[\s\u0000-\u001f\u007f]/.test(value))
+    return false;
+  const rest = value.startsWith("https://") ? value.slice(8) : null;
+  if (rest === null) return false;
+  const authority = rest.split(/[/?#]/)[0] ?? "";
+  const host = (authority.split("@").pop() ?? "").split(":")[0];
+  return host === "checkout.stripe.com" || host === "billing.stripe.com";
+};
+
 const planId = (value: unknown): value is string =>
   typeof value === "string" &&
   ["infrastructure", "standard", "priority", "platform_usage"].includes(value);
@@ -1298,7 +1348,7 @@ export function createNativeBillingClient(
     actor: NativeBillingPageContext,
     input: NativeBillingCommandInput,
     signal?: AbortSignal,
-  ): Promise<{ ok: true }> => {
+  ): Promise<{ ok: true; url?: string }> => {
     const route =
       input.action === "cost"
         ? "/costs/record"
@@ -1334,7 +1384,15 @@ export function createNativeBillingClient(
                                       ? "/plans/revise"
                                       : input.action === "assign-target"
                                         ? "/target/assign"
-                                        : "/target/rate";
+                                        : input.action === "portal"
+                                          ? "/stripe/portal"
+                                          : input.action === "setup"
+                                            ? "/stripe/setup"
+                                            : input.action === "resolve-legacy"
+                                              ? "/stripe/resolve-legacy"
+                                              : input.action === "payment-mode"
+                                                ? "/payment-mode"
+                                                : "/target/rate";
     const response = await ownerCall(
       transport,
       config,
@@ -1354,9 +1412,19 @@ export function createNativeBillingClient(
     if (!exact(value, ["data", "context"]))
       return failure("NATIVE_BILLING_RESPONSE_INVALID");
     context(value.context, actor, input);
-    if (!exact(value.data, ["ok"]) || value.data.ok !== true)
+    // Only the payment link commands may carry a `url`; every other
+    // command receipt is exactly `{ok:true}`. A present link must pass
+    // the retained Stripe session-host allow-list.
+    if (
+      !record(value.data) ||
+      value.data.ok !== true ||
+      !Object.keys(value.data).every((key) => key === "ok" || key === "url")
+    )
       return failure("NATIVE_BILLING_RESPONSE_INVALID");
-    return { ok: true };
+    if (!Object.hasOwn(value.data, "url")) return { ok: true };
+    if (!stripeSessionUrl(value.data.url))
+      return failure("NATIVE_BILLING_RESPONSE_INVALID");
+    return { ok: true, url: value.data.url };
   };
 
   const invoice = async (

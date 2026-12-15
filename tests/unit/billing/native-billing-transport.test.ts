@@ -196,7 +196,7 @@ describe('billing approve-target native ingress (actions-round-5)', () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(apiSet).toContain('"approve-target",');
-    expect(api).toContain('const data = await ports.command(');
+    expect(api).not.toContain('const data = await ports.command(');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(nativeActions).toContain('"approve-target",');
@@ -310,7 +310,7 @@ describe('billing enroll native ingress (actions-round-6)', () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(apiSet).toContain('"enroll",');
-    expect(api).toContain('const data = await ports.command(');
+    expect(api).not.toContain('const data = await ports.command(');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(nativeActions).toContain('"enroll",');
@@ -439,9 +439,10 @@ describe('billing enrollment and admin native dispatch (holdings-billing census)
         priceId: 'price-1',
       },
     });
-    // The Stripe payment actions have no mounted native router yet and
-    // must keep returning undefined so the retained command serves them.
-    for (const action of ['portal', 'setup', 'resolve-legacy', 'payment-mode'] as const) {
+    // The Stripe payment actions dispatch to the native payment router:
+    // link bodies are exactly {version, reason}; payment-mode also
+    // carries paymentMode/consent when present.
+    for (const action of ['portal', 'setup', 'resolve-legacy'] as const) {
       expect(
         nativeBillingCommandRequest({
           action,
@@ -449,8 +450,26 @@ describe('billing enrollment and admin native dispatch (holdings-billing census)
           reason: 'Retained Stripe payment action',
           paymentMode: 'manual',
         }),
-      ).toBeUndefined();
+      ).toEqual({
+        action,
+        body: { version: 1, reason: 'Retained Stripe payment action' },
+      });
     }
+    expect(
+      nativeBillingCommandRequest({
+        action: 'payment-mode',
+        version: 1,
+        reason: 'Retained Stripe payment action',
+        paymentMode: 'manual',
+      }),
+    ).toEqual({
+      action: 'payment-mode',
+      body: {
+        version: 1,
+        reason: 'Retained Stripe payment action',
+        paymentMode: 'manual',
+      },
+    });
   });
 
   it('routes each action to its mounted Rust sub-path', async () => {
@@ -475,19 +494,16 @@ describe('billing enrollment and admin native dispatch (holdings-billing census)
   it('flips live dispatch to native while the retained service stays fail-closed', async () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target'])
+    for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target', 'portal', 'setup', 'resolve-legacy', 'payment-mode'])
       expect(apiSet).toContain(`"${action}",`);
-    for (const action of ['portal', 'setup', 'resolve-legacy', 'payment-mode'])
-      expect(apiSet).not.toContain(`"${action}",`);
-    // The retained TS command still serves the payment actions and still
-    // fails the native-only five closed if reached directly.
-    expect(api).toContain('const data = await ports.command(');
+    // No retained TS command fallthrough remains in the handler.
+    expect(api).not.toContain('const data = await ports.command(');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target'])
+    for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target', 'portal', 'setup', 'resolve-legacy', 'payment-mode'])
       expect(nativeActions).toContain(`"${action}",`);
-    expect(billing).toContain('case "portal":');
-    expect(billing).toContain('case "payment-mode":');
+    expect(billing).not.toContain('case "portal":');
+    expect(billing).not.toContain('case "payment-mode":');
   });
 });
 
@@ -831,7 +847,6 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
     const ports = {
       ready: async () => {},
       repository: {
-        platformAccounts: async () => ({ rows: [] }),
         holdingSlug: async () => ({ rows: [{ slug: 'acme' }] }),
       },
       platformActor: async () => ({
@@ -891,7 +906,8 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
     );
     expect(fallbackResponse.status).toBe(200);
     expect((await fallbackResponse.json()).data).toEqual(wave2NarrowedView);
-    // Platform: full view unchanged, native Holding read never consulted.
+    // Platform: direct-to-TS target fails closed (404); the pinned
+    // gateway path is served by the native platform target router.
     let nativeConsulted = false;
     const platformPorts = {
       ...ports,
@@ -905,10 +921,7 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
       new Request('https://fixture.example/api?holdingId=h001&month=2026-11'),
       ctx(['target']),
     );
-    expect(platformResponse.status).toBe(200);
-    const platformData = (await platformResponse.json()).data;
-    expect(platformData.approval).toEqual({ eligible: false, blockers: ['ai_unverified'] });
-    expect(platformData.sources).toHaveLength(4);
+    expect(platformResponse.status).toBe(404);
     expect(nativeConsulted).toBe(false);
   });
 });
@@ -942,7 +955,7 @@ describe('billing POST action census (wave-2)', () => {
     'assign-target',
   ] as const;
 
-  it('enumerates exactly the 24 actions and maps all but the Stripe four', () => {
+  it('enumerates exactly the 24 actions and maps every command action', () => {
     const options = (
       billingInput.shape.action as unknown as { options: readonly string[] }
     ).options;
@@ -957,18 +970,19 @@ describe('billing POST action census (wave-2)', () => {
         reason: 'Wave two census reason',
       });
       if ((stripeFour as readonly string[]).includes(action)) {
-        expect(mapped).toBeUndefined();
+        expect(mapped?.action).toBe(action);
       } else if (action !== 'approve' && action !== 'void') {
         expect(mapped?.action).toBe(action);
       }
     }
   });
 
-  it('keeps dispatch sets exact: 18 command + invoice pair, Stripe four retained', async () => {
+  it('keeps dispatch sets exact: 22 command + invoice pair', async () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     for (const action of commandActions) expect(apiSet).toContain(`"${action}",`);
-    for (const action of [...stripeFour, 'approve', 'void'])
+    for (const action of stripeFour) expect(apiSet).toContain(`"${action}",`);
+    for (const action of ['approve', 'void'])
       expect(apiSet).not.toContain(`"${action}",`);
     expect(api).toContain('input.action === "approve"');
     expect(api).toContain('ports.nativeInvoiceCommand');
@@ -976,10 +990,10 @@ describe('billing POST action census (wave-2)', () => {
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     for (const action of [...commandActions, 'approve', 'void'])
       expect(nativeActions).toContain(`"${action}",`);
-    for (const action of stripeFour) expect(nativeActions).not.toContain(`"${action}",`);
+    for (const action of stripeFour) expect(nativeActions).toContain(`"${action}",`);
   });
 
-  it('pins every mounted Rust router in composition and the Stripe mount gap', async () => {
+  it('pins every mounted Rust router in composition and the Stripe payment mount', async () => {
     const composition = await readFile(
       new URL(
         '../../../platform/composition/src/private_development_api.rs',
@@ -1002,8 +1016,19 @@ describe('billing POST action census (wave-2)', () => {
       'target_rate_http::billing_rate_target_router(',
     ])
       expect(composition).toContain(mount);
-    // The Stripe payment router is owner-side only: zero composition mount.
-    expect(composition).not.toContain('payment_command');
+    // The Stripe payment router is composition-mounted behind real ports.
+    expect(composition).toContain(
+      'payment_command_http::billing_payment_command_router(',
+    );
+    expect(composition).toContain('BillingPaymentBackend');
+    const billingStripe = await readFile(
+      new URL(
+        '../../../platform/composition/src/billing_stripe.rs',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    expect(billingStripe).toContain('CompositionStripePayment');
     expect(await ts('adapters/payment_command_http.rs')).toContain(
       'pub fn billing_payment_command_router(',
     );

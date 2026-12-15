@@ -1,5 +1,4 @@
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
-import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import {billingInput,type BillingActor,type BillingInput} from '@erpx/billing-server/domain/billing';
 import type {BillingView} from "@erpx/billing-ui/lib/billing";
 import {billingMonth} from "@erpx/billing-ui/lib/billing";
@@ -32,9 +31,17 @@ import {holdingTargetData,type HoldingTargetBillingPeriodView,type TargetBilling
  * composition mounts the enrollment and admin routers for every Holding,
  * and the retained service already fails these actions closed with
  * `NATIVE_BILLING_REQUIRED`, so no TypeScript writer is lost. The
- * remaining Stripe payment actions (`portal`, `setup`, `resolve-legacy`,
- * `payment-mode`) stay on the retained command until composition mounts
- * the native payment router behind real Stripe ports.
+ * Stripe payment actions (`portal`, `setup`, `resolve-legacy`,
+ * `payment-mode`) are native-authoritative on the
+ * `require_payment_command` gate (platform administrator for any
+ * customer Holding, Holding owner only for their own — exactly the
+ * retained non-admin set): composition mounts the native payment
+ * router behind real Stripe ports, and the retained service fails
+ * these actions closed with `NATIVE_BILLING_REQUIRED`, so no
+ * TypeScript writer is lost there either. With `approve` / `void` on
+ * the invoice command, every action in the retained input enum is
+ * native-authoritative and this handler has no TypeScript writer
+ * fallback.
  *
  * For every action in this set the TypeScript command is never an alternative
  * authority, so a missing or unavailable native transport fails closed.
@@ -58,9 +65,13 @@ const nativeBillingCommandActions = new Set<BillingInput["action"]>([
   "withdraw",
   "revise-plan",
   "assign-target",
+  "portal",
+  "setup",
+  "resolve-legacy",
+  "payment-mode",
 ]);
-export interface BillingApiRepository {platformAccounts():Promise<{rows:Record<string,unknown>[]}>;holdingSlug(id:string):Promise<{rows:{slug:string}[]}>;}
-interface BillingApiPorts {ready():Promise<void>;repository:BillingApiRepository;platformActor():Promise<{userId:string;email:string;role:string;assignmentId?:string}>;workActor(slug:string):Promise<WorkContext>;companyAuthority(actor:WorkContext):Promise<unknown>;error(status:number,code:string,message:string):Error;errorResponse(error:unknown):Response;now():number;id():string;origin():string;publicOrigin(request:Request):string;target(holdingId:string,month:string):Promise<TargetBillingPeriodView>;nativeTarget?(actor:BillingActor,holdingId:string,month:string):Promise<HoldingTargetBillingPeriodView|undefined>;view(actor:BillingActor,holdingId:string):Promise<BillingView|undefined>;body(request:Request):Promise<unknown>;command(actor:BillingActor,holdingId:string,input:BillingInput,key:string,returnUrl:string):Promise<{ok:boolean;url?:string}>;nativeCostCommand?(actor:BillingActor,holdingId:string,input:BillingInput,key:string):Promise<{ok:boolean;url?:string}>;nativeInvoiceCommand?(actor:BillingActor,holdingId:string,route:string,body:unknown,key:string):Promise<{ok:boolean}>;nativeEvidenceUpload?(request:Request,holdingSlug:string):Promise<{data:{id:string;state:string};status:number}>;nativeEvidenceDownload?(request:Request,holdingSlug:string,evidenceId:string):Promise<{bytes:Uint8Array<ArrayBuffer>;contentType:string;contentDisposition:string}>;}
+export interface BillingApiRepository {holdingSlug(id:string):Promise<{rows:{slug:string}[]}>;}
+interface BillingApiPorts {ready():Promise<void>;repository:BillingApiRepository;platformActor():Promise<{userId:string;email:string;role:string;assignmentId?:string}>;workActor(slug:string):Promise<WorkContext>;companyAuthority(actor:WorkContext):Promise<unknown>;error(status:number,code:string,message:string):Error;errorResponse(error:unknown):Response;now():number;id():string;origin():string;publicOrigin(request:Request):string;target(holdingId:string,month:string):Promise<TargetBillingPeriodView>;nativeTarget?(actor:BillingActor,holdingId:string,month:string):Promise<HoldingTargetBillingPeriodView|undefined>;view(actor:BillingActor,holdingId:string):Promise<BillingView|undefined>;body(request:Request):Promise<unknown>;command?(actor:BillingActor,holdingId:string,input:BillingInput,key:string,returnUrl:string):Promise<{ok:boolean;url?:string}>;nativeCostCommand?(actor:BillingActor,holdingId:string,input:BillingInput,key:string):Promise<{ok:boolean;url?:string}>;nativeInvoiceCommand?(actor:BillingActor,holdingId:string,route:string,body:unknown,key:string):Promise<{ok:boolean}>;nativeEvidenceUpload?(request:Request,holdingSlug:string):Promise<{data:{id:string;state:string};status:number}>;nativeEvidenceDownload?(request:Request,holdingSlug:string,evidenceId:string):Promise<{bytes:Uint8Array<ArrayBuffer>;contentType:string;contentDisposition:string}>;}
 export function createBillingApi(ports:BillingApiPorts){
 function billingHandler(platform: boolean) {
   return async (
@@ -114,14 +125,6 @@ function billingHandler(platform: boolean) {
           role: a.role,
         };
       }
-      if (platform && !holdingId && request.method === "GET" && !path.length)
-        return Response.json(canonicalDestinationLinks({
-          data: {
-            accounts: (
-              await ports.repository.platformAccounts()
-            ).rows,
-          },
-        }));
       if (platform && holdingId === "h003")
         throw ports.error(403, "ERPX_NOT_CUSTOMER", "ERPX is not a customer billing account.");
       if (!holdingId)
@@ -146,7 +149,7 @@ function billingHandler(platform: boolean) {
           if(native)return Response.json(canonicalDestinationLinks({data:native}),{headers:{'Cache-Control':'private, no-store'}});
           return Response.json(canonicalDestinationLinks({data:holdingTargetData(await ports.target(holdingId,month))}),{headers:{'Cache-Control':'private, no-store'}});
         }
-        return Response.json(canonicalDestinationLinks({data:await ports.target(holdingId,month)}),{headers:{'Cache-Control':'private, no-store'}});
+        throw ports.error(404, "NOT_FOUND", "Billing route not found.");
       }
       // The native evidence transfer router is the sole authority for
       // upload/download. A missing transport fails closed; there is no
@@ -275,15 +278,10 @@ function billingHandler(platform: boolean) {
             headers: { "Cache-Control": "private, no-store" },
           });
         }
-        const data = await ports.command(
-          actor,
-          holdingId,
-          input,
-          key,
-          new URL(canonicalUiHref(`/holdings/${slug}/settings?section=usage`), ports.origin())
-            .href,
-        );
-        return Response.json(canonicalDestinationLinks({ data }));
+        // Unreachable: the retained input enum is exhaustive and every
+        // action is handled above (invoice pair, then the native set).
+        // No retained TypeScript writer remains as a fallback.
+        throw ports.error(404, "NOT_FOUND", "Billing route not found.");
       }
       if (path.length)
         throw ports.error(404, "NOT_FOUND", "Billing route not found.");
