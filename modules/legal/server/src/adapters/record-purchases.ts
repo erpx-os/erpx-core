@@ -4,7 +4,7 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {legalPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {visibility} from "@erpx/legal-server/adapters/legal/access";
 import {legalItemPurchasePredicate,legalReleasePredicate} from "@erpx/legal-server/adapters/purchases";

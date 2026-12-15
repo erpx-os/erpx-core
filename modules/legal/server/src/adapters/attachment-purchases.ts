@@ -9,7 +9,7 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {financeDeferredEffectStatements} from '@erpx/finance-server/public/finance-transactions';
-import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {legalKindCapability,type LegalPurchaseCapability} from '@erpx/legal-server/domain/purchases';
@@ -37,7 +37,7 @@ export async function legalAttachmentSourceReadLocks(database:SqlDatabase,scopes
 }
 export async function legalAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly LegalAttachmentPurchase[]){
  const mode=await legalPackageEnforcementMode();if(!scopes.length||mode==='disabled')return;
- const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}`,scope])).values()],boundaries=unique.flatMap(scope=>scope.capabilities.map(capability=>{const key=`legal-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:purchaseCommandBoundary(database,mode,key,{companyId:scope.companyId,capability,purpose:scope.purpose})!};}));
+ const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}`,scope])).values()],boundaries=await Promise.all(unique.flatMap(scope=>scope.capabilities.map(async capability=>{const key=`legal-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:(await primePurchaseBoundary(database,mode,key,{companyId:scope.companyId,capability,purpose:scope.purpose}))!};})));
  const guards=async (phase:string)=>(await Promise.all(unique.map(async scope=>{const a=scope.actor,key=`legal-file-${phase}:${randomUUID()}`;return [...workContextGuards(database,a,key),...iamMutationGuards(database,a,key),nativeLegalGuard('legal_guard_attachment_purchase_source',key,'legal-file-source',[scope.targetId,scope.companyId,scope.witness,a.assignmentId,a.userId,a.role,a.branchId,a.branchId,a.departmentId,a.departmentId,a.userId],database),await nativeClearCommandAssertions(database, a.companyId, key)];}))).flat();
  return {before:[...await guards('before'),...boundaries.flatMap(item=>item.boundary.before)],after:[...financeDeferredEffectStatements(database),...await guards('after'),...(await Promise.all(boundaries.map(async item=>[...item.boundary.after, await nativeClearCommandAssertions(database, item.companyId, item.key)]))).flat()],observe:observePurchaseResults};
 }

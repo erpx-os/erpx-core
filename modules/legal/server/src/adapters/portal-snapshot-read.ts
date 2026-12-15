@@ -1,7 +1,7 @@
 import 'server-only';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {holdingPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {holdingPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {attachmentPrivateReadSourceLocks} from '@erpx/files-server/public/private-attachment-reads';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
