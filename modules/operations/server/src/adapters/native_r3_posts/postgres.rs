@@ -1,37 +1,35 @@
-//! sqlx/Postgres execution for the native L06 post sub-resources.
+//! DISPOSED (f07 lane L4) — Postgres execution removed.
 //!
-//! This is the only layer that owns SQL text or touches the pool. Statements
-//! are the byte-identical owner literals retired from TypeScript; `renumber`
-//! translates `?` placeholders to sqlx `$n` without changing a predicate or a
-//! bind order. Provider and work-authority decisions are injected by
-//! composition as `AiProvider` / `TaskCreator` and never inferred from wire data.
+//! `PgPosts` previously executed the hand-narrowed owner statements
+//! from `domain::native_r3_posts`. That SQL diverged from the
+//! collaboration registry SQL (no project audience arm, no handover
+//! guard, no PMS fence) and from TS error precedence. Every port
+//! method now fails closed with `OPERATIONS_POSTS_DISPOSED` without
+//! touching a pool, so the narrowed statements are unreachable
+//! through this adapter. [`renumber`] is retained only for
+//! public-API compatibility until the lead deletes this slice
+//! (see the `http` module doc).
 
 use crate::application::native_r3_posts::{
     AiDraftPort, AiOutput, AiProvider, CommentFacts, PostsFuture, PriorDraft, TaskCommandPort,
     TaskCreator, TaskFacts, TaskSourcePort,
 };
-use crate::domain::native_r3_posts::{
-    AI_DRAFT_CAPTURE_ACTOR_SQL, AI_DRAFT_CAPTURE_PROVIDER_SQL, AI_DRAFT_FAIL_SQL,
-    AI_DRAFT_FINISH_SQL, AI_DRAFT_HEAD, AI_DRAFT_PREPARE_SQL, AI_USAGE_FAIL_SQL,
-    AI_USAGE_FINISH_SQL, AI_USAGE_RESERVE_SQL, POST_SOURCE_SQL, POST_TASK_SQL,
-    SHA256_SQL, render_comments_sql,
-};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::Row;
 use std::sync::Arc;
 
-fn unavailable(code: &'static str) -> BusinessError {
+/// The single fail-closed disposal error for this duplicate router.
+pub(crate) fn disposed_error() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
-        code,
-        "The native owner read is unavailable.",
+        "OPERATIONS_POSTS_DISPOSED",
+        "This operations posts router was disposed; the collaboration beta router owns these posts routes.",
     )
 }
 
-/// Translate the owner `?` placeholders to sqlx `$n` without changing any
-/// other byte of the registered statement.
+/// Translate `?` placeholders to sqlx `$n`. Retained for public-API
+/// compatibility only; no statement is executed through this adapter.
 pub fn renumber(literal: &str) -> String {
     let mut next = 0usize;
     literal
@@ -47,329 +45,154 @@ pub fn renumber(literal: &str) -> String {
         .collect()
 }
 
-#[derive(Clone)]
-pub struct PgPosts {
-    pool: DatabasePool,
-    creator: Arc<dyn TaskCreator>,
-    provider: Arc<dyn AiProvider>,
-}
+/// Disposed Postgres owner. The constructor signature is retained for
+/// public-API compatibility; the pool and injected ports are dropped
+/// unused and every port method fails closed (see the module doc).
+#[derive(Clone, Debug)]
+pub struct PgPosts;
 
 impl PgPosts {
     pub fn new(
-        pool: DatabasePool,
-        creator: Arc<dyn TaskCreator>,
-        provider: Arc<dyn AiProvider>,
+        _pool: DatabasePool,
+        _creator: Arc<dyn TaskCreator>,
+        _provider: Arc<dyn AiProvider>,
     ) -> Self {
-        Self {
-            pool,
-            creator,
-            provider,
-        }
+        Self
     }
 }
 
 impl TaskSourcePort for PgPosts {
     fn published_post<'a>(
         &'a self,
-        company: &'a str,
-        user: &'a str,
-        branch: Option<&'a str>,
-        department: Option<&'a str>,
-        post: &'a str,
-        now: i64,
+        _company: &'a str,
+        _user: &'a str,
+        _branch: Option<&'a str>,
+        _department: Option<&'a str>,
+        _post: &'a str,
+        _now: i64,
     ) -> PostsFuture<'a, Option<Value>> {
-        let pool = self.pool.clone();
-        let company = company.to_owned();
-        let user = user.to_owned();
-        let branch = branch.map(str::to_owned);
-        let department = department.map(str::to_owned);
-        let post = post.to_owned();
-        Box::pin(async move {
-            let raw: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(POST_SOURCE_SQL))
-                .bind(post.as_str())
-                .bind(company.as_str())
-                .bind(user.as_str())
-                .bind(branch.as_deref())
-                .bind(department.as_deref())
-                .bind(now)
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?;
-            raw.map(|text| serde_json::from_str(&text))
-                .transpose()
-                .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))
-        })
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn comments<'a>(&'a self, post: &'a str, ids: &'a [String]) -> PostsFuture<'a, Vec<CommentFacts>> {
-        let pool = self.pool.clone();
-        let post = post.to_owned();
-        let ids = ids.to_vec();
-        Box::pin(async move {
-            if ids.is_empty() {
-                return Ok(Vec::new());
-            }
-            let sql = renumber(&render_comments_sql(ids.len()));
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(post.as_str());
-            for id in &ids {
-                query = query.bind(id.as_str());
-            }
-            let rows = query
-                .fetch_all(pool.raw())
-                .await
-                .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?;
-            rows.into_iter()
-                .map(|row| {
-                    Ok(CommentFacts {
-                        id: row.try_get("id").map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?,
-                        body: row.try_get("body").map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?,
-                        author: row
-                            .try_get("author_name")
-                            .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?,
-                        version: row
-                            .try_get("version")
-                            .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?,
-                    })
-                })
-                .collect()
-        })
+    fn comments<'a>(
+        &'a self,
+        _post: &'a str,
+        _ids: &'a [String],
+    ) -> PostsFuture<'a, Vec<CommentFacts>> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn hash<'a>(&'a self, serialized: String) -> PostsFuture<'a, String> {
-        let pool = self.pool.clone();
-        Box::pin(async move {
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(SHA256_SQL))
-                .bind(serialized)
-                .fetch_one(pool.raw())
-                .await
-                .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))
-        })
+    fn hash<'a>(&'a self, _serialized: String) -> PostsFuture<'a, String> {
+        Box::pin(async { Err(disposed_error()) })
     }
 }
 
 impl TaskCommandPort for PgPosts {
-    fn post_task<'a>(&'a self, post: &'a str) -> PostsFuture<'a, Option<String>> {
-        let pool = self.pool.clone();
-        let post = post.to_owned();
-        Box::pin(async move {
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(POST_TASK_SQL))
-                .bind(post.as_str())
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))
-        })
+    fn post_task<'a>(&'a self, _post: &'a str) -> PostsFuture<'a, Option<String>> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn task<'a>(&'a self, id: &'a str) -> PostsFuture<'a, Option<TaskFacts>> {
-        let pool = self.pool.clone();
-        let id = id.to_owned();
-        Box::pin(async move {
-            let row = sqlx::query(sqlx::AssertSqlSafe(
-                "SELECT id,state FROM staff_tasks WHERE id=$1",
-            ))
-            .bind(id.as_str())
-            .fetch_optional(pool.raw())
-            .await
-            .map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?;
-            let Some(row) = row else { return Ok(None) };
-            Ok(Some(TaskFacts {
-                id: row.try_get("id").map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?,
-                state: row.try_get("state").map_err(|_| unavailable("OPERATIONS_POSTS_UNAVAILABLE"))?,
-            }))
-        })
+    fn task<'a>(&'a self, _id: &'a str) -> PostsFuture<'a, Option<TaskFacts>> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
     fn create_task<'a>(
         &'a self,
-        input: Value,
-        source: Value,
-        key: &'a str,
+        _input: Value,
+        _source: Value,
+        _key: &'a str,
     ) -> PostsFuture<'a, TaskFacts> {
-        self.creator.create(input, source, key)
+        Box::pin(async { Err(disposed_error()) })
     }
 }
 
 impl AiDraftPort for PgPosts {
-    fn prior<'a>(&'a self, id: &'a str, user: &'a str) -> PostsFuture<'a, Option<PriorDraft>> {
-        let pool = self.pool.clone();
-        let id = id.to_owned();
-        let user = user.to_owned();
-        Box::pin(async move {
-            let row = sqlx::query(sqlx::AssertSqlSafe(AI_DRAFT_HEAD))
-                .bind(id.as_str())
-                .bind(user.as_str())
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            let Some(row) = row else { return Ok(None) };
-            let err = || unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE");
-            Ok(Some(PriorDraft {
-                actor_json: row.try_get("actor_json").map_err(|_| err())?,
-                post_id: row.try_get("post_id").map_err(|_| err())?,
-                kind: row.try_get("kind").map_err(|_| err())?,
-                source_hash: row.try_get("source_hash").map_err(|_| err())?,
-                result_json: row.try_get("result_json").map_err(|_| err())?,
-                state: row.try_get("state").map_err(|_| err())?,
-                source_version: row.try_get("source_version").map_err(|_| err())?,
-                comment_ids_json: row.try_get("comment_ids_json").map_err(|_| err())?,
-                expires_at: row.try_get("expires_at").map_err(|_| err())?,
-                provider_json: row.try_get("provider_json").map_err(|_| err())?,
-            }))
-        })
+    fn prior<'a>(&'a self, _id: &'a str, _user: &'a str) -> PostsFuture<'a, Option<PriorDraft>> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn reserve<'a>(&'a self, values: Value, _now: i64) -> PostsFuture<'a, ()> {
-        let pool = self.pool.clone();
-        Box::pin(async move {
-            let get = |key: &str| values.get(key).cloned().unwrap_or(Value::Null);
-            let id = get("id").as_str().unwrap_or_default().to_owned();
-            let post = get("postId").as_str().unwrap_or_default().to_owned();
-            let user = get("userId").as_str().unwrap_or_default().to_owned();
-            let kind = get("kind").as_str().unwrap_or_default().to_owned();
-            let version = get("version").as_i64().unwrap_or_default();
-            let hash = get("hash").as_str().unwrap_or_default().to_owned();
-            let comments = serde_json::to_string(&get("commentIds")).unwrap_or_default();
-            let sources = serde_json::to_string(&get("sources")).unwrap_or_default();
-            let company = get("companyId").as_str().unwrap_or_default().to_owned();
-            let now = get("now").as_i64().unwrap_or_default();
-            let expires = get("expiresAt").as_i64().unwrap_or_default();
-            let mut tx = pool
-                .raw()
-                .begin()
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            sqlx::query(sqlx::AssertSqlSafe(AI_DRAFT_PREPARE_SQL))
-                .bind(id.as_str())
-                .bind(post.as_str())
-                .bind(user.as_str())
-                .bind(kind.as_str())
-                .bind(version)
-                .bind(hash.as_str())
-                .bind(comments.as_str())
-                .bind(sources.as_str())
-                .bind("unconfigured")
-                .bind(now)
-                .bind(expires)
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            sqlx::query(sqlx::AssertSqlSafe(AI_USAGE_RESERVE_SQL))
-                .bind(id.as_str())
-                .bind(company.as_str())
-                .bind(user.as_str())
-                .bind(now + 60_000)
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            tx.commit()
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))
-        })
+    fn reserve<'a>(&'a self, _values: Value, _now: i64) -> PostsFuture<'a, ()> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn capture<'a>(&'a self, column: &'a str, value: &'a str, id: &'a str) -> PostsFuture<'a, ()> {
-        let pool = self.pool.clone();
-        let sql = match column {
-            "provider_json" => AI_DRAFT_CAPTURE_PROVIDER_SQL,
-            _ => AI_DRAFT_CAPTURE_ACTOR_SQL,
-        };
-        let value = value.to_owned();
-        let id = id.to_owned();
-        Box::pin(async move {
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(value.as_str())
-                .bind(id.as_str())
-                .execute(pool.raw())
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            Ok(())
-        })
+    fn capture<'a>(
+        &'a self,
+        _column: &'a str,
+        _value: &'a str,
+        _id: &'a str,
+    ) -> PostsFuture<'a, ()> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
     fn finish<'a>(
         &'a self,
-        id: &'a str,
-        result: &'a str,
-        input: i64,
-        output: i64,
+        _id: &'a str,
+        _result: &'a str,
+        _input: i64,
+        _output: i64,
     ) -> PostsFuture<'a, ()> {
-        let pool = self.pool.clone();
-        let id = id.to_owned();
-        let result = result.to_owned();
-        Box::pin(async move {
-            let mut tx = pool
-                .raw()
-                .begin()
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            sqlx::query(sqlx::AssertSqlSafe(AI_DRAFT_FINISH_SQL))
-                .bind(result.as_str())
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            sqlx::query(sqlx::AssertSqlSafe(AI_USAGE_FINISH_SQL))
-                .bind(input)
-                .bind(output)
-                .bind(id.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            tx.commit()
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))
-        })
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn fail<'a>(&'a self, id: &'a str) -> PostsFuture<'a, ()> {
-        let pool = self.pool.clone();
-        let id = id.to_owned();
-        Box::pin(async move {
-            let mut tx = pool
-                .raw()
-                .begin()
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            for sql in [AI_DRAFT_FAIL_SQL, AI_USAGE_FAIL_SQL] {
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(id.as_str())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))?;
-            }
-            tx.commit()
-                .await
-                .map_err(|_| unavailable("OPERATIONS_AI_DRAFT_UNAVAILABLE"))
-        })
+    fn fail<'a>(&'a self, _id: &'a str) -> PostsFuture<'a, ()> {
+        Box::pin(async { Err(disposed_error()) })
     }
 
-    fn generate<'a>(&'a self, request: Value) -> PostsFuture<'a, AiOutput> {
-        self.provider.generate(request)
+    fn generate<'a>(&'a self, _request: Value) -> PostsFuture<'a, AiOutput> {
+        Box::pin(async { Err(disposed_error()) })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn postgres_rendering_keeps_owner_bind_order() {
-        assert_eq!(
-            renumber("SELECT ? AND ?"),
-            "SELECT $1 AND $2"
-        );
-        assert_eq!(
-            renumber(&render_comments_sql(2)).matches('$').count(),
-            3
-        );
-        assert!(POST_TASK_SQL.contains("post_id=$1"));
-        assert!(AI_DRAFT_PREPARE_SQL.contains("$11"));
+    fn renumber_is_retained_for_api_compatibility() {
+        assert_eq!(renumber("SELECT ? AND ?"), "SELECT $1 AND $2");
+        assert_eq!(renumber("SELECT 1"), "SELECT 1");
     }
 
-    #[test]
-    fn capture_selects_the_exact_owner_column() {
-        assert!(AI_DRAFT_CAPTURE_ACTOR_SQL.contains("actor_json=$1"));
-        assert!(AI_DRAFT_CAPTURE_PROVIDER_SQL.contains("provider_json=$1"));
+    #[tokio::test]
+    async fn every_port_fails_closed_disposed() {
+        let posts = PgPosts;
+        let code = "OPERATIONS_POSTS_DISPOSED";
+        assert_eq!(
+            posts
+                .published_post("c", "u", None, None, "p", 0)
+                .await
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert_eq!(
+            posts.comments("p", &["c1".into()]).await.unwrap_err().code,
+            code
+        );
+        assert_eq!(posts.hash("{}".into()).await.unwrap_err().code, code);
+        assert_eq!(posts.post_task("p").await.unwrap_err().code, code);
+        assert_eq!(posts.task("t").await.unwrap_err().code, code);
+        assert_eq!(
+            posts
+                .create_task(json!({}), json!({}), "k")
+                .await
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert_eq!(posts.prior("id", "u").await.unwrap_err().code, code);
+        assert_eq!(posts.reserve(json!({}), 0).await.unwrap_err().code, code);
+        assert_eq!(
+            posts
+                .capture("actor_json", "v", "id")
+                .await
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert_eq!(posts.finish("id", "r", 1, 2).await.unwrap_err().code, code);
+        assert_eq!(posts.fail("id").await.unwrap_err().code, code);
+        assert_eq!(posts.generate(json!({})).await.unwrap_err().code, code);
     }
 }
