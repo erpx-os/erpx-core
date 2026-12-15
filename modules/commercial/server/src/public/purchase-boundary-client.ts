@@ -6,5 +6,5 @@
  * No statement text lives here; every plan is native-owned and every
  * statement executes on the caller's own database/unit.
  */
-export { primePurchaseBoundary, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, observePurchaseResults, companyPurchaseReadLocks, holdingPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccess, readPurchasedAccesses } from "@erpx/commercial-server/adapters/purchase-command-boundary";
-export type { PurchasedAccess, PrimedPurchaseBoundary } from "@erpx/commercial-server/adapters/purchase-command-boundary";
+export { primePurchaseBoundary, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, observePurchaseResults, companyPurchaseReadLocks, holdingPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccess, readPurchasedAccesses } from "../adapters/purchase-command-boundary";
+export type { PurchasedAccess, PrimedPurchaseBoundary } from "../adapters/purchase-command-boundary";
