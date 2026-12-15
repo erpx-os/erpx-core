@@ -92,6 +92,13 @@ use erpx_legal_server::public::auxiliary::{
     LegalRetentionHttpFuture, LegalRetentionHttpSessionRequest, LegalRetentionHttpTarget,
     execute_retention, legal_retention_business_error,
 };
+use erpx_legal_server::public::operations::{
+    LegalOperationsAction, LegalOperationsActorFuture, LegalOperationsHttpBackend,
+    LegalOperationsHttpCommandRequest, LegalOperationsHttpFuture,
+    LegalOperationsHttpSessionRequest, execute_operations, execute_operations_write,
+    legal_operations_business_error,
+};
+
 use erpx_legal_server::public::legal_records::{
     LegalCommandReply, LegalDetailReply, LegalExportReply, LegalHoldNotice, LegalHoldNotifier,
     LegalHttpBackend, LegalHttpCommandRequest, LegalHttpFuture, LegalHttpRead, LegalHttpReadReply,
@@ -1512,6 +1519,133 @@ impl<C: Clock + Send + Sync + 'static> LegalRetentionHttpBackend for LegalRetent
             )
             .await
             .map_err(legal_retention_business_error)
+        })
+    }
+}
+
+pub struct LegalOperationsBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: LegalConfiguration,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalOperationsBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: LegalConfiguration,
+        clock: Arc<C>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            authorizer,
+            configuration,
+            clock,
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalOperationsHttpBackend for LegalOperationsBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalOperationsHttpSessionRequest<'a>,
+    ) -> LegalOperationsActorFuture<'a> {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: self.configuration.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            };
+            let holding = self.configuration.holding.clone();
+            let company = self.configuration.company.clone();
+            self.authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || Ok(selection),
+                    WorkAuthorizationRequest {
+                        permission: "legal.read".into(),
+                        module: Some("legal".into()),
+                        destination: "legal".into(),
+                        api: true,
+                    },
+                    LegalSources { records: false },
+                    move |_, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(scope().into());
+                            }
+                            let selected = current.selection();
+                            let workspace = selected.workspace();
+                            Ok(LegalAuxiliaryActor {
+                                user_id: current.user_id().clone(),
+                                assignment_id: selected.assignment().id.clone(),
+                                holding_id: current.holding_id().clone(),
+                                company_id: workspace.company_id.clone(),
+                                branch_id: workspace.branch_id.clone(),
+                                department_id: workspace.department_id.clone(),
+                                role: selected.assignment().role.clone(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalOperationsHttpCommandRequest<'a>,
+    ) -> LegalOperationsHttpFuture<'a> {
+        Box::pin(async move {
+            // The write-composing four take the real Holding slug from the
+            // validated target, never the actor Holding id.
+            let result = match request.action {
+                LegalOperationsAction::ImportCommit
+                | LegalOperationsAction::TemplateApply
+                | LegalOperationsAction::RequestConvert
+                | LegalOperationsAction::RevisionCreate => {
+                    execute_operations_write(
+                        request.pool,
+                        request.actor,
+                        request.holding_slug,
+                        request.key,
+                        request.request_hash,
+                        request.raw,
+                        request.now,
+                    )
+                    .await
+                }
+                LegalOperationsAction::ViewSave | LegalOperationsAction::ImportPreview => {
+                    execute_operations(
+                        request.pool,
+                        request.actor,
+                        request.key,
+                        request.request_hash,
+                        request.raw,
+                        request.now,
+                    )
+                    .await
+                }
+            };
+            result.map_err(legal_operations_business_error)
         })
     }
 }

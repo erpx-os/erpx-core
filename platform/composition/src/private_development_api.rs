@@ -7716,6 +7716,9 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut legal_trust_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut legal_operations_targets = Vec::new();
+
+        #[cfg(feature = "existing-business")]
         let mut legal_portal_targets = Vec::new();
         let mut benefits_targets = Vec::new();
         let mut benefits_command_targets: Vec<
@@ -9592,7 +9595,28 @@ Arc::new(crate::legal::LegalService::new(
                             )),
                         },
                     );
+                    legal_operations_targets.push(
+                        erpx_legal_server::public::operations::LegalOperationsHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            pool: pools[i + 1].clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                            backend: Arc::new(crate::legal::LegalOperationsBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer.clone(),
+                                crate::legal::LegalConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    holding.registration.slug.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        },
+                    );
                     legal_auxiliary_targets.push(
+
                         erpx_legal_server::public::auxiliary::LegalAuxiliaryHttpTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
@@ -15821,6 +15845,15 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_legal_server::public::auxiliary::legal_retention_router(
                     legal_retention_targets,
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !legal_operations_targets.is_empty() {
+            router = router.merge(
+                erpx_legal_server::public::operations::legal_operations_router(
+                    legal_operations_targets,
                 )
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
             );
