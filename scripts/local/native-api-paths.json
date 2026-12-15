@@ -1536,6 +1536,14 @@
       "path": "attachment-sets/{setId}/uploads/{uploadId}/content"
     },
     {
+      "method": "POST",
+      "path": "uploads"
+    },
+    {
+      "method": "PUT",
+      "path": "uploads/{id}/content"
+    },
+    {
       "method": "GET",
       "path": "assistant"
     },

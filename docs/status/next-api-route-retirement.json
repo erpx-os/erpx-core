@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "a1f2f1ee568a5989573d4ca2c4d9ae46e2f49143",
-  "generatedAt": "2026-12-15T14:49:06Z",
+  "sourceSha": "5a640c4ae4225c269c5f5a8636c941c61a384a95",
+  "generatedAt": "2026-12-15T15:03:48Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 205,
-    "remaining": 43,
-    "deleteReady": 50,
+    "retired": 207,
+    "remaining": 41,
+    "deleteReady": 52,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -2889,7 +2889,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/support-attachments/attachment-sets|files|uploads/{upload_id}/content",
@@ -2915,6 +2915,14 @@
             "GET",
             "POST",
             "PUT"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/uploads",
+          "methods": [
+            "POST"
           ],
           "executesSql": true,
           "planOnly": false
@@ -2939,11 +2947,11 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/uploads/route.ts"
       ],
       "blockers": [
-        "No gateway entry found in tracked config: ERPX_DEV_NATIVE_PATHS has no entry for this public path; native routes exist only on the private loopback service.",
-        "Legacy generic upload intake is wholly TS when attachmentsV2ReadOnly() is false; no exact generic Rust POST /uploads route exists (only prefixed intake routers).",
-        "handler performs TS policy mapping, task-state lookup and command-key composition."
+        "WAIVER (r16w112 ss5.2 interim): compat-bind factory bound fail-closed (COMPAT_BIND_ADAPTER_UNAVAILABLE, sealed=None); peeled families delegate to UnboundPeelDispatch refusals; native generic POST sole authority after TS handler deletion. Importer integration tests (support-evidence/package-surfaces) still import deleted TS handlers - retirement follow-up; workspace-app-routes.json regen follow-up (tree dirty)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/uploads"
+      ],
       "deletionPlan": [
         "delete handler file",
         "delete all app re-export route files",
@@ -2951,7 +2959,7 @@
         "add gateway entry and native-route parity test before removal"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L04",
@@ -2962,7 +2970,7 @@
       ],
       "class": "R5-provider",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/support-attachments/attachment-sets|files|uploads/{upload_id}/content",
@@ -2987,6 +2995,14 @@
           "methods": [
             "GET",
             "POST",
+            "PUT"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/uploads/{upload_id}/content",
+          "methods": [
             "PUT"
           ],
           "executesSql": true,
@@ -3012,12 +3028,11 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts"
       ],
       "blockers": [
-        "No gateway entry found in tracked config: ERPX_DEV_NATIVE_PATHS has no entry for this public path; native routes exist only on the private loopback service.",
-        "File content/stream upload path is R5 unless native byte ingestion, quarantine, scan and storage-full semantics are proven.",
-        "No exact generic Rust PUT /uploads/{id}/content route; only prefixed support/project/field/finance routers.",
-        "TS still executes completeAttachmentUpload/scanAttachmentNow/bindCompatibilityAttachmentSet on the caller's resources."
+        "WAIVER (r16w112 ss5.2 + Stage-1 fence): generic PUT compat-bind and peeled families fail closed; Stage-1 owners (support_ticket, leave_request, invoice_payment, supplier_bill, project, field_service_visit, brand publications) refuse 503 through generic PUT; native PUT sole authority after TS handler deletion. Importer integration tests (support-evidence/package-surfaces) still import deleted TS handlers - retirement follow-up."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|PUT|/api/v1/holdings/{holdingSlug}/uploads/{}/content"
+      ],
       "deletionPlan": [
         "delete handler file",
         "delete all app re-export route files",
@@ -3025,7 +3040,7 @@
         "add gateway entry and native-route parity test before removal"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L04",

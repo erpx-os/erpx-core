@@ -545,7 +545,6 @@
 @source "../../../../modules/ecommerce/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/ecommerce/ui/src/components/ecommerce-console.tsx";
 @source "../../../../modules/ecommerce/ui/src/lib/purchase-controls.ts";
-@source "../../../../modules/files/server/src/adapters/app-attachment-sources.ts";
 @source "../../../../modules/files/server/src/adapters/attachment-denied-read-audits.ts";
 @source "../../../../modules/files/server/src/adapters/attachment-purpose-facts.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/feature.ts";
@@ -604,19 +603,16 @@
 @source "../../../../modules/files/server/src/application/attachments/upload.ts";
 @source "../../../../modules/files/server/src/domain/attachments/feature.ts";
 @source "../../../../modules/files/server/src/domain/attachments/finance-operations-policy.ts";
-@source "../../../../modules/files/server/src/domain/attachments/legacy-policy.ts";
 @source "../../../../modules/files/server/src/domain/attachments/media-signature.ts";
 @source "../../../../modules/files/server/src/domain/attachments/policy.ts";
 @source "../../../../modules/files/server/src/domain/attachments/portal-collaboration-policy.ts";
 @source "../../../../modules/files/server/src/domain/attachments/remaining-operational-policy.ts";
 @source "../../../../modules/files/server/src/domain/attachments/sensitive-policy.ts";
 @source "../../../../modules/files/server/src/domain/upload-validation.ts";
-@source "../../../../modules/files/server/src/public/app-attachment-sources.ts";
 @source "../../../../modules/files/server/src/public/attachment-denied-read-audits.ts";
 @source "../../../../modules/files/server/src/public/attachment-purpose-facts.ts";
 @source "../../../../modules/files/server/src/public/attachments/feature.ts";
 @source "../../../../modules/files/server/src/public/attachments/finance-operations-policy.ts";
-@source "../../../../modules/files/server/src/public/attachments/legacy-policy.ts";
 @source "../../../../modules/files/server/src/public/attachments/native-field-attachment.ts";
 @source "../../../../modules/files/server/src/public/attachments/native-field-bind.ts";
 @source "../../../../modules/files/server/src/public/attachments/policy.ts";
@@ -1702,7 +1698,6 @@
 @source "../../../../modules/marketing/ui/src/adapters/server/native-marketing-wave2.ts";
 @source "../../../../modules/marketing/ui/src/public/native/native-marketing-command.ts";
 @source "../../../../modules/marketing/ui/src/public/native/native-marketing-wave2.ts";
-@source "../../../../modules/operations/server/src/adapters/app-upload-task-source.ts";
 @source "../../../../modules/operations/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/operations/server/src/adapters/calendar-commands-facts.ts";
 @source "../../../../modules/operations/server/src/adapters/collaboration-home-sources.ts";
@@ -1749,7 +1744,6 @@
 @source "../../../../modules/operations/server/src/domain/staff-policy.ts";
 @source "../../../../modules/operations/server/src/domain/staff-settings.ts";
 @source "../../../../modules/operations/server/src/domain/staff-tasks.ts";
-@source "../../../../modules/operations/server/src/public/app-upload-task-source.ts";
 @source "../../../../modules/operations/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/operations/server/src/public/calendar-commands-facts.ts";
 @source "../../../../modules/operations/server/src/public/collaboration-home-sources.ts";
@@ -3490,8 +3484,6 @@
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/pms/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/uploads/route.ts";
 @source "../../../../platform/workplace/src/routes/choose-work-role/native-role-form.tsx";
 @source "../../../../platform/workplace/src/routes/choose-work-role/page.tsx";
 @source "../../../../platform/workplace/src/routes/error.tsx";

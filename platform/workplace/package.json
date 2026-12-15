@@ -490,8 +490,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/media-publications/route": "./src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/uploads/route": "./src/routes/api/v1/holdings/[holdingSlug]/uploads/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route": "./src/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/work/reports/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts",
