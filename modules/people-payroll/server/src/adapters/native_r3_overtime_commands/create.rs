@@ -16,8 +16,13 @@
 //! audit/outbox ids follow the landed leave precedent
 //! (`people-overtime-audit-{key}` / `people-overtime-outbox-{key}`,
 //! record/aggregate type `overtime`), a lead-visible choice with no
-//! landed overtime precedent. `eligibility` stays fail-closed until
-//! slice D.
+//! landed overtime precedent. The `eligibility` arm (slice D) is
+//! the retained `applyEligibility` over one owner unit (see
+//! `eligibility::run_eligibility`): replay first, then the inner
+//! company-authority gate — fail-closed
+//! (`503 PEOPLE_PAYROLL_OVERTIME_AUTHORITY_UNAVAILABLE`) until
+//! composition binds [`PgOvertimeCompanyAuthority`] via
+//! [`PgOvertimeCreate::with_authority`], never a fabricated grant.
 //!
 //! The `command` arm (slice C) is the retained `applyCommand`
 //! orchestration over one owner unit: replay first, the request-row
@@ -51,6 +56,10 @@
 //! preview and again for the branch; one read serves both here).
 
 use super::application::{OvertimeCommandPort, OvertimeFuture};
+use super::eligibility::{
+    NoOvertimeCompanyAuthorityPort, OvertimeCompanyAuthorityPort, eligibility_input,
+    run_eligibility,
+};
 use super::domain::{OvertimeActor, invalid, overtime_not_found, unavailable};
 use super::postgres::{
     SQL_OVERTIME_INSERT, SQL_OVERTIME_INSERT_HANDOFF, SQL_OVERTIME_SET_NOTE,
@@ -836,6 +845,7 @@ pub struct PgOvertimeCreate {
     close: Arc<dyn OvertimeApprovalClosePort>,
     binding: Arc<dyn OvertimeAttachmentBindingPort>,
     notification: Arc<dyn OvertimeNotificationPort>,
+    authority: Arc<dyn OvertimeCompanyAuthorityPort>,
 }
 
 impl PgOvertimeCreate {
@@ -847,6 +857,7 @@ impl PgOvertimeCreate {
             close: Arc::new(UnavailableClose),
             binding: Arc::new(UnavailableBinding),
             notification: Arc::new(UnavailableNotification),
+            authority: Arc::new(NoOvertimeCompanyAuthorityPort),
         }
     }
 
@@ -866,7 +877,20 @@ impl PgOvertimeCreate {
             close,
             binding,
             notification,
+            authority: Arc::new(NoOvertimeCompanyAuthorityPort),
         }
+    }
+
+    /// Bind the eligibility company-authority port (slice D;
+    /// composition passes `PgOvertimeCompanyAuthority`). Until
+    /// bound, `eligibility` fails closed after replay with
+    /// `503 PEOPLE_PAYROLL_OVERTIME_AUTHORITY_UNAVAILABLE`.
+    pub fn with_authority(
+        mut self,
+        authority: Arc<dyn OvertimeCompanyAuthorityPort>,
+    ) -> Self {
+        self.authority = authority;
+        self
     }
 }
 
@@ -1538,11 +1562,42 @@ impl OvertimeCommandPort for PgOvertimeCreate {
 
     fn eligibility<'a>(
         &'a self,
-        _actor: &'a OvertimeActor,
-        _body: &'a Value,
-        _key: &'a str,
+        actor: &'a OvertimeActor,
+        body: &'a Value,
+        key: &'a str,
     ) -> OvertimeFuture<'a, Value> {
-        Box::pin(async move { Err(unavailable()) })
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let actor = actor.clone();
+        let body = body.clone();
+        let key = key.to_owned();
+        let authority = self.authority.clone();
+        Box::pin(async move {
+            // Retained order: schema parse first (route-level
+            // `valid_eligibility` already bounded the body; this
+            // re-mapping fails closed on any mistype), then the
+            // transaction whose first read is replay.
+            let input = eligibility_input(&body)?;
+            let now = now()?;
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
+                let input = input.clone();
+                let key = key.clone();
+                let authority = authority.clone();
+                Box::pin(async move {
+                    run_eligibility(
+                        &mut *connection,
+                        authority.as_ref(),
+                        &actor,
+                        &input,
+                        &key,
+                        now,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(map_err)
+        })
     }
 }
 
@@ -1636,7 +1691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eligibility_stays_fail_closed_and_command_parse_gates() {
+    async fn eligibility_and_command_parse_gate_before_any_port_touch() {
         let options = sqlx::postgres::PgConnectOptions::from_str(
             "postgres://erpx_test_admin@127.0.0.1:5432/postgres",
         )
@@ -1647,13 +1702,19 @@ mod tests {
         let pool = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
         let port = PgOvertimeCreate::new(pool);
         let who = actor();
-        // Slice D owns eligibility; it stays fail-closed.
+        // Slice D: eligibility parses before any database or
+        // authority-port touch, exactly as retained (zod parse
+        // precedes the transaction). A valid body against the
+        // default fail-closed authority is covered owner-side in
+        // `eligibility` (503 `..._AUTHORITY_UNAVAILABLE` after
+        // replay); composition binds the real Pg authority.
         let error = port
             .eligibility(&who, &json!({}), "create-key-0001")
             .await
             .unwrap_err();
-        assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(error.code, "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "VALIDATION_FAILED");
+        assert_eq!(error.message, "Invalid overtime eligibility.");
         // Command bodies missing the retained schema fields fail at
         // the owner-local parse, before any database or port touch.
         let error = port

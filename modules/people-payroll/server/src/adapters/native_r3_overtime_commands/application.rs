@@ -5,9 +5,9 @@
 //! supplied by composition; the eight People-owned write statements are
 //! executed by `postgres` (`PgOvertimeWriteStore`).
 
-use super::domain::OvertimeActor;
+use super::domain::{OvertimeActor, invalid, valid_command};
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
 
 pub type OvertimeFuture<'a, T> =
@@ -53,6 +53,33 @@ pub trait OvertimeCommandPort: Send + Sync {
         body: &'a Value,
         key: &'a str,
     ) -> OvertimeFuture<'a, Value>;
+}
+
+/// Department-override overtime command over any mounted command
+/// port (retained `commandOvertime` shape: resolved action,
+/// `note` = reason, `override: true`, empty attachment sets). The
+/// port owns preview, approval, replay and receipt ordering; this
+/// only binds the body the authority catch-all executor supplies.
+pub async fn command_overtime_override(
+    port: &dyn OvertimeCommandPort,
+    actor: &OvertimeActor,
+    id: &str,
+    action: &str,
+    expected_version: i64,
+    note: &str,
+    key: &str,
+) -> Result<Value, BusinessError> {
+    let body = json!({
+        "action": action,
+        "expectedVersion": expected_version,
+        "note": note,
+        "override": true,
+        "attachmentSetIds": [],
+    });
+    if !valid_command(&body) {
+        return Err(invalid("VALIDATION_FAILED", "Invalid overtime command."));
+    }
+    port.command(actor, id, &body, key).await
 }
 
 /// One People-owned write statement execution (`pp_overtime_stmt_1..8`).

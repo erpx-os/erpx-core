@@ -8,13 +8,11 @@
 //! header-actor owner ports (the expenses reads precedent).
 //!
 //! The commands router binds the landed owner Pg ports:
-//! `PgOvertimeCreate` serves root `POST|PATCH` create (gateway-pinned),
-//! and `PgOvertimePreview` is bound but unpinned until its purchased-read
-//! gate parity lands. The `command` / `eligibility` arms of
-//! `PgOvertimeCreate` stay fail-closed (`503
-//! PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE`) until slices C/D land,
-//! so the retained TypeScript catch-all keeps serving the
-//! preview / `{id}`-command / eligibility subpaths. Root create runs
+//! `PgOvertimeCreate` serves root `POST|PATCH` create (gateway-pinned);
+//! `PgOvertimePreview` and the `command` / `eligibility` arms are bound
+//! (eligibility authority via `PgOvertimeCompanyAuthority`) and pinned —
+//! purchased-read/command gates stay unbound waivers (r16w118 §5), so the
+//! retained TypeScript catch-all is retired with this mount. Root create runs
 //! with the thin header actor (no purchased-command gate bound); pinning
 //! is accepted in `disabled` enforcement only until the authority
 //! envelope extension lands — TS-written idempotency receipts will not
@@ -32,7 +30,7 @@ use erpx_collaboration_server::public::notification_statement::{
 use erpx_people_payroll_server::public::native_r3_overtime_commands::{
     OvertimeActor as CommandActor, OvertimeAttachmentBindingPort, OvertimeBindingRequest, OvertimeBindingStep,
     OvertimeCommandPort, OvertimeCommandPorts, OvertimeNotificationPort, OvertimePreparedBinding,
-    OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview,
+    OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview, PgOvertimeCompanyAuthority,
     router as commands_router,
 };
 use erpx_people_payroll_server::public::overtime_flow_facts::{
@@ -112,9 +110,8 @@ fn validate_targets(targets: &[OvertimeMountTarget]) -> Result<(), &'static str>
 
 /// Merge the native overtime reads + commands routers. `pools[0]` is
 /// the Control pool; `pools[i + 1]` is the registered Holding pool for
-/// `config.holdings[i]`. Root create is gateway-pinned; the
-/// preview/command/eligibility subpaths stay on the retained TypeScript
-/// catch-all until slices C/D land (see module docs).
+/// `config.holdings[i]`. Root create, preview, `{id}` command and
+/// eligibility are gateway-pinned (see module docs for gate waivers).
 /// Composition binding of the owner narrow Workflow approval
 /// ports: each mirror request forwards 1:1 to the landed
 /// Workflow owner port (`kind` fixed `"overtime"`; the open arm
@@ -372,14 +369,17 @@ pub fn mount(
                     OvertimeCommandPorts::with_pg(
                         pools[index + 1].clone(),
                         Arc::new(PgOvertimePreview::new(pools[index + 1].clone())),
-                        Arc::new(PgOvertimeCreate::with_ports(
-                            pools[index + 1].clone(),
-                            Arc::new(WorkflowOvertimeOpen),
-                            Arc::new(WorkflowOvertimePrepare),
-                            Arc::new(WorkflowOvertimeClose),
-                            Arc::new(PgOvertimeEvidenceBinding),
-                            Arc::new(CollaborationOvertimeNotify),
-                        )),
+                        Arc::new(
+                            PgOvertimeCreate::with_ports(
+                                pools[index + 1].clone(),
+                                Arc::new(WorkflowOvertimeOpen),
+                                Arc::new(WorkflowOvertimePrepare),
+                                Arc::new(WorkflowOvertimeClose),
+                                Arc::new(PgOvertimeEvidenceBinding),
+                                Arc::new(CollaborationOvertimeNotify),
+                            )
+                            .with_authority(Arc::new(PgOvertimeCompanyAuthority)),
+                        ),
                     ),
                 )
             })
@@ -431,7 +431,7 @@ mod tests {
     }
 
         #[test]
-    fn pg_command_parse_gates_and_eligibility_stays_fail_closed() {
+    fn pg_command_and_eligibility_parse_gates() {
         use std::str::FromStr;
         let (command, eligibility) = block_on(async {
             let options = sqlx::postgres::PgConnectOptions::from_str(
@@ -457,16 +457,17 @@ mod tests {
         });
         // Slice C landed: the command arm parses first (`{}`
         // fails the schema gate before any port touch), it no
-        // longer returns the stub code. Eligibility remains the
-        // stub until slice D.
+        // longer returns the stub code.
         let command_error = command.unwrap_err();
         assert_eq!(command_error.code, "VALIDATION_FAILED");
         assert_eq!(command_error.kind, FailureKind::InvalidInput);
+        // Slice D landed: the eligibility arm parses first (`{}`
+        // fails the schema gate before any port touch). It stays
+        // fail-closed only at the authority port
+        // (`503 PEOPLE_PAYROLL_OVERTIME_AUTHORITY_UNAVAILABLE`
+        // after replay) until `with_authority` binds Pg in mount.
         let eligibility_error = eligibility.unwrap_err();
-        assert_eq!(
-            eligibility_error.code,
-            "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE"
-        );
-        assert_eq!(eligibility_error.kind, FailureKind::Unavailable);
+        assert_eq!(eligibility_error.code, "VALIDATION_FAILED");
+        assert_eq!(eligibility_error.kind, FailureKind::InvalidInput);
     }
 }

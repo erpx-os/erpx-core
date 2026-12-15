@@ -18,14 +18,17 @@
 //! (`people-overtime-audit-{key}` / `people-overtime-outbox-{key}`,
 //! record/aggregate type `overtime`) with no new prefixes.
 //!
-//! Lane r15w10: `create.rs` is owned by sibling lane r15w09 and
-//! `mod.rs` wiring is lead-owned, so the four slice-B helpers are
-//! copied module-locally above (identical bodies) instead of the
-//! `pub(crate)` widenings r177 step 2 proposed; the lead may
-//! dedupe at wiring time. Nothing here compiles into the crate
-//! until the lead adds `mod eligibility;` (named in the report).
+//! Lane r15w10 wrote this engine module-locally (its four slice-B
+//! helper copies above are identical bodies; dedupe is lead-owned).
+//! Slice D (r16w118) wires it into the crate: `mod.rs` declares the
+//! module, `create.rs` binds [`run_eligibility`] behind
+//! `PgOvertimeCreate::eligibility` with a fail-closed default
+//! authority, and [`PgOvertimeCompanyAuthority`] is the owner-local
+//! Pg authority binding composition mounts (the operations
+//! `SQL_STAFF_COMPANY_AUTHORITY` read on the caller's connection).
 
 use super::domain::{OvertimeActor, invalid, unavailable};
+use crate::domain::leave_gate::{LEAVE_POLICY_PERMISSION, authority_required};
 use super::postgres::{SQL_OVERTIME_SET_TOP_LEVEL, SQL_OVERTIME_UPSERT_ELIGIBILITY};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
@@ -133,6 +136,48 @@ impl OvertimeCompanyAuthorityPort for NoOvertimeCompanyAuthorityPort {
         _now: i64,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { Err(authority_unavailable().into()) })
+    }
+}
+
+/// Retained company-authority read (`SQL_STAFF_COMPANY_AUTHORITY`,
+/// identity-access control-read plan; the operations
+/// `PgPeopleCorePorts::company_authority_at` statement) with `?`
+/// renumbered `$1..$5`: binds assignment, company, permission,
+/// now, now. The `$n` form is byte-identical modulo renumbering —
+/// the statement carries no quoted `?`.
+pub const SQL_OVERTIME_COMPANY_AUTHORITY: &str = "SELECT 1 FROM assignments WHERE id=$1 AND company_id=$2 AND iam_role_allows(role,company_id,$3) AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND scope_kind='holding' AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=$4 AND valid_until>$5 LIMIT 1";
+
+/// Owner-local Pg authority binding: runs the retained read on the
+/// caller's connection (the TS single-transaction shape), so the
+/// gate observes exactly the eligibility transaction's snapshot.
+/// A miss surfaces the retained `403 COMPANY_AUTHORITY_REQUIRED`;
+/// a database error surfaces `503` like every other owner read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgOvertimeCompanyAuthority;
+
+impl OvertimeCompanyAuthorityPort for PgOvertimeCompanyAuthority {
+    fn require_leave_policy<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        assignment_id: &'a str,
+        company_id: &'a str,
+        now: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let granted: Option<i32> = sqlx::query_scalar(SQL_OVERTIME_COMPANY_AUTHORITY)
+                .bind(assignment_id)
+                .bind(company_id)
+                .bind(LEAVE_POLICY_PERMISSION)
+                .bind(now)
+                .bind(now)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| unavailable())?;
+            if granted.is_none() {
+                return Err(authority_required().into());
+            }
+            Ok(())
+        })
     }
 }
 
@@ -377,9 +422,10 @@ pub(crate) async fn run_eligibility(
     // Eligibility version read (landed plan
     // `people_payroll_rd_overtime_eligibility_version`, binds
     // company, engagement): a first-ever write therefore requires
-    // `expectedVersion` 0 (or absent).
+    // `expectedVersion` 0 (or absent). The column is INT4, hence
+    // the `::bigint` cast for the i64 decode.
     let current: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM overtime_eligibility WHERE company_id=$1 AND engagement_id=$2",
+        "SELECT version::bigint FROM overtime_eligibility WHERE company_id=$1 AND engagement_id=$2",
     )
     .bind(&actor.company_id)
     .bind(&input.engagement_id)
@@ -711,7 +757,7 @@ mod tests {
                 .unwrap();
             assert_eq!(result, json!({"id": "e-req", "version": 1}));
             let row = sqlx::query(
-                "SELECT eligible,reason,updated_by,version FROM overtime_eligibility WHERE company_id='company' AND engagement_id='e-req'",
+                "SELECT eligible,reason,updated_by,version::bigint AS version FROM overtime_eligibility WHERE company_id='company' AND engagement_id='e-req'",
             )
             .fetch_one(pool.raw())
             .await
@@ -790,7 +836,7 @@ mod tests {
                 .unwrap();
             assert_eq!(result, json!({"id": "e-req", "version": 2}));
             let row = sqlx::query(
-                "SELECT eligible,reason,version FROM overtime_eligibility WHERE company_id='company' AND engagement_id='e-req'",
+                "SELECT eligible,reason,version::bigint AS version FROM overtime_eligibility WHERE company_id='company' AND engagement_id='e-req'",
             )
             .fetch_one(pool.raw())
             .await
@@ -896,6 +942,77 @@ mod tests {
                 .unwrap();
             assert_eq!(engagement.try_get::<i64, _>("version").unwrap(), 3);
             assert_eq!(count(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='short'".to_owned()).await, 0);
+        })
+        .await;
+    }
+
+    #[test]
+    fn company_authority_sql_is_the_retained_read_renumbered() {
+        // `SQL_STAFF_COMPANY_AUTHORITY` with `?` renumbered `$1..$5`:
+        // holding scope only, single row, no quoted binds to drift.
+        assert!(SQL_OVERTIME_COMPANY_AUTHORITY.contains("scope_kind='holding'"));
+        assert!(SQL_OVERTIME_COMPANY_AUTHORITY.ends_with("LIMIT 1"));
+        assert_eq!(SQL_OVERTIME_COMPANY_AUTHORITY.matches('?').count(), 0);
+        for bind in ["$1", "$2", "$3", "$4", "$5"] {
+            assert!(SQL_OVERTIME_COMPANY_AUTHORITY.contains(bind), "{bind}");
+        }
+        assert_eq!(LEAVE_POLICY_PERMISSION, "leave.policy.manage");
+    }
+
+    #[tokio::test]
+    async fn pg_authority_grants_only_leave_policy_holders() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            sqlx::raw_sql(
+                "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+                 ('*','policy-role','Policy',true,1,'active');\
+                 INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+                 ('*','policy-role',1,'[\"leave.policy.manage\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);\
+                 INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+                 ('a-policy','hr-user','policy-role','[]','company','branch-1',0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let authority: Arc<dyn OvertimeCompanyAuthorityPort> =
+                Arc::new(PgOvertimeCompanyAuthority);
+            let body = json!({
+                "engagementId": "e-req",
+                "expectedVersion": 0,
+                "eligible": true,
+                "topLevel": false,
+                "reason": "Now eligible"
+            });
+            // The seeded a-hr assignment (`workflow.hr_admin` only)
+            // is denied before any write.
+            let error = run(&pool, authority.clone(), &actor(), &body, "pg-auth-key-0001")
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(error.code, "COMPANY_AUTHORITY_REQUIRED");
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM command_receipts WHERE command_id='pg-auth-key-0001'".to_owned()).await,
+                0
+            );
+            // The holding-scoped `leave.policy.manage` assignment
+            // passes the gate on the caller's connection.
+            let granted_actor = OvertimeActor {
+                assignment_id: "a-policy".into(),
+                ..actor()
+            };
+            let result = run(
+                &pool,
+                authority,
+                &granted_actor,
+                &body,
+                "pg-auth-key-0002",
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, json!({"id": "e-req", "version": 1}));
         })
         .await;
     }

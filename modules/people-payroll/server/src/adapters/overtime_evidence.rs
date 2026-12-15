@@ -718,7 +718,10 @@ mod tests {
             .await
             .unwrap();
 
-            // Guards + collected steps, nothing executed.
+            // Guards + collected steps, nothing executed. Scoped
+            // blocks drop each connection before the next acquire
+            // (the fixture pool allows two).
+            {
             let mut conn = pool.raw().acquire().await.unwrap();
             let mut tx = conn
                 .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
@@ -797,6 +800,7 @@ mod tests {
                 ("ATTACHMENT_SET_NOT_FOUND", FailureKind::NotFound)
             );
             tx.rollback().await.unwrap();
+            }
 
             // Port path: prepare maps 1:1, apply executes the steps.
             let request = OvertimeBindingRequest {
@@ -815,6 +819,7 @@ mod tests {
                 binding_id: "ot-2:submit:2".into(),
                 now: 6000,
             };
+            {
             let mut conn = pool.raw().acquire().await.unwrap();
             let mut tx = conn
                 .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
@@ -825,6 +830,7 @@ mod tests {
             assert_eq!(prepared.step_statements.len(), 3);
             port.apply_steps(&mut tx, &request, &prepared).await.unwrap();
             tx.commit().await.unwrap();
+            }
 
             let set_row = sqlx::query(
                 "SELECT state,bound_command_id,bound_at FROM attachment_sets WHERE id='set-c'",
