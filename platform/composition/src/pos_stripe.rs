@@ -847,13 +847,13 @@ impl erpx_pos_server::public::stripe::StripeAccountRoutePort for PosStripeHostRo
         Option<erpx_pos_server::public::stripe::StripeAccountRoute>,
     > {
         Box::pin(async move {
-            let control = self.control.clone();
+            let raw = self.control.raw().clone();
             let row = sqlx::query_scalar::<_, (String, String)>(
                 "SELECT holding_id,company_id FROM pos_stripe_routes WHERE account_id=$1 AND livemode=$2",
             )
             .bind(account_id)
             .bind(mode.live())
-            .fetch_optional(&control)
+            .fetch_optional(&raw)
             .await
             .map_err(|_| unavailable())?;
             Ok(row.map(|(holding_id, company_id)| {
