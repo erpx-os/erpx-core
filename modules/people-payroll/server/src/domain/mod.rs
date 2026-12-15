@@ -2,6 +2,10 @@ pub(crate) mod expense;
 pub(crate) mod identity_facts;
 pub(crate) mod invitation_person_link;
 pub(crate) mod leave;
+// Composition mount lands with the lead (r13r29 §4); no crate-internal
+// caller yet, so dead-code lints stay scoped to this module.
+#[allow(dead_code)]
+pub(crate) mod leave_gate;
 pub(crate) mod native_command;
 pub(crate) mod roster_position_exit;
 pub(crate) mod workforce;
