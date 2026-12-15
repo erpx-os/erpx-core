@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "7a83de00e1958d36823bd1e09d7ae8cf60d1d903",
-  "generatedAt": "2026-12-15T19:32:46Z",
+  "sourceSha": "5ff43781f41d8479709b5096faae371b79e35f4e",
+  "generatedAt": "2026-12-15T19:37:32Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 232,
-    "remaining": 16,
-    "deleteReady": 78,
+    "retired": 233,
+    "remaining": 15,
+    "deleteReady": 79,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -581,24 +581,33 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/hr-settings",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/hr-settings/route.ts"
       ],
       "blockers": [
-        "No exact Rust route for /people/hr-settings",
-        "editor/impact/engagement/position branches still execute TS SQL",
-        "Tests import the Next GET handler directly"
+        "WAIVER W-H2/W-H3: templates, directory_options and lifecycle ports stay None in the composition bind; those topics fail closed 503 PEOPLE_PAYROLL_R3_CORE_READ_UNAVAILABLE (never empty-object 200) until owner binds land.",
+        "WAIVER W-PARITY: cutover matrix (topic visibility, engagement payload/leak checks, move-impact D1/D4 regressions, INVALID_HR_SETTING codes, gated-leave leg order, Bangkok clock) and PDA binary smoke pending. Route-gone unit green; owner lib tests 22/22; r61 third test pre-existing ENOENT at HEAD (pp-read-tail-r59-sources.ts absent).",
+        "WAIVER W-HR-TS: shared TS expert readers in native-lane-8/client.ts and pp-read-tail-r69-native.ts retained (sole caller was the deleted slice; dead exports, follow-on cleanup)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/hr-settings"
+      ],
       "deletionPlan": [
-        "complete Rust route for every subpath/method",
-        "remove TS SQL/business fallback",
-        "add gateway entry and cutover test, then delete handler and app re-exports"
+        "done: slice B canonical; leave_gate made public (GateFuture); D1-D5 parity landed (length-only impact ids, MAX_QUERY raise, INVALID_HR_SETTING hr-path, conditional impact reads, canonical envelope); composition people_hr_settings_bind (gated leave + cross-owner ports) mounted in native_lane_mounts; GET people/hr-settings pin added; TS handler + app re-export + 4 slices deleted; Rust A/C trees deleted; pg_ports ungated leave removed; route-gone suite registered."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
