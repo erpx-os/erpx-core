@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "661887ff80d9beb36e63b85cf709aa74d4b2efcc",
-  "generatedAt": "2026-12-15T18:36:59Z",
+  "sourceSha": "6b69fb1100516c0fbd0e636cc7cfa48256d27755",
+  "generatedAt": "2026-12-15T19:06:24Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 229,
-    "remaining": 19,
-    "deleteReady": 75,
+    "retired": 230,
+    "remaining": 18,
+    "deleteReady": 76,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -6739,7 +6739,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/marketing/campaigns",
@@ -6788,25 +6788,42 @@
           ],
           "executesSql": false,
           "planOnly": true
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/marketing",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/marketing",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/sales/src/app/api/v1/holdings/[holdingSlug]/marketing/route.ts"
       ],
       "blockers": [
-        "GET has no exact Rust workspace/detail route; marketingWorkspace/marketingDetail still bind/execute owner SQL in TypeScript (R2 pattern).",
-        "POST retains TS fallback for campaign cost linking/handoff/unknown asset actions/public form.",
-        "No public Holding-host gateway entry for /marketing; only private native sub-paths are mounted.",
-        "No route-gone test with equivalent native payload."
+        "WAIVER W2: POST marketing/read-plan remains planOnly (executesSql=false); excluded from exactness. Retained planner, caller executes.",
+        "WAIVER W4: TS owner reads/writers under modules/marketing/server/src/adapters/ (marketing.ts, campaigns.ts, asset.ts) retained for page presenter, records port and integration-test consumers; retire under follow-on owner tasks.",
+        "WAIVER W5: modules/marketing/ui/src/public/native-marketing-lead.ts retained as subpath transport for detail/assets presenter reads.",
+        "WAIVER W-PARITY: disposable-Holding parity receipt (GET workspace+detail, POST x7) and PG workspace suite owed; PDA binary smoke pending rebuild (route-gone unit green)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/marketing",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/marketing"
+      ],
       "deletionPlan": [
-        "Add Rust owner GET workspace/detail routes that execute SQL and return full marketing payloads.",
-        "Move the remaining campaign/handoff/public-form commands to native routes; remove the TS fallback branch.",
-        "Add holding-host gateway entries and a route-gone test, then delete the shared handler and both app re-exports."
+        "done: exact POST dispatch mounted in PDA with backend-complete 7-command classifier and POST holdingPaths pin; exact GET workspace bound via MarketingWorkspacePortsImpl (r152 Steps 1-6), mounted beside route-command targets via marketing_route_http_router, GET holdingPaths pin added (648->649); TS handler + app re-export + package export + css @source deleted; route-gone suite registered (4/4 green). Parity receipt + PG suite owed (W-PARITY)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L07",
