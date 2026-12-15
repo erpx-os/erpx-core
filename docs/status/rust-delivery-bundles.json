@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44722,
+    "revision": 44728,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455212,19 +455212,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r01",
-          "claimedAt": "2026-12-15T05:31:24.948Z",
-          "heartbeatAt": "2026-12-15T05:31:24.948Z",
-          "expiresAt": "2026-12-15T06:01:24.948Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "reproof report reviewed .scratch/dev/lanes/r01/REPORT.md",
+            "result": "passed",
+            "sourceSha": "058fe7ed3dcb112bbe4fbb06a055c5cc55a81f85",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -455239,26 +455240,27 @@
         "resources": [
           "owner:reproof-r01"
         ],
-        "nextAction": "READ-ONLY re-proof vs HEAD: verify f02/f10 people-core claims post-w20/ahead of i06; exact remaining pieces for hr-settings pin (S3/S5 per r11w20 report) with file:line. Write .scratch/dev/lanes/r13r01/REPORT.md only."
+        "nextAction": "r01 stamped"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r02",
-          "claimedAt": "2026-12-15T05:31:25.700Z",
-          "heartbeatAt": "2026-12-15T05:31:25.700Z",
-          "expiresAt": "2026-12-15T06:01:25.700Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "reproof report reviewed .scratch/dev/lanes/r02/REPORT.md",
+            "result": "passed",
+            "sourceSha": "058fe7ed3dcb112bbe4fbb06a055c5cc55a81f85",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -455273,7 +455275,7 @@
         "resources": [
           "owner:reproof-r02"
         ],
-        "nextAction": "READ-ONLY re-proof vs HEAD post-r11w22: recount mounted ops, remaining missing (customer/bootstrap/oauth/settlement), exact mount/pin/delete steps. Write .scratch/dev/lanes/r13r02/REPORT.md only."
+        "nextAction": "r02 stamped"
       },
       {
         "goalId": "G4",
@@ -456032,7 +456034,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:34:39.865Z",
+    "updatedAt": "2026-12-15T05:35:14.045Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
