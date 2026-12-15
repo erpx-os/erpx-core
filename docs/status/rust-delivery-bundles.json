@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44787,
+    "revision": 44797,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -456055,19 +456055,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r13",
-          "claimedAt": "2026-12-15T05:37:21.256Z",
-          "heartbeatAt": "2026-12-15T05:37:21.256Z",
-          "expiresAt": "2026-12-15T06:07:21.256Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r13/REPORT.md",
+            "result": "passed",
+            "sourceSha": "592530babad2f668824ce68b96fd13046c9036c7",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456082,7 +456083,7 @@
         "resources": [
           "owner:reproof-r13"
         ],
-        "nextAction": "READ-ONLY byte-exact spec f06-A: PDA classifier arm + dev pins for posts/{id} GET|POST + /posts/=/feed/ rewrite check + payload parity gate; f06-B BetaTaskCreator binding note. Write REPORT.md only."
+        "nextAction": "r13 stamped"
       },
       {
         "goalId": "G4",
@@ -456470,19 +456471,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r25",
-          "claimedAt": "2026-12-15T05:45:25.582Z",
-          "heartbeatAt": "2026-12-15T05:45:25.582Z",
-          "expiresAt": "2026-12-15T06:15:25.582Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r25/REPORT.md",
+            "result": "passed",
+            "sourceSha": "592530babad2f668824ce68b96fd13046c9036c7",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456497,7 +456499,7 @@
         "resources": [
           "owner:reproof-r25"
         ],
-        "nextAction": "READ-ONLY byte-exact impl spec for r20 Shape B: get(read) alias literal in user_management_http.rs + gateway pin + TS branch deletion list with exact anchors. Write REPORT.md only."
+        "nextAction": "r25 stamped"
       },
       {
         "goalId": "G4",
@@ -456566,6 +456568,74 @@
           "owner:reproof-r27"
         ],
         "nextAction": "READ-ONLY byte-exact spec for f33 pieces: snapshot adapter (NativeWorkSnapshotService public JSON field loss), authority impl, replay-port impl with fingerprint-conflict parity — exact composition insertion points per r13r12 canonical decision. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r28",
+          "claimedAt": "2026-12-15T05:50:37.571Z",
+          "heartbeatAt": "2026-12-15T05:50:37.571Z",
+          "expiresAt": "2026-12-15T06:20:37.571Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r28.posts-parity",
+        "owner": "collaboration",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r28.posts-parity",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r28/**"
+        ],
+        "resources": [
+          "owner:reproof-r28"
+        ],
+        "nextAction": "READ-ONLY: resolve the 2 known posts payload divergences from r13r13 (purchase omission, handoverReceipt null-vs-object) — TS vs Rust byte compare, exact fix locations. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r29",
+          "claimedAt": "2026-12-15T05:50:38.322Z",
+          "heartbeatAt": "2026-12-15T05:50:38.322Z",
+          "expiresAt": "2026-12-15T06:20:38.322Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r29.leave-gate",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r29.leave-gate",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r29/**"
+        ],
+        "resources": [
+          "owner:reproof-r29"
+        ],
+        "nextAction": "READ-ONLY: verify r13r14 §7 options A1 vs A2 existence in tree (people.workforce/history dedicated fact?) + byte-exact leave wrapper-gate spec for option A. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -456588,7 +456658,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:46:03.005Z",
+    "updatedAt": "2026-12-15T05:50:38.332Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
