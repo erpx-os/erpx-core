@@ -125,6 +125,10 @@ pub mod periods_list_http;
 
 pub mod payments_list_http;
 
+pub mod finance_collection_command;
+
+pub mod finance_collection_command_http;
+
 pub mod finance_report_http;
 
 pub mod finance_money_http;
@@ -208,6 +212,20 @@ pub mod pms_entry_money;
 pub mod pms_money_capture;
 pub mod finance_deferred_effects;
 pub mod portal_commerce_locks;
+
+/// Consolidated finance catch-all contract: exhaustive branch
+/// classifier (`domain`) and precedence-gated dispatch (`application`)
+/// for `/finance/{...path}`. Composition binds each served action to
+/// its owner implementation; unserved branches fail closed.
+pub mod finance_catchall {
+    pub use crate::application::finance_catchall::{
+        Resolved, resolve_get, resolve_post, transport_miss_error, unserved_error,
+    };
+    pub use crate::domain::finance_catchall::{
+        Action, CatchAllError, Classification, Disposition, GetQuery, classify_get, classify_post,
+        idempotency_key_required, not_found, origin_forbidden,
+    };
+}
 
 pub mod finance_owner_write;
 pub mod finance_owner_write_adapter;
