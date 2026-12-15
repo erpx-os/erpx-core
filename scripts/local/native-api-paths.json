@@ -1492,6 +1492,10 @@
       "path": "attachment-sets"
     },
     {
+      "method": "POST",
+      "path": "attachment-sets"
+    },
+    {
       "method": "GET",
       "path": "attachment-links/{linkId}/content"
     },
