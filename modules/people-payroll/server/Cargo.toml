@@ -15,6 +15,8 @@ erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 erpx-commercial-server.workspace = true
 erpx-benefits-server.workspace = true
+erpx-records-server.workspace = true
+erpx-workflow-server.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 
@@ -96,6 +98,10 @@ path = "../../../tests/integration/people_payroll/rust-workflow-projection-sourc
 [[test]]
 name = "workforce"
 path = "../../../tests/unit/people_payroll/rust-workforce.test.rs"
+
+[[test]]
+name = "worker_startups"
+path = "../../../tests/unit/people_payroll/rust-worker-startups.test.rs"
 
 [[test]]
 name = "roster_position_exit"
