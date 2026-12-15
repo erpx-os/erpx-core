@@ -2827,20 +2827,18 @@ pub fn mount(
                     }
                 })
                 .collect();
-        router = router
-            .merge(
-                erpx_work_projection_server::public::staff_api::staff_api_router(
-                    staff_targets.clone(),
-                ),
+        router = router.merge(
+            erpx_work_projection_server::public::staff_api::staff_api_router(
+                staff_targets.clone(),
             )
-            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?;
-        router = router
-            .merge(
-                erpx_work_projection_server::public::staff_api::staff_approvals_router(
-                    staff_targets,
-                ),
+            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?,
+        );
+        router = router.merge(
+            erpx_work_projection_server::public::staff_api::staff_approvals_router(
+                staff_targets,
             )
-            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?;
+            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?,
+        );
     }
 
     // Operations: native guided-intake GET/POST. One serializable Holding unit
