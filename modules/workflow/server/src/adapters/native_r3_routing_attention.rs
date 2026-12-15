@@ -14,12 +14,27 @@
 //! package-scoped selection (`peoplePackageEnforcementMode`: only
 //! `enforced` scopes; shadow/disabled keep the open page). Company
 //! authority, per-kind flow access and flow resolution stay behind the
-//! composition-bound [`RoutingPorts`] factory, exactly as the retained TS
+//! owner-prepared factory ([`ports_of`] → [`PgPorts`], delegating to
+//! the landed `PgRoutingAttentionPorts`), exactly as the retained TS
 //! adapter composes `companyAuthority` + `requireFlowAccess` +
-//! `resolveFlow`. Each port call acquires its own connection.
+//! `resolveFlow`; composition supplies only the session resolver
+//! ([`routing_actor_of`]) and the resolver/access makers. Each port
+//! call acquires its own connection.
 
+use crate::adapters::routing_attention_ports::{
+    PgRoutingAttentionPorts, RoutingFlowAccessPort, RoutingFlowResolverPort,
+};
+use crate::application::routing_attention::{
+    RoutingAttentionActor as LandedActor, RoutingAttentionPorts as LandedPorts,
+};
+use crate::domain::flow_resolution::FlowResolutionActor;
 use crate::domain::native_r3_routing_attention::{
-    FlowKind, RoutingActor, RoutingPorts, RoutingQuery, RoutingRow, routing_attention,
+    FlowKind, RoutingActor, RoutingFlow, RoutingFuture, RoutingPorts, RoutingQuery, RoutingRow,
+    routing_attention,
+};
+use crate::domain::routing_attention::{
+    FlowKind as LandedKind, RoutingAttentionFlow as LandedFlow,
+    RoutingAttentionRow as LandedRow, RoutingQuery as LandedQuery,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
@@ -221,20 +236,191 @@ pub async fn page_rows(
 pub type RoutingHttpFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-/// Resolves the narrow scan actor from the request headers (the retained
-/// `requireWorkContext` result). Composition supplies it; this adapter
-/// never mints a session or actor.
+/// Resolves both request actors from the headers: the narrow
+/// [`RoutingActor`] for the manager gate, captured beside the full
+/// [`FlowResolutionActor`] the flow ports bind — the same pair the
+/// landed `PgRoutingBackend` consumes, so one composition resolver
+/// serves either router. Composition supplies the session resolution
+/// (the retained `requireWorkContext` result); this adapter never
+/// mints a session or actor.
 pub type RoutingActorOf = Arc<
-    dyn Fn(&HeaderMap) -> Result<RoutingActor, BusinessError> + Send + Sync,
+    dyn Fn(&HeaderMap) -> Result<(RoutingActor, FlowResolutionActor), BusinessError>
+        + Send
+        + Sync,
 >;
 
-/// Builds the owner ports for one scan from a clone of the adapter pool,
-/// the resolved actor and the request headers (the full flow actor the
-/// authority/access/resolution ports bind is derived by composition from
-/// those headers, exactly as the retained adapters re-resolve per call).
-pub type RoutingPortsOf<S> = Arc<
-    dyn Fn(PgPool, &RoutingActor, &HeaderMap) -> S + Send + Sync,
->;
+/// Builds the owner ports for one scan from a clone of the adapter
+/// pool and both resolved actors. The ports own connection
+/// acquisition per call, so no borrowed connection crosses this
+/// factory boundary.
+pub type RoutingPortsOf<S> =
+    Arc<dyn Fn(PgPool, &RoutingActor, &FlowResolutionActor) -> S + Send + Sync>;
+
+fn narrow(flow: &FlowResolutionActor) -> RoutingActor {
+    RoutingActor::new(
+        flow.user_id.clone(),
+        flow.company_id.clone(),
+        flow.branch_id.clone(),
+        flow.department_id.clone(),
+    )
+}
+
+/// Wrap one composition session resolver (`headers →
+/// FlowResolutionActor`, the retained `requireWorkContext` result) as
+/// a [`RoutingActorOf`]: the owner derives the narrow scan actor
+/// from the full flow actor instead of composition resolving both.
+pub fn routing_actor_of<F>(resolve: F) -> RoutingActorOf
+where
+    F: Fn(&HeaderMap) -> Result<FlowResolutionActor, BusinessError> + Send + Sync + 'static,
+{
+    Arc::new(move |headers| resolve(headers).map(|flow| (narrow(&flow), flow)))
+}
+
+fn kind_of(kind: FlowKind) -> LandedKind {
+    match kind {
+        FlowKind::Expense => LandedKind::Expense,
+        FlowKind::Leave => LandedKind::Leave,
+        FlowKind::StaffTask => LandedKind::StaffTask,
+        FlowKind::Request => LandedKind::Request,
+        FlowKind::StockCount => LandedKind::StockCount,
+        FlowKind::Transfer => LandedKind::Transfer,
+        FlowKind::Order => LandedKind::Order,
+        FlowKind::Invoice => LandedKind::Invoice,
+        FlowKind::Journal => LandedKind::Journal,
+        FlowKind::Payroll => LandedKind::Payroll,
+        FlowKind::Record => LandedKind::Record,
+    }
+}
+
+fn row_of(row: LandedRow) -> RoutingRow {
+    RoutingRow {
+        id: row.id,
+        archived: row.archived,
+        source_type: row.source_type,
+        title: row.title,
+        number: row.number,
+        invoice_number: row.invoice_number,
+        journal_number: row.journal_number,
+        merchant: row.merchant,
+        pay_date: row.pay_date,
+    }
+}
+
+fn flow_of(flow: LandedFlow) -> RoutingFlow {
+    RoutingFlow {
+        state: flow.state,
+        blocker: flow.blocker,
+        can_manage: flow.can_manage,
+        action: flow.action,
+        team: flow.team,
+        record_version: flow.record_version,
+        route_version: flow.route_version,
+    }
+}
+
+/// Production [`RoutingPorts`] over the Holding pool: delegates to
+/// the landed [`PgRoutingAttentionPorts`] (pinned page SQL,
+/// `PgCompanyAuthority`, combined flow resolver, per-kind access
+/// port), projecting its rows/flows onto the native scan types. Like
+/// the landed ports, per-call narrow actors are ignored in favor of
+/// the stored full [`FlowResolutionActor`].
+pub struct PgPorts<R, G> {
+    inner: PgRoutingAttentionPorts<R, G>,
+}
+
+impl<R, G> PgPorts<R, G> {
+    pub fn new(pool: PgPool, flow_actor: FlowResolutionActor, resolver: R, access: G) -> Self {
+        Self {
+            inner: PgRoutingAttentionPorts::new(pool, flow_actor, resolver, access),
+        }
+    }
+}
+
+impl<R: RoutingFlowResolverPort, G: RoutingFlowAccessPort> RoutingPorts for PgPorts<R, G> {
+    fn rows<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        after: &'a str,
+        query: &'a RoutingQuery,
+    ) -> RoutingFuture<'a, Vec<RoutingRow>> {
+        Box::pin(async move {
+            let query = LandedQuery {
+                kind: kind_of(query.kind),
+                after: after.to_owned(),
+                limit: query.limit,
+            };
+            let rows = self.inner.rows(company_id, after, &query).await?;
+            Ok(rows.into_iter().map(row_of).collect())
+        })
+    }
+
+    fn company_authority<'a>(
+        &'a mut self,
+        actor: &'a RoutingActor,
+    ) -> RoutingFuture<'a, bool> {
+        Box::pin(async move {
+            self.inner.company_authority(&landed_actor(actor)).await
+        })
+    }
+
+    fn flow_access<'a>(
+        &'a mut self,
+        actor: &'a RoutingActor,
+        kind: FlowKind,
+        id: &'a str,
+    ) -> RoutingFuture<'a, ()> {
+        Box::pin(async move {
+            self.inner
+                .flow_access(&landed_actor(actor), kind_of(kind), id)
+                .await
+        })
+    }
+
+    fn resolve_flow<'a>(
+        &'a mut self,
+        actor: &'a RoutingActor,
+        kind: FlowKind,
+        id: &'a str,
+    ) -> RoutingFuture<'a, RoutingFlow> {
+        Box::pin(async move {
+            let flow = self
+                .inner
+                .resolve_flow(&landed_actor(actor), kind_of(kind), id)
+                .await?;
+            Ok(flow_of(flow))
+        })
+    }
+}
+
+fn landed_actor(actor: &RoutingActor) -> LandedActor {
+    LandedActor::new(
+        actor.user_id.clone(),
+        actor.company_id.clone(),
+        actor.branch_id.clone(),
+        actor.department_id.clone(),
+    )
+}
+
+/// Build the [`RoutingPortsOf`] factory composition hands to
+/// [`PgRoutingAttentionBackend`]: per scan it constructs the
+/// combined flow resolver and the per-kind flow-access readers from
+/// the resolved full actor (guards capture Holding/actor context, as
+/// the retained adapters re-resolve per call). Until the per-kind
+/// detail readers are bound, composition passes a maker returning
+/// `()` — the landed fail-closed access port — so the scan fails
+/// loud per row instead of silently dropping rows.
+pub fn ports_of<R, G, MR, MG>(
+    make_resolver: MR,
+    make_access: MG,
+) -> RoutingPortsOf<PgPorts<R, G>>
+where
+    MR: Fn(&FlowResolutionActor) -> R + Send + Sync + 'static,
+    MG: Fn(&FlowResolutionActor) -> G + Send + Sync + 'static,
+{
+    Arc::new(move |pool, _actor, flow| {
+        PgPorts::new(pool, flow.clone(), make_resolver(flow), make_access(flow))
+    })
+}
 
 pub struct RoutingHttpRequest<'a> {
     pub host: &'a str,
@@ -261,10 +447,10 @@ pub trait RoutingHttpBackend: Send + Sync {
     ) -> RoutingHttpFuture<'a, RoutingHttpResponse>;
 }
 
-/// PostgreSQL backend: one scan through the composition-bound ports.
-/// The factory receives a pool clone plus the resolved actor/headers and
-/// owns per-call connection acquisition, so no borrowed connection
-/// crosses the factory boundary.
+/// PostgreSQL backend: one scan through the owner-prepared ports
+/// ([`ports_of`]). The factory receives a pool clone plus both
+/// resolved actors and owns per-call connection acquisition, so no
+/// borrowed connection crosses the factory boundary.
 pub struct PgRoutingAttentionBackend<S> {
     pool: PgPool,
     ports_of: RoutingPortsOf<S>,
@@ -283,8 +469,8 @@ impl<S: RoutingPorts> RoutingHttpBackend for PgRoutingAttentionBackend<S> {
         request: RoutingHttpRequest<'a>,
     ) -> RoutingHttpFuture<'a, RoutingHttpResponse> {
         Box::pin(async move {
-            let actor = (self.actor_of)(request.headers)?;
-            let mut ports = (self.ports_of)(self.pool.clone(), &actor, request.headers);
+            let (actor, flow_actor) = (self.actor_of)(request.headers)?;
+            let mut ports = (self.ports_of)(self.pool.clone(), &actor, &flow_actor);
             let input = serde_json::json!({
                 "kind": request.query.kind.as_str(),
                 "after": request.query.after,
@@ -873,21 +1059,47 @@ mod tests {
         }
     }
 
+    fn flow_actor() -> FlowResolutionActor {
+        FlowResolutionActor {
+            user_id: "owner".into(),
+            company_id: "company".into(),
+            assignment_id: "assignment".into(),
+            role: "owner".into(),
+            branch_id: None,
+            department_id: None,
+            has_inventory_read: false,
+            has_commerce_read: false,
+            has_leave_evidence_read: false,
+            has_authority_context: false,
+            session_id: None,
+            authority_revision: None,
+            assignment_version: None,
+            role_revision: None,
+            identity_version: None,
+            emergency_until: None,
+            hr_appointment_version: None,
+            permissions: None,
+            display_name: None,
+        }
+    }
+
     fn pg_backend(
         seen: Arc<Mutex<Vec<String>>>,
         actor_error: Option<BusinessError>,
         check_pool: bool,
     ) -> PgRoutingAttentionBackend<Ports> {
         let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
-        let ports_of: RoutingPortsOf<Ports> = Arc::new(move |pool, actor, _headers| {
-            seen.lock().unwrap().push(format!("ports:{}", actor.user_id));
+        let make_ports: RoutingPortsOf<Ports> = Arc::new(move |pool, actor, flow| {
+            seen.lock()
+                .unwrap()
+                .push(format!("ports:{}:{}", actor.user_id, flow.assignment_id));
             Ports { seen: seen.clone(), pool, check_pool }
         });
         let actor_of: RoutingActorOf = Arc::new(move |_headers| match &actor_error {
             Some(error) => Err(error.clone()),
-            None => Ok(RoutingActor::new("owner", "company", None, None)),
+            None => Ok((RoutingActor::new("owner", "company", None, None), flow_actor())),
         });
-        PgRoutingAttentionBackend::new(pool, ports_of, actor_of)
+        PgRoutingAttentionBackend::new(pool, make_ports, actor_of)
     }
 
     fn pg_request(headers: &HeaderMap) -> RoutingHttpRequest<'_> {
@@ -932,7 +1144,166 @@ mod tests {
         assert_eq!(response.data["kind"], "expense");
         assert_eq!(response.data["items"][0]["id"], "doc-1");
         let seen = seen.lock().unwrap();
-        assert!(seen.iter().any(|entry| entry == "ports:owner"));
+        assert!(seen.iter().any(|entry| entry == "ports:owner:assignment"));
         assert!(seen.iter().any(|entry| entry == "resolve"));
+    }
+
+    // --- Owner-prepared actor/ports factories ---
+
+    #[test]
+    fn actor_projection_carries_scope_and_passes_errors_through() {
+        let mut flow = flow_actor();
+        flow.branch_id = Some("branch".into());
+        let actor_of = routing_actor_of(move |_headers: &HeaderMap| Ok(flow.clone()));
+        let (narrow_actor, full) = actor_of(&HeaderMap::new()).unwrap();
+        assert_eq!(narrow_actor.user_id, "owner");
+        assert_eq!(narrow_actor.company_id, "company");
+        assert_eq!(narrow_actor.branch_id.as_deref(), Some("branch"));
+        assert_eq!(narrow_actor.department_id, None);
+        assert_eq!(full.assignment_id, "assignment");
+
+        let denied = routing_actor_of(|_headers: &HeaderMap| {
+            Err(BusinessError::new(
+                FailureKind::Unauthenticated,
+                "UNAUTHENTICATED",
+                "Sign in to continue.",
+            ))
+        });
+        assert_eq!(
+            denied(&HeaderMap::new()).unwrap_err().code,
+            "UNAUTHENTICATED"
+        );
+    }
+
+    #[test]
+    fn kind_row_and_flow_projection_match_the_landed_types() {
+        for kind in [
+            FlowKind::Expense,
+            FlowKind::Leave,
+            FlowKind::StaffTask,
+            FlowKind::Request,
+            FlowKind::StockCount,
+            FlowKind::Transfer,
+            FlowKind::Order,
+            FlowKind::Invoice,
+            FlowKind::Journal,
+            FlowKind::Payroll,
+            FlowKind::Record,
+        ] {
+            assert_eq!(kind_of(kind).as_str(), kind.as_str());
+        }
+        let row = row_of(LandedRow {
+            id: "doc-1".into(),
+            archived: true,
+            source_type: Some("expense_claim".into()),
+            title: Some("Expense 1".into()),
+            ..Default::default()
+        });
+        assert_eq!(row.id, "doc-1");
+        assert!(row.archived);
+        assert_eq!(row.source_type.as_deref(), Some("expense_claim"));
+        assert_eq!(row.title.as_deref(), Some("Expense 1"));
+        let flow = flow_of(LandedFlow {
+            state: "draft".into(),
+            blocker: "Choose primary".into(),
+            can_manage: true,
+            action: Some("Approve".into()),
+            team: Some("Company".into()),
+            record_version: 7,
+            route_version: 2,
+        });
+        assert_eq!(flow.state, "draft");
+        assert_eq!(flow.blocker, "Choose primary");
+        assert!(flow.can_manage);
+        assert_eq!(flow.record_version, 7);
+        assert_eq!(flow.route_version, 2);
+    }
+
+    struct ScriptedResolver;
+
+    impl RoutingFlowResolverPort for ScriptedResolver {
+        fn resolve_attention<'a>(
+            &'a self,
+            _connection: &'a mut sqlx::PgConnection,
+            _actor: &'a FlowResolutionActor,
+            _kind: LandedKind,
+            _id: &'a str,
+            _now: erpx_platform_shared_server::public::TimestampMillis,
+        ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+            'a,
+            LandedFlow,
+            BusinessError,
+        > {
+            Box::pin(async {
+                Ok(LandedFlow {
+                    state: "draft".into(),
+                    blocker: "Choose primary".into(),
+                    can_manage: true,
+                    action: Some("Approve".into()),
+                    team: Some("Company".into()),
+                    record_version: 7,
+                    route_version: 2,
+                })
+            })
+        }
+    }
+
+    struct ScriptedAccess;
+
+    impl RoutingFlowAccessPort for ScriptedAccess {
+        fn require_flow_access<'a>(
+            &'a self,
+            _connection: &'a mut sqlx::PgConnection,
+            _actor: &'a FlowResolutionActor,
+            _kind: LandedKind,
+            _id: &'a str,
+            _now: erpx_platform_shared_server::public::TimestampMillis,
+        ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a, (), BusinessError>
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_ports_dead_pool_is_unavailable_before_scripted_ports() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
+        let mut ports = PgPorts::new(pool, flow_actor(), ScriptedResolver, ScriptedAccess);
+        let actor = RoutingActor::new("owner", "company", None, None);
+        let error = ports.company_authority(&actor).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "ROUTING_ATTENTION_UNAVAILABLE");
+        let query = RoutingQuery { kind: FlowKind::Expense, after: String::new(), limit: 25 };
+        let error = ports.rows("company", "", &query).await.unwrap_err();
+        assert_eq!(error.code, "ROUTING_ATTENTION_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn ports_of_makers_receive_the_flow_actor() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let resolver_seen = seen.clone();
+        let access_seen = seen.clone();
+        let make = ports_of(
+            move |flow: &FlowResolutionActor| {
+                resolver_seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("resolver:{}", flow.assignment_id));
+                ScriptedResolver
+            },
+            move |flow: &FlowResolutionActor| {
+                access_seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("access:{}", flow.assignment_id));
+                ScriptedAccess
+            },
+        );
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
+        let actor = RoutingActor::new("owner", "company", None, None);
+        let _ports = make(pool, &actor, &flow_actor());
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["resolver:assignment", "access:assignment"]
+        );
     }
 }

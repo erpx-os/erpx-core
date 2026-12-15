@@ -64,3 +64,4 @@ pub(crate) mod task_decision;
 pub(crate) mod task_reroute;
 pub(crate) mod task_revise;
 pub mod work_review_flow;
+pub mod native_r3_routing_attention;
