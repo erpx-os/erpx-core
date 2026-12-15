@@ -7422,7 +7422,7 @@ async fn assemble_checked(
         let mut sales_notification_command_targets = Vec::new();
         let mut files_targets = Vec::new();
         let mut generic_link_set_targets = Vec::new();
-        let mut project_link_set_backends: Vec<(String, Arc<dyn erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentReadHttpBackend>)> = Vec::new();
+        let mut project_link_set_backends: Vec<(erpx_platform_shared_server::public::HoldingId, Arc<dyn erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentReadHttpBackend>)> = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut portal_attachment_targets = Vec::new();
         let mut procurement_targets = Vec::new();
