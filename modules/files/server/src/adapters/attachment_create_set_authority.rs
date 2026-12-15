@@ -22,6 +22,7 @@
 //! registered plan if it differs, stay composition/people follow-ups.
 use crate::adapters::attachment_create_set_postgres::AttachmentCreateSetAuthority;
 use crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness;
+use crate::adapters::attachment_link_postgres::AttachmentLinkAuthority;
 use crate::adapters::portal_attachment_authority::{AttachmentIntakeProbe, system_clock};
 use crate::application::attachment_dispatcher::{
     AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
@@ -440,6 +441,48 @@ impl<P: AttachmentDispatcherPorts, L: LeaveAttachmentLockPort> AttachmentCreateS
         v2_enabled_effective: bool,
     ) -> PgWorkFuture<'a, AttachmentIntakeReadiness, BusinessError> {
         self.intake.readiness(v2_enabled_effective)
+    }
+}
+
+/// Link-reuse authority over the same dispatcher. The reuse ports need
+/// exactly owning-record read/write authorization and the Leave lock,
+/// so forwarding keeps one authorization implementation for create-set
+/// and link-reuse; intake readiness stays create-set-only.
+impl<P: AttachmentDispatcherPorts, L: LeaveAttachmentLockPort> AttachmentLinkAuthority
+    for PgAttachmentCreateSetAuthority<P, L>
+{
+    fn authorize_read<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        reader: &'a AttachmentReader,
+        target: &'a AttachmentTarget<'a>,
+    ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+        <Self as AttachmentCreateSetAuthority>::authorize_read(self, c, reader, target)
+    }
+
+    fn authorize_write<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        reader: &'a AttachmentReader,
+        target: &'a AttachmentTarget<'a>,
+    ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+        <Self as AttachmentCreateSetAuthority>::authorize_write(self, c, reader, target)
+    }
+
+    fn lock_leave_mutation<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        reader: &'a AttachmentReader,
+        target: &'a AttachmentTarget<'a>,
+        expected_target_version: i64,
+    ) -> PgWorkFuture<'a, Option<AttachmentTargetScope>, BusinessError> {
+        <Self as AttachmentCreateSetAuthority>::lock_leave_mutation(
+            self,
+            c,
+            reader,
+            target,
+            expected_target_version,
+        )
     }
 }
 
@@ -953,6 +996,119 @@ mod tests {
                 .unwrap();
             assert!(none.is_none());
             assert_eq!(*lock_calls.lock().unwrap(), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn link_authority_forwards_to_create_set_authority() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let ports = FakePorts {
+                binding: FakeBinding {
+                    row: Some(PortalBindingFacts {
+                        company_id: "company-1".into(),
+                        branch_id: Some("branch-1".into()),
+                        department_id: Some("dept-1".into()),
+                        version: 4,
+                    }),
+                },
+                ..FakePorts::default()
+            };
+            let customer = AttachmentDispatchActor {
+                user_id: "customer-1".into(),
+                company_id: "company-1".into(),
+                assignment_id: "customer-portal:binding-1".into(),
+                role: "external_customer".into(),
+                email: "customer@example.test".into(),
+                ..staff_actor()
+            };
+            let auth = authority(
+                ports,
+                customer,
+                FakeLock {
+                    locked: true,
+                    calls: Arc::new(Mutex::new(0)),
+                },
+            );
+            let link_auth: &dyn AttachmentLinkAuthority = &auth;
+            let customer_reader = reader("customer-1", "company-1");
+            let portal_target = AttachmentTarget {
+                target_type: PORTAL_TARGET_TYPE,
+                target_id: "binding-1",
+                purpose_key: PORTAL_PURPOSE_KEY,
+                component_kind: PORTAL_COMPONENT_KIND,
+            };
+            let scope = link_auth
+                .authorize_read(&mut connection, &customer_reader, &portal_target)
+                .await
+                .unwrap();
+            assert_eq!(scope.version, 4);
+            link_auth
+                .authorize_write(&mut connection, &customer_reader, &portal_target)
+                .await
+                .unwrap();
+            let error = link_auth
+                .authorize_read(
+                    &mut connection,
+                    &reader("customer-2", "company-1"),
+                    &portal_target,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(error), "ATTACHMENT_ACTOR_INVALID");
+
+            // The Leave lock forwards through the link trait too.
+            let ports = FakePorts {
+                current: FakeCurrent {
+                    row: Some(CurrentAssignmentFacts {
+                        permissions: Vec::new(),
+                        assigned_modules: Vec::new(),
+                        role_permissions: Vec::new(),
+                    }),
+                    calls: Arc::new(Mutex::new(0)),
+                },
+                leave: FakeLeave {
+                    row: Some(LeaveRequestFacts {
+                        company_id: "company-1".into(),
+                        branch_id: None,
+                        department_id: None,
+                        version: 7,
+                        editable: true,
+                    }),
+                },
+                ..FakePorts::default()
+            };
+            let lock_calls = Arc::new(Mutex::new(0));
+            let auth = authority(
+                ports,
+                staff_actor(),
+                FakeLock {
+                    locked: true,
+                    calls: lock_calls.clone(),
+                },
+            );
+            let link_auth: &dyn AttachmentLinkAuthority = &auth;
+            let leave_target = AttachmentTarget {
+                target_type: "leave_request",
+                target_id: "leave-1",
+                purpose_key: "medical_certificate",
+                component_kind: "record",
+            };
+            let locked = link_auth
+                .lock_leave_mutation(
+                    &mut connection,
+                    &reader("staff-1", "company-1"),
+                    &leave_target,
+                    7,
+                )
+                .await
+                .unwrap();
+            assert_eq!(locked.unwrap().version, 7);
+            assert_eq!(*lock_calls.lock().unwrap(), 1);
         })
         .await;
     }

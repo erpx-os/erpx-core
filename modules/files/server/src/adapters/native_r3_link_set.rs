@@ -230,16 +230,21 @@ impl PgLinkSetRead {
 
 /// Files-owned work on one composition-verified connection. Composition
 /// builds the reader and authority from the verified session and invokes
-/// this once; the use case inside owns facts, visibility and rows.
-pub type LinkSetWork<'a> = Box<
-    dyn FnOnce(
-            &'a mut PgConnection,
-            &'a AttachmentReader,
-            &'a dyn AttachmentTargetAuthority,
+/// this once; the use case inside owns facts, visibility and rows. The
+/// work value is owned (`'static` captures only, higher-ranked over the
+/// connection/reader/authority borrows) so a composition executor can
+/// carry it into its deferred authorized unit, whose action closure
+/// must be `'static` and cloneable; the borrowed request facts the work
+/// needs are captured by value by [`GenericLinkSetRead`].
+pub type LinkSetWork = Box<
+    dyn for<'c> FnOnce(
+            &'c mut PgConnection,
+            &'c AttachmentReader,
+            &'c dyn AttachmentTargetAuthority,
             i64,
-        ) -> PgWorkFuture<'a, Vec<LinkRow>, BusinessError>
+        ) -> PgWorkFuture<'c, Vec<LinkRow>, BusinessError>
         + Send
-        + 'a,
+        + 'static,
 >;
 
 /// Composition session-execution port for one exact Holding target. The
@@ -253,7 +258,7 @@ pub trait LinkSetExecutor: Send + Sync {
     fn execute<'a>(
         &'a self,
         request: LinkSetRequest<'a>,
-        work: LinkSetWork<'a>,
+        work: LinkSetWork,
     ) -> LinkSetFuture<'a, Vec<LinkRow>>;
 }
 
@@ -518,7 +523,8 @@ mod tests {
             .expect("listener");
         let port = listener.local_addr().expect("addr").port();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (port, server)
     }
@@ -557,14 +563,21 @@ mod tests {
         });
         let (port, server) = serve(reader.clone()).await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let (status, body, head) = http(addr, request("acme.example.test", "acme", "set-1", "")).await;
+        let (status, body, head) =
+            http(addr, request("acme.example.test", "acme", "set-1", "")).await;
         server.abort();
         assert_eq!(status, 200);
         assert_eq!(body["data"][0]["id"], "l1");
         assert_eq!(body["data"][0]["sourceId"], "src-l1");
         assert!(body.get("context").is_none());
-        assert!(head.to_ascii_lowercase().contains("cache-control: private, no-store"));
-        assert_eq!(*reader.calls.lock().expect("mutex"), vec!["set-1".to_owned()]);
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
+        assert_eq!(
+            *reader.calls.lock().expect("mutex"),
+            vec!["set-1".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -583,10 +596,12 @@ mod tests {
             assert_eq!(status, 404);
             assert_eq!(body["error"]["code"], "NOT_FOUND");
         }
-        let (status, body, _) = http(addr, request("acme.example.test", "acme", "bad%5Cset", "")).await;
+        let (status, body, _) =
+            http(addr, request("acme.example.test", "acme", "bad%5Cset", "")).await;
         assert_eq!(status, 404);
         assert_eq!(body["error"]["code"], "ATTACHMENT_SET_NOT_FOUND");
-        let (status, body, _) = http(addr, request("acme.example.test", "acme", "set-1", "?x=1")).await;
+        let (status, body, _) =
+            http(addr, request("acme.example.test", "acme", "set-1", "?x=1")).await;
         assert_eq!(status, 422);
         assert_eq!(body["error"]["code"], "ATTACHMENT_REQUEST_INVALID");
         server.abort();
@@ -605,7 +620,10 @@ mod tests {
         server.abort();
         assert_eq!(status, 503);
         assert_eq!(body["error"]["code"], "ATTACHMENT_READ_INVALID");
-        assert_eq!(*reader.calls.lock().expect("mutex"), vec!["set-1".to_owned()]);
+        assert_eq!(
+            *reader.calls.lock().expect("mutex"),
+            vec!["set-1".to_owned()]
+        );
     }
 
     #[test]
@@ -647,7 +665,7 @@ mod tests {
         fn execute<'a>(
             &'a self,
             request: LinkSetRequest<'a>,
-            _work: LinkSetWork<'a>,
+            _work: LinkSetWork,
         ) -> LinkSetFuture<'a, Vec<LinkRow>> {
             Box::pin(async move {
                 self.calls
@@ -741,5 +759,24 @@ mod tests {
         assert!(GenericLinkSetRead::new(vec![]).is_err());
         assert!(GenericLinkSetRead::new(vec![one("", "acme")]).is_err());
         assert!(GenericLinkSetRead::new(vec![one("a.test", "BAD")]).is_err());
+    }
+
+    #[test]
+    fn link_set_work_is_owned_for_deferred_executor_units() {
+        // Compile proof for the composition executor shape: the work
+        // value carries no request borrow, so it can be stored behind
+        // an `Arc<Mutex<Option<..>>>` cloned into a `'static` action.
+        let work: LinkSetWork = Box::new(move |_connection, _reader, _authority, _now| {
+            Box::pin(async move { Ok(Vec::new()) })
+        });
+        let shared = Arc::new(Mutex::new(Some(work)));
+        let cloned = shared.clone();
+        let taken: LinkSetWork = cloned
+            .lock()
+            .expect("mutex")
+            .take()
+            .expect("work present once");
+        drop(taken);
+        assert!(shared.lock().expect("mutex").is_none());
     }
 }

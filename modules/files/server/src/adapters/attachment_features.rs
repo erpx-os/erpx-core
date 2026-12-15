@@ -8,6 +8,7 @@
 //! expense full-approval port, selecting its v2 vs v1 requirements
 //! plans exactly as retained `attachmentsV2Readable()` did.
 use crate::adapters::attachment_create_set_use_cases::AttachmentCreateSetEnvironment;
+use crate::adapters::attachment_link_use_cases::AttachmentLinkEnvironment;
 use crate::domain::attachment_features as domain;
 use erpx_platform_shared_server::public::BusinessError;
 
@@ -75,6 +76,14 @@ pub fn create_set_environment() -> AttachmentCreateSetEnvironment {
     }
 }
 
+/// Exact `AttachmentLinkEnvironment` snapshot over the process
+/// environment, so composition link bindings need no inline env reads.
+pub fn link_environment() -> AttachmentLinkEnvironment {
+    AttachmentLinkEnvironment {
+        v2_enabled: attachments_v2_enabled(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +129,16 @@ mod tests {
         assert_eq!(
             attachments_v2_readable(),
             attachments_v2_enabled() || attachments_v2_read_only()
+        );
+    }
+
+    #[test]
+    fn link_environment_mirrors_process_env_verdicts() {
+        assert_eq!(
+            link_environment(),
+            AttachmentLinkEnvironment {
+                v2_enabled: attachments_v2_enabled(),
+            }
         );
     }
 
