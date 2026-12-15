@@ -96,6 +96,7 @@ use erpx_identity_access_server::public::{
     PostgresAccountRepository, PostgresInvitationCredentialAuthority, ProductOrigin,
     SystemAccountClock, SystemAuthenticationSecrets, account_auth_router,
     account_credentials_router,
+    account_self_router,
     account_holding_bindings::{
         ConfiguredAccountHolding, ConfiguredHoldingRegistry, lock_holding_binding_sources,
     },
@@ -5696,6 +5697,7 @@ async fn assemble_checked(
         account_credentials_router(auth.clone(), credentials.clone())
             .map_err(|_| "PRIVATE_API_ACCOUNT_UNAVAILABLE")?,
     );
+    router = router.merge(account_self_router(auth.clone()));
     #[cfg(feature = "existing-business")]
     {
         let front_session = Arc::new(PgQuickAccessSession::with_clock(
@@ -20091,6 +20093,9 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         && request.method() == axum::http::Method::POST
         && request.uri().path() == "/api/auth/directory/sign-in"
         && host == state.policy.account_host;
+    let account_self_update = request.method() == axum::http::Method::POST
+        && request.uri().path() == "/api/auth/update-user"
+        && state.policy.audience(host).is_some();
     let support_ticket = request.method() == axum::http::Method::POST
         && match request
             .uri()
@@ -22912,6 +22917,7 @@ _ => false,
         || test_password_hash
         || bootstrap
         || directory_sign_in
+        || account_self_update
         || directory_source
         || technology_directory
         || directory_connection)

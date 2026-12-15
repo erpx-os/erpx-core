@@ -98,7 +98,7 @@ it("registers central metadata through real credential sign-in and uses secure h
   expect(sessionCookie).not.toMatch(/(?:^|;)\s*Domain=/i);
 });
 it("rejects a copied legacy signed cookie on session reads and protected raw auth mutations", async () => {
-  const { GET, POST } = await import("@erpx/platform-workplace/routes/api/auth/[...all]/route");
+  const { nativeAccountHttp } = await import('@erpx/identity-access-server/public/native-account-http'); const GET = nativeAccountHttp, POST = nativeAccountHttp;
   const legacy = await signIn("http://localhost:3100");
   const copied = legacy.cookie.replaceAll("better-auth.", "__Secure-erpx-account.");
   const response = await GET(request(issuer, "/api/auth/get-session", copied));
@@ -584,7 +584,7 @@ it('normalAdminDiscoveryUnexpected propagates an actual unexpected Beta source f
 
 
 it("opens an original password recovery token on Account without requiring or creating a session", async () => {
-  const { GET } = await import("@erpx/platform-workplace/routes/api/auth/[...all]/route");
+  const { nativeAccountHttp:GET } = await import('@erpx/identity-access-server/public/native-account-http');
   const owner = await db.prepare('SELECT id FROM "user" WHERE email=?').bind(email).first<string>("id");
   const token = "account-recovery-" + randomUUID(), instant = Date.now();
   await db.prepare('INSERT INTO verification(id,identifier,value,"expiresAt","createdAt","updatedAt") VALUES(?,?,?,?,?,?)')
