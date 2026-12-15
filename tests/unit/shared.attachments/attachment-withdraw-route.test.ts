@@ -47,8 +47,6 @@ vi.mock("@erpx/platform-runtime-server/public/runtime", () => ({
   holdingResources: async () => ({ write: state.write }),
 }));
 
-import { POST as bindPost } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route";
-import { ApiError } from "@erpx/platform-runtime-server/public/http";
 
 beforeEach(() => {
   vi.stubEnv("ERPX_NATIVE_ATTACHMENT_COMMAND_CONFIG", "configured");
@@ -60,12 +58,6 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-it('keeps native bind failure closed and retains the unselected bind route',async()=>{
- const request=()=>new Request('https://dev-erpx.example.test/api/v1/holdings/acme/attachment-sets/set-1/bind',{method:'POST',headers:{origin:'https://dev-erpx.example.test','idempotency-key':'bind-key-001','content-type':'application/json'},body:'{"expectedTargetVersion":4}'}),ctx={params:Promise.resolve({holdingSlug:'acme',setId:'set-1'})};
- state.select.mockResolvedValueOnce({kind:'retained',route:'field',compatibilityAdapter:false});state.nativeBind.mockRejectedValueOnce(new ApiError(503,'NATIVE_ATTACHMENT_UNAVAILABLE','Unavailable'));expect((await bindPost(request(),ctx)).status).toBe(503);expect(state.bind).not.toHaveBeenCalled();
- expect((await bindPost(request(),ctx)).status).toBe(200);expect(state.bind).toHaveBeenCalledExactlyOnceWith(state.write, expect.any(Object), "set-1", 4, "bind-key-001", { compatibilityAdapter: true });
- state.bind.mockClear();state.select.mockResolvedValueOnce({kind:'retained',route:'field',compatibilityAdapter:false});state.nativeBind.mockResolvedValueOnce({setId:'set-1',version:5,manifest:[]});const selected=await bindPost(request(),ctx);expect(selected.status).toBe(200);expect(state.nativeBind).toHaveBeenLastCalledWith(expect.any(Request),expect.any(Object),'set-1',{key:'bind-key-001',body:'{"expectedTargetVersion":4}',expectedVersion:4});expect(state.bind).not.toHaveBeenCalled();
-});
 
 it('selects only a configured link and validates native owner context and full post-withdraw status',async()=>{
  const {createNativeFieldAttachmentBridge}=await import('../../../modules/files/server/src/adapters/attachments/native-field-attachment');
@@ -92,50 +84,5 @@ it('selects a native Field bind and validates context and the canonical manifest
  const malformed=createNativeFieldBindBridge(JSON.stringify(config),async()=>Response.json({data:{...data,manifest:[]},context}));await expect(malformed(headers,actor,'set-1',command)).rejects.toMatchObject({status:503});
 });
 
-it('dispatches a persisted Field journal bind to Rust without invoking shared legacy business code',async()=>{
- state.select.mockResolvedValue({kind:"retained",route:"financeJournal",compatibilityAdapter:false});
- const response=await bindPost(new Request('https://dev-erpx.example.test/api/v1/holdings/acme/attachment-sets/set-1/bind',{method:'POST',headers:{'content-type':'application/json','idempotency-key':'journal-bind-001',origin:'https://dev-erpx.example.test'},body:'{"expectedTargetVersion":4}'}),{params:Promise.resolve({holdingSlug:'acme',setId:'set-1'})});
- expect(response.status).toBe(200);expect(state.journalNative).toHaveBeenCalledOnce();expect(state.journalNative.mock.calls[0][2]).toMatchObject({route:{kind:'bind',setId:'set-1'},key:'journal-bind-001'});expect(state.bind).not.toHaveBeenCalled();expect(state.select).toHaveBeenCalledOnce();
-});
 
 
-it("returns the applied Project bind and rejects stale handoffs without a fallback", async () => {
-  const request = () => new Request("https://dev-erpx.example.test/api/v1/holdings/acme/attachment-sets/set-1/bind", {
-    method: "POST",
-    headers: { "content-type": "application/json", "idempotency-key": "bind-key-001" },
-    body: '{"expectedTargetVersion":4}',
-  });
-  const ctx = { params: Promise.resolve({ holdingSlug: "acme", setId: "set-1" }) };
-  const applied = {
-    setId: "set-1",
-    version: 5,
-    manifest: [{
-      linkId: "link-1",
-      sourceId: "source-1",
-      purposeKey: "project_document",
-      checksumSha256: "a".repeat(64),
-      mediaType: "application/pdf",
-      bytes: 8,
-    }],
-  };
-  state.select
-    .mockResolvedValueOnce({ kind: "applied", result: applied })
-    .mockResolvedValueOnce({ kind: "retained", route: "project", compatibilityAdapter: false })
-    .mockResolvedValueOnce({ kind: "retained", route: "financePayment", compatibilityAdapter: false });
-  const project = await bindPost(request(), ctx);
-  expect(project.status).toBe(200);
-  expect(await project.json()).toEqual({ data: applied });
-  expect(state.select).toHaveBeenCalledExactlyOnceWith(
-    expect.any(Headers), expect.any(Object), "acme", "set-1",
-    { key: "bind-key-001", expectedTargetVersion: 4 },
-  );
-  const stale = await bindPost(request(), ctx);
-  expect(stale.status).toBe(409);
-  expect((await stale.json()).error.code).toBe("ATTACHMENT_SET_CHANGED");
-  const payment = await bindPost(request(), ctx);
-  expect(payment.status).toBe(503);
-  expect((await payment.json()).error.code).toBe("NATIVE_SERVICE_PAYMENT_REQUIRED");
-  expect(state.bind).not.toHaveBeenCalled();
-  expect(state.nativeBind).not.toHaveBeenCalled();
-  expect(state.journalNative).not.toHaveBeenCalled();
-});

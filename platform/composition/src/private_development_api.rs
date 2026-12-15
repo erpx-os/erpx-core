@@ -22798,18 +22798,6 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             ] if !operation.is_empty() => state
                 .pos_targets
                 .contains(&(host.to_owned(), (*slug).to_owned())),
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "pos",
-                "day",
-                operation,
-            ] if !operation.is_empty() => state
-                .pos_targets
-                .contains(&(host.to_owned(), (*slug).to_owned())),
             _ => false,
         };
     let work_card_preferences = matches!(

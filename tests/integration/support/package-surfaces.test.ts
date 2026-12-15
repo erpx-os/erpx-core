@@ -26,8 +26,7 @@ import { createAttachmentSet } from "@erpx/files-server/public/attachments/servi
 import {saveMaster,saveOrder,orderSchema} from '@erpx/commerce-server/public/commerce';
 import { seedSupportClock, seedSupportPolicy } from "../../support/helpers/support-sla-seed";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import { POST as reserveFile } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/uploads/route";
-import { PUT as uploadFile } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route";
+import { seedAttachmentSet } from "../../support/helpers/attachment-v2";
 import { holdingResources } from "@erpx/platform-runtime-server/public/runtime";
 import { salesCustomersAccess, customerWorkspaceProfile } from "@erpx/sales-server/public/sales-customers";
 import { customerSummaries } from "../../support/sales-customer-summaries-oracle";
@@ -296,17 +295,15 @@ it("reads incident file authority through the supplied owner transaction without
 
 it("protects actual private-file HTTP bytes without purchase and retains held history across draining, inactivation and future renewal", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); await triage();
-  const bytes = new TextEncoder().encode("%PDF-1.4\nPrivate fictional Helpdesk bytes\n%%EOF"), params = { params: Promise.resolve({ holdingSlug: "test" }) };
-  const reserved = await reserveFile(new Request("http://localhost:3100/api/v1/holdings/test/uploads", { method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": key() }, body: JSON.stringify({ ownerType: "support_ticket", ownerId: ticketId,
-      expectedVersion: 2, purpose: "support_evidence", filename: "fixture.pdf", mediaType: "application/pdf", bytes: bytes.length }) }), params);
-  expect(reserved.status).toBe(201);
-  const reservation = (await reserved.json()).data;
-  const uploaded = await uploadFile(new Request(`http://localhost:3100/api/v1/holdings/test/uploads/${reservation.id}/content`, { method: "PUT",
-    headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.length) }, body: bytes }), { params: Promise.resolve({ holdingSlug: "test", id: reservation.id }) });
-  expect(uploaded.status).toBe(202);
-  const sourceId = (await uploaded.json()).data.id;
+  const bytes = new TextEncoder().encode("%PDF-1.4\nPrivate fictional Helpdesk bytes\n%%EOF");
+  // Bare uploads are native now; seed the post-scan rows + object bytes the
+  // native intake persists so the package-gate reader oracle below runs
+  // against a real held attachment (seedAttachmentSet pattern).
+  const staged = await seedAttachmentSet(db, f.head, { targetType: "support_ticket", targetId: ticketId, purposeKey: "support_evidence",
+    componentKind: "action", componentRef: "support-evidence:support_evidence", expectedTargetVersion: 2, sourceState: "available" });
+  const sourceId = staged.sourceId;
   const objectKey = String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(sourceId).first("object_key"));
+  await env.H001_FILES.put(objectKey, new TextDecoder().decode(bytes), { httpMetadata: { contentType: "application/pdf" } });
   // Existing held evidence is fixture state, not an entitlement mutation.
   await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(sourceId).run();
   // Ordinary attachment bytes are native transport now; the retained oracle
@@ -331,13 +328,10 @@ it("protects actual private-file HTTP bytes without purchase and retains held hi
 it("does not expose actual legacy private-file bytes through a first unstarted future purchase", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); await triage();
   const bytes = new TextEncoder().encode("%PDF-1.4\nUnpurchased fictional evidence\n%%EOF");
-  const reserved = await reserveFile(new Request("http://localhost:3100/api/v1/holdings/test/uploads", { method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": key() }, body: JSON.stringify({ ownerType: "support_ticket", ownerId: ticketId,
-      expectedVersion: 2, purpose: "support_evidence", filename: "future-fixture.pdf", mediaType: "application/pdf", bytes: bytes.length }) }), { params: Promise.resolve({ holdingSlug: "test" }) });
-  expect(reserved.status).toBe(201); const intent = (await reserved.json()).data;
-  const uploaded = await uploadFile(new Request(`http://localhost:3100/api/v1/holdings/test/uploads/${intent.id}/content`, { method: "PUT",
-    headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.length) }, body: bytes }), { params: Promise.resolve({ holdingSlug: "test", id: intent.id }) });
-  expect(uploaded.status).toBe(202); const id = (await uploaded.json()).data.id;
+  const staged = await seedAttachmentSet(db, f.head, { targetType: "support_ticket", targetId: ticketId, purposeKey: "support_evidence",
+    componentKind: "action", componentRef: "support-evidence:support_evidence", expectedTargetVersion: 2, sourceState: "available" });
+  const objectKey = String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(staged.sourceId).first("object_key"));
+  await env.H001_FILES.put(objectKey, new TextDecoder().decode(bytes), { httpMetadata: { contentType: "application/pdf" } });
   // Native transport owns the bytes; the reader gate is the retained oracle.
   const read = () => getSupportTicket(f.manager, ticketId);
   await expect(read()).resolves.toMatchObject({ id: ticketId });

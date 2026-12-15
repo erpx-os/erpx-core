@@ -35028,8 +35028,7 @@
         "learning"
       ],
       "files": [
-        "tests/unit/files/native-attachment-read-transport.test.ts",
-        "tests/unit/files/supplier-bill-public-routes.test.ts"
+        "tests/unit/files/native-attachment-read-transport.test.ts"
       ],
       "fixture": "none",
       "requires": {
