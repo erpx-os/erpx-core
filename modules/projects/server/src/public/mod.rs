@@ -23,7 +23,9 @@ pub mod project_members;
 pub mod project_members_http;
 pub mod project_read;
 pub mod project_read_http;
+pub mod project_catchall_backend;
 pub mod project_catchall_http;
+pub mod project_catchall_receipt;
 
 pub mod staff_facts;
 pub mod canonical_read_heads;

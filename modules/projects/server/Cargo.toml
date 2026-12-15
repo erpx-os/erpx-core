@@ -98,5 +98,9 @@ name = "project_members"
 path = "../../../tests/unit/projects/rust-project-members.test.rs"
 
 [[test]]
+name = "project_catchall_http"
+path = "../../../tests/unit/projects/rust-project-catchall-http.test.rs"
+
+[[test]]
 name = "project_handoff_work_postgres"
 path = "../../../tests/integration/projects/rust-project-handoff-work-postgres.test.rs"

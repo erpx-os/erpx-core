@@ -358,6 +358,7 @@ mod procurement_rfq_request;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_target;
 #[cfg(feature = "existing-business")]
+pub mod project_catchall_tasks;
 pub mod project_members;
 pub mod project_read;
 pub mod projects;

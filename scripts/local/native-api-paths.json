@@ -1886,6 +1886,30 @@
     {
       "method": "GET",
       "path": "usage"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/work-logs"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/milestones/{record_id}"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/milestones/{record_id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs/{record_id}"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs/{record_id}/review"
     }
   ],
   "platform": [

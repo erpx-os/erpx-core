@@ -7106,6 +7106,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut project_read_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut project_catchall_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut project_graph_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_command_targets = Vec::new();
@@ -9484,21 +9486,63 @@ async fn assemble_checked(
                     projects_service.clone(),
                 ));
                 #[cfg(feature = "existing-business")]
-                project_read_targets.push(
-                    erpx_projects_server::public::project_read_http::ProjectReadHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::project_read::ProjectReadBackend::new(
+                {
+                    let project_read_backend: Arc<dyn erpx_projects_server::public::project_read_http::ProjectReadHttpBackend> =
+                        Arc::new(crate::project_read::ProjectReadBackend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                             holding.registration.holding_id.clone(),
                             catalogue.clone(),
                             crate::projects::project_actuals_purchase_mode()
                                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
-                        )),
-                    },
-                );
+                        ));
+                    project_read_targets.push(
+                        erpx_projects_server::public::project_read_http::ProjectReadHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: project_read_backend.clone(),
+                        },
+                    );
+                    let catchall_authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                    );
+                    project_catchall_targets.push(
+                        erpx_projects_server::public::project_catchall_http::ProjectsCatchallTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(
+                                erpx_projects_server::public::project_catchall_receipt::ReceiptVerifyingProjectsCatchallBackend {
+                                    inner: Arc::new(
+                                        erpx_projects_server::public::project_catchall_backend::DelegatingProjectsCatchallBackend {
+                                            read: project_read_backend,
+                                            members: Arc::new(crate::project_members::ProjectMemberBackend::new(pools[i + 1].clone())),
+                                            save: projects_backend.clone(),
+                                            milestones: projects_backend.clone(),
+                                            actuals: projects_backend.clone(),
+                                            tasks: Arc::new(crate::project_catchall_tasks::ProjectCatchallTasks::new(
+                                                catchall_authorizer,
+                                                config.policy.clone(),
+                                                Arc::new(FinanceJournalReadScopeHeaders),
+                                                company.clone(),
+                                                clock.clone(),
+                                            )),
+                                        },
+                                    ),
+                                },
+                            ),
+                        },
+                    );
+                }
                 #[cfg(feature = "existing-business")]
                 projects_targets.push(
                     erpx_projects_server::public::project_wbs_http::ProjectWbsHttpTarget {
@@ -17478,6 +17522,14 @@ async fn assemble_checked(
         )),
     );
     let router = crate::native_lane_mounts::mount(router, config, pools)?;
+    #[cfg(feature = "existing-business")]
+    if !project_catchall_targets.is_empty() {
+        let catchall = erpx_projects_server::public::project_catchall_http::projects_catchall_router(
+            project_catchall_targets,
+        )
+        .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?;
+        let router = router.fallback_service(catchall);
+    }
     Ok(CheckedAssembly {
         router: router.layer(middleware::from_fn_with_state(state, boundary)),
         #[cfg(feature = "files-scan-worker")]
