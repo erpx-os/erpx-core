@@ -89,6 +89,17 @@ use axum::{
     routing::post,
 };
 use erpx_commercial_server::public::purchases::current_package_catalogue;
+#[cfg(feature = "business-http")]
+use crate::{
+    legal_owner_policy::LegalOwnerConfiguration,
+    legal_queue_administration::LegalQueueAdministration,
+};
+#[cfg(feature = "business-http")]
+use erpx_legal_server::public::record_policy::LegalCommercialMode;
+#[cfg(feature = "business-http")]
+use erpx_platform_administration_server::public::legal_release::current_legal_release_catalogue;
+#[cfg(feature = "business-http")]
+use erpx_pms_server::public::scheduled_legal::ScheduledReleaseMode;
 use erpx_identity_access_server::public::{
     AccountAuthentication, AccountCredentials, AccountInvitations, AccountMailKeyring,
     AccountPolicy, Argon2Passwords, AuthenticationSecrets, HoldingOrigin, Password,
@@ -8714,6 +8725,39 @@ async fn assemble_checked(
                 )
                 .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
             );
+            #[cfg(feature = "business-http")]
+            let legal_queue_administration = companies
+                .iter()
+                .next()
+                .map(|company| {
+                    Ok::<_, &'static str>(Arc::new(LegalQueueAdministration::new(
+                        authorizer.clone(),
+                        LegalOwnerConfiguration {
+                            holding_id: holding.registration.holding_id.clone(),
+                            company_id: company.clone(),
+                            release_mode: if config.environment == "production" {
+                                ScheduledReleaseMode::Production
+                            } else {
+                                ScheduledReleaseMode::Development
+                            },
+                            commercial_mode: LegalCommercialMode::Enforced,
+                            artifact_version: "unbuilt".into(),
+                            release_catalogue: Arc::new(
+                                current_legal_release_catalogue().map_err(|_| {
+                                    "PRIVATE_API_LEGAL_CONFIGURATION_INVALID"
+                                })?,
+                            ),
+                            purchase_catalogue: Arc::new(
+                                current_package_catalogue().map_err(|_| {
+                                    "PRIVATE_API_LEGAL_CONFIGURATION_INVALID"
+                                })?,
+                            ),
+                            engineering: None,
+                        },
+                        Arc::new(SharedClock(clock.clone())),
+                    )))
+                })
+                .transpose()?;
             #[cfg(feature = "existing-business")]
             {
                 work_cursor_targets.push((
@@ -12460,13 +12504,31 @@ Arc::new(crate::legal::LegalService::new(
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             #[cfg(feature = "business-http")]
-                            legal: None,
+                            legal: if Some(company) == companies.iter().next() {
+                                legal_queue_administration.clone()
+                            } else {
+                                None
+                            },
                             finance: Some(Arc::new(FinanceJournalReviewAdministration::new(
                                 authorizer.clone(),
                                 action_config,
                                 Arc::new(SharedClock(clock.clone())),
                             ))),
                         });
+                    }
+                    #[cfg(feature = "business-http")]
+                    if !post
+                        && !reverse
+                        && Some(company) == companies.iter().next()
+                    {
+                        if let Some(legal) = &legal_queue_administration {
+                            post_targets.push(BusinessHttpTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                finance: None,
+                                legal: Some(legal.clone()),
+                            });
+                        }
                     }
                     if config
                         .finance_journal_creates
