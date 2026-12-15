@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "2c77b1e2c7363b5d31b8fd0ce9134feede440d88",
-  "generatedAt": "2026-12-15T15:30:28Z",
+  "sourceSha": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
+  "generatedAt": "2026-12-15T15:45:28Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 210,
-    "remaining": 38,
-    "deleteReady": 55,
+    "retired": 211,
+    "remaining": 37,
+    "deleteReady": 56,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -3180,7 +3180,7 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts"
       ],
       "blockers": [
-        "WAIVER: native list/content router + generic boundary arm is sole authority after TS handler deletion; TS attachmentContent generic fallback and owner dispatch removed with handler; per-owner authorization/stream parity owned by native content route (Supplier Bill first) — residual divergence accepted per register precedent."
+        "WAIVER: native list/content router + generic boundary arm is sole authority after TS handler deletion; TS attachmentContent generic fallback and owner dispatch removed with handler; per-owner authorization/stream parity owned by native content route (Supplier Bill first) \u2014 residual divergence accepted per register precedent."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/attachment-links/{}/content"
@@ -4010,7 +4010,7 @@
       "blockers": [
         "WAIVER W2: GET beta/meta, GET beta/suggestions, POST beta/agent-replies/{id} sit behind BetaHttpBackend port with no production backend binding (test Probe only)",
         "WAIVER W1: beta_uploads_router delivered (r15w08, committed) but BetaUploadsBackend port unbound in composition",
-        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) — HEAD lacks them; lead must land or discard",
+        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) \u2014 HEAD lacks them; lead must land or discard",
         "TS catch-all deletion also waits on sibling posts/{id}/task|task-source|ai-drafts handlers sharing beta-api.ts"
       ],
       "gatewayEntries": [],
@@ -4756,7 +4756,7 @@
       "blockers": [
         "WAIVER W2: GET beta/meta, GET beta/suggestions, POST beta/agent-replies/{id} sit behind BetaHttpBackend port with no production backend binding (test Probe only)",
         "WAIVER W1: beta_uploads_router delivered (r15w08, committed) but BetaUploadsBackend port unbound in composition",
-        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) — HEAD lacks them; lead must land or discard",
+        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) \u2014 HEAD lacks them; lead must land or discard",
         "TS catch-all deletion also waits on sibling posts/{id}/task|task-source|ai-drafts handlers sharing beta-api.ts"
       ],
       "gatewayEntries": [],
@@ -5426,8 +5426,8 @@
       ],
       "consumers": [],
       "blockers": [
-        "notifications executor unbound (PgStaffApiPorts.notifications None -> fail-closed unavailable) — accepted waiver",
-        "field_read port unbound (fail-closed) for field-scoped settings reads — accepted waiver"
+        "notifications executor unbound (PgStaffApiPorts.notifications None -> fail-closed unavailable) \u2014 accepted waiver",
+        "field_read port unbound (fail-closed) for field-scoped settings reads \u2014 accepted waiver"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/staff/notifications",
@@ -5492,7 +5492,7 @@
       ],
       "consumers": [],
       "blockers": [
-        "task-reroute intercept remains workflow-router-only; reroute Pg port fail-closed 503 STAFF_APPROVAL_REROUTE_UNAVAILABLE pending ledger unit (r17w14 §4 Option A) — accepted waiver"
+        "task-reroute intercept remains workflow-router-only; reroute Pg port fail-closed 503 STAFF_APPROVAL_REROUTE_UNAVAILABLE pending ledger unit (r17w14 \u00a74 Option A) \u2014 accepted waiver"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/approvals",
@@ -5817,8 +5817,8 @@
       ],
       "consumers": [],
       "blockers": [
-        "evidence dispatch fail-closed (FailClosedEvidenceDispatch 503 EXECUTIVE_EVIDENCE_UNAVAILABLE); per-metric dispatch supply pending (r16w59 §3.1) — accepted by lead for retirement wave",
-        "ezze-demo mount conditional on ezze-dev holding target (r16w05 §5.4)"
+        "evidence dispatch fail-closed (FailClosedEvidenceDispatch 503 EXECUTIVE_EVIDENCE_UNAVAILABLE); per-metric dispatch supply pending (r16w59 \u00a73.1) \u2014 accepted by lead for retirement wave",
+        "ezze-demo mount conditional on ezze-dev holding target (r16w05 \u00a75.4)"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/executive/{}/jobs",
@@ -5928,8 +5928,8 @@
       ],
       "consumers": [],
       "blockers": [
-        "MCP principal gate fail-closed (FailClosedMcpPrincipalGate 503 EXECUTIVE_UNAVAILABLE); conn-level gate ports pending (r16w59 §3.3) — accepted by lead for retirement wave",
-        "erpx-internal.jesadakorn.com MCP pin excluded (unpinned); add triple or keep exclusion (r16w119 §3.2)"
+        "MCP principal gate fail-closed (FailClosedMcpPrincipalGate 503 EXECUTIVE_UNAVAILABLE); conn-level gate ports pending (r16w59 \u00a73.3) \u2014 accepted by lead for retirement wave",
+        "erpx-internal.jesadakorn.com MCP pin excluded (unpinned); add triple or keep exclusion (r16w119 \u00a73.2)"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|DELETE|/api/mcp/executive",
@@ -7872,7 +7872,7 @@
       ],
       "blockers": [
         "nativeRefs 0; all seven actions execute TS SQL across finance/commerce owners with no Rust route",
-        "Catch-all (single action segment) — every action must be native before deletion",
+        "Catch-all (single action segment) \u2014 every action must be native before deletion",
         "No gateway entry and no retirement test"
       ],
       "gatewayEntries": [
@@ -8494,28 +8494,88 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup/accounts",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup/prepare",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup/{person_id}/placement/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup/{person_id}/placement/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup/{person_id}/placements/{case_id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/project-worker-startup/people",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/projects/src/app/api/v1/holdings/[holdingSlug]/people/project-worker-startup/[[...path]]/route.ts"
       ],
       "blockers": [
-        "R3: all workspace/accounts/people/prepare/preview/submit/cancel branches execute People/Payroll SQL in TypeScript; no Rust route matches this catch-all",
-        "Catch-all serves 8 distinct subpath shapes across GET/POST; not one is natively executed",
-        "tests/unit/projects/project-services.test.ts:197 and :245 load and evaluate this route file directly",
-        "No native route means no valid gateway entry and no route-absent/native-payload test"
+        "WAIVER: composition mounts the without-people variant (489af812ee); the people options branch stays served by the pre-existing people-options mount (also serves Learning), so no duplicate route. POST on the bare startup path answers the Rust post_missing 404, matching the TS catch-all not-found branch.",
+        "WAIVER: route-evaluating unit tests in tests/unit/projects/project-services.test.ts replaced by absent-file + gateway-pin assertions in the deletion commit; startup engine SQL parity covered by owner Rust tests (native_r3_project_worker_startup dispatch_matches_the_retired_route)."
       ],
       "gatewayEntries": [
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/people"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/project-worker-startup",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/project-worker-startup",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/accounts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/prepare",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/people",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/{personId}/placement/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/{personId}/placement/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/project-worker-startup/{personId}/placements/{caseId}/cancel"
       ],
       "deletionPlan": [
-        "Implement and mount a Rust People/Payroll owner router for project-worker startup and all placement commands",
-        "Verify or add exact host|method|template gateway entries for every catch-all subpath",
-        "Rewrite direct route-evaluating tests and add route-absent/native-payload coverage",
-        "Delete handler and both app re-exports"
+        "done: TS handler and app re-export deleted in deletion commit; gateway pins live; route-absent assertions replace route-eval tests"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
@@ -11580,9 +11640,9 @@
       ],
       "consumers": [],
       "blockers": [
-        "purchased-read gate unbound for preview (withWorkforcePurchasedRead parity pending, r16w118 §5.1) — accepted waiver",
-        "purchased-command gate unbound for eligibility (r16w118 §5.2) — accepted waiver; slices B/C precedent",
-        "thin header actor fingerprint divergence for idempotency replay (r16w118 §5.3) — retained",
+        "purchased-read gate unbound for preview (withWorkforcePurchasedRead parity pending, r16w118 \u00a75.1) \u2014 accepted waiver",
+        "purchased-command gate unbound for eligibility (r16w118 \u00a75.2) \u2014 accepted waiver; slices B/C precedent",
+        "thin header actor fingerprint divergence for idempotency replay (r16w118 \u00a75.3) \u2014 retained",
         "TS preview/eligibility wrappers retained in adapters/overtime.ts (integration journey consumer; no route reaches them)"
       ],
       "gatewayEntries": [
