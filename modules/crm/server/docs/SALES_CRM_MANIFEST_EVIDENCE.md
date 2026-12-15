@@ -8,9 +8,11 @@ source is **not** modified here. This file is owner-local evidence only.
   `company_package_grants` via `PgCompanyPurchaseReader`
   (`modules/commercial/server/src/adapters/postgres_purchases.rs`).
 - The TS purchase-enforcement layer (`modules/crm/server/src/adapters/purchases.ts`)
-  calls `commercePackageEnforcementMode`, `checkPurchasedCapability`,
-  `purchaseCommandBoundary` and `companyPurchaseReadLocks` from
-  `@erpx/commercial-server/public/purchase-command-boundary` and enforces
+  calls `commercePackageEnforcementMode` from
+  `@erpx/commercial-server/adapters/development-package-enforcement` and
+  `checkPurchasedCapability`, `primePurchaseBoundary` and
+  `companyPurchaseReadLocks` from
+  `@erpx/commercial-server/public/purchase-boundary-client`, and enforces
   `sales.crm` inside `withCRMPurchasedCommand`. The Rust CRM slices in this
   turn **do not** replace that layer; purchase checks remain TS-owned until a
   Rust equivalent exists in `server-commercial` (coordinator-owned).
