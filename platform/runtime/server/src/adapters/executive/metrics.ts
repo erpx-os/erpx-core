@@ -51,7 +51,7 @@ import { readExecutiveMetricProjection as readLearningExecutiveMetric, learningM
 import { headers } from 'next/headers';
 import { randomUUID } from 'node:crypto';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
-import { talentPackageEnforcementMode } from '@erpx/commercial-server/public/purchase-command-boundary';
+import { talentPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
 import { hasPermission } from '@erpx/identity-access-ui/lib/permissions';
 import { nativeFieldExecutiveRequest, type NativeFieldExecutiveQuery } from '@erpx/platform-native-sdk/field-service-parts';

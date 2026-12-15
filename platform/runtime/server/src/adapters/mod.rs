@@ -11,6 +11,7 @@ pub(crate) mod owned_process;
 pub(crate) mod postgres;
 pub(crate) mod read_tail;
 
+pub(crate) mod business_readiness;
 pub(crate) mod executive_access;
 pub(crate) mod executive_connection_secret;
 pub(crate) mod executive_connections_http;
@@ -19,8 +20,8 @@ pub(crate) mod executive_events_http;
 pub(crate) mod executive_evidence_http;
 pub(crate) mod executive_evidence_postgres;
 pub(crate) mod executive_ezze_http;
-pub(crate) mod executive_mcp;
 pub(crate) mod executive_generation_postgres;
+pub(crate) mod executive_mcp;
 pub(crate) mod executive_reads;
 pub(crate) mod executive_reads_http;
 pub mod native_lane_33;

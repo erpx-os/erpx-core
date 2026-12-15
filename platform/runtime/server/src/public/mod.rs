@@ -1,14 +1,11 @@
 pub use crate::adapters::cli::validate_foundation_address;
 pub mod control_plane_read_port;
-pub mod executive_events;
-pub mod executive_ezze;
 pub mod native_command;
 pub mod native_command_http;
 pub use crate::adapters::http::{
-    BillingEvidence, EnvHealthSource, HEALTH_FRESH_MILLIS, HealthSource, JobsHeartbeat,
-    PreviewRaw, ScannerRaw, foundation_router, foundation_router_with_health,
-    foundation_router_with_inventory, foundation_router_without_ready,
-    foundation_router_without_ready_with_health,
+    BillingEvidence, EnvHealthSource, HEALTH_FRESH_MILLIS, HealthSource, JobsHeartbeat, PreviewRaw,
+    ScannerRaw, foundation_router, foundation_router_with_health, foundation_router_with_inventory,
+    foundation_router_without_ready, foundation_router_without_ready_with_health,
 };
 pub use crate::adapters::migration_inventory::{
     EmbeddedMigrationInventory, inspect_registered_migration as inspect_migration,
@@ -26,15 +23,20 @@ pub mod http_support;
 
 pub mod module_contracts;
 
+pub mod business_readiness;
 pub mod executive_access;
 pub mod executive_connections;
+pub mod executive_events;
 pub mod executive_evidence;
-pub mod executive_mcp;
+pub mod executive_ezze;
 pub mod executive_generation;
+pub mod executive_mcp;
 pub mod executive_reads;
 
-pub mod native_engineering_roster;
 pub mod gateway_native_templates;
-pub mod r3_templates;
+pub mod native_engineering_roster;
 pub mod native_lane_33;
-pub mod native_r3_ready { pub use crate::adapters::native_r3_ready::*; }
+pub mod r3_templates;
+pub mod native_r3_ready {
+    pub use crate::adapters::native_r3_ready::*;
+}
