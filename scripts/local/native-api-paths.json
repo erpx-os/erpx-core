@@ -401,6 +401,10 @@
     },
     {
       "method": "GET",
+      "path": "page-layouts/{pageKey}"
+    },
+    {
+      "method": "GET",
       "path": "leave/summary"
     },
     {

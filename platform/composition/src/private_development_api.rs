@@ -15644,6 +15644,8 @@ async fn assemble_checked(
         let mut work_home_unread_targets = Vec::new();
         let mut work_report_targets = Vec::new();
         let mut work_navigation_targets = Vec::new();
+        let mut page_layout_targets = Vec::new();
+        let mut layout_holdings = Vec::new();
         let expense_catalogue = Arc::new(
             current_package_catalogue()
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
@@ -15664,6 +15666,26 @@ async fn assemble_checked(
             let unread_authorizer = authorizer.clone();
             let report_authorizer = authorizer.clone();
             let navigation_authorizer = authorizer.clone();
+            layout_holdings.push(
+                erpx_work_projection_server::public::page_layouts_authority::PgLayoutHolding {
+                    slug: holding.registration.slug.clone(),
+                    authorizer: authorizer.clone(),
+                },
+            );
+            page_layout_targets.push((
+                erpx_work_projection_server::public::native_r3_page_layouts_read::LaneTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: config
+                        .policy
+                        .holdings
+                        .iter()
+                        .find(|registered| registered.host == holding.host)
+                        .map(|registered| registered.origin.clone())
+                        .unwrap_or_else(|| format!("https://{}", holding.host)),
+                },
+                pools[i + 1].clone(),
+            ));
             work_card_targets.push(
                 erpx_work_projection_server::public::work_card_preferences_http::WorkCardPreferencesHttpTarget {
                     host: holding.host.clone(),
@@ -15833,6 +15855,31 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_work_projection_server::public::work_navigation_http::work_navigation_router(
                     work_navigation_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !page_layout_targets.is_empty() {
+            let layout_authority = Arc::new(
+                erpx_work_projection_server::public::page_layouts_authority::PgHoldingsLayoutAuthority::new(
+                    config.policy.clone(),
+                    clock.clone(),
+                    layout_holdings,
+                    None,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+            router = router.merge(
+                erpx_work_projection_server::public::native_r3_page_layouts_read::router_for_holdings_with_command(
+                    page_layout_targets,
+                    layout_authority.clone()
+                        as Arc<
+                            dyn erpx_work_projection_server::public::native_r3_page_layouts_read::PageLayoutsReadAuthority,
+                        >,
+                    layout_authority
+                        as Arc<
+                            dyn erpx_work_projection_server::public::native_r3_page_layouts_read::PageLayoutsCommandAuthority,
+                        >,
                 )
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
