@@ -15914,6 +15914,35 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
         }
+        {
+            let mut me_hosts = vec![config.policy.account_host.clone()];
+            me_hosts.extend(
+                config
+                    .holdings
+                    .iter()
+                    .map(|holding| holding.host.clone()),
+            );
+            let me_authority = Arc::new(
+                erpx_work_projection_server::public::page_layouts_authority::PgMeLayoutAuthority::new(
+                    pools[0].clone(),
+                    config.policy.clone(),
+                    config.holdings_registry.clone(),
+                    clock.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+            router = router.merge(
+                erpx_work_projection_server::public::native_r3_me_page_layouts::router(
+                    me_hosts,
+                    pools[0].clone(),
+                    me_authority.clone()
+                        as Arc<dyn erpx_work_projection_server::public::native_r3_me_page_layouts::MeLayoutAuthority>,
+                    me_authority
+                        as Arc<dyn erpx_work_projection_server::public::native_r3_me_page_layouts::MeLayoutCommandAuthority>,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
         if !config.products.is_empty() {
             let mut switcher_holdings = Vec::new();
             let mut switcher_pools = Vec::new();
@@ -19732,6 +19761,19 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let me_page_layouts = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::POST
+    ) && match request
+        .uri()
+        .path()
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["", "api", "v1", "me", "page-layouts", page] => !page.is_empty(),
+        _ => false,
+    };
     let crm = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -21020,6 +21062,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || platform_operations
         || platform_layouts
         || people_core_read
+        || me_page_layouts
         || crm
         || crm_sales_report
         || crm_marketing_report

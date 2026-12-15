@@ -404,6 +404,18 @@
       "path": "page-layouts/{pageKey}"
     },
     {
+      "method": "POST",
+      "path": "page-layouts/{pageKey}"
+    },
+    {
+      "method": "GET",
+      "path": "me/page-layouts/{pageKey}"
+    },
+    {
+      "method": "POST",
+      "path": "me/page-layouts/{pageKey}"
+    },
+    {
       "method": "GET",
       "path": "leave/summary"
     },
@@ -1820,9 +1832,29 @@
       "path": "/api/v1/platform/page-layouts/{pageKey}"
     },
     {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
       "host": "erpx-internal.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/me/page-layouts/{pageKey}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/me/page-layouts/{pageKey}"
     },
     {
       "host": "admin.jesadakorn.com",
