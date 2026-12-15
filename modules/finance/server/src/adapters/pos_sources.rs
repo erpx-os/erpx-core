@@ -322,3 +322,121 @@ pub async fn read_pos_receipt_finance(
         .into()
     })
 }
+
+/// Net of a posted manual journal on the Stripe clearing account, for
+/// `settlement.map_external`. Kind `finance_rd_pos_manual_journal_net`.
+/// `SUM(bigint)` is cast to `bigint` for sqlx (see `read_pos_day_finance`).
+/// `None` means no such posted manual journal line exists.
+pub async fn read_pos_manual_journal_net(
+    c: &mut PgConnection,
+    company: &str,
+    journal_id: &str,
+    currency: &str,
+    stripe_account: &str,
+) -> Result<Option<i64>, Error> {
+    if !c.is_in_transaction()
+        || company.is_empty()
+        || journal_id.is_empty()
+        || journal_id.len() > 200
+        || currency.is_empty()
+        || currency.len() > 200
+        || stripe_account.is_empty()
+        || stripe_account.len() > 200
+    {
+        return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
+    }
+    let row: Option<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT j.id,SUM(l.debit_minor-l.credit_minor)::bigint net \
+         FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id \
+         WHERE j.id=$1 AND j.company_id=$2 AND j.currency=$3 AND j.status='posted' \
+         AND j.source_type='manual' AND l.account_id=$4 GROUP BY j.id",
+    )
+    .bind(journal_id)
+    .bind(company)
+    .bind(currency)
+    .bind(stripe_account)
+    .fetch_optional(c)
+    .await?;
+    Ok(row.and_then(|(_, net)| net))
+}
+
+/// Debit-minus-credit net of one journal on one account, for POS
+/// settlement bank-evidence checks. Kind `finance_rd_pos_journal_line_net`;
+/// `COALESCE` yields `0` when the journal has no line on that account.
+pub async fn read_pos_journal_line_net(
+    c: &mut PgConnection,
+    journal_id: &str,
+    account_id: &str,
+) -> Result<i64, Error> {
+    if !c.is_in_transaction()
+        || journal_id.is_empty()
+        || journal_id.len() > 200
+        || account_id.is_empty()
+        || account_id.len() > 200
+    {
+        return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(SUM(debit_minor-credit_minor),0)::bigint net \
+         FROM finance_journal_lines WHERE journal_id=$1 AND account_id=$2",
+    )
+    .bind(journal_id)
+    .bind(account_id)
+    .fetch_one(c)
+    .await?)
+}
+
+/// Whether any bank-match target claims a line of this journal, for
+/// `settlement.match`. Kind `finance_rd_pos_bank_match_target_line`.
+pub async fn pos_bank_match_target_exists(
+    c: &mut PgConnection,
+    journal_id: &str,
+) -> Result<bool, Error> {
+    if !c.is_in_transaction() || journal_id.is_empty() || journal_id.len() > 200 {
+        return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
+    }
+    Ok(sqlx::query_scalar::<_, String>(
+        "SELECT claim.journal_line_id FROM finance_bank_match_targets claim \
+         JOIN finance_journal_lines line ON line.id=claim.journal_line_id \
+         WHERE line.journal_id=$1",
+    )
+    .bind(journal_id)
+    .fetch_optional(c)
+    .await?
+    .is_some())
+}
+
+/// Match the imported bank transaction to a paid POS payout settlement.
+/// Owner-write kind `pos_bank_match_payout`; settlement id binds first.
+pub async fn match_pos_bank_payout(
+    c: &mut PgConnection,
+    bank_transaction_id: &str,
+    settlement_id: &str,
+) -> Result<(), Error> {
+    if !c.is_in_transaction()
+        || bank_transaction_id.is_empty()
+        || bank_transaction_id.len() > 200
+        || settlement_id.is_empty()
+        || settlement_id.len() > 200
+    {
+        return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
+    }
+    let rows = sqlx::query(
+        "UPDATE finance_bank_transactions \
+         SET match_status='matched',matched_type='pos_payout',matched_id=$1,version=version+1 \
+         WHERE id=$2",
+    )
+    .bind(settlement_id)
+    .bind(bank_transaction_id)
+    .execute(c)
+    .await?;
+    if rows.rows_affected() != 1 {
+        return Err(BusinessError::new(
+            erpx_platform_shared_server::public::FailureKind::Conflict,
+            "POS_BANK_EVIDENCE_MISMATCH",
+            "The imported bank transaction changed before verification.",
+        )
+        .into());
+    }
+    Ok(())
+}
