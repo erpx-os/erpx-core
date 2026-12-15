@@ -18,6 +18,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 pub const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+pub const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+pub const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
+pub const CONTEXT_HOLDING: HeaderName = HeaderName::from_static("x-erpx-context-holding");
 pub const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 pub const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 pub const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
@@ -174,6 +177,9 @@ fn hr_input(
     branch: Option<String>,
     department: Option<String>,
     permissions: Vec<String>,
+    assignment: Option<String>,
+    role: Option<String>,
+    holding: Option<String>,
 ) -> Result<HrInput, BusinessError> {
     let pairs = query_pairs(query)?;
     let topic = pairs.get("topic").cloned();
@@ -215,6 +221,9 @@ fn hr_input(
     Ok(HrInput {
         company: company.to_owned(),
         user: user.to_owned(),
+        assignment,
+        role,
+        holding,
         branch,
         department,
         permissions,
@@ -228,7 +237,19 @@ fn hr_input(
 
 fn context(
     headers: &HeaderMap,
-) -> Result<(String, String, Vec<String>, Option<String>, Option<String>), BusinessError> {
+) -> Result<
+    (
+        String,
+        String,
+        Vec<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    BusinessError,
+> {
     let company = unique_header(headers, CONTEXT_COMPANY)?
         .filter(|value| valid_id(value))
         .ok_or_else(invalid)?
@@ -250,7 +271,25 @@ fn context(
     let department = unique_header(headers, WORKSPACE_DEPARTMENT)?
         .filter(|value| valid_id(value))
         .map(str::to_owned);
-    Ok((company, user, permissions, branch, department))
+    let assignment = unique_header(headers, CONTEXT_ASSIGNMENT)?
+        .filter(|value| valid_id(value))
+        .map(str::to_owned);
+    let role = unique_header(headers, CONTEXT_ROLE)?
+        .filter(|value| valid_id(value))
+        .map(str::to_owned);
+    let holding = unique_header(headers, CONTEXT_HOLDING)?
+        .filter(|value| valid_id(value))
+        .map(str::to_owned);
+    Ok((
+        company,
+        user,
+        permissions,
+        branch,
+        department,
+        assignment,
+        role,
+        holding,
+    ))
 }
 
 /// Register one exact target per Holding. Composition owns this constructor.
@@ -304,7 +343,8 @@ async fn hr_settings(
     let result = async move {
         let headers = request.headers().clone();
         let target = resolve(&state, &headers, &slug)?;
-        let (company, user, permissions, branch, department) = context(&headers)?;
+        let (company, user, permissions, branch, department, assignment, role, holding) =
+            context(&headers)?;
         let input = hr_input(
             request.uri().query(),
             &company,
@@ -312,6 +352,9 @@ async fn hr_settings(
             branch,
             department,
             permissions,
+            assignment,
+            role,
+            holding,
         )?;
         let data =
             hr_settings_data_with_ports(target.store.as_ref(), &target.ports, &input).await?;
@@ -332,7 +375,8 @@ async fn pay_groups(
         }
         let headers = request.headers().clone();
         let target = resolve(&state, &headers, &slug)?;
-        let (company, _user, permissions, branch, department) = context(&headers)?;
+        let (company, _user, permissions, branch, department, _assignment, _role, _holding) =
+            context(&headers)?;
         // The retired POST requires this header; the GET does not. Keeping the
         // check here would change GET parity, so it is deliberately not read.
         let _ = command_key_required("COMMAND_KEY_REQUIRED");
@@ -520,6 +564,9 @@ mod tests {
             None,
             None,
             vec![],
+            None,
+            None,
+            None,
         );
         assert!(input.is_err());
         input = hr_input(
@@ -529,11 +576,74 @@ mod tests {
             None,
             None,
             vec![],
+            None,
+            None,
+            None,
         );
         assert!(input.is_err());
-        input = hr_input(Some("impact=e-1"), "acme-co", "usr-1", None, None, vec![]);
+        input = hr_input(
+            Some("impact=e-1"),
+            "acme-co",
+            "usr-1",
+            None,
+            None,
+            vec![],
+            None,
+            None,
+            None,
+        );
         assert!(input.is_ok());
         assert_eq!(input.unwrap().impact, vec!["e-1".to_owned()]);
+    }
+
+    #[test]
+    fn hr_input_threads_actor_headers() {
+        let input = hr_input(
+            Some("topic=pay-groups"),
+            "acme-co",
+            "usr-1",
+            None,
+            None,
+            vec![],
+            Some("asg-1".to_owned()),
+            Some("hr_admin".to_owned()),
+            Some("hold-1".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(input.assignment.as_deref(), Some("asg-1"));
+        assert_eq!(input.role.as_deref(), Some("hr_admin"));
+        assert_eq!(input.holding.as_deref(), Some("hold-1"));
+        let actor = input.actor();
+        assert_eq!(actor.assignment_id.as_deref(), Some("asg-1"));
+        assert_eq!(actor.role.as_deref(), Some("hr_admin"));
+        assert_eq!(actor.holding_id.as_deref(), Some("hold-1"));
+        assert_eq!(actor.session_id, None);
+    }
+
+    #[test]
+    fn context_parses_actor_headers_and_filters_malformed() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("acme-co"));
+        headers.insert(CONTEXT_USER, HeaderValue::from_static("usr-1"));
+        headers.insert(CONTEXT_ASSIGNMENT, HeaderValue::from_static("asg-1"));
+        headers.insert(CONTEXT_ROLE, HeaderValue::from_static("hr_admin"));
+        headers.insert(CONTEXT_HOLDING, HeaderValue::from_static("hold-1"));
+        let parsed = context(&headers).unwrap();
+        assert_eq!(parsed.5.as_deref(), Some("asg-1"));
+        assert_eq!(parsed.6.as_deref(), Some("hr_admin"));
+        assert_eq!(parsed.7.as_deref(), Some("hold-1"));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("acme-co"));
+        headers.insert(CONTEXT_USER, HeaderValue::from_static("usr-1"));
+        headers.insert(
+            CONTEXT_ASSIGNMENT,
+            HeaderValue::from_static("not a valid id!"),
+        );
+        let parsed = context(&headers).unwrap();
+        assert_eq!(parsed.5, None);
+        assert_eq!(parsed.6, None);
+        assert_eq!(parsed.7, None);
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, String, serde_json::Value) {

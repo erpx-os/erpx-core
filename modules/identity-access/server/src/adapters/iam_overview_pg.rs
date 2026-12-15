@@ -1,12 +1,13 @@
 //! Pg-backed `IamOverviewPort` for the people-core HR settings
 //! (`native_r3_people_core`, lifecycle `owners` branch).
 //!
-//! The people-payroll trait carries only `(company, user)`; the
+//! The people-payroll trait carries one `PeopleCoreActor`; the
 //! retained `iamOverview(actor, self)` additionally needs the
 //! session actor (assignment, scope node, permissions, session id).
-//! This adapter derives the actor facts that trait call can prove
-//! from the holding database — the user's own company assignments
-//! and their published role permissions — then runs the retained
+//! Actor facts win when present (see `apply_people_actor`); this
+//! adapter derives the fallback actor facts from the holding
+//! database — the user's own company assignments and their
+//! published role permissions — then runs the retained
 //! `application::iam_console::iam_overview` over the existing
 //! `PgIamConsole` read ports (plus the lane-45 session source), so
 //! SQL, gating, the active predicate and the output shape stay the
@@ -20,7 +21,9 @@ use super::iam_overview_sources::{ConsoleReadsWithSessions, PgConsoleSessionSour
 use super::permission_catalog::permission_catalog;
 use crate::application::iam_console::{iam_overview, IamConsoleReadPorts};
 use crate::domain::iam_console::{permission_required, string_list, text_of, IamConsoleActor};
-use erpx_people_payroll_server::public::native_r3_people_core::{CoreFuture, IamOverviewPort};
+use erpx_people_payroll_server::public::native_r3_people_core::{
+    CoreFuture, IamOverviewPort, PeopleCoreActor,
+};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -59,8 +62,10 @@ fn push_unique(list: &mut Vec<String>, values: Vec<String>) {
 
 /// Company-wide holding actor from the user's own assignment rows
 /// and their published role rows (order preserved, first row wins
-/// for the single-valued fields). No session fact exists on this
-/// trait, so `session_id` stays empty and `assignment_id` is the
+/// for the single-valued fields). The derivation carries no
+/// session fact, so `session_id` stays empty here (the widened
+/// actor may override it in `apply_people_actor`) and
+/// `assignment_id` is the
 /// first assignment's id in the retained `ORDER BY user_id, role`
 /// read order; people-core consumes only `users`, `assignments`
 /// and `roles` from the result.
@@ -103,6 +108,36 @@ fn actor_from_facts(
     }
 }
 
+/// Widened-trait precedence: facts carried on the `PeopleCoreActor`
+/// win when present; the DB derivation stays as the fallback for
+/// header-less calls. `assignment_id` falls back to the first
+/// assignment row, `permissions` to the derived role union, and
+/// scope to the holding default when neither branch nor department
+/// is carried (`scope_node_id = department ?? branch`, mirroring
+/// `iamActorFromWork`). Role is not overridden: the design's
+/// precedence list for this port does not carry it, so it stays
+/// derived from the first assignment row.
+fn apply_people_actor(mut base: IamConsoleActor, actor: &PeopleCoreActor) -> IamConsoleActor {
+    if let Some(assignment_id) = &actor.assignment_id {
+        base.assignment_id = assignment_id.clone();
+    }
+    if !actor.permissions.is_empty() {
+        base.permissions = actor.permissions.clone();
+    }
+    base.session_id = actor.session_id.clone().unwrap_or_default();
+    base.holding_id = actor.holding_id.clone();
+    base.branch_id = actor.branch_id.clone();
+    base.department_id = actor.department_id.clone();
+    if let Some(department_id) = &actor.department_id {
+        base.scope_kind = "department".to_owned();
+        base.scope_node_id = Some(department_id.clone());
+    } else if let Some(branch_id) = &actor.branch_id {
+        base.scope_kind = "branch".to_owned();
+        base.scope_node_id = Some(branch_id.clone());
+    }
+    base
+}
+
 /// Pool-backed `IamOverviewPort`: `holding` serves the company
 /// reads, `control` the account/MFA/session reads.
 pub struct PgIamOverview {
@@ -117,9 +152,10 @@ impl PgIamOverview {
 }
 
 impl IamOverviewPort for PgIamOverview {
-    fn overview(&self, company: &str, user: &str) -> CoreFuture<'_, Value> {
-        let company = company.to_owned();
-        let user = user.to_owned();
+    fn overview(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value> {
+        let actor = actor.clone();
+        let company = actor.company_id.clone();
+        let user = actor.user_id.clone();
         Box::pin(async move {
             check_ids(&company, &user)?;
             let definitions = permission_catalog()?.definitions().to_vec();
@@ -140,6 +176,8 @@ impl IamOverviewPort for PgIamOverview {
                 console,
                 PgConsoleSessionSource::pg(self.control.clone()),
             );
+            // Provisional fetch actor stays derived; `PeopleCoreActor`
+            // precedence applies to the final actor below.
             let provisional = actor_from_facts(&company, &user, &[], &[]);
             let own = ports.assignments(&provisional, true).await?;
             let mut role_ids: Vec<String> = Vec::new();
@@ -155,7 +193,8 @@ impl IamOverviewPort for PgIamOverview {
                     roles.push(role);
                 }
             }
-            let actor = actor_from_facts(&company, &user, &own, &roles);
+            let derived = actor_from_facts(&company, &user, &own, &roles);
+            let actor = apply_people_actor(derived, &actor);
             iam_overview(&definitions, &mut ports, &actor, false, now_ms()).await
         })
     }
@@ -216,5 +255,78 @@ mod tests {
         assert!(actor.assignment_id.is_empty());
         assert!(actor.role.is_empty());
         assert!(actor.person_id.is_none());
+    }
+
+    fn derived_actor() -> IamConsoleActor {
+        let assignments = vec![json!({
+            "id": "a-1", "role": "r-1", "person_id": "p-1",
+        })];
+        let roles = vec![json!({
+            "id": "r-1",
+            "permissions": ["iam.read", "iam.manage"],
+            "grantable_json": ["iam.read"],
+        })];
+        actor_from_facts("c-1", "u-1", &assignments, &roles)
+    }
+
+    #[test]
+    fn people_actor_wins_when_present() {
+        let people = PeopleCoreActor {
+            company_id: "c-1".into(),
+            user_id: "u-1".into(),
+            assignment_id: Some("asg-9".into()),
+            role: Some("hr_admin".into()),
+            branch_id: Some("br-1".into()),
+            department_id: Some("dept-1".into()),
+            holding_id: Some("hold-1".into()),
+            permissions: vec!["iam.read".into()],
+            session_id: Some("sess-1".into()),
+        };
+        let actor = apply_people_actor(derived_actor(), &people);
+        assert_eq!(actor.assignment_id, "asg-9");
+        assert_eq!(actor.permissions, vec!["iam.read".to_owned()]);
+        assert_eq!(actor.session_id, "sess-1");
+        assert_eq!(actor.holding_id.as_deref(), Some("hold-1"));
+        assert_eq!(actor.branch_id.as_deref(), Some("br-1"));
+        assert_eq!(actor.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(actor.scope_kind, "department");
+        assert_eq!(actor.scope_node_id.as_deref(), Some("dept-1"));
+        // Role is not in this port's precedence list: stays derived.
+        assert_eq!(actor.role, "r-1");
+    }
+
+    #[test]
+    fn people_actor_fallback_keeps_derived_facts() {
+        let people = PeopleCoreActor {
+            company_id: "c-1".into(),
+            user_id: "u-1".into(),
+            ..Default::default()
+        };
+        let actor = apply_people_actor(derived_actor(), &people);
+        assert_eq!(actor.assignment_id, "a-1");
+        assert_eq!(
+            actor.permissions,
+            vec!["iam.read".to_owned(), "iam.manage".to_owned()]
+        );
+        assert_eq!(actor.session_id, "");
+        assert_eq!(actor.holding_id, None);
+        assert_eq!(actor.branch_id, None);
+        assert_eq!(actor.department_id, None);
+        assert_eq!(actor.scope_kind, "holding");
+        assert_eq!(actor.scope_node_id, None);
+    }
+
+    #[test]
+    fn people_actor_branch_scope_derives_from_branch() {
+        let people = PeopleCoreActor {
+            company_id: "c-1".into(),
+            user_id: "u-1".into(),
+            branch_id: Some("br-1".into()),
+            ..Default::default()
+        };
+        let actor = apply_people_actor(derived_actor(), &people);
+        assert_eq!(actor.scope_kind, "branch");
+        assert_eq!(actor.scope_node_id.as_deref(), Some("br-1"));
+        assert_eq!(actor.department_id, None);
     }
 }

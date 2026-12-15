@@ -16,8 +16,8 @@ mod postgres;
 
 pub use application::{
     CompanyAuthorityPort, CoreFuture, DirectoryOptionsPort, HrInput, IamOverviewPort,
-    LeaveAdministrationPort, LifecyclePort, OrganizationOverviewPort, PeopleCorePorts,
-    PeopleCoreRead, PurchaseControlsPort, StaffSettingsPort, TemplatesPort,
+    LeaveAdministrationPort, LifecyclePort, OrganizationOverviewPort, PeopleCoreActor,
+    PeopleCorePorts, PeopleCoreRead, PurchaseControlsPort, StaffSettingsPort, TemplatesPort,
     hire_pay_group_workspace, hr_settings_data, hr_settings_data_with_ports, now_ms,
 };
 pub use domain::{
@@ -26,8 +26,8 @@ pub use domain::{
     unavailable, valid_id, valid_impact, valid_slug, valid_topic,
 };
 pub use http::{
-    CONTEXT_COMPANY, CONTEXT_PERMISSIONS, CONTEXT_USER, PeopleCoreTarget, WORKSPACE_BRANCH,
-    WORKSPACE_DEPARTMENT, router,
+    CONTEXT_ASSIGNMENT, CONTEXT_COMPANY, CONTEXT_HOLDING, CONTEXT_PERMISSIONS, CONTEXT_ROLE,
+    CONTEXT_USER, PeopleCoreTarget, WORKSPACE_BRANCH, WORKSPACE_DEPARTMENT, router,
 };
 pub use postgres::{
     PgLeaveAdministration, PgPeopleCoreRead, SQL_AFFECTED_PEOPLE, SQL_ASSIGNMENTS, SQL_CALENDARS,

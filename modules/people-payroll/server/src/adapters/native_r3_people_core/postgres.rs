@@ -4,7 +4,7 @@
 //! `$1..$n`. No TypeScript fallback and no plan-only SQL are part of this file.
 
 use super::application::{
-    CoreFuture, LeaveAdministrationPort, PeopleCorePorts, PeopleCoreRead,
+    CoreFuture, LeaveAdministrationPort, PeopleCoreActor, PeopleCorePorts, PeopleCoreRead,
 };
 use crate::adapters::native_r3_leave_admin::{LeaveAdminRead, PgLeaveAdminRead};
 use crate::adapters::native_r3_staff::PgStaffLevelsRead;
@@ -579,8 +579,8 @@ impl PgLeaveAdministration {
 }
 
 impl LeaveAdministrationPort for PgLeaveAdministration {
-    fn administration(&self, company: &str, _user: &str) -> CoreFuture<'_, Value> {
-        let company = company.to_owned();
+    fn administration(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value> {
+        let company = actor.company_id.clone();
         let read = self.read.clone();
         Box::pin(async move { read.administration(&company).await })
     }
@@ -662,12 +662,20 @@ mod tests {
         }
     }
 
+    fn actor() -> PeopleCoreActor {
+        PeopleCoreActor {
+            company_id: "acme-co".into(),
+            user_id: "usr-1".into(),
+            ..Default::default()
+        }
+    }
+
     #[tokio::test]
     async fn leave_administration_delegates_company_to_leave_admin_read() {
         let port = PgLeaveAdministration {
             read: Arc::new(FakeLeaveRead(false)),
         };
-        let data = port.administration("acme-co", "usr-1").await.unwrap();
+        let data = port.administration(&actor()).await.unwrap();
         assert_eq!(data["company"], json!("acme-co"));
         assert_eq!(data["types"], json!([]));
     }
@@ -677,7 +685,7 @@ mod tests {
         let port = PgLeaveAdministration {
             read: Arc::new(FakeLeaveRead(true)),
         };
-        let error = port.administration("acme-co", "usr-1").await.unwrap_err();
+        let error = port.administration(&actor()).await.unwrap_err();
         assert_eq!(error.code, "PEOPLE_PAYROLL_R3_CORE_READ_UNAVAILABLE");
     }
 }

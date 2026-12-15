@@ -95,51 +95,71 @@ pub trait PeopleCoreRead: Send + Sync {
     fn holidays(&self, company: &str) -> CoreFuture<'_, Vec<HrHoliday>>;
 }
 
+/// Selected-workspace actor for the people-core cross-owner ports: the
+/// `WorkContext`/`IamActor` fields the retained branches bind or read.
+/// `None` binds SQL NULL (fail-closed miss), exactly as a NULL bind does
+/// in TS; never synthesized.
+#[derive(Clone, Debug, Default)]
+pub struct PeopleCoreActor {
+    pub company_id: String,
+    pub user_id: String,
+    pub assignment_id: Option<String>,
+    pub role: Option<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub holding_id: Option<String>,
+    pub permissions: Vec<String>,
+    /// `authority.sessionId` (`iamActorFromWork`); only the IAM overview
+    /// consumes it. No bounded header minted yet — stays `None` until the
+    /// gateway renders one; `PgIamOverview` keeps its empty-session posture.
+    pub session_id: Option<String>,
+}
+
 /// Operations company-authority gate behind the `levels` topic.
 pub trait CompanyAuthorityPort: Send + Sync {
-    fn require_company_authority(&self, company: &str, user: &str) -> CoreFuture<'_, ()>;
+    fn require_company_authority(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, ()>;
 }
 
 /// Retained `leaveAdministration(actor)` data object (leave/calendars topics).
 pub trait LeaveAdministrationPort: Send + Sync {
-    fn administration(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn administration(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Organization overview object (`templates`, `nodes`, `positions` fields).
 pub trait OrganizationOverviewPort: Send + Sync {
-    fn overview(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn overview(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Retained `peopleTemplatesData` holding result.
 pub trait TemplatesPort: Send + Sync {
-    fn templates(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn templates(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Retained `peopleLifecycleData` result; the owner reads its `settings`.
 pub trait LifecyclePort: Send + Sync {
-    fn lifecycle(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn lifecycle(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Retained `iamOverview` object (`users`, `assignments`, `roles` fields).
 pub trait IamOverviewPort: Send + Sync {
-    fn overview(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn overview(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Retained `directoryOptions(actor)` editor nodes.
 pub trait DirectoryOptionsPort: Send + Sync {
-    fn options(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn options(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Retained full `staffSettings(actor)` object behind the editor branch.
 pub trait StaffSettingsPort: Send + Sync {
-    fn staff_settings(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn staff_settings(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Retained `peoplePurchaseControls(actor)` object merged into the editor
 /// branch. Optional: when composition supplies no port the key is omitted,
 /// matching the prior owner shape.
 pub trait PurchaseControlsPort: Send + Sync {
-    fn purchase_controls(&self, company: &str, user: &str) -> CoreFuture<'_, Value>;
+    fn purchase_controls(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value>;
 }
 
 /// Cross-owner ports for the HR settings branches this crate does not own
@@ -254,6 +274,9 @@ fn lifecycle_owners(iam: &Value) -> Vec<Value> {
 pub struct HrInput {
     pub company: String,
     pub user: String,
+    pub assignment: Option<String>,
+    pub role: Option<String>,
+    pub holding: Option<String>,
     pub branch: Option<String>,
     pub department: Option<String>,
     pub permissions: Vec<String>,
@@ -262,6 +285,24 @@ pub struct HrInput {
     pub engagement: Option<String>,
     pub position: Option<String>,
     pub impact: Vec<String>,
+}
+
+impl HrInput {
+    /// Field-for-field map onto the cross-owner port actor. `session_id`
+    /// stays `None`: no bounded header is minted for it yet.
+    pub fn actor(&self) -> PeopleCoreActor {
+        PeopleCoreActor {
+            company_id: self.company.clone(),
+            user_id: self.user.clone(),
+            assignment_id: self.assignment.clone(),
+            role: self.role.clone(),
+            branch_id: self.branch.clone(),
+            department_id: self.department.clone(),
+            holding_id: self.holding.clone(),
+            permissions: self.permissions.clone(),
+            session_id: None,
+        }
+    }
 }
 
 fn not_found(code: &'static str, message: &'static str) -> BusinessError {
@@ -288,6 +329,7 @@ pub async fn hr_settings_data_with_ports(
     if !valid_id(company) || !valid_id(user) {
         return Err(invalid());
     }
+    let actor = input.actor();
     // Retained `fullCompany` gate: topics and the topic list are Company-wide.
     let company_wide = input.topic.is_some()
         || (!input.editor
@@ -308,7 +350,7 @@ pub async fn hr_settings_data_with_ports(
             "levels" => {
                 need_both(&input.permissions)?;
                 need_port(&ports.company_authority)?
-                    .require_company_authority(company, user)
+                    .require_company_authority(&actor)
                     .await?;
                 let levels = need_port(&ports.levels)?.levels(company).await?;
                 let defaults = need_port(&ports.leave_defaults)?
@@ -322,7 +364,7 @@ pub async fn hr_settings_data_with_ports(
             }
             "leave" | "calendars" => {
                 let data = need_port(&ports.leave_administration)?
-                    .administration(company, user)
+                    .administration(&actor)
                     .await?;
                 let holidays = store.holidays(company).await?;
                 let mut object = match data {
@@ -335,12 +377,8 @@ pub async fn hr_settings_data_with_ports(
             }
             "templates" => {
                 need_both(&input.permissions)?;
-                let organization = need_port(&ports.organization)?
-                    .overview(company, user)
-                    .await?;
-                let holding = need_port(&ports.templates)?
-                    .templates(company, user)
-                    .await?;
+                let organization = need_port(&ports.organization)?.overview(&actor).await?;
+                let holding = need_port(&ports.templates)?.templates(&actor).await?;
                 Ok(json!({
                     "topic": "templates",
                     "templates": organization.get("templates").cloned().unwrap_or(Value::Null),
@@ -350,11 +388,9 @@ pub async fn hr_settings_data_with_ports(
             }
             "lifecycle" => {
                 need_both(&input.permissions)?;
-                let lifecycle = need_port(&ports.lifecycle)?
-                    .lifecycle(company, user)
-                    .await?;
+                let lifecycle = need_port(&ports.lifecycle)?.lifecycle(&actor).await?;
                 let owners = if has(&input.permissions, "iam.read") {
-                    let iam = need_port(&ports.iam)?.overview(company, user).await?;
+                    let iam = need_port(&ports.iam)?.overview(&actor).await?;
                     lifecycle_owners(&iam)
                 } else {
                     Vec::new()
@@ -371,22 +407,16 @@ pub async fn hr_settings_data_with_ports(
 
     if input.editor {
         need_people_manage(&input.permissions)?;
-        let editor_nodes = need_port(&ports.directory_options)?
-            .options(company, user)
-            .await?;
+        let editor_nodes = need_port(&ports.directory_options)?.options(&actor).await?;
         let staff_options = need_port(&ports.staff_settings)?
-            .staff_settings(company, user)
+            .staff_settings(&actor)
             .await?;
         let organization = if has(&input.permissions, "organization.manage") {
-            need_port(&ports.organization)?
-                .overview(company, user)
-                .await?
+            need_port(&ports.organization)?.overview(&actor).await?
         } else {
             Value::Null
         };
-        let lifecycle = need_port(&ports.lifecycle)?
-            .lifecycle(company, user)
-            .await?;
+        let lifecycle = need_port(&ports.lifecycle)?.lifecycle(&actor).await?;
         let mut data = Map::new();
         data.insert("editorNodes".into(), editor_nodes);
         data.insert("staffOptions".into(), staff_options);
@@ -395,7 +425,7 @@ pub async fn hr_settings_data_with_ports(
         if let Some(purchase_controls) = &ports.purchase_controls {
             data.insert(
                 "purchases".into(),
-                purchase_controls.purchase_controls(company, user).await?,
+                purchase_controls.purchase_controls(&actor).await?,
             );
         }
         return Ok(Value::Object(data));
@@ -405,9 +435,7 @@ pub async fn hr_settings_data_with_ports(
             return Err(invalid());
         }
         need_both(&input.permissions)?;
-        let organization = need_port(&ports.organization)?
-            .overview(company, user)
-            .await?;
+        let organization = need_port(&ports.organization)?.overview(&actor).await?;
         let found = organization
             .get("positions")
             .and_then(Value::as_array)
@@ -842,17 +870,17 @@ mod tests {
         }
     }
     impl TemplatesPort for FakePorts {
-        fn templates(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn templates(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async { Ok(json!({"holdingTemplates": []})) })
         }
     }
     impl LifecyclePort for FakePorts {
-        fn lifecycle(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn lifecycle(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async { Ok(json!({"settings": {"review": true}})) })
         }
     }
     impl IamOverviewPort for FakePorts {
-        fn overview(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn overview(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async {
                 Ok(json!({
                     "users": [{"id": "u-1", "name": "Ada"}, {"id": "u-2", "name": "Ben"}],
@@ -866,17 +894,17 @@ mod tests {
         }
     }
     impl DirectoryOptionsPort for FakePorts {
-        fn options(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn options(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async { Ok(json!({"nodes": []})) })
         }
     }
     impl StaffSettingsPort for FakePorts {
-        fn staff_settings(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn staff_settings(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async { Ok(json!({"levels": []})) })
         }
     }
     impl PurchaseControlsPort for FakePorts {
-        fn purchase_controls(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn purchase_controls(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async { Ok(json!({"directory": true})) })
         }
     }
@@ -918,6 +946,9 @@ mod tests {
         HrInput {
             company: "acme-co".into(),
             user: "usr-1".into(),
+            assignment: Some("asg-1".into()),
+            role: Some("hr_admin".into()),
+            holding: Some("hold-1".into()),
             branch: None,
             department: None,
             permissions: vec![
@@ -1051,6 +1082,45 @@ mod tests {
         value.topic = Some("templates".into());
         let error = hr_settings_data(&Probe, &value).await.unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    struct CaptureTemplates(Arc<std::sync::Mutex<Option<PeopleCoreActor>>>);
+
+    impl TemplatesPort for CaptureTemplates {
+        fn templates(&self, actor: &PeopleCoreActor) -> CoreFuture<'_, Value> {
+            *self.0.lock().unwrap() = Some(actor.clone());
+            Box::pin(async { Ok(json!({"holdingTemplates": []})) })
+        }
+    }
+
+    #[tokio::test]
+    async fn actor_reaches_templates_port_with_holding_and_permissions() {
+        let captured = Arc::new(std::sync::Mutex::new(None));
+        let ports = PeopleCorePorts {
+            organization: Some(Arc::new(FakePorts)),
+            templates: Some(Arc::new(CaptureTemplates(captured.clone()))),
+            ..Default::default()
+        };
+        let mut value = input();
+        value.topic = Some("templates".into());
+        let data = hr_settings_data_with_ports(&Probe, &ports, &value)
+            .await
+            .unwrap();
+        assert_eq!(data["topic"], json!("templates"));
+        let actor = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("templates port called");
+        assert_eq!(actor.company_id, "acme-co");
+        assert_eq!(actor.user_id, "usr-1");
+        assert_eq!(actor.assignment_id.as_deref(), Some("asg-1"));
+        assert_eq!(actor.role.as_deref(), Some("hr_admin"));
+        assert_eq!(actor.holding_id.as_deref(), Some("hold-1"));
+        assert_eq!(actor.branch_id, None);
+        assert_eq!(actor.department_id, None);
+        assert_eq!(actor.session_id, None);
+        assert_eq!(actor.permissions, value.permissions);
     }
 
     #[tokio::test]
