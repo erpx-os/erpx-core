@@ -109,3 +109,5 @@ pub mod native_r3_staff;
 pub mod native_r3_overtime_commands;
 
 pub(crate) mod assistant_quota_sql;
+pub(crate) mod calendar_shift_reschedule;
+pub(crate) mod expense_ports;
