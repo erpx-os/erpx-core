@@ -35,8 +35,8 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 pub(crate) mod social_handover_facts;
 
 pub use social_handover_facts::{
-    HandoverActor, PgSocialHandoverVersions, SocialHandoverBackend, SocialHandoverFactsSource,
-    SocialHandoverVersionsSource, handover_actor, handover_view_facts, planned_ids_from_plan,
+    HandoverActor, HandoverFactsFuture, PgSocialHandoverVersions, SocialHandoverBackend,
+    SocialHandoverFactsSource, SocialHandoverVersionsSource, handover_actor, handover_view_facts,
     read_planned_ids,
 };
 

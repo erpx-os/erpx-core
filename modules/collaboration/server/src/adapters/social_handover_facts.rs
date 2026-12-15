@@ -128,8 +128,13 @@ pub fn handover_actor(headers: &HeaderMap) -> Result<HandoverActor, BusinessErro
 /// owner never mints a permission, snapshot row or recipient.
 pub trait SocialHandoverFactsSource: Send + Sync {
     /// `(items, unavailable_sources)` of the signed actor's snapshot.
+    /// `host`/`headers` are the gateway-attested request facts the
+    /// composition implementor resolves authority from (signed proof +
+    /// workspace selectors); the actor alone carries no proof.
     fn snapshot<'a>(
         &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
         actor: &'a HandoverActor,
         now_ms: i64,
     ) -> HandoverFactsFuture<'a, (Vec<HandoverSnapshotItem>, Vec<String>)>;
@@ -160,6 +165,8 @@ pub trait SocialHandoverFactsSource: Send + Sync {
     /// failure propagates.
     fn pms_source_version<'a>(
         &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
         actor: &'a HandoverActor,
         id: &'a str,
     ) -> HandoverFactsFuture<'a, Option<i64>>;
@@ -276,12 +283,14 @@ pub async fn read_planned_ids(
 pub async fn handover_view_facts(
     source: &dyn SocialHandoverFactsSource,
     versions: &dyn SocialHandoverVersionsSource,
+    host: &str,
+    headers: &HeaderMap,
     actor: &HandoverActor,
     now_ms: i64,
 ) -> Result<HandoverViewFacts, BusinessError> {
     actor.validate()?;
     let date = bangkok_today(now_ms);
-    let (snapshot, unavailable_sources) = source.snapshot(actor, now_ms).await?;
+    let (snapshot, unavailable_sources) = source.snapshot(host, headers, actor, now_ms).await?;
     let planned_ids = source.planned_task_ids(actor, &date, &snapshot).await?;
     let staff_people = source.staff_people(actor).await?;
     let pms_people = source.pms_recipients(actor).await?;
@@ -297,7 +306,10 @@ pub async fn handover_view_facts(
     for item in snapshot.iter().filter(|item| {
         item.item_type == "pms" && item.status != "cancelled" && item.status != "draft"
     }) {
-        match source.pms_source_version(actor, &item.id).await {
+        match source
+            .pms_source_version(host, headers, actor, &item.id)
+            .await
+        {
             Ok(Some(version)) => resolved.push((item.id.clone(), version)),
             Ok(None) => {}
             Err(error) if error.kind == FailureKind::NotFound => {}
@@ -393,11 +405,15 @@ impl SocialHttpBackend for SocialHandoverBackend {
         request: SocialHttpHandoverViewRequest<'a>,
     ) -> SocialHttpFuture<'a, HandoverViewFacts> {
         let actor = handover_actor(request.headers);
+        let host = request.host;
+        let headers = request.headers;
         Box::pin(async move {
             let actor = actor?;
             handover_view_facts(
                 self.source.as_ref(),
                 self.versions.as_ref(),
+                host,
+                headers,
                 &actor,
                 now_ms(),
             )
@@ -470,6 +486,8 @@ mod tests {
     impl SocialHandoverFactsSource for FakeSource {
         fn snapshot<'a>(
             &'a self,
+            _host: &'a str,
+            _headers: &'a HeaderMap,
             _actor: &'a HandoverActor,
             _now_ms: i64,
         ) -> HandoverFactsFuture<'a, (Vec<HandoverSnapshotItem>, Vec<String>)> {
@@ -515,6 +533,8 @@ mod tests {
 
         fn pms_source_version<'a>(
             &'a self,
+            _host: &'a str,
+            _headers: &'a HeaderMap,
             _actor: &'a HandoverActor,
             id: &'a str,
         ) -> HandoverFactsFuture<'a, Option<i64>> {
@@ -564,9 +584,16 @@ mod tests {
             ..FakeSource::default()
         };
         let versions = FakeVersions::default();
-        let facts = handover_view_facts(&source, &versions, &actor(), 1_767_225_600_000)
-            .await
-            .unwrap();
+        let facts = handover_view_facts(
+            &source,
+            &versions,
+            "acme.example",
+            &HeaderMap::new(),
+            &actor(),
+            1_767_225_600_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(facts.company_id, "acme:001");
         assert_eq!(facts.user_id, "u-1");
         assert_eq!(facts.branch_id.as_deref(), Some("b-1"));
@@ -602,9 +629,16 @@ mod tests {
             ..FakeSource::default()
         };
         let versions = FakeVersions::default();
-        let error = handover_view_facts(&source, &versions, &actor(), 1_767_225_600_000)
-            .await
-            .unwrap_err();
+        let error = handover_view_facts(
+            &source,
+            &versions,
+            "acme.example",
+            &HeaderMap::new(),
+            &actor(),
+            1_767_225_600_000,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "PMS_DOWN");
     }
 
@@ -614,9 +648,16 @@ mod tests {
         let versions = FakeVersions::default();
         let mut bad = actor();
         bad.company_id = String::new();
-        let error = handover_view_facts(&source, &versions, &bad, 0)
-            .await
-            .unwrap_err();
+        let error = handover_view_facts(
+            &source,
+            &versions,
+            "acme.example",
+            &HeaderMap::new(),
+            &bad,
+            0,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "SOCIAL_HANDOVER_ACTOR_INVALID");
         assert_eq!(*source.calls.lock().unwrap(), 0);
         assert!(versions.seen.lock().unwrap().is_empty());

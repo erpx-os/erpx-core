@@ -2290,6 +2290,14 @@
     {
       "method": "POST",
       "path": "people/payroll/groups/{id}/schedule"
+    },
+    {
+      "method": "GET",
+      "path": "handover"
+    },
+    {
+      "method": "POST",
+      "path": "handover"
     }
   ],
   "platform": [

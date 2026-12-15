@@ -53,6 +53,7 @@ pub mod work_report_read;
 pub mod work_report_read_http;
 pub mod work_reports_http;
 pub mod work_snapshot_http;
+pub mod handover_snapshot;
 pub mod work_snapshot_read;
 pub mod work_summary_facts;
 pub mod work_summary_http;

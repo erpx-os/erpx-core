@@ -9414,7 +9414,7 @@ async fn assemble_checked(
                             config.holdings_registry.clone(),
                         ).map_err(|_| "PRIVATE_API_SOCIAL_ENTRY_INSPECTOR_INVALID")?,
                     );
-                    let social_backend = Arc::new(crate::collaboration::SocialBackend::new(
+                    let social_backend_inner = Arc::new(crate::collaboration::SocialBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
                             Arc::new(crate::collaboration::SocialService::new(
@@ -9426,6 +9426,25 @@ async fn assemble_checked(
                                 Arc::new(SharedClock(clock.clone())),
                             )),
                     ).with_entry_inspector(entry_inspector));
+                    let social_backend = Arc::new(
+                        erpx_collaboration_server::public::social_http::SocialHandoverBackend::new(
+                            social_backend_inner,
+                            Arc::new(crate::collaboration_handover_facts::HandoverFactsSource::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer.clone(),
+                                holding.registration.holding_id.clone(),
+                                company.clone(),
+                                pools[i + 1].clone(),
+                                Some(Arc::new(crate::work_probe::WorkSnapshotProbe::new(
+                                    pools[i + 1].clone(),
+                                    finance_composition_environment(config),
+                                ))),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                            Arc::new(erpx_collaboration_server::public::social_http::PgSocialHandoverVersions::new(pools[i + 1].clone())),
+                        ),
+                    );
                     social_targets.push(crate::collaboration::social_target(
                         holding.host.clone(),
                         holding.registration.slug.clone(),
