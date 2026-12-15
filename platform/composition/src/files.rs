@@ -78,6 +78,20 @@ use erpx_files_server::public::attachment_create_set::{
 use erpx_files_server::public::attachment_http::AttachmentCreateSetHttpRequest;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::native_r3_attachment_sets::{SetsRoute, classify};
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_http::AttachmentLinkHttpRequest;
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_link::{
+    LinkExistingInput, PostgresAttachmentLink, link_environment, link_existing_attachment,
+};
+use erpx_files_server::public::native_r3_link_set::{
+    LinkRow, LinkSetExecutor, LinkSetFuture, LinkSetRequest, LinkSetWork,
+};
+use std::sync::Mutex;
+#[cfg(feature = "existing-business")]
+use erpx_projects_server::public::project_attachment_read_http::{
+    ProjectAttachmentReadHttpBackend, ProjectAttachmentReadLinksBySetHttpRequest,
+};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -1008,6 +1022,183 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             data,
                             context: context(current),
                         })
+                    })
+                },
+            )
+            .await
+    }
+    // --- Insertion F2: FilesService::link_existing (POST) ---
+    #[cfg(feature = "existing-business")]
+    pub async fn link_existing<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        set_id: String,
+        link_input: LinkExistingInput,
+        key: String,
+    ) -> Result<AttachmentReadHttpReply, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let action_company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                move || {
+                    let request = input()?;
+                    if request.company_id != company {
+                        return Err(scope());
+                    }
+                    if !request.mutation {
+                        return Err(scope());
+                    }
+                    Ok(request)
+                },
+                Self::write_access(),
+                FilesSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let action_company = action_company.clone();
+                    let clock = clock.clone();
+                    let set_id = set_id.clone();
+                    let link_input = link_input.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != action_company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let reader = AttachmentReader::new(
+                            current.user_id().as_str().to_owned(),
+                            workspace.company_id.clone(),
+                            workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            workspace
+                                .department_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            current.expires_at(),
+                        )
+                        .map_err(PgTransactionError::Business)?;
+                        let now = clock.now().get();
+                        let authority_clock = now;
+                        // Intake readiness is never consulted by the link
+                        // ports (authorize/lock only); the fail-closed
+                        // readiness satisfies the constructor without
+                        // inventing an intake verdict.
+                        let authority = PgAttachmentCreateSetAuthority::new(
+                            crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
+                            crate::generic_attachment_bind::dispatch_actor(current),
+                            crate::media_publication_manage::permission_ids().clone(),
+                            current.modules().to_vec(),
+                            Arc::new(UnavailableIntakeReadiness),
+                        )
+                        .with_clock(Arc::new(move || authority_clock));
+                        let ports = PostgresAttachmentLink::new(authority);
+                        let result = link_existing_attachment(
+                            connection,
+                            &ports,
+                            &reader,
+                            &set_id,
+                            &link_input,
+                            &key,
+                            &link_environment(),
+                            now,
+                        )
+                        .await?;
+                        Ok(AttachmentReadHttpReply {
+                            data: serde_json::json!({
+                                "attachmentLinkId": result.attachment_link_id,
+                                "sourceId": result.source_id,
+                            }),
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    // --- Insertion F3: FilesService::link_set (generic GET work host) ---
+    pub async fn link_set<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        work: Arc<Mutex<Option<LinkSetWork>>>,
+    ) -> Result<Vec<LinkRow>, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                FilesSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let work = work.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        let reader = AttachmentReader::new(
+                            current.user_id().as_str().to_owned(),
+                            workspace.company_id.clone(),
+                            workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            workspace
+                                .department_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            current.expires_at(),
+                        )
+                        .map_err(PgTransactionError::Business)?;
+                        let authority = CurrentAttachmentAuthority {
+                            company_id: workspace.company_id.clone(),
+                            branch_id: workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            department_id: workspace
+                                .department_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            version: assignment.version,
+                        };
+                        let work = work
+                            .lock()
+                            .ok()
+                            .and_then(|mut guard| guard.take())
+                            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+                        let now = clock.now().get();
+                        work(connection, &reader, &authority, now).await
                     })
                 },
             )
@@ -2841,6 +3032,29 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 .map_err(business)
         })
     }
+    #[cfg(feature = "existing-business")]
+    fn link_existing<'a>(
+        &'a self,
+        request: AttachmentLinkHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            let (proof, selection) = self.mutation_context(request.headers)?;
+            self.service
+                .link_existing(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.set_id.to_owned(),
+                    LinkExistingInput {
+                        source_link_id: request.source_link_id.to_owned(),
+                        caption: request.caption.map(str::to_owned),
+                    },
+                    request.command_key.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
     fn status<'a>(
         &'a self,
         request: AttachmentReadHttpStatusRequest<'a>,
@@ -3652,3 +3866,152 @@ impl<C: Clock + Send + Sync + 'static> PortalAttachmentHttpBackend for FilesBack
         })
     }
 }
+// --- Insertion F5: generic GET executor + FilesBackend factory ---
+// Append after the inherent `impl<C> FilesBackend<C>` block (HEAD :2673-2760,
+// ends just before `impl AttachmentReadHttpBackend for FilesBackend<C>`),
+// or anywhere at module level in files.rs.
+pub struct GenericFilesLinkSetExecutor<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<FilesService<C>>,
+    #[cfg(feature = "existing-business")]
+    project_backend: Option<Arc<dyn ProjectAttachmentReadHttpBackend>>,
+    #[cfg(feature = "existing-business")]
+    project_pool: Option<DatabasePool>,
+}
+
+impl<C: Clock + Send + Sync + 'static> GenericFilesLinkSetExecutor<C> {
+    pub(crate) fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<FilesService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+            #[cfg(feature = "existing-business")]
+            project_backend: None,
+            #[cfg(feature = "existing-business")]
+            project_pool: None,
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    pub(crate) fn with_project_backend(
+        mut self,
+        backend: Arc<dyn ProjectAttachmentReadHttpBackend>,
+        pool: DatabasePool,
+    ) -> Self {
+        self.project_backend = Some(backend);
+        self.project_pool = Some(pool);
+        self
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+fn link_set_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ATTACHMENT_READ_INVALID",
+        "The file metadata could not be read safely.",
+    )
+}
+
+fn link_set_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn link_set_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => link_set_unavailable(),
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LinkSetExecutor for GenericFilesLinkSetExecutor<C> {
+    fn execute<'a>(
+        &'a self,
+        request: LinkSetRequest<'a>,
+        work: LinkSetWork,
+    ) -> LinkSetFuture<'a, Vec<LinkRow>> {
+        Box::pin(async move {
+            #[cfg(feature = "existing-business")]
+            if let (Some(backend), Some(pool)) = (&self.project_backend, &self.project_pool) {
+                let delegated = backend
+                    .links_by_set(ProjectAttachmentReadLinksBySetHttpRequest {
+                        host: request.host,
+                        holding_slug: request.holding_slug,
+                        headers: request.headers,
+                        set_id: request.set_id,
+                    })
+                    .await;
+                match delegated {
+                    Ok(reply) => {
+                        return serde_json::from_value(reply.data)
+                            .map_err(|_| link_set_unavailable());
+                    }
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            "ATTACHMENT_SET_NOT_FOUND" | "ATTACHMENT_LINK_NOT_FOUND"
+                        ) =>
+                    {
+                        // Project-hidden and non-project sets share the
+                        // not-found code; only a non-project (or absent)
+                        // set may fall through to the generic work, so a
+                        // project denial never widens into a generic read.
+                        let target_type: Option<String> = sqlx::query_scalar(
+                            "SELECT target_type FROM attachment_sets WHERE id = $1 AND company_id = $2",
+                        )
+                        .bind(request.set_id)
+                        .bind(self.service.company().as_str())
+                        .fetch_optional(pool.raw())
+                        .await
+                        .ok()
+                        .flatten();
+                        if target_type.as_deref() == Some("project") {
+                            return Err(link_set_not_found());
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let (proof, selection) = self.context(request.headers)?;
+            let work = Arc::new(Mutex::new(Some(work)));
+            self.service
+                .link_set(request.host, proof, move || Ok(selection), work)
+                .await
+                .map_err(link_set_business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> FilesBackend<C> {
+    pub(crate) fn generic_link_set_executor(&self) -> GenericFilesLinkSetExecutor<C> {
+        GenericFilesLinkSetExecutor::new(
+            self.policy.clone(),
+            self.scopes.clone(),
+            self.service.clone(),
+        )
+    }
