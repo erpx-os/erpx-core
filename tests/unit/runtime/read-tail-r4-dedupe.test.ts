@@ -53,11 +53,10 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
 
   test('ezze consumers call native Executive endpoints directly (no local TS gate)', async () => {
     const root = resolve(srcRoot, '../../../..');
-    const route = readFileSync(resolve(root, 'products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/executive/[[...path]]/route.ts'), 'utf8');
     const screen = readFileSync(resolve(root, 'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/screen.tsx'), 'utf8');
     const presenter = readFileSync(resolve(root, 'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/ezze-demo.tsx'), 'utf8');
     const report = readFileSync(resolve(root, 'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/ezze-report.tsx'), 'utf8');
-    for (const consumer of [route, screen, presenter, report]) {
+    for (const consumer of [screen, presenter, report]) {
       expect(consumer).not.toContain('public/executive/ezze-demo');
       expect(consumer).not.toContain('canViewEzzeDemo');
       expect(consumer).not.toContain('ezze-dev.jesadakorn.com');
@@ -68,11 +67,6 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
       expect(selectCount(consumer)).toBe(0);
     }
     // Fail-closed direct native calls: config-gated transport in each server consumer.
-    expect(route).toContain('ERPX_NATIVE_EXECUTIVE_READS_CONFIG');
-    expect(route).toContain('ezze-demo/metrics');
-    expect(route).toContain('ezze-demo/narrative');
-    expect(route).toContain('nativeEzzeMetrics(actor)');
-    expect(route).toContain('nativeEzzeNarrative(actor, metrics)');
     expect(presenter).toContain('ERPX_NATIVE_EXECUTIVE_READS_CONFIG');
     expect(presenter).toContain('ezze-demo/metrics');
     expect(presenter).toContain('ezze-demo/documents');

@@ -248,6 +248,10 @@
       "path": "executive/connections"
     },
     {
+      "method": "GET",
+      "path": "executive"
+    },
+    {
       "method": "POST",
       "path": "executive"
     },

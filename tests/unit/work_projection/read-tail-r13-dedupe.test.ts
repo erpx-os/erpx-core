@@ -17,7 +17,7 @@ describe('work_projection read-tail r13 dedupe', () => {
     expect(existsSync(src('read-tail-sql.ts'))).toBe(false);
     expect(shared).not.toContain('export const workCacheRevisionsSql =');
     const app = await readFile(
-      new URL('../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/executive/[[...path]]/route.ts', import.meta.url),
+      new URL('../../../modules/work-projection/server/src/adapters/native-work-plan.ts', import.meta.url),
       'utf8',
     );
     const metric = await readFile(
