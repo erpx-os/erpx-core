@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44890,
+    "revision": 44896,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -454955,14 +454955,29 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i07",
+          "claimedAt": "2026-12-15T06:11:07.000Z",
+          "heartbeatAt": "2026-12-15T06:11:07.000Z",
+          "expiresAt": "2026-12-15T06:41:07.000Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-identity-access-server join 6 passed; account_entry_http join 2 passed",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i07",
@@ -454982,7 +454997,7 @@
         "resources": [
           "owner:identityaccess-join-accept"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f41/REPORT.md lane A: port acceptMember transaction (TS application/team.ts:137-223) to Rust in identity-access, executing real SQL in one unit, matching TS guards/replay semantics. Tests + cargo test identity-access join/account_entry. Composition backend/mount is lead follow-up. Write .scratch/dev/lanes/r12i07/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
@@ -455925,14 +455940,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
+        "status": "done",
         "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r09/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r13r09",
@@ -455952,7 +455975,7 @@
         "resources": [
           "owner:reproof-r09"
         ],
-        "nextAction": "READ-ONLY: byte-exact spec for f39 L1-L3 (ProjectTasksPort adapter, PDA merge precedence probe, 8 gateway templates). Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -457230,16 +457253,16 @@
       "statusCounts": {
         "pending": 4,
         "in_progress": 0,
-        "ready_for_integration": 2,
+        "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3665,
-        "blocked": 154,
+        "blocked": 153,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 359,
-    "updatedAt": "2026-12-15T06:10:26.305Z",
+    "updatedAt": "2026-12-15T06:11:07.760Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
