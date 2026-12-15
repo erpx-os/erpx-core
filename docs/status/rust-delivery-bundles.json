@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44323,
+    "revision": 44330,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:34:09.856Z",
-      "expiresAt": "2026-12-15T05:04:09.856Z",
+      "heartbeatAt": "2026-12-15T04:38:25.999Z",
+      "expiresAt": "2026-12-15T05:08:25.999Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452308,8 +452308,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w09",
           "claimedAt": "2026-12-15T04:17:39.473Z",
-          "heartbeatAt": "2026-12-15T04:34:09.856Z",
-          "expiresAt": "2026-12-15T05:04:09.856Z",
+          "heartbeatAt": "2026-12-15T04:38:25.999Z",
+          "expiresAt": "2026-12-15T05:08:25.999Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452487,8 +452487,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w13",
           "claimedAt": "2026-12-15T04:31:13.989Z",
-          "heartbeatAt": "2026-12-15T04:34:09.856Z",
-          "expiresAt": "2026-12-15T05:04:09.856Z",
+          "heartbeatAt": "2026-12-15T04:38:25.999Z",
+          "expiresAt": "2026-12-15T05:08:25.999Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452521,8 +452521,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w14",
           "claimedAt": "2026-12-15T04:34:54.184Z",
-          "heartbeatAt": "2026-12-15T04:34:54.184Z",
-          "expiresAt": "2026-12-15T05:04:54.184Z",
+          "heartbeatAt": "2026-12-15T04:38:25.999Z",
+          "expiresAt": "2026-12-15T05:08:25.999Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452534,6 +452534,108 @@
         "nextAction": "Per r11w11 gap: implement actor-bound people_purchase_controls entry (explicit actor facts mirroring TS current() binds) exact in disabled/shadow/enforced in commercial crate; (company,user) entry stays fail-closed; tests; REPORT composition wiring for trait-widened PurchaseControlsPort.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w15",
+          "claimedAt": "2026-12-15T04:38:41.398Z",
+          "heartbeatAt": "2026-12-15T04:38:41.398Z",
+          "expiresAt": "2026-12-15T05:08:41.398Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.people_payroll.trait_widening",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Design: widen people-core port traits with actor binds",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r11w15/**"
+        ],
+        "resources": [
+          "owner:people-payroll-trait-design"
+        ],
+        "nextAction": "Read-only design (w09 active in same crate): for CompanyAuthorityPort/StaffSettingsPort (r11w06 assignment gap), TemplatesPort/LifecyclePort/DirectoryOptionsPort (r11w03 bind gaps), PurchaseControlsPort (r11w11/r11w14 actor binds): exact new signatures (actor struct fields from TS binds), all in-crate callers/fakes to update, composition adapter shapes (operations assignment-bound fns, commercial actor-bound entry). REPORT only, no source edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w16",
+          "claimedAt": "2026-12-15T04:38:43.127Z",
+          "heartbeatAt": "2026-12-15T04:38:43.127Z",
+          "expiresAt": "2026-12-15T05:08:43.127Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.work_projection.review_backend_design",
+        "owner": "work-projection",
+        "kind": "inventory",
+        "title": "Design: WorkIntakeReviewBackend composition assembly map",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r11w16/**"
+        ],
+        "resources": [
+          "owner:work-review-backend-design"
+        ],
+        "nextAction": "Read-only assembly map for lead: per trait method exact owner fn to call (PgWorkIntakeReviewPeople intake branches, records details+request_access, operations task_detail vs records G2/G3 decision, people-payroll w09 details, workflow flow w10, actor_context w13), tx/connection boundaries, headers/cookie forwarding, mount+boundary+pins steps. REPORT only."
+      },
+      {
+        "id": "cutover.pos.startup_route",
+        "goalId": "G4",
+        "owner": "pos",
+        "kind": "migration",
+        "title": "Implement POS startup exact Rust route(s) in pos crate",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pos/server/src/**"
+        ],
+        "resources": [
+          "owner:pos-startup-route"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w17",
+          "claimedAt": "2026-12-15T04:38:56.065Z",
+          "heartbeatAt": "2026-12-15T04:38:56.065Z",
+          "expiresAt": "2026-12-15T05:08:56.065Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Register entry /api/v1/holdings/{holdingSlug}/pos/startup (blk2): read TS handler+register blockers, implement missing Rust route(s) in pos crate with TS parity, tests; REPORT PDA mount+boundary+pin steps for lead. No composition edits.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452542,11 +452644,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3792,
+      "totalPackets": 3793,
       "migratedPackets": 3651,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 3,
+        "in_progress": 4,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3651,
@@ -452556,7 +452658,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:34:54.194Z",
+    "updatedAt": "2026-12-15T04:38:56.074Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
