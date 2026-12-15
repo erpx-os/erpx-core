@@ -4,14 +4,8 @@ vi.mock('server-only', () => ({}));
 import {
   nativeEffectiveGpoRules,
   nativeGpoRules,
-  nativeGpoRulesOverview,
-  nativeMarkPositionGpoNotRequired,
   nativePositionGpoCommand,
   nativePositionGpoOverview,
-  nativePreviewGpoRule,
-  nativePublishGpoRule,
-  nativeRemoveGpoRule,
-  nativeRetryGpoRuleConfig,
 } from '@erpx/identity-access-server/public/native-position-gpo';
 
 /**
@@ -96,72 +90,9 @@ afterEach(() => {
   delete process.env.ERPX_NATIVE_IDENTITY_ACCESS_CONFIG;
 });
 
-it('reads the native overview over the private Holding target', async () => {
-  const data = await nativeGpoRulesOverview(request(), 'acme');
-  expect(data).toEqual(overview);
-  expect(calls).toHaveLength(1);
-  expect(calls[0].url).toBe('http://127.0.0.1:3311/api/v1/holdings/acme/technology/position-gpo');
-  expect(calls[0].method).toBe('GET');
-  expect(calls[0].headers.get('host')).toBe('acme.jesadakorn.com');
-  expect(calls[0].headers.get('cookie')).toBe('erpx_session=secret');
-  expect(calls[0].headers.get('x-erpx-workspace-branch')).toBe('branch-1');
-});
-
-it('forwards the not-required command with its idempotency key', async () => {
-  const body = { positionId: 'position-1', expectedVersion: 1, reason: 'No Windows policy needed' };
-  await nativeMarkPositionGpoNotRequired(request(), 'acme', body, 'key-not-required');
-  expect(calls[0].url).toBe('http://127.0.0.1:3311/api/v1/holdings/acme/technology/position-gpo/not-required');
-  expect(calls[0].headers.get('idempotency-key')).toBe('key-not-required');
-  expect(calls[0].body).toEqual(body);
-});
-
 it('rejects an unmounted command before any transport call', async () => {
   await expect(nativePositionGpoCommand(request(), 'acme', 'unknown', {}, 'key')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(calls).toHaveLength(0);
-});
-
-it('translates the gpo-rules preview payload and projects its reviewed result', async () => {
-  const input = {
-    target: { kind: 'position', id: 'position-1' }, expectedVersion: 0,
-    connectionId: 'conn-1', gpoId: 'gpo-1', userFilterGroupId: 'group-1',
-    computerTargetOuId: 'ou-1', reason: 'Assign inherited organization policy',
-  };
-  const result = await nativePreviewGpoRule(request(), 'acme', input);
-  expect(calls[0].url).toBe('http://127.0.0.1:3311/api/v1/holdings/acme/technology/position-gpo/preview');
-  expect(calls[0].body).toEqual({
-    positionId: 'position-1', expectedVersion: 0, connectionId: 'conn-1', gpoId: 'gpo-1',
-    userFilterGroupId: 'group-1', computerTargetOuId: 'ou-1', reason: input.reason,
-  });
-  expect(result).toMatchObject({
-    token: preview.token,
-    target: { kind: 'position', id: 'position-1' },
-    targetName: 'Head',
-    positions: [{ id: 'position-1', title: 'Head' }],
-    holders: [{ personId: 'person-1', engagementId: 'engagement-1', name: 'Ada', accountIds: ['account-1'] }],
-    changes: { add: ['account-1'], remove: [], retained: [] },
-    inheritedByFuturePositions: false,
-    endpointStatus: 'unconfirmed',
-  });
-});
-
-it('forwards the reviewed token and key on publish', async () => {
-  await nativePublishGpoRule(request(), 'acme', {
-    target: { kind: 'position', id: 'position-1' }, expectedVersion: 0,
-    connectionId: 'conn-1', gpoId: 'gpo-1', userFilterGroupId: 'group-1',
-    computerTargetOuId: 'ou-1', reason: 'Assign reviewed policy', previewToken: 'a'.repeat(64),
-  }, 'key-publish');
-  expect(calls[0].url).toBe('http://127.0.0.1:3311/api/v1/holdings/acme/technology/position-gpo/publish');
-  expect(calls[0].headers.get('idempotency-key')).toBe('key-publish');
-  expect(calls[0].body).toMatchObject({ positionId: 'position-1', previewToken: 'a'.repeat(64) });
-});
-
-it('resolves a rule id to its Position for remove and config retry', async () => {
-  await nativeRemoveGpoRule(request(), 'acme', { id: 'rule-1', expectedVersion: 1, reason: 'Remove direct rule', previewToken: 'a'.repeat(64) }, 'key-remove');
-  expect(calls.map(call => call.url.split('/').pop())).toEqual(['position-gpo', 'unmap']);
-  expect(calls[1].body).toMatchObject({ positionId: 'position-1', expectedVersion: 1, previewToken: 'a'.repeat(64) });
-  calls = [];
-  await nativeRetryGpoRuleConfig(request(), 'acme', { id: 'rule-1', expectedVersion: 1, reason: 'Retry config' }, 'key-retry');
-  expect(calls[1].body).toEqual({ positionId: 'position-1', expectedVersion: 1, reason: 'Retry config' });
 });
 
 it('projects the native overview into the owner read ports', async () => {

@@ -65610,6 +65610,32 @@
       ]
     },
     {
+      "id": "identity_access.technology-gpo-rules-route-retirement.unit",
+      "lane": "unit",
+      "owner": "identity-access",
+      "modules": [
+        "identity-access"
+      ],
+      "files": [
+        "tests/unit/identity_access/technology-gpo-rules-route-retirement.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Technology gpo-rules are native-owned in Rust; the TS branch must never return."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/identity-access-server"
+      ]
+    },
+    {
       "id": "identity_access.throttle.integration",
       "lane": "integration",
       "owner": "identity_access",

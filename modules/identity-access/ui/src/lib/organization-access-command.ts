@@ -19,10 +19,18 @@ export function validOrganizationAccessResult(path: string, input: Row, key: str
   if (path === "/people/organization/position-moves/preview") return typeof data.previewToken === "string" && !!data.previewToken && positive(data.expiresAt) && typeof data.ready === "boolean" && strings(data.blockers) && Array.isArray(data.people) && data.affectedCount === data.people.length && row(data.before) && row(data.after) && row(data.policyChanges) && data.effectiveAt === input.effectiveAt && data.timezone === input.timezone;
   if (preview(path)) return typeof data.token === "string" && !!data.token && positive(data.expiresAt) && row(data.target) && Array.isArray(data.positions) && Array.isArray(data.holders) && row(data.changes) && [data.changes.add, data.changes.remove, data.changes.retained].every(strings) && data.endpointStatus === "unconfirmed";
   if (path === "/technology/gpo-rules/not-required") return data.positionId === input.positionId && data.version === Number(input.expectedVersion) + 1 && data.status === "not_required";
-  if (path === "/technology/gpo-rules/retry-config") return data.id === input.id && data.status === "pending";
+  if (path === "/technology/gpo-rules/retry-config") return data.status === "pending" && (data.id === input.id || (typeof data.positionId === "string" && !!data.positionId));
   if (path === "/technology/position-gpo/retry") return data.id === input.id && data.version === Number(input.expectedVersion) + 1 && data.status === "queued";
-  if (path === "/technology/gpo-rules/publish") return data.id === (input.id ?? `gpo-rule-${key}`) && data.version === Number(input.expectedVersion) + 1 && positive(data.revision) && data.status === "pending" && data.endpointStatus === "unconfirmed";
-  if (path === "/technology/gpo-rules/remove") return data.id === input.id && data.version === Number(input.expectedVersion) + 1 && positive(data.revision) && data.active === false && data.queuedForReconciliation === true;
+  if (path === "/technology/gpo-rules/publish") {
+    const native = typeof data.positionId === "string" && data.positionId === (row(input.target) ? input.target.id : undefined) && data.directoryStatus === "pending";
+    const legacy = data.id === (input.id ?? `gpo-rule-${key}`) && data.status === "pending";
+    return (native || legacy) && data.version === Number(input.expectedVersion) + 1 && positive(data.revision) && data.endpointStatus === "unconfirmed";
+  }
+  if (path === "/technology/gpo-rules/remove") {
+    const native = typeof data.positionId === "string" && !!data.positionId && data.mapped === false;
+    const legacy = data.id === input.id && data.active === false;
+    return (native || legacy) && data.version === Number(input.expectedVersion) + 1 && positive(data.revision) && data.queuedForReconciliation === true;
+  }
   if (path === "/people/lifecycle/placements/submit") return data.id === (input.id ?? `lifecycle-${key}`) && data.version === Number(input.expectedVersion ?? 0) + 1 && data.status === "scheduled";
   if (path === "/people/organization/position-moves/submit") return data.id === `position-move-${key}` && data.version === 1 && data.status === "scheduled" && data.effectiveAt === input.effectiveAt;
   const id = /^\/people\/organization\/position-moves\/([^/]+)\/cancel$/.exec(path)?.[1];

@@ -17,13 +17,6 @@ import { directoryOperationsApi } from "@erpx/identity-access-server/public/dire
 import {
   nativePositionGpoCommand,
   nativePositionGpoOverview,
-  nativeGpoRulesOverview,
-  nativePreviewGpoRule,
-  nativePublishGpoRule,
-  nativePreviewRemoveGpoRule,
-  nativeRemoveGpoRule,
-  nativeRetryGpoRuleConfig,
-  nativeMarkPositionGpoNotRequired,
 } from "@erpx/identity-access-server/public/native-position-gpo";
 import { readAdminOrganization } from "@erpx/platform-workplace/lib/native-admin-organization";
 import {bindProvisioningEvidence} from "@erpx/platform-administration-server/public/system-evidence";
@@ -39,7 +32,6 @@ export async function GET(request: Request, context: Context) {
     return Response.json(
       canonicalDestinationLinks({
         data: path[0] === "organization" ? await organization()
-          : path[0] === "gpo-rules" ? await nativeGpoRulesOverview(request, holdingSlug)
           : path[0]==="position-gpo" ? await nativePositionGpoOverview(request, holdingSlug) : await technologyData(
           write as PostgresDatabase,
           iamActorFromWork(actor),
@@ -86,15 +78,6 @@ export async function POST(request: Request, context: Context) {
           request.headers,
         ),
       }));
-    if (path[0] === "gpo-rules") {
-      if (path[1] === "not-required") return Response.json(canonicalDestinationLinks({ data: await nativeMarkPositionGpoNotRequired(request, holdingSlug, raw, key) }));
-      if (path[1] === "preview") return Response.json(canonicalDestinationLinks({ data: await nativePreviewGpoRule(request, holdingSlug, raw) }));
-      if (path[1] === "publish") return Response.json(canonicalDestinationLinks({ data: await nativePublishGpoRule(request, holdingSlug, raw, key) }));
-      if (path[1] === "remove-preview") return Response.json(canonicalDestinationLinks({ data: await nativePreviewRemoveGpoRule(request, holdingSlug, raw) }));
-      if (path[1] === "remove") return Response.json(canonicalDestinationLinks({ data: await nativeRemoveGpoRule(request, holdingSlug, raw, key) }));
-      if (path[1] === "retry-config") return Response.json(canonicalDestinationLinks({ data: await nativeRetryGpoRuleConfig(request, holdingSlug, raw, key) }));
-      throw new ApiError(404, "NOT_FOUND", "GPO rule operation not found.");
-    }
     if(path[0]==="position-gpo" && path[1]==="preview")return Response.json(canonicalDestinationLinks({data:await nativePositionGpoCommand(request, holdingSlug, "preview", raw, key)}));
     if(path[0]==="position-gpo" && path[1]==="publish")return Response.json(canonicalDestinationLinks({data:await nativePositionGpoCommand(request, holdingSlug, "publish", raw, key)}));
     if(path[0]==="position-gpo" && path[1]==="unmap-preview")return Response.json(canonicalDestinationLinks({data:await nativePositionGpoCommand(request, holdingSlug, "unmap-preview", raw, key)}));
