@@ -147,6 +147,7 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('executive', 'GET', 'executive/{id}/context'),
   t('executive', 'GET', 'executive/{id}/evidence'),
   t('executive', 'GET', 'executive/{id}/evidence/{metric}/{recordId}'),
+  t('iam', 'GET', 'iam/user-management'),
 ];
 
 /** Holding prefixes: any method at or under the prefix is native. */

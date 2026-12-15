@@ -129,10 +129,6 @@ fn configure(
 fn finish(targets: BTreeMap<(String, String), Arc<AccessPorts>>) -> Router {
     Router::new()
         .route(
-            "/api/v1/holdings/{holding_slug}/people/access",
-            get(metadata),
-        )
-        .route(
             "/api/v1/holdings/{holding_slug}/people/access/tree",
             get(metadata),
         )
@@ -429,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn subpaths_dispatch_and_gate_on_iam_read() {
         let base = "/api/v1/holdings/acme/people/access";
-        let (code, body) = serve(ports(false), request(base, "iam.read")).await;
+        let (code, body) = serve(ports(false), request(&format!("{base}/tree"), "iam.read")).await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["root"], json!("root"));
 
@@ -456,10 +452,10 @@ mod tests {
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("COMPARISON_LIMIT"));
 
-        let (code, _) = serve(ports(false), request(base, "people.read")).await;
+        let (code, _) = serve(ports(false), request(&format!("{base}/tree"), "people.read")).await;
         assert_eq!(code, 403);
 
-        let (code, _) = serve(ports(true), request(base, "iam.read")).await;
+        let (code, _) = serve(ports(true), request(&format!("{base}/tree"), "iam.read")).await;
         assert_eq!(code, 503);
     }
 

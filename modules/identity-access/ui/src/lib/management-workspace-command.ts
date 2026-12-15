@@ -49,7 +49,7 @@ export function createManagementWorkspaceCommands(current: () => Current | null 
     return value.data;
   }
   async function read(api: string, assertCurrent: () => void) {
-    const data = await json(api + "/management", {cache: "no-store"}, assertCurrent);
+    const data = await json(api.replace(/\/people\/access$/, "/iam") + "/user-management", {cache: "no-store"}, assertCurrent);
     if (!snapshot(data)) throw Error("The current management snapshot is incomplete. Recover the original request.");
     return data;
   }

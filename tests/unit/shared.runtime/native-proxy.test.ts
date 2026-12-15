@@ -421,8 +421,8 @@ it('keeps gateway native templates 1:1 with the pin slice for IAM leave executiv
  const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[];platform:{host:string;method:string;path:string}[]};
  const expected=pin.holdingPaths.flatMap(r=>{const f=fam(r.path);return f?[{family:f,method:r.method,path:r.path}]:[];});
  expect(gwTemplates).toEqual(expected);
- expect(gwTemplates.length).toBe(132);
- for(const [family,want] of [['iam',19],['leave',11],['executive',24],['commerce',35],['expenses',20],['invoicing',13],['calendar',10]] as const)expect(gwCount(family)).toBe(want);
+ expect(gwTemplates.length).toBe(133);
+ for(const [family,want] of [['iam',20],['leave',11],['executive',24],['commerce',35],['expenses',20],['invoicing',13],['calendar',10]] as const)expect(gwCount(family)).toBe(want);
  expect(gwPrefixes.map(x=>x.prefix)).toEqual(pin.holdingPrefixes.filter(p=>fam(p)==='calendar'));
  expect(gwPlatform).toEqual(pin.platform.filter(r=>r.path.includes('executive')));
  expect(gwIsNative('POST','leave-requests/abc/approve')).toBe(true);
@@ -434,7 +434,7 @@ it('keeps gateway native templates 1:1 with the pin slice for IAM leave executiv
  expect(gwTemplateMatches('a/{id}/b','a/x%20y/b')).toBe(true);
  expect(gwTemplateMatches('a/{1bad}/b','a/x/b')).toBe(false);
  const expanded=gwExpand('acme.jesadakorn.com','acme');
- expect(expanded.length).toBe(147);
+ expect(expanded.length).toBe(148);
  expect(expanded[0]).toBe('acme.jesadakorn.com|/api/v1/holdings/acme/calendar');
  expect(expanded[expanded.length-1]).toBe('ezze-dev.jesadakorn.com|DELETE|/api/mcp/executive');
 });

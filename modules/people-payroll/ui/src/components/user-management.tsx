@@ -184,7 +184,7 @@ export function UserManagement({
     setScreen("results");
   };
   async function refresh() {
-    setData(await request<ManagementSnapshot>(api + "/management"));
+    setData(await request<ManagementSnapshot>(iamApi + "/user-management"));
   }
   async function prepare(change: ManagementChange) {
     setBusy(true);

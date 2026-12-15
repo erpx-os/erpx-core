@@ -198,6 +198,7 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Executive, "GET", "executive/{id}/context"),
     t(GwFamily::Executive, "GET", "executive/{id}/evidence"),
     t(GwFamily::Executive, "GET", "executive/{id}/evidence/{metric}/{recordId}"),
+    t(GwFamily::Iam, "GET", "iam/user-management"),
 ];
 
 /// Holding prefixes: any method at or under the prefix is native. Mirrors the

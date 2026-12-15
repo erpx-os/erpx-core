@@ -7815,6 +7815,8 @@ async fn assemble_checked(
         let mut people_payroll_command_targets = Vec::new();
         let mut people_payroll_native_companies = std::collections::BTreeMap::new();
         let mut people_evaluation_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut people_access_targets = Vec::new();
         let mut people_catchall_read_targets = Vec::new();
         let mut people_country_pack_targets = Vec::new();
         let mut people_payroll_money_read_targets = Vec::new();
@@ -12137,6 +12139,23 @@ Arc::new(crate::legal::LegalService::new(
                     holding.host.clone(),
                     holding.registration.slug.clone(),
                     pools[i + 1].clone(),
+                ));
+                #[cfg(feature = "existing-business")]
+                people_access_targets.push((
+                    erpx_people_payroll_server::public::native_r3_people_access::AccessTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    std::sync::Arc::new(
+                        erpx_people_payroll_server::public::native_r3_people_access::AccessPorts {
+                            data: std::sync::Arc::new(
+                                crate::people_access_data::PeopleAccessData::bind(
+                                    pools[i + 1].clone(),
+                                    pools[0].clone(),
+                                ),
+                            ),
+                        },
+                    ),
                 ));
                 people_catchall_read_targets.push((
                     erpx_people_payroll_server::public::native_r3_people_catchall_reads::CatchallReadsTarget {
@@ -16634,6 +16653,15 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_people_payroll_server::public::native_r3_people_catchall_reads::router(
                     people_catchall_read_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !people_access_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_people_access::router(
+                    people_access_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
             );

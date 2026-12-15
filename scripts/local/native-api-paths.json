@@ -247,7 +247,6 @@
       "method": "POST",
       "path": "pos/startup/warehouses"
     },
-
     {
       "method": "GET",
       "path": "profiles/{userId}"
@@ -2743,6 +2742,26 @@
     {
       "method": "GET",
       "path": "people/templates"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/tree"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/entries"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/objects/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/compare"
+    },
+    {
+      "method": "GET",
+      "path": "iam/user-management"
     }
   ],
   "platform": [

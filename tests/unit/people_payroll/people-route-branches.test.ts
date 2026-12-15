@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { nativeApiPath } from '../../../scripts/local/native-api-proxy';
 
 // Branch pin for /api/v1/holdings/{slug}/people/[...path] (workplace catch-all)
-// and /people/access/[[...path]] at base 8daf41628b. Only branches proven
+// Only branches proven
 // native-mounted (composition) + gated (private_development_api.rs arm per
 // subpath) were deleted from TS; the route files remain because every other
 // branch is TS-only, hybrid, or ungated (pinned below). Lead next actions:
@@ -16,8 +16,6 @@ const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const route =
   'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts';
-const accessRoute =
-  'products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts';
 const gateway = 'platform/composition/src/private_development_api.rs';
 const summaryHttp = 'modules/people-payroll/server/src/adapters/payroll_summary_http.rs';
 const runHttp = 'modules/people-payroll/server/src/adapters/payroll_run_http.rs';
@@ -100,11 +98,9 @@ describe('people catch-all retired payroll branches are native transport', () =>
   it('keeps the catch-all and access route files for the branches that remain TS-owned', () => {
     const files = [
       route,
-      accessRoute,
       'apps/people/src/app/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts',
       'apps/learn/src/app/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts',
       'apps/projects/src/app/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts',
-      'apps/people/src/app/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts',
     ];
     for (const file of files) expect(existsSync(resolve(root, file)), file).toBe(true);
     const source = read(route);
@@ -123,9 +119,6 @@ describe('people catch-all retired payroll branches are native transport', () =>
     ]) {
       expect(source, marker).toContain(marker);
     }
-    const access = read(accessRoute);
-    expect(access).toContain('peopleAccessData');
-    expect(access).toContain('nativeUserManagementRead');
   });
 
   it('planned gateway entries match every registered Holding without a rewrite', () => {

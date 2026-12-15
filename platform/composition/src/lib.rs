@@ -292,6 +292,8 @@ pub mod operations;
 #[cfg(feature = "existing-business")]
 pub mod people_hr_settings_bind;
 #[cfg(feature = "existing-business")]
+pub mod people_access_data;
+#[cfg(feature = "existing-business")]
 pub mod posts_beta_bindings;
 pub mod guided_intake;
 pub mod assistant;
