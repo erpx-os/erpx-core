@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43719,
+    "revision": 43722,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:07:43.096Z",
-      "expiresAt": "2026-12-15T02:37:43.096Z",
+      "heartbeatAt": "2026-12-15T02:08:06.142Z",
+      "expiresAt": "2026-12-15T02:38:06.142Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:07:43.096Z",
-          "expiresAt": "2026-12-15T02:37:43.096Z",
+          "heartbeatAt": "2026-12-15T02:08:06.142Z",
+          "expiresAt": "2026-12-15T02:38:06.142Z",
           "generation": 358
         },
         "baseSha": null,
@@ -126398,10 +126398,10 @@
         ],
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w39",
-          "claimedAt": "2026-12-15T02:03:15.275Z",
-          "heartbeatAt": "2026-12-15T02:07:43.096Z",
-          "expiresAt": "2026-12-15T02:37:43.096Z",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-15T02:08:07.555Z",
+          "heartbeatAt": "2026-12-15T02:08:07.555Z",
+          "expiresAt": "2026-12-15T02:38:07.555Z",
           "generation": 358
         },
         "baseSha": null,
@@ -126426,14 +126426,14 @@
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "r10w20 partial (.scratch/dev/lanes/r10w20/REPORT.md): Rust collaboration check passed, census + deletion patch draft written, PG handover suite still running at freeze (4C temp-unpin sequence). Replacement lane r10w39: finish PG suite, apply deletion patch if green.",
+        "nextAction": "r10w39 GO (.scratch/dev/lanes/r10w39/REPORT.md): PG handover suite green 8/8 (lib social 75/22 pass; social_http 1 unrelated fail story-create 201vs200 at rust-social-http.test.rs:516, clean-tree rerun at train). Deletion patch .scratch/dev/lanes/r10w39/deletion.patch (9 files +9/-108, apply-check PASS, census publishHandover=0 after). Lead train: apply patch + r10w20 report section 10-11 test conversions (4 test files import deleted symbol), rerun social_http clean-tree, commit, stamp.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w20",
-          "at": "2026-12-15T02:03:14.591Z",
+          "agentId": "r10w39",
+          "at": "2026-12-15T02:08:06.837Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "r10w20 partial (.scratch/dev/lanes/r10w20/REPORT.md): Rust collaboration check passed, census + deletion patch draft written, PG handover suite still running at freeze (4C temp-unpin sequence). Replacement lane r10w39: finish PG suite, apply deletion patch if green."
+          "nextAction": "r10w39 GO (.scratch/dev/lanes/r10w39/REPORT.md): PG handover suite green 8/8 (lib social 75/22 pass; social_http 1 unrelated fail story-create 201vs200 at rust-social-http.test.rs:516, clean-tree rerun at train). Deletion patch .scratch/dev/lanes/r10w39/deletion.patch (9 files +9/-108, apply-check PASS, census publishHandover=0 after). Lead train: apply patch + r10w20 report section 10-11 test conversions (4 test files import deleted symbol), rerun social_http clean-tree, commit, stamp."
         },
         "scopeRefinementRequired": false
       },
@@ -445758,8 +445758,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w40",
           "claimedAt": "2026-12-15T02:07:47.261Z",
-          "heartbeatAt": "2026-12-15T02:07:47.261Z",
-          "expiresAt": "2026-12-15T02:37:47.261Z",
+          "heartbeatAt": "2026-12-15T02:08:06.142Z",
+          "expiresAt": "2026-12-15T02:38:06.142Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445961,8 +445961,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w38",
           "claimedAt": "2026-12-15T02:02:42.226Z",
-          "heartbeatAt": "2026-12-15T02:07:43.096Z",
-          "expiresAt": "2026-12-15T02:37:43.096Z",
+          "heartbeatAt": "2026-12-15T02:08:06.142Z",
+          "expiresAt": "2026-12-15T02:38:06.142Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445996,8 +445996,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w41",
           "claimedAt": "2026-12-15T02:07:47.947Z",
-          "heartbeatAt": "2026-12-15T02:07:47.947Z",
-          "expiresAt": "2026-12-15T02:37:47.947Z",
+          "heartbeatAt": "2026-12-15T02:08:06.142Z",
+          "expiresAt": "2026-12-15T02:38:06.142Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446031,7 +446031,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:07:47.955Z",
+    "updatedAt": "2026-12-15T02:08:07.564Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
