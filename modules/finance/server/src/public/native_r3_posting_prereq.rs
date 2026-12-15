@@ -16,7 +16,7 @@ pub use crate::adapters::native_r3_posting_prereq::{
     SupplyPostingPrerequisitesView, SupplyViewFacts, SALES_CAPABILITY, SUPPLY_CAPABILITIES,
 };
 pub use crate::adapters::native_r3_posting_prereq_pg::{
-    BridgePostingPrereqSessionPort, PgPostingPrereqBackend, PostingPrereqPurchasePort,
+    BridgePostingPrereqSessionPort, PgPostingPrereqBackend, confirm_rate_writer, PostingPrereqPurchasePort,
     PostingPrereqSession, PostingPrereqSessionContext, PostingPrereqSessionPort,
     PostingPrereqSessionResolver, UnavailablePostingPrereqPurchasePort,
     UnavailablePostingPrereqSessionPort,

@@ -1581,7 +1581,7 @@ async fn validate_sales_accounts(
 
 /// TS `confirmManualRate` writer inside the posting command: positivity
 /// (after the family purchase/context guards), replay, insert + receipt.
-async fn confirm_rate_writer(
+pub async fn confirm_rate_writer(
     connection: &mut PgConnection,
     actor: &SalesInvoiceCommandActor,
     key: &erpx_platform_shared_server::public::CommandKey,

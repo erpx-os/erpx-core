@@ -174,7 +174,7 @@ fn sha256_hex(preimage: &str) -> String {
         .collect()
 }
 
-fn json_str(value: &str) -> String {
+pub(crate) fn json_str(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
@@ -339,52 +339,52 @@ fn purchase_verdict(
 }
 
 #[derive(Clone, Debug)]
-struct ChartRow {
-    id: String,
-    name: String,
-    base_currency: String,
-    status: String,
-    source: String,
+pub(crate) struct ChartRow {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) base_currency: String,
+    pub(crate) status: String,
+    pub(crate) source: String,
 }
 
 #[derive(Clone, Debug)]
-struct AccountRow {
-    id: String,
-    chart_id: String,
-    code: String,
-    name: String,
-    category: String,
-    currency: Option<String>,
-    control_kind: String,
-    status: String,
-    source: String,
+pub(crate) struct AccountRow {
+    pub(crate) id: String,
+    pub(crate) chart_id: String,
+    pub(crate) code: String,
+    pub(crate) name: String,
+    pub(crate) category: String,
+    pub(crate) currency: Option<String>,
+    pub(crate) control_kind: String,
+    pub(crate) status: String,
+    pub(crate) source: String,
 }
 
 #[derive(Clone, Debug)]
-struct KindSourceRow {
-    kind: String,
-    source: String,
+pub(crate) struct KindSourceRow {
+    pub(crate) kind: String,
+    pub(crate) source: String,
 }
 
 #[derive(Clone, Debug)]
-struct EditionRow {
-    id: String,
-    version: i64,
-    status: String,
-    chart_id: String,
-    currency: String,
-    receivable_account_id: String,
-    revenue_account_id: String,
-    tax_account_id: Option<String>,
-    source: String,
+pub(crate) struct EditionRow {
+    pub(crate) id: String,
+    pub(crate) version: i64,
+    pub(crate) status: String,
+    pub(crate) chart_id: String,
+    pub(crate) currency: String,
+    pub(crate) receivable_account_id: String,
+    pub(crate) revenue_account_id: String,
+    pub(crate) tax_account_id: Option<String>,
+    pub(crate) source: String,
 }
 
 #[derive(Clone, Debug, Default)]
-struct Refs {
-    charts: Vec<ChartRow>,
-    accounts: Vec<AccountRow>,
+pub(crate) struct Refs {
+    pub(crate) charts: Vec<ChartRow>,
+    pub(crate) accounts: Vec<AccountRow>,
     /// TS `references.image`: JSON of the chart/account source strings.
-    image: String,
+    pub(crate) image: String,
 }
 
 fn sources_array(sources: &[String]) -> String {
@@ -529,17 +529,17 @@ fn service_json(effective: &Option<Value>) -> String {
 }
 
 #[derive(Clone, Debug)]
-struct FinanceState {
-    refs: Refs,
-    defaults: Option<EditionRow>,
-    expected_sales_defaults: Option<(String, i64)>,
-    service: String,
-    history_invalid: bool,
-    defaults_blocked: bool,
-    image: String,
+pub(crate) struct FinanceState {
+    pub(crate) refs: Refs,
+    pub(crate) defaults: Option<EditionRow>,
+    pub(crate) expected_sales_defaults: Option<(String, i64)>,
+    pub(crate) service: String,
+    pub(crate) history_invalid: bool,
+    pub(crate) defaults_blocked: bool,
+    pub(crate) image: String,
 }
 
-async fn read_finance_state(
+pub(crate) async fn read_finance_state(
     connection: &mut PgConnection,
     company_id: &str,
 ) -> PgResult<FinanceState> {
@@ -624,13 +624,13 @@ async fn read_finance_state(
 }
 
 #[derive(Clone, Debug)]
-struct DocumentState {
-    history: bool,
-    goods: bool,
-    image: String,
+pub(crate) struct DocumentState {
+    pub(crate) history: bool,
+    pub(crate) goods: bool,
+    pub(crate) image: String,
 }
 
-async fn read_document_state(
+pub(crate) async fn read_document_state(
     connection: &mut PgConnection,
     company_id: &str,
 ) -> PgResult<DocumentState> {
@@ -658,13 +658,13 @@ async fn read_document_state(
 }
 
 #[derive(Clone, Debug)]
-struct ProductionState {
-    economics: bool,
-    economic_image: String,
-    image: String,
+pub(crate) struct ProductionState {
+    pub(crate) economics: bool,
+    pub(crate) economic_image: String,
+    pub(crate) image: String,
 }
 
-async fn read_production_state(
+pub(crate) async fn read_production_state(
     connection: &mut PgConnection,
     company_id: &str,
 ) -> PgResult<ProductionState> {
@@ -683,12 +683,12 @@ async fn read_production_state(
 }
 
 #[derive(Clone, Debug)]
-struct StockState {
-    economics: bool,
-    image: String,
+pub(crate) struct StockState {
+    pub(crate) economics: bool,
+    pub(crate) image: String,
 }
 
-async fn read_stock_state(connection: &mut PgConnection, company_id: &str) -> PgResult<StockState> {
+pub(crate) async fn read_stock_state(connection: &mut PgConnection, company_id: &str) -> PgResult<StockState> {
     let row = sqlx::query(STOCK_STATE_SQL)
         .bind(company_id)
         .bind(company_id)
@@ -703,7 +703,7 @@ async fn read_stock_state(connection: &mut PgConnection, company_id: &str) -> Pg
     })
 }
 
-fn configuration_json(configuration: &Option<Value>) -> String {
+pub(crate) fn configuration_json(configuration: &Option<Value>) -> String {
     let Some(configuration) = configuration else {
         return "null".to_owned();
     };
@@ -727,7 +727,7 @@ fn configuration_json(configuration: &Option<Value>) -> String {
     )
 }
 
-fn expected_sales_defaults_json(expected: &Option<(String, i64)>) -> String {
+pub(crate) fn expected_sales_defaults_json(expected: &Option<(String, i64)>) -> String {
     match expected {
         Some((id, version)) => format!("{{\"id\":{},\"version\":{}}}", json_str(id), version),
         None => "null".to_owned(),
@@ -837,7 +837,7 @@ fn manufacturing_unavailable(company_id: &str, reason: &'static str) -> Value {
 
 /// TS `requireFinanceMoneyScale`: ISO scale (definition scale, else the
 /// company-configured scale) must resolve and must be 2.
-async fn require_money_scale(
+pub(crate) async fn require_money_scale(
     connection: &mut PgConnection,
     company_id: &str,
     currency: &str,
@@ -867,7 +867,7 @@ async fn require_money_scale(
 }
 
 /// TS `validateCommercePostingFinanceReferences` over already-read refs.
-async fn validate_references(
+pub(crate) async fn validate_references(
     connection: &mut PgConnection,
     company_id: &str,
     refs: &Refs,
