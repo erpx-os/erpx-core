@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43769,
+    "revision": 43779,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:26:57.631Z",
-      "expiresAt": "2026-12-15T02:56:57.631Z",
+      "heartbeatAt": "2026-12-15T02:27:43.863Z",
+      "expiresAt": "2026-12-15T02:57:43.863Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:26:57.631Z",
-          "expiresAt": "2026-12-15T02:56:57.631Z",
+          "heartbeatAt": "2026-12-15T02:27:43.863Z",
+          "expiresAt": "2026-12-15T02:57:43.863Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446283,8 +446283,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w48",
           "claimedAt": "2026-12-15T02:18:48.931Z",
-          "heartbeatAt": "2026-12-15T02:26:57.631Z",
-          "expiresAt": "2026-12-15T02:56:57.631Z",
+          "heartbeatAt": "2026-12-15T02:27:43.863Z",
+          "expiresAt": "2026-12-15T02:57:43.863Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446319,8 +446319,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w49",
           "claimedAt": "2026-12-15T02:25:45.771Z",
-          "heartbeatAt": "2026-12-15T02:26:57.631Z",
-          "expiresAt": "2026-12-15T02:56:57.631Z",
+          "heartbeatAt": "2026-12-15T02:27:43.863Z",
+          "expiresAt": "2026-12-15T02:57:43.863Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446355,8 +446355,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:26:57.631Z",
-          "expiresAt": "2026-12-15T02:56:57.631Z",
+          "heartbeatAt": "2026-12-15T02:27:43.863Z",
+          "expiresAt": "2026-12-15T02:57:43.863Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446386,13 +446386,48 @@
         "resources": [
           "owner:inventory"
         ],
+        "status": "blocked",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": "handoff",
+        "nextAction": "r10w51 complete (.scratch/dev/lanes/r10w51/REPORT.md): inventory legacy imports 19->0 in lane scope (16 clean files committed train r10-12; 3 shared-dirty record-purchase files carry predicate-lane hunks + w51 import lines, commit deferred to predicate lane coordination; finance-record-sources.ts + native_initial_physical_reads/http.rs foreign WIP untouched). tsc clean, vitest 527 pass (17 pre-existing fails baseline-proven). Next C3 batch: collaboration/pms/pos/projects (r10w52-55).",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w51",
+          "at": "2026-12-15T02:27:44.566Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w51 complete (.scratch/dev/lanes/r10w51/REPORT.md): inventory legacy imports 19->0 in lane scope (16 clean files committed train r10-12; 3 shared-dirty record-purchase files carry predicate-lane hunks + w51 import lines, commit deferred to predicate lane coordination; finance-record-sources.ts + native_initial_physical_reads/http.rs foreign WIP untouched). tsc clean, vitest 527 pass (17 pre-existing fails baseline-proven). Next C3 batch: collaboration/pms/pos/projects (r10w52-55)."
+        },
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.collaboration.purchase-boundary-wave-c3",
+        "goalId": "G4",
+        "owner": "collaboration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave C3: collaboration purchase-boundary adopters switch to primed client",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/collaboration/server/src/**",
+          "tests/unit/collaboration/**"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
         "status": "in_progress",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w51",
-          "claimedAt": "2026-12-15T02:23:12.034Z",
-          "heartbeatAt": "2026-12-15T02:26:57.631Z",
-          "expiresAt": "2026-12-15T02:56:57.631Z",
+          "agentId": "r10w52",
+          "claimedAt": "2026-12-15T02:27:48.445Z",
+          "heartbeatAt": "2026-12-15T02:27:48.445Z",
+          "expiresAt": "2026-12-15T02:57:48.445Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446401,7 +446436,112 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (inventory ~19 importer files) and .scratch/dev/lanes/r10w44/REPORT.md (landed commerce C2 recipe). Switch inventory adopters from legacy purchase-command-boundary to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only users specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in inventory crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w51/REPORT.md with census delta.",
+        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (collaboration ~8 importer files) and .scratch/dev/lanes/r10w44/REPORT.md (commerce C2 recipe) + r10w51 REPORT (inventory recipe). Switch collaboration adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. NOTE: TS inbox reader files (adapters/inbox.ts, application/inbox.ts, public/inbox.ts) are Patch B deletion targets — do not adopt boundary there; report if they appear in census. Final state: zero legacy specifier imports in collaboration crate outside Patch B files. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w52/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.pms.purchase-boundary-wave-c3",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave C3: pms purchase-boundary adopters switch to primed client",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/**",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:pms"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w53",
+          "claimedAt": "2026-12-15T02:27:49.974Z",
+          "heartbeatAt": "2026-12-15T02:27:49.974Z",
+          "expiresAt": "2026-12-15T02:57:49.974Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (pms ~8 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch pms adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in pms crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w53/REPORT.md with census delta.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.pos.purchase-boundary-wave-c3",
+        "goalId": "G4",
+        "owner": "pos",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave C3: pos purchase-boundary adopters switch to primed client",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pos/server/src/**",
+          "tests/unit/pos/**"
+        ],
+        "resources": [
+          "owner:pos"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w54",
+          "claimedAt": "2026-12-15T02:27:51.433Z",
+          "heartbeatAt": "2026-12-15T02:27:51.433Z",
+          "expiresAt": "2026-12-15T02:57:51.433Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (pos ~8 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch pos adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in pos crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w54/REPORT.md with census delta.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.projects.purchase-boundary-wave-c3",
+        "goalId": "G4",
+        "owner": "projects",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave C3: projects purchase-boundary adopters switch to primed client",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/projects/server/src/**",
+          "tests/unit/projects/**"
+        ],
+        "resources": [
+          "owner:projects"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w55",
+          "claimedAt": "2026-12-15T02:27:52.838Z",
+          "heartbeatAt": "2026-12-15T02:27:52.838Z",
+          "expiresAt": "2026-12-15T02:57:52.838Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (projects ~7 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch projects adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in projects crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w55/REPORT.md with census delta.",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -446412,21 +446552,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3686,
+      "totalPackets": 3690,
       "migratedPackets": 3578,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 5,
+        "in_progress": 8,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3578,
-        "blocked": 102,
+        "blocked": 103,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:26:58.342Z",
+    "updatedAt": "2026-12-15T02:27:52.847Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
