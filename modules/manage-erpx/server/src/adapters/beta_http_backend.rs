@@ -74,7 +74,7 @@ const COOKIE: HeaderName = HeaderName::from_static("cookie");
 /// Organization registry kind `org_read_active_branches`
 /// (`organization_owner_write.rs`), `?` form translated to `$n`:
 /// binds `[company_id, branch_id, branch_id]`.
-const BRANCHES_SQL: &str = "SELECT id,display_name FROM organization_nodes WHERE kind='branch' AND company_id=$1 AND status='active' AND ($2::text IS NULL OR id=$3)";
+pub(crate) const BRANCHES_SQL: &str = "SELECT id,display_name FROM organization_nodes WHERE kind='branch' AND company_id=$1 AND status='active' AND ($2::text IS NULL OR id=$3)";
 
 pub type BetaHttpPortFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -480,11 +480,21 @@ impl BetaHttpBackend for PgBetaHttpBackend {
                             "The native beta suggestions service is unavailable.",
                         )
                     })?;
-                    let cookie = request
+                    // TS `headers.get('cookie')` combines repeated
+                    // values with ", "; mirror that here.
+                    let cookies: Vec<&str> = request
                         .headers
-                        .get(COOKIE)
-                        .and_then(|value| value.to_str().ok());
-                    port.suggestions(&actor, trigger, q, cookie).await?
+                        .get_all(COOKIE)
+                        .iter()
+                        .filter_map(|value| value.to_str().ok())
+                        .collect();
+                    let cookie = if cookies.is_empty() {
+                        None
+                    } else {
+                        Some(cookies.join(", "))
+                    };
+                    port.suggestions(&actor, trigger, q, cookie.as_deref())
+                        .await?
                 }
                 BetaHttpCommand::AgentReplyRetry { id, key } => {
                     let port = self.agent_reply.as_ref().ok_or_else(|| {
@@ -812,6 +822,57 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "BETA_META_PEOPLE_PORT_UNAVAILABLE");
+        backend.people = Some(Arc::new(FakePeople(seen.clone())));
+        backend.drafts = None;
+        let error = execute(&backend, &headers, BetaHttpCommand::Meta)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BETA_META_DRAFTS_PORT_UNAVAILABLE");
+        backend.drafts = Some(Arc::new(FakeDrafts(seen.clone())));
+        backend.tasks = None;
+        let error = execute(&backend, &headers, BetaHttpCommand::Meta)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "BETA_META_TASKS_PORT_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn workspace_base_pin_overrides_derived_base() {
+        let seen = seen();
+        let headers = headers(&[
+            ("company", "acme:co"),
+            ("user", "user-1"),
+            ("branch", "b1"),
+        ]);
+        let pinned = backend(&seen).with_workspace_base("/pinned".into());
+        let reply = execute(&pinned, &headers, BetaHttpCommand::Meta)
+            .await
+            .unwrap();
+        assert_eq!(reply.data["base"], "/pinned");
+        // Values without a leading slash or over 200 chars are ignored.
+        let unpinned = backend(&seen).with_workspace_base("relative".into());
+        let reply = execute(&unpinned, &headers, BetaHttpCommand::Meta)
+            .await
+            .unwrap();
+        assert_eq!(reply.data["base"], "/holdings/acme/branches/b1");
+        let long = backend(&seen).with_workspace_base(format!("/{}", "x".repeat(200)));
+        let reply = execute(&long, &headers, BetaHttpCommand::Meta)
+            .await
+            .unwrap();
+        assert_eq!(reply.data["base"], "/holdings/acme/branches/b1");
+    }
+
+    #[test]
+    fn actor_rejects_duplicate_context_headers() {
+        let mut map = headers(&[("company", "acme:co"), ("user", "user-1")]);
+        map.append(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            HeaderValue::from_str("acme:co").unwrap(),
+        );
+        assert_eq!(
+            beta_http_actor(&map).unwrap_err().code,
+            "MANAGE_ERPX_BETA_HTTP_REQUEST_INVALID"
+        );
     }
 
     #[tokio::test]
@@ -873,6 +934,26 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().last().unwrap(),
             "suggest:acme:co:#:ta:session=1"
+        );
+        // Repeated Cookie headers combine like TS `headers.get('cookie')`.
+        let mut two_cookies = headers.clone();
+        two_cookies.append(
+            "cookie".parse::<HeaderName>().unwrap(),
+            HeaderValue::from_str("theme=dark").unwrap(),
+        );
+        execute(
+            &backend,
+            &two_cookies,
+            BetaHttpCommand::Suggestions {
+                trigger: "@".into(),
+                q: "ad".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap(),
+            "suggest:acme:co:@:ad:session=1, theme=dark"
         );
     }
 

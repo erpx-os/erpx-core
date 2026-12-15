@@ -10,7 +10,9 @@
 //! only actor input, as in the sibling beta routers.
 use crate::adapters::beta_catchall::application::BetaCatchallBackend;
 use crate::adapters::beta_catchall::domain::{
-    configuration_invalid, invalid_request, missing, month_of, parse_feedback_body,
+    action_unavailable, configuration_invalid, ensure_not_self_revoke, invalid_request, missing,
+    month_of, parse_billing_action, parse_branch_name, parse_feedback_body, parse_invitation,
+    parse_revoke_user, resource_unavailable,
 };
 use crate::adapters::native_lane_34::domain::valid_company_id;
 use crate::domain::beta_feed::{MAX_BODY, command_key_required, valid_command_key};
@@ -180,14 +182,50 @@ pub fn beta_catchall_router(targets: Vec<BetaCatchallTarget>) -> Result<Router, 
             return Err(configuration_invalid());
         }
     }
+    // Wave 4: the TS dispatch is method-first (`application/api.ts`
+    // GET block, then POST block), so the wrong method on a known
+    // sub-path falls through to the same 404s as an unknown sub-path
+    // rather than Axum's 405. Each exact path therefore also registers
+    // the opposite-method fallback, and a wildcard + bare-path pair
+    // covers every other `/beta` sub-path.
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/beta/settings",
-            get(read_settings),
+            get(read_settings).post(post_fallback_path),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/beta/feedback",
-            post(create_feedback),
+            post(create_feedback).get(get_fallback_path),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/branches",
+            post(create_branch).get(get_fallback_path),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/invitations",
+            post(create_invitation).get(get_fallback_path),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/revoke",
+            post(revoke_member).get(get_fallback_path),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/billing",
+            post(create_billing).get(get_fallback_path),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta",
+            get(get_fallback_path).post(post_fallback_path),
+        )
+        // `{*path}` never matches the empty rest of the bare trailing
+        // slash (calendar router precedent), so `/beta/` needs its own.
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/",
+            get(get_fallback_path).post(post_fallback_path),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/{*path}",
+            get(get_fallback_wildcard).post(post_fallback_wildcard),
         )
         .with_state(Arc::new(BetaCatchallState {
             targets: configured,
@@ -261,6 +299,200 @@ async fn create_feedback(
     }
 }
 
+/// Shared `betaBody` sequence for the wave-3 POST paths: size cap,
+/// `INVALID_JSON`, then the Idempotency-Key rule. Origin-if-present is
+/// checked by each handler before this runs, mirroring TS order.
+async fn beta_post(request: Request) -> Result<(Value, String, HeaderMap), BusinessError> {
+    if let Some(length) = unique_header(request.headers(), header::CONTENT_LENGTH)?
+        && length.parse::<usize>().is_ok_and(|value| value > MAX_BODY)
+    {
+        return Err(too_large());
+    }
+    let headers = request.headers().clone();
+    let bytes = to_bytes(request.into_body(), MAX_BODY)
+        .await
+        .map_err(|_| too_large())?;
+    let input: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| BusinessError::invalid("INVALID_JSON", "Provide a JSON request."))?;
+    let key = unique_header(&headers, KEY_HEADER)?
+        .unwrap_or("")
+        .to_owned();
+    if !valid_command_key(&key) {
+        return Err(command_key_required());
+    }
+    Ok((input, key, headers))
+}
+
+async fn create_branch(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_origin(target, request.headers())?;
+        let (input, key, headers) = beta_post(request).await?;
+        let name = parse_branch_name(&input)?;
+        let (company, user) = actor(&headers)?;
+        target
+            .backend
+            .create_branch(&company, &user, &key, &name)
+            .await
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn create_invitation(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_origin(target, request.headers())?;
+        let (input, key, headers) = beta_post(request).await?;
+        let parsed = parse_invitation(&input)?;
+        let (company, user) = actor(&headers)?;
+        target
+            .backend
+            .create_invitation(
+                &company,
+                &user,
+                &target.holding_id,
+                &slug,
+                &key,
+                &parsed.email,
+                &parsed.branch_id,
+                &parsed.role,
+                now_ms(),
+            )
+            .await
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn revoke_member(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_origin(target, request.headers())?;
+        let (input, key, headers) = beta_post(request).await?;
+        let revoke_user = parse_revoke_user(&input)?;
+        let (company, user) = actor(&headers)?;
+        ensure_not_self_revoke(&revoke_user, &user)?;
+        target
+            .backend
+            .revoke_member(&company, &user, &key, &revoke_user, now_ms())
+            .await
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn create_billing(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_origin(target, request.headers())?;
+        let (input, _key, headers) = beta_post(request).await?;
+        let action = parse_billing_action(&input)?;
+        let (company, user) = actor(&headers)?;
+        target
+            .backend
+            .create_billing_link(&company, &user, &target.holding_id, &slug, action)
+            .await
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
+        Err(error) => error_response(error),
+    }
+}
+
+/// TS GET fallthrough: target and origin (mirroring `read_settings`),
+/// then the actor, then 404 `Resource unavailable.`
+async fn get_fallback(state: &BetaCatchallState, slug: &str, headers: &HeaderMap) -> Response {
+    let result = async {
+        let target = target(state, headers, slug)?;
+        ensure_origin(target, headers)?;
+        actor(headers)?;
+        Err::<(), BusinessError>(resource_unavailable())
+    }
+    .await;
+    match result {
+        Ok(()) => unreachable!(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn get_fallback_path(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    get_fallback(&state, &slug, request.headers()).await
+}
+
+async fn get_fallback_wildcard(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path((slug, _path)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    get_fallback(&state, &slug, request.headers()).await
+}
+
+/// TS POST fallthrough: `betaBody` (origin, size, JSON) and the
+/// Idempotency-Key rule run before dispatch, so they win over the
+/// 404 `Action unavailable.`; the actor check follows like the other
+/// POST handlers.
+async fn post_fallback(state: &BetaCatchallState, slug: &str, request: Request) -> Response {
+    let result = async move {
+        let target = target(state, request.headers(), slug)?;
+        ensure_origin(target, request.headers())?;
+        let (_input, _key, headers) = beta_post(request).await?;
+        actor(&headers)?;
+        Err::<(), BusinessError>(action_unavailable())
+    }
+    .await;
+    match result {
+        Ok(()) => unreachable!(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn post_fallback_path(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    post_fallback(&state, &slug, request).await
+}
+
+async fn post_fallback_wildcard(
+    State(state): State<Arc<BetaCatchallState>>,
+    Path((slug, _path)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    post_fallback(&state, &slug, request).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,9 +512,10 @@ mod tests {
             holding_id: &'a str,
             month: &'a str,
         ) -> BetaCatchallFuture<'a, Value> {
-            self.seen.lock().unwrap().push(format!(
-                "settings:{company}:{user}:{holding_id}:{month}"
-            ));
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("settings:{company}:{user}:{holding_id}:{month}"));
             Box::pin(async move {
                 Ok(serde_json::json!({
                     "policy": null, "usage": null, "files": {"bytes": 1},
@@ -299,11 +532,87 @@ mod tests {
             body: &'a str,
             _now_ms: i64,
         ) -> BetaCatchallFuture<'a, String> {
-            self.seen.lock().unwrap().push(format!(
-                "feedback:{company}:{user}:{key}:{body}"
-            ));
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("feedback:{company}:{user}:{key}:{body}"));
             let key = key.to_owned();
             Box::pin(async move { Ok(key) })
+        }
+
+        fn create_branch<'a>(
+            &'a self,
+            company: &'a str,
+            user: &'a str,
+            key: &'a str,
+            name: &'a str,
+        ) -> BetaCatchallFuture<'a, Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("branch:{company}:{user}:{key}:{name}"));
+            let id = format!("branch-{key}");
+            Box::pin(async move { Ok(serde_json::json!({"id": id})) })
+        }
+
+        fn create_invitation<'a>(
+            &'a self,
+            company: &'a str,
+            user: &'a str,
+            holding_id: &'a str,
+            holding_slug: &'a str,
+            key: &'a str,
+            email: &'a str,
+            branch_id: &'a str,
+            role: &'a str,
+            _now_ms: i64,
+        ) -> BetaCatchallFuture<'a, Value> {
+            self.seen.lock().unwrap().push(format!(
+                "invite:{company}:{user}:{holding_id}:{holding_slug}:{key}:{email}:{branch_id}:{role}"
+            ));
+            let id = format!("invite-{key}");
+            Box::pin(async move { Ok(serde_json::json!({"invitationId": id})) })
+        }
+
+        fn revoke_member<'a>(
+            &'a self,
+            company: &'a str,
+            user: &'a str,
+            key: &'a str,
+            target: &'a str,
+            _now_ms: i64,
+        ) -> BetaCatchallFuture<'a, Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("revoke:{company}:{user}:{key}:{target}"));
+            let target = target.to_owned();
+            Box::pin(async move { Ok(serde_json::json!({"id": target})) })
+        }
+
+        fn create_billing_link<'a>(
+            &'a self,
+            company: &'a str,
+            user: &'a str,
+            holding_id: &'a str,
+            slug: &'a str,
+            action: &'a str,
+        ) -> BetaCatchallFuture<'a, Value> {
+            // Mirror the Pg backend: checkout is refused before the port.
+            if action == "checkout" {
+                return Box::pin(async move {
+                    Err(crate::adapters::beta_catchall::domain::legacy_checkout_disabled())
+                });
+            }
+            self.seen.lock().unwrap().push(format!(
+                "billing:{company}:{user}:{holding_id}:{slug}:{action}"
+            ));
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "url": "https://billing.stripe.com/p/session_1",
+                    "testMode": true,
+                }))
+            })
         }
     }
 
@@ -382,7 +691,10 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen[0].starts_with("settings:acme:co:user-1:holding-1:"));
         assert_eq!(seen[0].split(':').count(), 6);
-        assert_eq!(seen[1].as_str(), "feedback:acme:co:user-1:feedback-key-1:hello");
+        assert_eq!(
+            seen[1].as_str(),
+            "feedback:acme:co:user-1:feedback-key-1:hello"
+        );
     }
 
     #[tokio::test]
@@ -398,8 +710,11 @@ mod tests {
         assert_eq!(status, 422);
         assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
         // With a valid key the zod body rule applies.
-        let (status, body, _) =
-            http(addr, &post_feedback("{\"body\":\"  \"}", Some("feedback-key-1"), "")).await;
+        let (status, body, _) = http(
+            addr,
+            &post_feedback("{\"body\":\"  \"}", Some("feedback-key-1"), ""),
+        )
+        .await;
         assert_eq!(status, 422);
         assert_eq!(body["error"]["code"], "VALIDATION_FAILED");
         assert_eq!(
@@ -413,11 +728,8 @@ mod tests {
     async fn origin_and_target_fail_closed() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let addr = start(seen.clone()).await;
-        let (status, body, _) = http(
-            addr,
-            &get_settings("Origin: https://evil.example.test\r\n"),
-        )
-        .await;
+        let (status, body, _) =
+            http(addr, &get_settings("Origin: https://evil.example.test\r\n")).await;
         assert_eq!(status, 403);
         assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
         let raw = "GET /api/v1/holdings/other/beta/settings HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\nConnection: close\r\n\r\n";
@@ -447,5 +759,209 @@ mod tests {
         bad_origin.origin = "http://acme.example.test".into();
         assert!(beta_catchall_router(vec![bad_origin]).is_err());
     }
-}
 
+    fn post_to(path: &str, body: &str, key: Option<&str>) -> String {
+        let mut raw = format!(
+            "POST /api/v1/holdings/acme/beta/{path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        if let Some(key) = key {
+            raw.push_str(&format!("Idempotency-Key: {key}\r\n"));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(body);
+        raw
+    }
+
+    #[tokio::test]
+    async fn branches_invitations_revoke_route() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        let (status, body, _) = http(
+            addr,
+            &post_to("branches", "{\"name\":\"  North  \"}", Some("branch-key-1")),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({"id": "branch-branch-key-1"})
+        );
+        let (status, body, _) = http(
+            addr,
+            &post_to(
+                "invitations",
+                "{\"email\":\"New@Example.TEST\",\"branchId\":\"branch-1\"}",
+                Some("invite-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({"invitationId": "invite-invite-key-1"})
+        );
+        let (status, body, _) = http(
+            addr,
+            &post_to("revoke", "{\"userId\":\"user-2\"}", Some("revoke-key-1")),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"], serde_json::json!({"id": "user-2"}));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].as_str(), "branch:acme:co:user-1:branch-key-1:North");
+        assert_eq!(
+            seen[1].as_str(),
+            "invite:acme:co:user-1:holding-1:acme:invite-key-1:new@example.test:branch-1:employee"
+        );
+        assert_eq!(
+            seen[2].as_str(),
+            "revoke:acme:co:user-1:revoke-key-1:user-2"
+        );
+    }
+
+    #[tokio::test]
+    async fn wave3_validates_before_backend() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        let (status, body, _) = http(
+            addr,
+            &post_to("revoke", "{\"userId\":\"user-1\"}", Some("revoke-key-1")),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "SELF_REVOKE");
+        let (status, body, _) = http(
+            addr,
+            &post_to("branches", "{\"name\":\" x \"}", Some("branch-key-1")),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            body["error"]["message"],
+            "String must contain at least 2 character(s)"
+        );
+        let (status, body, _) = http(
+            addr,
+            &post_to(
+                "invitations",
+                "{\"email\":\"nope\",\"branchId\":\"b\"}",
+                Some("invite-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["message"], "Invalid email address");
+        let (status, body, _) = http(addr, &post_to("branches", "{}", None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    fn get_to(path: &str) -> String {
+        format!(
+            "GET /api/v1/holdings/acme/beta/{path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn billing_routes_portal_and_refuses_checkout() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        let (status, body, _) = http(
+            addr,
+            &post_to("billing", "{\"action\":\"portal\"}", Some("billing-key-1")),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({
+                "url": "https://billing.stripe.com/p/session_1",
+                "testMode": true,
+            })
+        );
+        let (status, body, _) = http(
+            addr,
+            &post_to(
+                "billing",
+                "{\"action\":\"checkout\"}",
+                Some("billing-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "LEGACY_CHECKOUT_DISABLED");
+        let (status, body, _) = http(
+            addr,
+            &post_to(
+                "billing",
+                "{\"action\":\"subscribe\"}",
+                Some("billing-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            body["error"]["message"],
+            "Invalid option: expected one of \"checkout\"|\"portal\""
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].as_str(),
+            "billing:acme:co:user-1:holding-1:acme:portal"
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_mirrors_ts_dispatch_404s() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        // Unknown GET sub-path and bare /beta: 404 Resource unavailable.
+        let bare = "GET /api/v1/holdings/acme/beta HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\nConnection: close\r\n\r\n";
+        for raw in [get_to("nope"), bare.to_owned(), get_to("drafts/42")] {
+            let (status, body, _) = http(addr, &raw).await;
+            assert_eq!(status, 404, "{raw}");
+            assert_eq!(
+                (
+                    body["error"]["code"].as_str(),
+                    body["error"]["message"].as_str()
+                ),
+                (Some("NOT_FOUND"), Some("Resource unavailable."))
+            );
+        }
+        // Wrong method on a known GET path falls through the same way.
+        let (status, body, _) = http(addr, &get_to("feedback")).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["message"], "Resource unavailable.");
+        // Unknown POST sub-path: key rule first, then 404 Action unavailable.
+        let (status, body, _) = http(addr, &post_to("nope", "not-json", None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "INVALID_JSON");
+        let (status, body, _) = http(addr, &post_to("nope", "{}", None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        let (status, body, _) =
+            http(addr, &post_to("nope/deep", "{}", Some("fallback-key-1"))).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            (
+                body["error"]["code"].as_str(),
+                body["error"]["message"].as_str()
+            ),
+            (Some("NOT_FOUND"), Some("Action unavailable."))
+        );
+        // POST on the GET-only settings path also falls through.
+        let (status, body, _) =
+            http(addr, &post_to("settings", "{}", Some("fallback-key-1"))).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["message"], "Action unavailable.");
+        // Exact routes still win over the fallback registrations.
+        let (status, _, _) = http(addr, &get_settings("")).await;
+        assert_eq!(status, 200);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("settings:"));
+    }
+}

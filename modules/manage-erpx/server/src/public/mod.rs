@@ -14,8 +14,10 @@ pub use crate::adapters::identity_snapshot_sources::{
 };
 
 pub mod beta_http;
+pub mod beta_http_backend;
 pub mod beta_catchall;
 pub mod beta_uploads;
+pub mod beta_uploads_backend;
 pub mod beta_settings;
 pub mod onboarding;
 pub mod onboarding_http;

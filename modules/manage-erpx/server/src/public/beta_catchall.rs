@@ -1,7 +1,10 @@
 //! Public owner-local beta catch-all routes (`GET beta/settings`,
-//! `POST beta/feedback`) for composition binding.
+//! `POST beta/feedback`, `POST beta/branches`, `POST beta/invitations`,
+//! `POST beta/revoke`, `POST beta/billing`, plus the `/beta` GET/POST
+//! dispatch fallthrough 404s) for composition binding.
 pub use crate::adapters::beta_catchall::{
-    BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend, BetaCatchallFuture,
-    BetaCatchallTarget, BetaFilesPort, BetaFilesPortFuture, BetaReportsPort,
+    BetaBillingLinkPort, BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend,
+    BetaCatchallFuture, BetaCatchallTarget, BetaFilesPort, BetaFilesPortFuture,
+    BetaInvitationIamPort, BetaInvitationMailPort, BetaInvitationMaterial, BetaReportsPort,
     BetaReportsPortFuture, PgBetaCatchallBackend, beta_catchall_router,
 };

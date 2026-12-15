@@ -1,6 +1,10 @@
 pub mod beta_http;
+pub mod beta_http_backend;
+pub mod beta_http_owners;
+pub mod beta_http_owners_sql;
 pub mod beta_catchall;
 pub mod beta_uploads;
+pub mod beta_uploads_backend;
 pub mod beta_policy;
 pub mod identity_snapshot_sources;
 pub mod email_delivery_http;

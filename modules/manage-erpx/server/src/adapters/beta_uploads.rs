@@ -13,10 +13,15 @@
 //! is `503 NATIVE_SOCIAL_UNAVAILABLE` (`{error:{code,message}}`).
 //! The upload facts stay behind [`BetaUploadsBackend`]: composition
 //! binds the collaboration social port (the `/feed` upload routes own
-//! the SQL); an unbound target fails closed with the same 503 instead
-//! of inventing facts. Session authority stays with the gateway: the
-//! validated `x-erpx-context-company`/`x-erpx-context-user` pair is
-//! the only actor input, as in the sibling beta routers. Unlike
+//! the SQL; see `beta_uploads_backend` for the production delegating
+//! backend and its four granular ports); an unbound target fails
+//! closed with the same 503 instead of inventing facts. Session
+//! authority stays with the gateway: the validated
+//! `x-erpx-context-company`/`x-erpx-context-user` pair is checked
+//! here before the port runs, and the full header map travels with
+//! the request so the composition adapter can derive the same
+//! authorized context the collaboration command port derives from
+//! headers (assignment, branch/department slugs, cookie). Unlike
 //! `betaBody`, no Origin value is rejected here: the TS apps route
 //! reads the upload body before `betaHandler` (and its origin check)
 //! can run, and uploads never fall through to it.
@@ -44,42 +49,41 @@ const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 pub type BetaUploadsFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-/// Collaboration-owned upload commands (TS `nativeCommentUploadCreate`
-/// / `nativeCommentUploadCancel` / `nativeEditUploadCreate` /
-/// `nativeEditUploadCancel` in `native-social-page.ts`, which transport
-/// to the collaboration `/feed` upload routes). Composition binds the
-/// transport or an in-process adapter; the raw `postId` coercion and
+/// Collaboration-owned upload operations (TS
+/// `nativeCommentUploadCreate` / `nativeCommentUploadCancel` /
+/// `nativeEditUploadCreate` / `nativeEditUploadCancel` in
+/// `native-social-page.ts`, which transport to the collaboration
+/// `/feed` upload routes). The raw `postId` coercion and
 /// `expectedVersion` extraction mirror the apps route exactly.
+#[derive(Clone, Debug)]
+pub enum BetaUploadsCommand {
+    CommentCreate { post_id: String },
+    CommentCancel { draft_id: String },
+    EditCreate { post_id: String, expected_version: i64 },
+    EditCancel { draft_id: String },
+}
+
+/// One upload command with its transport context. `key` is the
+/// router-validated Idempotency-Key; `headers` is the inbound header
+/// map verbatim so the composition adapter derives the authorized
+/// context (inbound proof, assignment, branch/department slugs)
+/// exactly as the collaboration command port does for the `/feed`
+/// routes — a primitives-only signature cannot bind faithfully.
+pub struct BetaUploadsRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub key: &'a str,
+    pub command: BetaUploadsCommand,
+}
+
+/// Composition binds the collaboration social command execution
+/// behind this port (production delegating backend:
+/// `beta_uploads_backend::PgBetaUploadsBackend`). The router maps
+/// every backend failure to `503 NATIVE_SOCIAL_UNAVAILABLE`, the TS
+/// apps-route envelope for any native upload failure.
 pub trait BetaUploadsBackend: Send + Sync {
-    fn comment_upload_create<'a>(
-        &'a self,
-        company: &'a str,
-        user: &'a str,
-        post_id: &'a str,
-        key: &'a str,
-    ) -> BetaUploadsFuture<'a, Value>;
-    fn comment_upload_cancel<'a>(
-        &'a self,
-        company: &'a str,
-        user: &'a str,
-        draft_id: &'a str,
-        key: &'a str,
-    ) -> BetaUploadsFuture<'a, Value>;
-    fn edit_upload_create<'a>(
-        &'a self,
-        company: &'a str,
-        user: &'a str,
-        post_id: &'a str,
-        expected_version: i64,
-        key: &'a str,
-    ) -> BetaUploadsFuture<'a, Value>;
-    fn edit_upload_cancel<'a>(
-        &'a self,
-        company: &'a str,
-        user: &'a str,
-        draft_id: &'a str,
-        key: &'a str,
-    ) -> BetaUploadsFuture<'a, Value>;
+    fn execute<'a>(&'a self, request: BetaUploadsRequest<'a>) -> BetaUploadsFuture<'a, Value>;
 }
 
 #[derive(Clone)]
@@ -177,39 +181,85 @@ fn target<'a>(
         .ok_or_else(missing)
 }
 
-fn actor(headers: &HeaderMap) -> Result<(String, String), BusinessError> {
-    let company = unique_header(headers, CONTEXT_COMPANY)
+/// Fail closed unless the gateway context pair is present and
+/// bounded. The derived actor itself travels to the port inside the
+/// verbatim header map (see [`BetaUploadsRequest`]).
+fn actor(headers: &HeaderMap) -> Result<(), BusinessError> {
+    unique_header(headers, CONTEXT_COMPANY)
         .filter(|value| valid_company_id(value))
-        .ok_or_else(unavailable)?
-        .to_owned();
-    let user = unique_header(headers, CONTEXT_USER)
+        .ok_or_else(unavailable)?;
+    unique_header(headers, CONTEXT_USER)
         .filter(|value| valid_company_id(value))
-        .ok_or_else(unavailable)?
-        .to_owned();
-    Ok((company, user))
+        .ok_or_else(unavailable)?;
+    Ok(())
 }
 
-/// TS `String(body.postId ?? '')`: strings pass through, numbers and
-/// booleans stringify, missing/null become empty. Arrays/objects
-/// stringify in JS (`[object Object]`); they fail closed downstream
-/// at the collaboration port, so they coerce to empty here.
-fn post_id_of(input: &Value) -> String {
-    match input.get("postId") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        _ => String::new(),
+/// JS `String(value)` for JSON values: primitives stringify
+/// (`null`/`undefined` become empty inside arrays), arrays join with
+/// `,` recursively, plain objects become `[object Object]`.
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(js_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
     }
 }
 
-/// TS `Number(body.expectedVersion)`: integers pass through; missing,
-/// non-numeric or non-finite values become `0` here (JS `NaN` reaches
-/// the native transport as `null` and is refused there).
+/// TS `String(body.postId ?? '')`: `postId` stringified exactly as JS
+/// would; missing/null become empty. Malformed shapes still fail
+/// closed downstream at the collaboration port's id validation.
+fn post_id_of(input: &Value) -> String {
+    match input.get("postId") {
+        Some(value) => js_string(value),
+        None => String::new(),
+    }
+}
+
+/// JS `Number(value)` narrowed to the integer the collaboration
+/// command accepts: finite integers pass through (numeric strings,
+/// hex strings and booleans included); missing, null, non-numeric,
+/// non-finite or fractional values become `0` here and are refused
+/// downstream (JS `NaN` reaches the native transport as `null`).
+fn js_number_int(value: Option<&Value>) -> i64 {
+    let int = |number: f64| {
+        if number.is_finite() && number.fract() == 0.0 && number.abs() <= i64::MAX as f64 {
+            number as i64
+        } else {
+            0
+        }
+    };
+    match value {
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .unwrap_or_else(|| number.as_f64().map(int).unwrap_or(0)),
+        Some(Value::Bool(flag)) => i64::from(*flag),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return 0;
+            }
+            if let Some(hex) = text
+                .strip_prefix("0x")
+                .or_else(|| text.strip_prefix("0X"))
+            {
+                return i64::from_str_radix(hex, 16).unwrap_or(0);
+            }
+            text.parse::<f64>().map(int).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// TS `Number(body.expectedVersion)`.
 fn expected_version_of(input: &Value) -> i64 {
-    input
-        .get("expectedVersion")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
+    js_number_int(input.get("expectedVersion"))
 }
 
 /// Apps-route transport order for uploads: bounded JSON body, then a
@@ -276,10 +326,18 @@ async fn create_comment_upload(
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         let (input, key, headers) = upload_body(request).await?;
-        let (company, user) = actor(&headers)?;
+        actor(&headers)?;
         let backend = target.backend.as_ref().ok_or_else(unavailable)?;
         backend
-            .comment_upload_create(&company, &user, &post_id_of(&input), &key)
+            .execute(BetaUploadsRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                key: &key,
+                command: BetaUploadsCommand::CommentCreate {
+                    post_id: post_id_of(&input),
+                },
+            })
             .await
             .map_err(|_| unavailable())
     }
@@ -298,10 +356,16 @@ async fn cancel_comment_upload(
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         let (_input, key, headers) = upload_body(request).await?;
-        let (company, user) = actor(&headers)?;
+        actor(&headers)?;
         let backend = target.backend.as_ref().ok_or_else(unavailable)?;
         backend
-            .comment_upload_cancel(&company, &user, &draft_id, &key)
+            .execute(BetaUploadsRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                key: &key,
+                command: BetaUploadsCommand::CommentCancel { draft_id },
+            })
             .await
             .map_err(|_| unavailable())
     }
@@ -320,16 +384,19 @@ async fn create_edit_upload(
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         let (input, key, headers) = upload_body(request).await?;
-        let (company, user) = actor(&headers)?;
+        actor(&headers)?;
         let backend = target.backend.as_ref().ok_or_else(unavailable)?;
         backend
-            .edit_upload_create(
-                &company,
-                &user,
-                &post_id_of(&input),
-                expected_version_of(&input),
-                &key,
-            )
+            .execute(BetaUploadsRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                key: &key,
+                command: BetaUploadsCommand::EditCreate {
+                    post_id: post_id_of(&input),
+                    expected_version: expected_version_of(&input),
+                },
+            })
             .await
             .map_err(|_| unavailable())
     }
@@ -348,10 +415,16 @@ async fn cancel_edit_upload(
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         let (_input, key, headers) = upload_body(request).await?;
-        let (company, user) = actor(&headers)?;
+        actor(&headers)?;
         let backend = target.backend.as_ref().ok_or_else(unavailable)?;
         backend
-            .edit_upload_cancel(&company, &user, &draft_id, &key)
+            .execute(BetaUploadsRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                key: &key,
+                command: BetaUploadsCommand::EditCancel { draft_id },
+            })
             .await
             .map_err(|_| unavailable())
     }
@@ -375,60 +448,42 @@ mod tests {
     }
 
     impl BetaUploadsBackend for Probe {
-        fn comment_upload_create<'a>(
-            &'a self,
-            company: &'a str,
-            user: &'a str,
-            post_id: &'a str,
-            key: &'a str,
-        ) -> BetaUploadsFuture<'a, Value> {
-            self.seen
-                .lock()
-                .unwrap()
-                .push(format!("cc:{company}:{user}:{post_id}:{key}"));
-            Box::pin(async move { Ok(serde_json::json!({"id": "cu-1"})) })
-        }
-
-        fn comment_upload_cancel<'a>(
-            &'a self,
-            company: &'a str,
-            user: &'a str,
-            draft_id: &'a str,
-            key: &'a str,
-        ) -> BetaUploadsFuture<'a, Value> {
-            self.seen
-                .lock()
-                .unwrap()
-                .push(format!("cx:{company}:{user}:{draft_id}:{key}"));
-            Box::pin(async move { Ok(serde_json::json!({"id": "cu-1"})) })
-        }
-
-        fn edit_upload_create<'a>(
-            &'a self,
-            company: &'a str,
-            user: &'a str,
-            post_id: &'a str,
-            expected_version: i64,
-            key: &'a str,
-        ) -> BetaUploadsFuture<'a, Value> {
-            self.seen.lock().unwrap().push(format!(
-                "ec:{company}:{user}:{post_id}:{expected_version}:{key}"
-            ));
-            Box::pin(async move { Ok(serde_json::json!({"id": "eu-1"})) })
-        }
-
-        fn edit_upload_cancel<'a>(
-            &'a self,
-            company: &'a str,
-            user: &'a str,
-            draft_id: &'a str,
-            key: &'a str,
-        ) -> BetaUploadsFuture<'a, Value> {
-            self.seen
-                .lock()
-                .unwrap()
-                .push(format!("ex:{company}:{user}:{draft_id}:{key}"));
-            Box::pin(async move { Ok(serde_json::json!({"id": "eu-1"})) })
+        fn execute<'a>(&'a self, request: BetaUploadsRequest<'a>) -> BetaUploadsFuture<'a, Value> {
+            let company = request
+                .headers
+                .get("x-erpx-context-company")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("-");
+            let user = request
+                .headers
+                .get("x-erpx-context-user")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("-");
+            let entry = match &request.command {
+                BetaUploadsCommand::CommentCreate { post_id } => {
+                    format!("cc:{company}:{user}:{post_id}:{}", request.key)
+                }
+                BetaUploadsCommand::CommentCancel { draft_id } => {
+                    format!("cx:{company}:{user}:{draft_id}:{}", request.key)
+                }
+                BetaUploadsCommand::EditCreate {
+                    post_id,
+                    expected_version,
+                } => format!(
+                    "ec:{company}:{user}:{post_id}:{expected_version}:{}",
+                    request.key
+                ),
+                BetaUploadsCommand::EditCancel { draft_id } => {
+                    format!("ex:{company}:{user}:{draft_id}:{}", request.key)
+                }
+            };
+            self.seen.lock().unwrap().push(entry);
+            let id = match &request.command {
+                BetaUploadsCommand::CommentCreate { .. }
+                | BetaUploadsCommand::CommentCancel { .. } => "cu-1",
+                _ => "eu-1",
+            };
+            Box::pin(async move { Ok(serde_json::json!({"id": id})) })
         }
     }
 
@@ -486,14 +541,50 @@ mod tests {
         assert_eq!(post_id_of(&serde_json::json!({"postId": true})), "true");
         assert_eq!(post_id_of(&serde_json::json!({})), "");
         assert_eq!(post_id_of(&serde_json::json!({"postId": null})), "");
+        // JS String(array/object) semantics.
+        assert_eq!(post_id_of(&serde_json::json!({"postId": ["a"]})), "a");
+        assert_eq!(post_id_of(&serde_json::json!({"postId": [1, null, "x"]})), "1,,x");
+        assert_eq!(
+            post_id_of(&serde_json::json!({"postId": {"id": 1}})),
+            "[object Object]"
+        );
         assert_eq!(
             expected_version_of(&serde_json::json!({"expectedVersion": 3})),
             3
         );
         assert_eq!(expected_version_of(&serde_json::json!({})), 0);
+        // JS Number("3") === 3; Number(true) === 1; Number(null) === 0.
         assert_eq!(
             expected_version_of(&serde_json::json!({"expectedVersion": "3"})),
+            3
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": " 4 "})),
+            4
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": "0x10"})),
+            16
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": true})),
+            1
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": null})),
             0
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": "abc"})),
+            0
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": 2.5})),
+            0
+        );
+        assert_eq!(
+            expected_version_of(&serde_json::json!({"expectedVersion": 2.0})),
+            2
         );
     }
 
@@ -535,12 +626,24 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert_eq!(body["data"]["id"], "cu-1");
+        let (status, body) = http(
+            &addr,
+            &post(
+                "/api/v1/holdings/acme/beta/post-edit-uploads/eu-1",
+                "{}",
+                Some("upload-key-4"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["id"], "eu-1");
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             [
                 "cc:acme:co:user-1:post-9:upload-key-1",
                 "ec:acme:co:user-1:post-9:2:upload-key-2",
                 "cx:acme:co:user-1:cu-1:upload-key-3",
+                "ex:acme:co:user-1:eu-1:upload-key-4",
             ]
         );
         // TS apps route: a missing key skips the native call to 503.
@@ -565,5 +668,56 @@ mod tests {
         .await;
         assert_eq!(status, 503);
         assert_eq!(body["error"]["code"], "NATIVE_SOCIAL_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn uploads_transport_failures_stay_503_and_unknown_target_404() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let probe: Arc<dyn BetaUploadsBackend> = Arc::new(Probe { seen: seen.clone() });
+        let router = beta_uploads_router(vec![target(Some(probe))]).unwrap();
+        let addr = start(router).await;
+        // Unparsable JSON: the TS route skips the native call to 503.
+        let (status, body) = http(
+            &addr,
+            &post(
+                "/api/v1/holdings/acme/beta/comment-uploads",
+                "{nope",
+                Some("upload-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_SOCIAL_UNAVAILABLE");
+        // Oversized body (declared length over the beta cap).
+        let big = "x".repeat(MAX_BODY + 1);
+        let (status, body) = http(
+            &addr,
+            &post(
+                "/api/v1/holdings/acme/beta/comment-uploads",
+                &big,
+                Some("upload-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_SOCIAL_UNAVAILABLE");
+        // Missing gateway context headers fail closed before the port.
+        let raw = "POST /api/v1/holdings/acme/beta/comment-uploads HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: 2\r\nIdempotency-Key: upload-key-1\r\nConnection: close\r\n\r\n{}";
+        let (status, body) = http(&addr, raw).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_SOCIAL_UNAVAILABLE");
+        // Unknown holding slug is not a registered target.
+        let (status, body) = http(
+            &addr,
+            &post(
+                "/api/v1/holdings/other/beta/comment-uploads",
+                "{}",
+                Some("upload-key-1"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

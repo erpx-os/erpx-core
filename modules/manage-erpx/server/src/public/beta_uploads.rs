@@ -3,5 +3,6 @@
 //! beta/post-edit-uploads`, `POST beta/post-edit-uploads/{draft_id}`)
 //! for composition binding.
 pub use crate::adapters::beta_uploads::{
-    BetaUploadsBackend, BetaUploadsFuture, BetaUploadsTarget, beta_uploads_router,
+    BetaUploadsBackend, BetaUploadsCommand, BetaUploadsFuture, BetaUploadsRequest,
+    BetaUploadsTarget, beta_uploads_router,
 };
