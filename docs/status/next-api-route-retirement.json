@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "cadf49c3e5f6187f5ef65e86b45e5073baa6519e",
-  "generatedAt": "2026-12-15T17:54:51Z",
+  "sourceSha": "09c758aba95b6f9dfc56e63c6f6378e3434ee074",
+  "generatedAt": "2026-12-15T18:12:43Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 226,
-    "remaining": 22,
-    "deleteReady": 71,
+    "retired": 228,
+    "remaining": 20,
+    "deleteReady": 73,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -3925,7 +3925,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/billing",
@@ -3943,22 +3943,69 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/platform/billing",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/platform/billing/target",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/billing/stripe/portal",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/billing/stripe/setup",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/billing/stripe/resolve-legacy",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/billing/payment-mode",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/admin/src/app/api/v1/platform/billing/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all delegates to billingHandler(true) with full retained TS Billing business",
-        "No exact Rust platform path; native Billing routes are holding-scoped",
-        "TS still binds owner SQL on the retained path"
+      "blockers": [],
+      "gatewayEntries": [
+        "admin.jesadakorn.com|GET|/api/v1/platform/billing",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/platform/billing"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
-        "Port all platform Billing subpaths to native before deleting catch-all"
+        "done: platform accounts owner (platform_accounts_http) + billing_r3 mount (395d34a5a138) and payment router mount (25f1c8b13a6d) landed with gateway pins (d2fcdb5a27ad); TS dispatch flip + D2/D1a/D3a deletions and catch-all route-file deletions landed (09c758aba95b) with route-absence pins in billing-l05-route-retirement.test.ts; H3 holding-target fallback retained (waiver); live smoke owed with PDA rebuild"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -4733,7 +4780,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/billing/invoices/{invoice_id}/void",
@@ -4755,11 +4802,7 @@
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all falls back to retained billingHandler for all non-invoice-lifecycle actions",
-        "R3/R2: TS still binds owner SQL and executes TS-built billing SQL on retained paths",
-        "Not every subpath is native"
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/billing",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/billing/evidence/{}",
@@ -4786,13 +4829,17 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/target/provider/cost",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/target/provider/statement",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/target/rate",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/target/rollout/approve"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/target/rollout/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/stripe/portal",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/stripe/setup",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/stripe/resolve-legacy",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/billing/payment-mode"
       ],
       "deletionPlan": [
-        "Port target and cost-review commands to native, then delete catch-all and re-exports"
+        "done: Stripe payment actions native-guarded and retained TS command arms deleted (09c758aba95b) behind composition payment mount (25f1c8b13a6d) + holding pins; catch-all route files deleted with holdings entry (09c758aba95b); billing-l05-route-retirement.test.ts pins absence + mounts; live smoke owed with PDA rebuild (waiver)"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
