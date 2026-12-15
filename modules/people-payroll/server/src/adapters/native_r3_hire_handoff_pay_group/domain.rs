@@ -13,6 +13,7 @@
 //! cross-owner engine behind composition ports; the five People-owned
 //! statements live in `postgres`.
 
+use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value, json};
 use sha2::Digest;
@@ -38,6 +39,21 @@ pub struct HirePayGroupActor {
     /// Optional WorkContext facts the gateway may mint. `role` binds the
     /// queued-command authority reads; `branch_id`/`department_id` bind
     /// the Company-HR scope gate (present means scoped, never Company).
+    pub role: Option<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+/// Actor shape the people-core GET workspace hands to the gate port.
+/// Unlike `HirePayGroupActor`, `assignment_id` stays optional: a
+/// missing assignment must never be synthesized (can-create answers
+/// `false`, a verifying purchase read answers the authority denial).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HireWorkspaceActor {
+    pub company_id: String,
+    pub user_id: String,
+    pub assignment_id: Option<String>,
+    pub permissions: Vec<String>,
     pub role: Option<String>,
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
@@ -216,6 +232,24 @@ pub fn company_hr_scope_required() -> BusinessError {
     )
 }
 
+/// Retained strict-read authority denial (`people-handoffs.ts:269`).
+pub fn talent_access_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "TALENT_ACCESS_CHANGED",
+        "Choose a current authorized Recruitment work role.",
+    )
+}
+
+/// Retained strict-read entry 404 (`people-handoffs.ts:288`).
+pub fn purchase_source_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "HIRE_HANDOFF_NOT_FOUND",
+        "The current purchased source is unavailable in this Company.",
+    )
+}
+
 pub fn queued_authority_changed(message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Forbidden, "QUEUED_AUTHORITY_CHANGED", message)
 }
@@ -248,6 +282,49 @@ pub fn feature_coming_soon(message: &'static str) -> BusinessError {
 
 pub fn has_permission(actor: &HirePayGroupActor, permission: &str) -> bool {
     actor.permissions.iter().any(|item| item == permission)
+}
+
+/// Retained pre-transaction can-create gate
+/// (`hire-handoff-pay-group.ts:40`): a scoped assignment or either
+/// missing permission answers `false` without throwing or any DB work.
+pub fn can_create_precheck(actor: &HirePayGroupActor) -> bool {
+    actor.branch_id.is_none()
+        && actor.department_id.is_none()
+        && has_permission(actor, "people.manage")
+        && has_permission(actor, "payroll.prepare")
+}
+
+/// Retained `talentPackageEnforcementMode` resolution
+/// (`development-package-enforcement.ts:8-14`): unset is `disabled`,
+/// any other unrecognized value is a configuration 503, and a
+/// non-disabled mode outside the local environment is an
+/// environment 503. Read per call by the gate.
+pub fn talent_enforcement_mode(
+    value: Option<&str>,
+    environment_is_local: bool,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    match value.unwrap_or("disabled") {
+        "disabled" => Ok(PackageEnforcementMode::Disabled),
+        "shadow" | "enforced" => {
+            if !environment_is_local {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+                    "Package enforcement is unavailable in this environment.",
+                ));
+            }
+            Ok(if value == Some("shadow") {
+                PackageEnforcementMode::Shadow
+            } else {
+                PackageEnforcementMode::Enforced
+            })
+        }
+        _ => Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_CONFIGURATION",
+            "Package enforcement is unavailable.",
+        )),
+    }
 }
 
 /// Retained `originalCompanyAuthority` (hire-handoff-pay-group.ts:30):
@@ -515,7 +592,9 @@ mod tests {
 
     #[test]
     fn hire_company_authority_gates_match_retained() {
-        assert!(require_company_authority(&actor(&["people.manage", "payroll.prepare"], None)).is_ok());
+        assert!(
+            require_company_authority(&actor(&["people.manage", "payroll.prepare"], None)).is_ok()
+        );
         let denied = require_company_authority(&actor(&["people.manage"], None)).unwrap_err();
         assert_eq!(denied.code, "PERMISSION_REQUIRED");
         let scoped = require_company_authority(&actor(
@@ -549,8 +628,53 @@ mod tests {
 
         let who = actor(&["people.manage", "payroll.prepare"], None);
         let first = fingerprint(&who, "people.pay-group.create", "paygrp-1", &env);
-        assert_eq!(first, fingerprint(&who, "people.pay-group.create", "paygrp-1", &env));
-        assert_ne!(first, fingerprint(&who, "people.pay-group.create", "paygrp-2", &env));
+        assert_eq!(
+            first,
+            fingerprint(&who, "people.pay-group.create", "paygrp-1", &env)
+        );
+        assert_ne!(
+            first,
+            fingerprint(&who, "people.pay-group.create", "paygrp-2", &env)
+        );
+    }
+
+    #[test]
+    fn hire_can_create_precheck_and_mode_resolution_match_retained() {
+        assert!(can_create_precheck(&actor(
+            &["people.manage", "payroll.prepare"],
+            None
+        )));
+        assert!(!can_create_precheck(&actor(
+            &["people.manage", "payroll.prepare"],
+            Some("branch-1")
+        )));
+        assert!(!can_create_precheck(&actor(&["payroll.prepare"], None)));
+        assert!(!can_create_precheck(&actor(&["people.manage"], None)));
+        let mut department = actor(&["people.manage", "payroll.prepare"], None);
+        department.department_id = Some("dept-1".into());
+        assert!(!can_create_precheck(&department));
+
+        // Unset and explicit disabled never consult the environment.
+        assert_eq!(
+            talent_enforcement_mode(None, false),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            talent_enforcement_mode(Some("disabled"), false),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            talent_enforcement_mode(Some("shadow"), true),
+            Ok(PackageEnforcementMode::Shadow)
+        );
+        assert_eq!(
+            talent_enforcement_mode(Some("enforced"), true),
+            Ok(PackageEnforcementMode::Enforced)
+        );
+        let bad = talent_enforcement_mode(Some("bogus"), true).unwrap_err();
+        assert_eq!(bad.code, "PACKAGE_ENFORCEMENT_CONFIGURATION");
+        let remote = talent_enforcement_mode(Some("enforced"), false).unwrap_err();
+        assert_eq!(remote.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT");
     }
 
     #[test]

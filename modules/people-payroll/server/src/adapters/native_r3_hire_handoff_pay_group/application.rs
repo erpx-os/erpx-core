@@ -8,7 +8,7 @@
 //! executed by `postgres` (`PgHirePayGroupStore`) for owner-local
 //! single-statement paths.
 
-use super::domain::HirePayGroupActor;
+use super::domain::{HirePayGroupActor, HireWorkspaceActor};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
@@ -28,6 +28,47 @@ pub trait HirePayGroupEnginePort: Send + Sync {
         body: &'a Value,
         key: &'a str,
     ) -> HirePayGroupFuture<'a, Value>;
+
+    /// Retained `canCreateHireHandoffPayGroup` display decision: the
+    /// pre-transaction gate and any 401/403/404 inside answer `false`;
+    /// anything else (409 source change, 503) propagates. Never throws
+    /// for a merely ineligible, consumed, or already-grouped source.
+    fn can_create_pay_group<'a>(
+        &'a self,
+        actor: &'a HirePayGroupActor,
+        handoff_id: &'a str,
+    ) -> HirePayGroupFuture<'a, bool>;
+}
+
+/// Consumer port the people-core GET workspace
+/// (`hire_pay_group_workspace`) calls for its two deferred blocks.
+/// The lead wires `engine::PgHireWorkspaceGate` into people-core
+/// `PeopleCorePorts` (composition slice; not this owner dir):
+/// `hire_purchase` after source/receipt/groups/people are read,
+/// `hire_can_create` only when no receipt, eligible, and no groups.
+/// A missing port must answer `unavailable` in people-core — except
+/// the gate itself reads the enforcement env per call, so disabled
+/// mode still requires the port to be supplied to answer `None`.
+pub trait HireWorkspaceGatePort: Send + Sync {
+    /// Retained workspace `purchase` block: `Some({newWork,
+    /// settleExisting, history, revision})` (codes dropped) or `None`
+    /// when access is undefined (non-strict disabled mode). Strict
+    /// verifies twice, mirroring begin + access in TS.
+    fn hire_purchase<'a>(
+        &'a self,
+        actor: &'a HireWorkspaceActor,
+        handoff_id: &'a str,
+        strict: bool,
+    ) -> HirePayGroupFuture<'a, Option<Value>>;
+
+    /// Retained can-create decision over the workspace actor. An
+    /// absent assignment answers `false` without any DB work; the
+    /// caller still short-circuits receipt/eligible/groups first.
+    fn hire_can_create<'a>(
+        &'a self,
+        actor: &'a HireWorkspaceActor,
+        handoff_id: &'a str,
+    ) -> HirePayGroupFuture<'a, bool>;
 }
 
 /// One People-owned hire pay-group statement (`SQL_HIRE_*` /

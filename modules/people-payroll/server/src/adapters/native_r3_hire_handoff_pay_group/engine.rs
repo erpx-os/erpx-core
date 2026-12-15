@@ -27,31 +27,36 @@
 //! (a cross-era replay of a TypeScript receipt therefore answers
 //! `IDEMPOTENCY_CONFLICT`).
 
-use super::application::{HirePayGroupEnginePort, HirePayGroupFuture};
+use super::application::{HirePayGroupEnginePort, HirePayGroupFuture, HireWorkspaceGatePort};
 use super::domain::{
-    HirePayGroupActor, HirePayGroupInput, HireSourceFacts, already_available, already_consumed,
-    conflict, eligible, envelope, feature_coming_soon, fingerprint, hire_handoff_not_found,
-    idempotency_conflict, invalid, normalize_input, queued_authority_changed,
-    require_company_authority, unavailable, unprocessable, utc_date, valid_hire_pay_group,
-    valid_id,
+    HirePayGroupActor, HirePayGroupInput, HireSourceFacts, HireWorkspaceActor, already_available,
+    already_consumed, can_create_precheck, conflict, eligible, envelope, feature_coming_soon,
+    fingerprint, hire_handoff_not_found, idempotency_conflict, invalid, normalize_input,
+    purchase_source_unavailable, queued_authority_changed, require_company_authority,
+    talent_access_changed, talent_enforcement_mode, unavailable, unprocessable, utc_date,
+    valid_hire_pay_group, valid_id,
 };
 use super::postgres::{
-    SQL_FINANCE_FLUSH, SQL_HIRE_HANDOFF_CONSUMED, SQL_HIRE_PAY_GROUP_IMAGE, SQL_HIRE_PAY_GROUPS,
-    SQL_HIRE_RECEIPT_REPLAY, SQL_HIRE_SOURCE_IMAGE, SQL_HIRE_SOURCE_ROW, SQL_LOCK_COMPANY_ADVISORY,
-    SQL_LOCK_COMPANY_GRANT_IDS, SQL_LOCK_COMPANY_PACKAGE_GRANTS, SQL_LOCK_HIRE_COMMAND_RECEIPTS,
-    SQL_LOCK_PACKAGE_SETTLEMENT, SQL_LOCK_QUEUED_AUTHORITY_SHARE, SQL_LOCK_QUEUED_ORGANIZATION,
-    SQL_LOCK_QUEUED_PEOPLE, SQL_LOCK_SCHEDULED_FEATURE_SOURCES, SQL_LOCK_SCHEDULED_RELEASE_SOURCES,
-    SQL_LOCK_TALENT_HIRE_PEOPLE_SOURCE, SQL_LOCK_TALENT_OWNER_SOURCES, SQL_MODULE_ACTIVE,
-    SQL_PAY_GROUP_INSERT, SQL_QUEUED_ASSIGNMENT_VERSION, SQL_QUEUED_PERMISSION_AUTHORITY,
+    SQL_FINANCE_FLUSH, SQL_HIRE_ASSIGNMENT_VERSION, SQL_HIRE_HANDOFF_CONSUMED,
+    SQL_HIRE_PAY_GROUP_IMAGE, SQL_HIRE_PAY_GROUPS, SQL_HIRE_PRODUCT_ENTRY, SQL_HIRE_RECEIPT_REPLAY,
+    SQL_HIRE_SCOPE_PEOPLE_MANAGE, SQL_HIRE_SOURCE_IMAGE, SQL_HIRE_SOURCE_ROW,
+    SQL_LOCK_COMPANY_ADVISORY, SQL_LOCK_COMPANY_GRANT_IDS, SQL_LOCK_COMPANY_PACKAGE_GRANTS,
+    SQL_LOCK_HIRE_COMMAND_RECEIPTS, SQL_LOCK_PACKAGE_SETTLEMENT, SQL_LOCK_QUEUED_AUTHORITY_SHARE,
+    SQL_LOCK_QUEUED_ORGANIZATION, SQL_LOCK_QUEUED_PEOPLE, SQL_LOCK_SCHEDULED_FEATURE_SOURCES,
+    SQL_LOCK_SCHEDULED_RELEASE_SOURCES, SQL_LOCK_TALENT_HIRE_PEOPLE_SOURCE,
+    SQL_LOCK_TALENT_OWNER_SOURCES, SQL_MODULE_ACTIVE, SQL_PAY_GROUP_INSERT,
+    SQL_QUEUED_ASSIGNMENT_VERSION, SQL_QUEUED_PERMISSION_AUTHORITY,
 };
-use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::capability_decision::{
+    PgCapabilityDecisionReader, PurchasedAccess,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -109,11 +114,7 @@ async fn exec(connection: &mut PgConnection, sql: &'static str) -> TxResult<()> 
 /// order: settlement fence, hire-receipt/talent/people source fences,
 /// queued-authority fences, scheduled-feature fences (production
 /// only), then the purchase Company fence + grant rows.
-async fn leases(
-    connection: &mut PgConnection,
-    company: &str,
-    production: bool,
-) -> TxResult<()> {
+async fn leases(connection: &mut PgConnection, company: &str, production: bool) -> TxResult<()> {
     for sql in [
         SQL_LOCK_PACKAGE_SETTLEMENT,
         SQL_LOCK_HIRE_COMMAND_RECEIPTS,
@@ -230,24 +231,41 @@ async fn require_purchase(
     connection: &mut PgConnection,
     company: &str,
     purpose: CapabilityPurpose,
+    mode: PackageEnforcementMode,
     now: i64,
 ) -> TxResult<()> {
     let company_id = CompanyId::new(company).map_err(|_| TxError::Business(unavailable()))?;
     let catalogue = current_package_catalogue().map_err(TxError::Business)?;
     let mut reader = PgCapabilityDecisionReader::new(company_id, &mut *connection, &catalogue);
     reader
-        .require(
-            CAPABILITY,
-            purpose,
-            PackageEnforcementMode::Enforced,
-            TimestampMillis::new(now),
-        )
+        .require(CAPABILITY, purpose, mode, TimestampMillis::new(now))
         .await
         .map_err(|error| match error {
             PgTransactionError::Business(error) => TxError::Business(error),
             PgTransactionError::Persistence(error) => TxError::Persistence(error),
         })?;
     Ok(())
+}
+
+/// Non-throwing twin of `require_purchase`: the grouped access read
+/// (`readPurchasedAccesses`) behind the can-create settleExisting
+/// gate and the workspace `purchase` block.
+async fn purchased_access_on(
+    connection: &mut PgConnection,
+    company: &str,
+    mode: PackageEnforcementMode,
+    now: i64,
+) -> TxResult<PurchasedAccess> {
+    let company_id = CompanyId::new(company).map_err(|_| TxError::Business(unavailable()))?;
+    let catalogue = current_package_catalogue().map_err(TxError::Business)?;
+    let mut reader = PgCapabilityDecisionReader::new(company_id, &mut *connection, &catalogue);
+    reader
+        .access(CAPABILITY, mode, TimestampMillis::new(now))
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => TxError::Business(error),
+            PgTransactionError::Persistence(error) => TxError::Persistence(error),
+        })
 }
 
 async fn source_row(
@@ -303,7 +321,9 @@ async fn source_image(
         .await
         .map_err(write_err)?;
     match row {
-        Some(row) => Ok(row.try_get::<Option<String>, _>("image").map_err(write_err)?),
+        Some(row) => Ok(row
+            .try_get::<Option<String>, _>("image")
+            .map_err(write_err)?),
         None => Ok(None),
     }
 }
@@ -455,6 +475,327 @@ fn witness_matches(image: &str, input: &HirePayGroupInput, user_id: &str) -> boo
         && text("created_by") == Some(user_id)
 }
 
+/// Retained `canCreateHireHandoffPayGroup` decision
+/// (`hire-handoff-pay-group.ts:39-42`): pre-transaction `false` gate,
+/// own serializable unit (leases, authority, enforced access read
+/// with the settleExisting gate before any source read, source +
+/// eligibility/consumed/groups short-circuit, authority again,
+/// history purchase check, source-image compare). 401/403/404
+/// business kinds swallow to `Ok(false)`; 409 and persistence
+/// failures propagate. The TS 503 transactional-owner arm has no
+/// Rust counterpart (the pool is PG-only) and is not emulated.
+async fn can_create_on_pool(
+    pool: DatabasePool,
+    actor: &HirePayGroupActor,
+    handoff_id: &str,
+) -> Result<bool, BusinessError> {
+    if !can_create_precheck(actor) {
+        return Ok(false);
+    }
+    let unit = PgUnitOfWork::new(pool);
+    let who = actor.clone();
+    let handoff = handoff_id.to_owned();
+    let production = production_env();
+    let outcome = unit
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let who = who.clone();
+            let handoff = handoff.clone();
+            Box::pin(async move {
+                let company = who.company_id.clone();
+                leases(&mut *connection, &company, production).await?;
+                authority(&mut *connection, &who, production).await?;
+                let now = now_ms()?;
+                let access = purchased_access_on(
+                    &mut *connection,
+                    &company,
+                    PackageEnforcementMode::Enforced,
+                    now,
+                )
+                .await?;
+                if !access.settle_existing {
+                    return Ok(false);
+                }
+                let (before, before_image) = read_source(&mut *connection, &who, &handoff).await?;
+                let mut allowed = eligible(&before, &utc_date(now));
+                if allowed {
+                    let consumed = sqlx::query(SQL_HIRE_HANDOFF_CONSUMED)
+                        .bind(&handoff)
+                        .bind(&company)
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(write_err)?;
+                    allowed = consumed.is_none();
+                }
+                if allowed {
+                    allowed = same_currency_group_ids(&mut *connection, &company, &before.currency)
+                        .await?
+                        .is_empty();
+                }
+                authority(&mut *connection, &who, production).await?;
+                require_purchase(
+                    &mut *connection,
+                    &company,
+                    CapabilityPurpose::History,
+                    PackageEnforcementMode::Enforced,
+                    now,
+                )
+                .await?;
+                let (_, after_image) = read_source(&mut *connection, &who, &handoff).await?;
+                if after_image != before_image {
+                    return Err(conflict(
+                        "HIRE_PAY_GROUP_SOURCE_CHANGED",
+                        "The accepted hire changed while preparing its pay group.",
+                    )
+                    .into());
+                }
+                Ok(allowed)
+            })
+        })
+        .await;
+    match outcome.map_err(map_err) {
+        Ok(allowed) => Ok(allowed),
+        Err(error)
+            if matches!(
+                error.kind,
+                FailureKind::Unauthenticated | FailureKind::Forbidden | FailureKind::NotFound
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn talent_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    talent_enforcement_mode(
+        std::env::var("ERPX_TALENT_PACKAGE_ENFORCEMENT")
+            .ok()
+            .as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref() == Some("local"),
+    )
+}
+
+fn access_block(access: &PurchasedAccess) -> Value {
+    json!({
+        "newWork": access.new_work,
+        "settleExisting": access.settle_existing,
+        "history": access.history,
+        "revision": access.revision,
+    })
+}
+
+/// Retained `authority()` scope witness for the workspace read
+/// (`people-handoffs.ts:267-271`, scope read only): the sealed
+/// WorkContext/IAM-mutation guards stay with the lead's composition
+/// wiring, as on the create command.
+async fn scope_people_manage(
+    connection: &mut PgConnection,
+    actor: &HireWorkspaceActor,
+    assignment_id: &str,
+) -> TxResult<()> {
+    let allowed: bool = sqlx::query_scalar(SQL_HIRE_SCOPE_PEOPLE_MANAGE)
+        .bind(assignment_id)
+        .bind(&actor.user_id)
+        .bind(actor.role.as_deref())
+        .bind(&actor.company_id)
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(write_err)?;
+    if !allowed {
+        return Err(talent_access_changed().into());
+    }
+    Ok(())
+}
+
+/// One strict verify pass (`beginHireProductSourceRead` closure,
+/// `people-handoffs.ts:282-292`): scope authority, enforced history
+/// check, assignment-version + purchased-source entry (404 when
+/// scoped, version not a safe integer ≥1, or no entry row), enforced
+/// access read with the history re-check when history is false.
+async fn verify_strict(
+    pool: DatabasePool,
+    actor: &HireWorkspaceActor,
+    handoff_id: &str,
+) -> Result<Value, BusinessError> {
+    let Some(assignment_id) = actor.assignment_id.clone() else {
+        return Err(talent_access_changed());
+    };
+    let unit = PgUnitOfWork::new(pool);
+    let who = actor.clone();
+    let handoff = handoff_id.to_owned();
+    unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+        let who = who.clone();
+        let assignment_id = assignment_id.clone();
+        let handoff = handoff.clone();
+        Box::pin(async move {
+            scope_people_manage(&mut *connection, &who, &assignment_id).await?;
+            let now = now_ms()?;
+            require_purchase(
+                &mut *connection,
+                &who.company_id,
+                CapabilityPurpose::History,
+                PackageEnforcementMode::Enforced,
+                now,
+            )
+            .await?;
+            let version: Option<i64> = sqlx::query_scalar(SQL_HIRE_ASSIGNMENT_VERSION)
+                .bind(&assignment_id)
+                .bind(&who.user_id)
+                .bind(&who.company_id)
+                .bind(who.role.as_deref())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(write_err)?;
+            let version = version.unwrap_or(0);
+            let scoped = who.branch_id.is_some() || who.department_id.is_some();
+            let safe = (1..=9_007_199_254_740_991).contains(&version);
+            let entry = if scoped || !safe {
+                None
+            } else {
+                sqlx::query(SQL_HIRE_PRODUCT_ENTRY)
+                    .bind(&who.company_id)
+                    .bind(&handoff)
+                    .bind(&assignment_id)
+                    .bind(&who.user_id)
+                    .bind(who.role.as_deref())
+                    .bind(&assignment_id)
+                    .bind(version)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(write_err)?
+            };
+            if entry.is_none() {
+                return Err(purchase_source_unavailable().into());
+            }
+            let access = purchased_access_on(
+                &mut *connection,
+                &who.company_id,
+                PackageEnforcementMode::Enforced,
+                now,
+            )
+            .await?;
+            if !access.history {
+                require_purchase(
+                    &mut *connection,
+                    &who.company_id,
+                    CapabilityPurpose::History,
+                    PackageEnforcementMode::Enforced,
+                    now,
+                )
+                .await?;
+            }
+            Ok(access_block(&access))
+        })
+    })
+    .await
+    .map_err(map_err)
+}
+
+/// Non-strict verify (`hirePurchasedRead` pre-run half plus the
+/// workspace access read): scope authority, history check at the
+/// resolved mode, grouped access at the resolved mode.
+async fn verify_non_strict(
+    pool: DatabasePool,
+    actor: &HireWorkspaceActor,
+    mode: PackageEnforcementMode,
+) -> Result<Value, BusinessError> {
+    let Some(assignment_id) = actor.assignment_id.clone() else {
+        return Err(talent_access_changed());
+    };
+    let unit = PgUnitOfWork::new(pool);
+    let who = actor.clone();
+    unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+        let who = who.clone();
+        let assignment_id = assignment_id.clone();
+        Box::pin(async move {
+            scope_people_manage(&mut *connection, &who, &assignment_id).await?;
+            let now = now_ms()?;
+            require_purchase(
+                &mut *connection,
+                &who.company_id,
+                CapabilityPurpose::History,
+                mode,
+                now,
+            )
+            .await?;
+            let access = purchased_access_on(&mut *connection, &who.company_id, mode, now).await?;
+            Ok(access_block(&access))
+        })
+    })
+    .await
+    .map_err(map_err)
+}
+
+/// Production workspace gate over one Holding pool. People-core
+/// composition supplies it beside the existing ports (lead wiring);
+/// this owner slice only implements the port.
+pub struct PgHireWorkspaceGate {
+    pool: DatabasePool,
+}
+
+impl PgHireWorkspaceGate {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl HireWorkspaceGatePort for PgHireWorkspaceGate {
+    fn hire_purchase<'a>(
+        &'a self,
+        actor: &'a HireWorkspaceActor,
+        handoff_id: &'a str,
+        strict: bool,
+    ) -> HirePayGroupFuture<'a, Option<Value>> {
+        let pool = self.pool.clone();
+        let who = actor.clone();
+        let handoff = handoff_id.to_owned();
+        Box::pin(async move {
+            if strict {
+                // TS order: begin verify first, then the purchased-read
+                // mode resolution, then the access verify again.
+                verify_strict(pool.clone(), &who, &handoff).await?;
+                talent_mode()?;
+                let block = verify_strict(pool, &who, &handoff).await?;
+                return Ok(Some(block));
+            }
+            let mode = talent_mode()?;
+            if mode == PackageEnforcementMode::Disabled {
+                return Ok(None);
+            }
+            Ok(Some(verify_non_strict(pool, &who, mode).await?))
+        })
+    }
+
+    fn hire_can_create<'a>(
+        &'a self,
+        actor: &'a HireWorkspaceActor,
+        handoff_id: &'a str,
+    ) -> HirePayGroupFuture<'a, bool> {
+        let pool = self.pool.clone();
+        let engine_actor = actor
+            .assignment_id
+            .as_ref()
+            .map(|assignment_id| HirePayGroupActor {
+                company_id: actor.company_id.clone(),
+                user_id: actor.user_id.clone(),
+                assignment_id: assignment_id.clone(),
+                permissions: actor.permissions.clone(),
+                role: actor.role.clone(),
+                branch_id: actor.branch_id.clone(),
+                department_id: actor.department_id.clone(),
+            });
+        let handoff = handoff_id.to_owned();
+        Box::pin(async move {
+            match engine_actor {
+                None => Ok(false),
+                Some(engine_actor) => can_create_on_pool(pool, &engine_actor, &handoff).await,
+            }
+        })
+    }
+}
+
 /// Production engine over one Holding pool. Composition mounts it via
 /// `HirePayGroupPorts::with_pg` (or `with_production_pg`).
 pub struct PgHirePayGroupEngine {
@@ -518,7 +859,14 @@ impl HirePayGroupEnginePort for PgHirePayGroupEngine {
                         CapabilityPurpose::SettleExisting
                     };
                     let now = now_ms()?;
-                    require_purchase(&mut *connection, &company, purpose, now).await?;
+                    require_purchase(
+                        &mut *connection,
+                        &company,
+                        purpose,
+                        PackageEnforcementMode::Enforced,
+                        now,
+                    )
+                    .await?;
                     exec(&mut *connection, SQL_LOCK_COMPANY_PACKAGE_GRANTS).await?;
                     let bound = envelope(&handoff, expected_offer, expected_candidate, &input);
                     let (result_id, replay) = match receipt {
@@ -677,7 +1025,14 @@ impl HirePayGroupEnginePort for PgHirePayGroupEngine {
                             .into());
                         }
                     }
-                    require_purchase(&mut *connection, &company, purpose, now).await?;
+                    require_purchase(
+                        &mut *connection,
+                        &company,
+                        purpose,
+                        PackageEnforcementMode::Enforced,
+                        now,
+                    )
+                    .await?;
                     Ok(json!({
                         "id": result_id,
                         "handoffId": handoff,
@@ -689,6 +1044,17 @@ impl HirePayGroupEnginePort for PgHirePayGroupEngine {
             .await
             .map_err(map_err)
         })
+    }
+
+    fn can_create_pay_group<'a>(
+        &'a self,
+        actor: &'a HirePayGroupActor,
+        handoff_id: &'a str,
+    ) -> HirePayGroupFuture<'a, bool> {
+        let pool = self.pool.clone();
+        let who = actor.clone();
+        let handoff = handoff_id.to_owned();
+        Box::pin(async move { can_create_on_pool(pool, &who, &handoff).await })
     }
 }
 
@@ -755,6 +1121,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(denied.code, "COMPANY_HR_SCOPE_REQUIRED");
 
+        let scoped_can_create = scoped.clone();
         let unprivileged = HirePayGroupActor {
             permissions: vec!["people.manage".into()],
             branch_id: None,
@@ -765,7 +1132,34 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(denied.code, "PERMISSION_REQUIRED");
+
+        // Can-create precheck answers false before any pool use.
+        assert!(
+            !engine
+                .can_create_pay_group(&scoped_can_create, "handoff-1")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !engine
+                .can_create_pay_group(&unprivileged, "handoff-1")
+                .await
+                .unwrap()
+        );
+
+        // The workspace gate answers false for an absent assignment
+        // without touching the pool, and true prechecks never run DB
+        // work when the assignment is absent either.
+        let gate = PgHireWorkspaceGate::new(engine.pool.clone());
+        let workspace = HireWorkspaceActor {
+            company_id: "acme-co".into(),
+            user_id: "u-1".into(),
+            assignment_id: None,
+            permissions: vec!["people.manage".into(), "payroll.prepare".into()],
+            role: Some("hr-role".into()),
+            branch_id: None,
+            department_id: None,
+        };
+        assert!(!gate.hire_can_create(&workspace, "handoff-1").await.unwrap());
     }
 }
-
-

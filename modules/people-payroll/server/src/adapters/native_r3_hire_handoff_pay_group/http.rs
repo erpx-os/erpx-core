@@ -107,10 +107,7 @@ fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessErr
     Ok(value.to_owned())
 }
 
-fn optional(
-    headers: &HeaderMap,
-    name: HeaderName,
-) -> Result<Option<String>, BusinessError> {
+fn optional(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
     Ok(unique(headers, name)?
         .filter(|value| valid_id(value))
         .map(str::to_owned))
@@ -309,6 +306,14 @@ mod tests {
                 }))
             })
         }
+
+        fn can_create_pay_group<'a>(
+            &'a self,
+            _: &'a HirePayGroupActor,
+            _: &'a str,
+        ) -> HirePayGroupFuture<'a, bool> {
+            Box::pin(async move { Ok(false) })
+        }
     }
 
     struct FakeWrites;
@@ -394,6 +399,15 @@ mod tests {
                 }
                 Ok(json!({"id": role.unwrap_or_default()}))
             })
+        }
+
+        fn can_create_pay_group<'a>(
+            &'a self,
+            actor: &'a HirePayGroupActor,
+            _: &'a str,
+        ) -> HirePayGroupFuture<'a, bool> {
+            let allowed = super::super::domain::can_create_precheck(actor);
+            Box::pin(async move { Ok(allowed) })
         }
     }
 

@@ -51,8 +51,7 @@ pub const SQL_HIRE_SOURCE_ROW: &str = "SELECT h.id,h.offer_id,h.candidate_id,h.b
 pub const SQL_HIRE_SOURCE_IMAGE: &str = "SELECT jsonb_build_object('record',to_jsonb(t),'application',to_jsonb(a),'requisition',to_jsonb(r),'candidate',to_jsonb(c),'ownerEligible',EXISTS(SELECT 1 FROM assignments owner_assignment WHERE owner_assignment.company_id=a.company_id AND owner_assignment.user_id=a.owner_id AND iam_assignment_active(owner_assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(owner_assignment.user_id,owner_assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (owner_assignment.scope_kind='holding' OR owner_assignment.scope_kind='branch' AND owner_assignment.scope_node_id=r.branch_id OR owner_assignment.scope_kind='department' AND owner_assignment.scope_node_id=r.department_id)),'offer',to_jsonb(o),'receipt',to_jsonb(receipt),'people',hired.image)::text image FROM talent_hire_handoffs t JOIN talent_offers o ON o.id=t.offer_id AND o.company_id=t.company_id JOIN talent_applications a ON a.id=o.application_id AND a.company_id=o.company_id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id LEFT JOIN talent_hire_consumption_receipts receipt ON receipt.handoff_id=t.id AND receipt.company_id=t.company_id LEFT JOIN (SELECT receipt.company_id,receipt.handoff_id,jsonb_build_object('person',to_jsonb(person),'engagement',to_jsonb(engagement),'compensation',to_jsonb(compensation),'payGroup',to_jsonb(pay_group)) image FROM talent_hire_consumption_receipts receipt JOIN hr_people person ON person.id=receipt.person_id AND person.company_id=receipt.company_id JOIN hr_engagements engagement ON engagement.id=receipt.engagement_id AND engagement.person_id=person.id AND engagement.company_id=receipt.company_id JOIN hr_compensation_revisions compensation ON compensation.id=receipt.compensation_id AND compensation.engagement_id=engagement.id JOIN hr_pay_groups pay_group ON pay_group.id=engagement.pay_group_id AND pay_group.company_id=receipt.company_id) hired ON hired.handoff_id=t.id AND hired.company_id=t.company_id WHERE t.id=$1 AND r.company_id=$2 AND ($3::text IS NULL OR r.branch_id=$4) AND ($5::text IS NULL OR r.department_id=$6) AND t.candidate_id=c.id AND t.branch_id=r.branch_id AND t.department_id IS NOT DISTINCT FROM r.department_id AND t.source_offer_version<=o.version";
 /// Workflow replay receipt read (binds `[key]`): the retained
 /// `wf_native_command_receipt_replay` projection.
-pub const SQL_HIRE_RECEIPT_REPLAY: &str =
-    "SELECT record_id,request_hash,result_json,operation,actor_id,authority_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_HIRE_RECEIPT_REPLAY: &str = "SELECT record_id,request_hash,result_json,operation,actor_id,authority_json FROM command_receipts WHERE command_id=$1";
 /// Retained `pc_queued_permission_authority` plan (binds
 /// `[assignmentId, userId, role, permission, userId, sessionId?,
 /// queuedAssignmentVersion?, assignmentId, queuedAssignmentVersion?,
@@ -62,12 +61,40 @@ pub const SQL_QUEUED_PERMISSION_AUTHORITY: &str = "SELECT EXISTS(SELECT 1 FROM a
 /// `[assignmentId, companyId, userId, role]`).
 pub const SQL_QUEUED_ASSIGNMENT_VERSION: &str =
     "SELECT version FROM assignments WHERE id=$1 AND company_id=$2 AND user_id=$3 AND role=$4";
+/// Retained `talent_rd_scope_people_manage` plan (binds
+/// `[assignmentId, userId, role, companyId, branchId?, departmentId?]`):
+/// the strict workspace-read authority witness.
+pub const SQL_HIRE_SCOPE_PEOPLE_MANAGE: &str = "SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=$1 AND g.user_id=$2 AND g.role=$3 AND g.company_id=talent_scope.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'people.manage')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=talent_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=talent_scope.department_id)) allowed FROM (SELECT $4::text company_id,$5::text branch_id,$6::text department_id) talent_scope";
+/// Retained `talent_rd_assignment_version` plan (binds
+/// `[assignmentId, userId, companyId, role]` — Talent bind order, not
+/// the queued-authority order above).
+pub const SQL_HIRE_ASSIGNMENT_VERSION: &str =
+    "SELECT version FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND role=$4";
+/// Retained `talent_rd_product_hire_entry` plan (binds `[companyId,
+/// handoffId, assignmentId, userId, role, assignmentId,
+/// assignmentVersion]`): the strict purchased-source entry witness.
+pub const SQL_HIRE_PRODUCT_ENTRY: &str = r#"WITH hire_entry_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)
+ SELECT h.id FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id AND o.company_id=h.company_id
+ JOIN talent_applications a ON a.id=o.application_id AND a.company_id=h.company_id
+ JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=h.company_id AND r.branch_id=h.branch_id AND r.department_id IS NOT DISTINCT FROM h.department_id
+ JOIN talent_candidates c ON c.id=h.candidate_id AND c.id=a.candidate_id AND c.company_id=h.company_id
+ CROSS JOIN (SELECT $1::text company_id,NULL::text branch_id,NULL::text department_id) hire_entry CROSS JOIN hire_entry_clock
+ WHERE h.id=$2 AND h.company_id=hire_entry.company_id AND o.status='accepted' AND h.source_offer_version<=o.version
+ AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=$3 AND g.user_id=$4 AND g.role=$5 AND g.company_id=hire_entry.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'people.manage')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=hire_entry.branch_id OR g.scope_kind='department' AND g.scope_node_id=hire_entry.department_id)) AND EXISTS(SELECT 1 FROM assignments WHERE id=$6 AND version=$7)
+ AND TRUE AND TRUE
+ AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=h.company_id AND starts_at<=hire_entry_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=h.company_id AND retained_at<=hire_entry_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='recruit' AND purchase.package_version=1)))"#;
+
 /// Production module-activation read (binds `[companyId, moduleId]`).
 /// The full `PMS_RD_ROLLOUT_ACTIVE` release predicate and the
 /// engineering-roster bypass stay with the lead's PMS wiring; this
 /// owner read carries the Company rollout row only.
-pub const SQL_MODULE_ACTIVE: &str =
-    "SELECT 1 FROM company_feature_rollouts WHERE company_id=$1 AND module_id=$2 AND rollout_state IN ('pilot','available')";
+pub const SQL_MODULE_ACTIVE: &str = "SELECT 1 FROM company_feature_rollouts WHERE company_id=$1 AND module_id=$2 AND rollout_state IN ('pilot','available')";
 
 /// Retained `leases()` fences, in retained order. Each pointer runs on
 /// the engine's one serializable unit before the first snapshot.
@@ -79,8 +106,7 @@ pub const SQL_LOCK_HIRE_COMMAND_RECEIPTS: &str =
 /// `talent_rd_owner_source_locks`.
 pub const SQL_LOCK_TALENT_OWNER_SOURCES: &str = "LOCK TABLE talent_requisitions,talent_candidates,talent_applications,talent_proposals,talent_offers,talent_hire_handoffs,talent_hire_consumption_receipts IN SHARE ROW EXCLUSIVE MODE";
 /// `pp_lock_table_talent_hire_people_source`.
-pub const SQL_LOCK_TALENT_HIRE_PEOPLE_SOURCE: &str =
-    "LOCK TABLE hr_people,hr_engagements,hr_compensation_revisions,hr_pay_groups IN SHARE ROW EXCLUSIVE MODE";
+pub const SQL_LOCK_TALENT_HIRE_PEOPLE_SOURCE: &str = "LOCK TABLE hr_people,hr_engagements,hr_compensation_revisions,hr_pay_groups IN SHARE ROW EXCLUSIVE MODE";
 /// `pc_lock_queued_authority_share`.
 pub const SQL_LOCK_QUEUED_AUTHORITY_SHARE: &str = "LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates IN SHARE MODE";
 /// `org_lock_legacy_authority`.
@@ -97,11 +123,9 @@ pub const SQL_LOCK_SCHEDULED_RELEASE_SOURCES: &str = "LOCK TABLE company_release
 pub const SQL_LOCK_COMPANY_PACKAGE_GRANTS: &str =
     "LOCK TABLE company_package_grants IN ROW EXCLUSIVE MODE";
 /// Commercial Company advisory fence (binds the fence key).
-pub const SQL_LOCK_COMPANY_ADVISORY: &str =
-    "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
+pub const SQL_LOCK_COMPANY_ADVISORY: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 /// Commercial Company grant-row fence (binds `[companyId]`).
-pub const SQL_LOCK_COMPANY_GRANT_IDS: &str =
-    "SELECT package_id FROM company_package_grants WHERE company_id=$1 ORDER BY package_id FOR SHARE";
+pub const SQL_LOCK_COMPANY_GRANT_IDS: &str = "SELECT package_id FROM company_package_grants WHERE company_id=$1 ORDER BY package_id FOR SHARE";
 /// Retained `flushFinanceDeferredEffects`, in retained order.
 pub const SQL_FINANCE_FLUSH: [&str; 3] = [
     "SET CONSTRAINTS finance_book_projection IMMEDIATE",
@@ -294,7 +318,9 @@ mod tests {
     #[test]
     fn hire_engine_statements_keep_owner_scope_and_binds() {
         assert!(SQL_HIRE_SOURCE_ROW.contains("h.source_offer_version"));
-        assert!(SQL_HIRE_SOURCE_ROW.contains("r.department_id IS NOT DISTINCT FROM h.department_id"));
+        assert!(
+            SQL_HIRE_SOURCE_ROW.contains("r.department_id IS NOT DISTINCT FROM h.department_id")
+        );
         assert!(SQL_HIRE_SOURCE_ROW.contains("c.retention_until::text retention_until"));
         assert_eq!(bind_count(SQL_HIRE_SOURCE_ROW), 2);
         assert!(SQL_HIRE_SOURCE_IMAGE.contains("t.source_offer_version<=o.version"));
@@ -302,10 +328,34 @@ mod tests {
         assert_eq!(bind_count(SQL_HIRE_SOURCE_IMAGE), 6);
         assert!(SQL_HIRE_RECEIPT_REPLAY.contains("FROM command_receipts WHERE command_id=$1"));
         assert_eq!(bind_count(SQL_HIRE_RECEIPT_REPLAY), 1);
-        assert!(SQL_QUEUED_PERMISSION_AUTHORITY.contains("iam_role_allows(g.role,g.company_id,$4)"));
+        assert!(
+            SQL_QUEUED_PERMISSION_AUTHORITY.contains("iam_role_allows(g.role,g.company_id,$4)")
+        );
         assert_eq!(bind_count(SQL_QUEUED_PERMISSION_AUTHORITY), 12);
         assert_eq!(bind_count(SQL_QUEUED_ASSIGNMENT_VERSION), 4);
         assert_eq!(bind_count(SQL_MODULE_ACTIVE), 2);
+        assert!(
+            SQL_HIRE_SCOPE_PEOPLE_MANAGE
+                .contains("iam_role_allows(g.role,g.company_id,'people.manage')")
+        );
+        assert_eq!(bind_count(SQL_HIRE_SCOPE_PEOPLE_MANAGE), 6);
+        assert_eq!(
+            SQL_HIRE_ASSIGNMENT_VERSION,
+            "SELECT version FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND role=$4"
+        );
+        assert_eq!(bind_count(SQL_HIRE_PRODUCT_ENTRY), 7);
+        assert!(SQL_HIRE_PRODUCT_ENTRY.contains("h.source_offer_version<=o.version"));
+        assert!(
+            SQL_HIRE_PRODUCT_ENTRY
+                .contains("purchase.package_id='recruit' AND purchase.package_version=1")
+        );
+        for sql in [
+            SQL_HIRE_SCOPE_PEOPLE_MANAGE,
+            SQL_HIRE_ASSIGNMENT_VERSION,
+            SQL_HIRE_PRODUCT_ENTRY,
+        ] {
+            assert!(!sql.contains('?'), "{sql}");
+        }
         for sql in [
             SQL_HIRE_SOURCE_ROW,
             SQL_HIRE_SOURCE_IMAGE,
@@ -335,7 +385,10 @@ mod tests {
             "LOCK TABLE organization_nodes,authority_seats,organization_positions IN SHARE MODE"
         );
         assert!(SQL_LOCK_QUEUED_PEOPLE.contains("people_package_revisions"));
-        assert_eq!(SQL_FINANCE_FLUSH[0], "SET CONSTRAINTS finance_book_projection IMMEDIATE");
+        assert_eq!(
+            SQL_FINANCE_FLUSH[0],
+            "SET CONSTRAINTS finance_book_projection IMMEDIATE"
+        );
         assert_eq!(SQL_FINANCE_FLUSH[2], "SET CONSTRAINTS ALL IMMEDIATE");
     }
 
