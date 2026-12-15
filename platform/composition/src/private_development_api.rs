@@ -22424,6 +22424,12 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         ) => state
             .generic_attachment_targets
             .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "attachment-sets", id, "bind"],
+        ) if !id.is_empty() => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
 _ => false,
     };
     let account_quick_access = matches!(
