@@ -1937,6 +1937,22 @@
     },
     {
       "method": "POST",
+      "path": "billing/stripe/portal"
+    },
+    {
+      "method": "POST",
+      "path": "billing/stripe/setup"
+    },
+    {
+      "method": "POST",
+      "path": "billing/stripe/resolve-legacy"
+    },
+    {
+      "method": "POST",
+      "path": "billing/payment-mode"
+    },
+    {
+      "method": "POST",
       "path": "billing/target/rollout/approve"
     },
     {
@@ -2580,6 +2596,16 @@
       "host": "erpx-internal.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/platform/billing/target"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing"
     },
     {
       "host": "admin.jesadakorn.com",
