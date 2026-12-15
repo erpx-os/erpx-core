@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43767,
+    "revision": 43769,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:25:42.188Z",
-      "expiresAt": "2026-12-15T02:55:42.188Z",
+      "heartbeatAt": "2026-12-15T02:26:57.631Z",
+      "expiresAt": "2026-12-15T02:56:57.631Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:25:42.188Z",
-          "expiresAt": "2026-12-15T02:55:42.188Z",
+          "heartbeatAt": "2026-12-15T02:26:57.631Z",
+          "expiresAt": "2026-12-15T02:56:57.631Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446167,23 +446167,23 @@
         "resources": [
           "lane:inbox-tests-a"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w45",
-          "claimedAt": "2026-12-15T02:18:44.748Z",
-          "heartbeatAt": "2026-12-15T02:25:42.188Z",
-          "expiresAt": "2026-12-15T02:55:42.188Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w42/REPORT.md rows for your files + recipe (lines 99-110) and .scratch/dev/lanes/r10w26/REPORT.md Patch B. Migrate writer calls (publishInboxEvent/sendNotice/changeInboxState/markStaffNotificationRead/inboxPage real import in shared.inbox) in tests/integration/shared.inbox/**, shared.commerce/**, shared.executive/**, tests/support/helpers/** to native seeding (direct inbox_events/inbox_deliveries INSERTs per adapters/inbox_write.rs literals), nativeInboxPublish client (modules/work-projection/server/src/adapters/native-inbox-write.ts), or fixtureNativeHttp state POST. Final state: zero imports of collaboration public/inbox writer surface in your paths. Targeted vitest. Report to .scratch/dev/lanes/r10w45/REPORT.md.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w45 complete (.scratch/dev/lanes/r10w45/REPORT.md): group A writer imports 4(+1dyn)->0 (shared.inbox incl. sole markStaffNotificationRead caller -> native SQL UPDATE, shared.commerce, shared.executive, support procurement-sources; inbox-fixture gains native helpers publish/sendNotice/changeState/drain/markRead). Deviation: TS inboxPage Field-partition paging deleted per Patch A (native coverage cited inbox_qualification + inbox_parity_*). tsc 0 in edited suites; integration vitest not run (harness catalogue CARGO_TEST_TARGET_UNDECLARED pre-existing) — lead runs 4 suites at train cleanup. Lead commits WT in train r10-11. Patch B remaining: group D (w48 running) + in-path source-pin follow-ups (w42 report list).",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w45",
+          "at": "2026-12-15T02:26:58.332Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w45 complete (.scratch/dev/lanes/r10w45/REPORT.md): group A writer imports 4(+1dyn)->0 (shared.inbox incl. sole markStaffNotificationRead caller -> native SQL UPDATE, shared.commerce, shared.executive, support procurement-sources; inbox-fixture gains native helpers publish/sendNotice/changeState/drain/markRead). Deviation: TS inboxPage Field-partition paging deleted per Patch A (native coverage cited inbox_qualification + inbox_parity_*). tsc 0 in edited suites; integration vitest not run (harness catalogue CARGO_TEST_TARGET_UNDECLARED pre-existing) — lead runs 4 suites at train cleanup. Lead commits WT in train r10-11. Patch B remaining: group D (w48 running) + in-path source-pin follow-ups (w42 report list)."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -446283,8 +446283,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w48",
           "claimedAt": "2026-12-15T02:18:48.931Z",
-          "heartbeatAt": "2026-12-15T02:25:42.188Z",
-          "expiresAt": "2026-12-15T02:55:42.188Z",
+          "heartbeatAt": "2026-12-15T02:26:57.631Z",
+          "expiresAt": "2026-12-15T02:56:57.631Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446319,8 +446319,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w49",
           "claimedAt": "2026-12-15T02:25:45.771Z",
-          "heartbeatAt": "2026-12-15T02:25:45.771Z",
-          "expiresAt": "2026-12-15T02:55:45.771Z",
+          "heartbeatAt": "2026-12-15T02:26:57.631Z",
+          "expiresAt": "2026-12-15T02:56:57.631Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446355,8 +446355,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:25:42.188Z",
-          "expiresAt": "2026-12-15T02:55:42.188Z",
+          "heartbeatAt": "2026-12-15T02:26:57.631Z",
+          "expiresAt": "2026-12-15T02:56:57.631Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446391,8 +446391,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w51",
           "claimedAt": "2026-12-15T02:23:12.034Z",
-          "heartbeatAt": "2026-12-15T02:25:42.188Z",
-          "expiresAt": "2026-12-15T02:55:42.188Z",
+          "heartbeatAt": "2026-12-15T02:26:57.631Z",
+          "expiresAt": "2026-12-15T02:56:57.631Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446416,17 +446416,17 @@
       "migratedPackets": 3578,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 6,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3578,
-        "blocked": 101,
+        "blocked": 102,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:25:45.781Z",
+    "updatedAt": "2026-12-15T02:26:58.342Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
