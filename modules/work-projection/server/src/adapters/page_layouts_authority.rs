@@ -404,7 +404,7 @@ const EXECUTIVE_SHARED_REPORT_SQL: &str = concat!(
 /// `canAuthor(actor) || sharedReport(actor, now)` where `canAuthor`
 /// needs `executive.access` + `executive.report.create` + eligibility
 /// (holding owner with `company.owner`, or an active Level 1/2 engagement).
-async fn executive_visible(
+pub(crate) async fn executive_visible(
     connection: &mut PgConnection,
     company_id: &str,
     user_id: &str,

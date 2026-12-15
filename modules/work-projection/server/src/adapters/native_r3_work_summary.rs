@@ -156,7 +156,7 @@ pub async fn read_work_summary<P: WorkSummaryPorts + ?Sized>(
     let mut items: Vec<Value> = snapshot.items.iter().map(work_item_json).collect();
     let refs = flow_attach_refs(&snapshot.items);
     if !refs.is_empty() {
-        let views = ports.flow_views(connection, current, &refs, now).await?;
+        let views = ports.flow_views(connection, current, &refs, now).await.map_err(business)?;
         attach_flow_views(&mut items, &refs, &views);
     }
     let scope = capability_scope(current);
@@ -190,7 +190,7 @@ pub async fn read_work_summary<P: WorkSummaryPorts + ?Sized>(
         workspace.branch_slug.as_deref(),
         workspace.department_slug.as_deref(),
     );
-    let destinations = ports.destinations(connection, current, &base, now).await?;
+    let destinations = ports.destinations(connection, current, &base, now).await.map_err(business)?;
     let preferences = match ports.command_actor(current, now.get()) {
         Ok(actor) => read_work_card_preferences(connection, &actor, now.get())
             .await
