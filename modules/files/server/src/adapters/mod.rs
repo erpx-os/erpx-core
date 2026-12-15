@@ -24,6 +24,8 @@ pub mod attachment_create_set_use_cases;
 pub mod attachment_create_set_authority;
 pub mod attachment_features;
 pub mod attachment_http;
+pub mod native_r3_uploads;
+pub mod native_r3_uploads_bindings;
 pub mod attachment_link_postgres;
 pub mod attachment_link_set_postgres;
 pub mod attachment_link_set_use_cases;

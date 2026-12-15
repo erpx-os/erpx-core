@@ -18,6 +18,7 @@ pub mod asset_descriptor_binding;
 pub mod attachment_command;
 pub mod attachment_content;
 pub mod attachment_http;
+pub mod native_r3_uploads;
 pub mod attachment_upload;
 pub mod attachment_read;
 pub mod attachment_create_set;
