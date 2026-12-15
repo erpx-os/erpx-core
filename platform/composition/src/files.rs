@@ -69,6 +69,15 @@ use erpx_platform_shared_server::public::{
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::sync::Arc;
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_create_set::{
+    CreateAttachmentSetInput, PgAttachmentCreateSetAuthority, PostgresAttachmentCreateSet,
+    UnavailableIntakeReadiness, create_attachment_set, create_set_environment,
+};
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_http::AttachmentCreateSetHttpRequest;
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::native_r3_attachment_sets::{SetsRoute, classify};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -910,6 +919,101 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         }
     }
 
+    #[cfg(feature = "existing-business")]
+    pub async fn create_set<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        set_input: CreateAttachmentSetInput,
+        key: String,
+    ) -> Result<AttachmentReadHttpReply, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let action_company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                move || {
+                    let request = input()?;
+                    if request.company_id != company {
+                        return Err(scope());
+                    }
+                    if !request.mutation {
+                        return Err(scope());
+                    }
+                    Ok(request)
+                },
+                Self::write_access(),
+                FilesSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let action_company = action_company.clone();
+                    let clock = clock.clone();
+                    let set_input = set_input.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != action_company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let reader = AttachmentReader::new(
+                            current.user_id().as_str().to_owned(),
+                            workspace.company_id.clone(),
+                            workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            workspace
+                                .department_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            current.expires_at(),
+                        )
+                        .map_err(PgTransactionError::Business)?;
+                        let now = clock.now().get();
+                        let authority_clock = now;
+                        let authority = PgAttachmentCreateSetAuthority::new(
+                            crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
+                            crate::generic_attachment_bind::dispatch_actor(current),
+                            crate::media_publication_manage::permission_ids().clone(),
+                            current.modules().to_vec(),
+                            Arc::new(UnavailableIntakeReadiness),
+                        )
+                        .with_clock(Arc::new(move || authority_clock));
+                        let ports = PostgresAttachmentCreateSet::new(authority);
+                        let view = create_attachment_set(
+                            connection,
+                            &ports,
+                            &reader,
+                            &set_input,
+                            &key,
+                            &create_set_environment(),
+                            false,
+                            now,
+                        )
+                        .await?;
+                        let data = serde_json::to_value(view)
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        Ok(AttachmentReadHttpReply {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+```
     pub async fn list<Input>(
         &self,
         host: &str,
@@ -2683,6 +2787,62 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
         })
     }
 
+    #[cfg(feature = "existing-business")]
+    fn create_set<'a>(
+        &'a self,
+        request: AttachmentCreateSetHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            // Multi-owner dispatch (r15w19 §f-1): owning services land
+            // per-target next; until then non-generic targets fail
+            // closed here. Project/field codes are byte-equal to the
+            // generic engine refusals (attachment_create_set_use_cases).
+            match classify(request.target_type) {
+                SetsRoute::Generic => {}
+                SetsRoute::Project => {
+                    return Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "NATIVE_PROJECT_FILES_REQUIRED",
+                        "Project files are served by the native project file service.",
+                    ));
+                }
+                SetsRoute::FieldServiceVisit => {
+                    return Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "FIELD_FILES_NATIVE_REQUIRED",
+                        "The native Field file service is required.",
+                    ));
+                }
+                SetsRoute::FinanceJournal | SetsRoute::FinancePayment => {
+                    return Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "ATTACHMENT_OWNER_UNAVAILABLE",
+                        "File evidence ownership is unavailable.",
+                    ));
+                }
+            }
+            let (proof, selection) = self.mutation_context(request.headers)?;
+            let set_input = CreateAttachmentSetInput {
+                target_type: request.target_type.to_owned(),
+                target_id: request.target_id.to_owned(),
+                component_kind: request.component_kind.to_owned(),
+                component_ref: request.component_ref.map(str::to_owned),
+                purpose_key: request.purpose_key.to_owned(),
+                expected_target_version: request.expected_target_version,
+            };
+            self.service
+                .create_set(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    set_input,
+                    request.command_key.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+```
     fn status<'a>(
         &'a self,
         request: AttachmentReadHttpStatusRequest<'a>,

@@ -851,7 +851,7 @@ fn permission_ids() -> &'static Vec<String> {
 /// the portal-collaboration dispatcher branch, so generic staff binds pass
 /// empty until a sourced email exists (named NO-GO in the OC112 report).
 #[cfg(feature = "existing-business")]
-fn dispatch_actor(current: &AuthorizedWorkContext) -> AttachmentDispatchActor {
+pub(crate) fn dispatch_actor(current: &AuthorizedWorkContext) -> AttachmentDispatchActor {
     let selected = current.selection();
     let workspace = selected.workspace();
     let assignment = selected.assignment();

@@ -310,6 +310,7 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     }
 }
 
+#[derive(Clone)]
 pub struct AttachmentReadHttpTarget {
     pub host: String,
     pub holding_slug: String,

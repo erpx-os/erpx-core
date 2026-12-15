@@ -1946,6 +1946,18 @@
     {
       "method": "GET",
       "path": "executive/{id}/evidence/{metric}/{recordId}"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets/{setId}/files"
+    },
+    {
+      "method": "GET",
+      "path": "attachment-sets/{setId}/links"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets/{setId}/links"
     }
   ],
   "platform": [

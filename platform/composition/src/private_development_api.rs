@@ -15153,6 +15153,14 @@ async fn assemble_checked(
             .iter()
             .map(|target| (target.host.clone(), target.holding_slug.clone()))
             .collect();
+        let mut seen_create_targets = BTreeSet::new();
+        let create_targets: Vec<_> = files_targets
+            .iter()
+            .filter(|target| {
+                seen_create_targets.insert((target.host.clone(), target.holding_slug.clone()))
+            })
+            .cloned()
+            .collect();
         if !files_targets.is_empty() && !field_files_router_owned {
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_read_router_without_withdraw(files_targets)
@@ -15175,6 +15183,12 @@ async fn assemble_checked(
                 .collect();
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_list_content_router(content_targets)
+                    .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !create_targets.is_empty() {
+            router = router.merge(
+                erpx_files_server::public::attachment_http::attachment_create_set_router(create_targets)
                     .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );
         }
@@ -22032,7 +22046,13 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         ) if !id.is_empty() => state
             .generic_attachment_targets
             .contains(&(host.to_owned(), (*slug).to_owned())),
-        _ => false,
+                (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "attachment-sets"],
+        ) => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+_ => false,
     };
     let allowed = (matches!(
         request.uri().path(),
