@@ -42,6 +42,8 @@ pub(crate) mod finance_collection_command;
 pub(crate) mod finance_collection_command_http;
 pub(crate) mod finance_bank_match_command;
 pub(crate) mod finance_bank_match_command_http;
+pub(crate) mod finance_statement_package;
+pub(crate) mod finance_statement_package_http;
 pub(crate) mod accounting_profiles_list_http;
 pub(crate) mod expense_settlement;
 pub(crate) mod money_snapshot;

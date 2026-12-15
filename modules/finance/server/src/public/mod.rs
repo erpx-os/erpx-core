@@ -137,6 +137,10 @@ pub mod finance_report_http;
 
 pub mod finance_money_http;
 
+pub mod finance_statement_package;
+
+pub mod finance_statement_package_http;
+
 pub mod finance_chart_accounts_backend;
 pub mod finance_chart_accounts_http;
 pub mod native_r3_posting_prereq;

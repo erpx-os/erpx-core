@@ -3428,6 +3428,272 @@ fn authority_flow_preview_not_found() -> BusinessError {
 }
 
 #[cfg(feature = "existing-business")]
+
+// Finance statement-package HTTP backend (r50w05 glue): Holding-work
+// authorized prepare/decide over the owner statement-package
+// commands. Branch/department ids ride as None (owner authority JSON
+// only); person links collapse to the actor user (fail-closed for
+// linked-person cancel). Purchase fact is the settle-existing
+// `finance.accounting` decision; permission facts are the selected
+// context grants.
+use erpx_finance_server::public::finance_statement_package::{
+    DecidedStatementResult, FinanceStatementPackageActor, FinanceStatementPackageFacts,
+    PreparedStatementResult,
+};
+use erpx_identity_access_server::public::effective_authority::{
+    AuthorizedWorkContext, HoldingWorkSourcePreparation,
+};
+use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+use sqlx::PgConnection;
+
+#[derive(Clone)]
+struct FinanceStatementPackageSources;
+
+impl HoldingWorkSourcePreparation for FinanceStatementPackageSources {
+    fn prepare<'c>(
+        &'c self,
+        _: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+pub struct FinanceStatementPackageBackend<C: Clock + Send + Sync + 'static> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    company: CompanyId,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> FinanceStatementPackageBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        company: CompanyId,
+        clock: Arc<C>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            authorizer,
+            company,
+            clock,
+        }
+    }
+
+    fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+        match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => BusinessError::new(
+                FailureKind::Unavailable,
+                "FINANCE_STATEMENT_PACKAGE_UNAVAILABLE",
+                "The Finance statement package service is unavailable.",
+            ),
+        }
+    }
+
+    fn access() -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: "records.read".into(),
+            module: Some("finance".into()),
+            destination: "finance/statement-packages".into(),
+            api: true,
+        }
+    }
+
+    fn actor(current: &AuthorizedWorkContext) -> FinanceStatementPackageActor {
+        let selected = current.selection();
+        let assignment = selected.assignment();
+        FinanceStatementPackageActor {
+            user_id: current.user_id().as_str().to_owned(),
+            assignment_id: assignment.id.as_str().to_owned(),
+            role: assignment.role.clone(),
+            authority: None,
+            iam: None,
+            company_id: selected.workspace().company_id.as_str().to_owned(),
+            branch_id: None,
+            department_id: None,
+            person_user_ids: vec![current.user_id().as_str().to_owned()],
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static>
+    erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageHttpBackend
+    for FinanceStatementPackageBackend<C>
+{
+    fn prepare<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackagePrepareRequest<'a>,
+    ) -> erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageHttpFuture<'a, PreparedStatementResult>
+    {
+        Box::pin(async move {
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                request.headers,
+            )?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch_slug, department_slug) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: self.company.clone(),
+                branch_slug,
+                department_slug,
+                expected: None,
+                mutation: true,
+            };
+            let company = self.company.clone();
+            let clock = self.clock.clone();
+            let key = request.key.clone();
+            let input = request.input;
+            let prepared = self
+                .authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || Ok(selection),
+                    Self::access(),
+                    FinanceStatementPackageSources,
+                    move |connection, current| {
+                        let company = company.clone();
+                        let clock = clock.clone();
+                        let key = key.clone();
+                        let input = input.clone();
+                        Box::pin(async move {
+                            erpx_finance_server::public::finance_statement_package::lock_finance_statement_package_command_sources(
+                                connection,
+                            )
+                            .await?;
+                            let mode = crate::records::finance_enforcement_mode()?;
+                            let catalogue = current_package_catalogue()?;
+                            let access = erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader::new(
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .access("finance.accounting", mode, clock.now())
+                            .await?;
+                            let facts = FinanceStatementPackageFacts {
+                                has_write_permission: current.has_permission("finance.write"),
+                                has_approve_permission: current.has_permission("finance.approve"),
+                                purchased: access.settle_existing,
+                                enforcement_disabled: mode
+                                    == erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+                            };
+                            let actor = Self::actor(&current);
+                            erpx_finance_server::public::finance_statement_package::prepare_statement_package(
+                                connection,
+                                &actor,
+                                &facts,
+                                &key,
+                                &input,
+                                clock.now().get(),
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(Self::business)?;
+            Ok(prepared)
+        })
+    }
+
+    fn decide<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageDecideRequest<'a>,
+    ) -> erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageHttpFuture<'a, DecidedStatementResult>
+    {
+        Box::pin(async move {
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                request.headers,
+            )?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch_slug, department_slug) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: self.company.clone(),
+                branch_slug,
+                department_slug,
+                expected: None,
+                mutation: true,
+            };
+            let company = self.company.clone();
+            let clock = self.clock.clone();
+            let key = request.key.clone();
+            let package_id = request.package_id.to_owned();
+            let action = request.action;
+            let input = request.input;
+            let decided = self
+                .authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || Ok(selection),
+                    Self::access(),
+                    FinanceStatementPackageSources,
+                    move |connection, current| {
+                        let company = company.clone();
+                        let clock = clock.clone();
+                        let key = key.clone();
+                        let package_id = package_id.clone();
+                        let input = input.clone();
+                        Box::pin(async move {
+                            erpx_finance_server::public::finance_statement_package::lock_finance_statement_package_command_sources(
+                                connection,
+                            )
+                            .await?;
+                            let mode = crate::records::finance_enforcement_mode()?;
+                            let catalogue = current_package_catalogue()?;
+                            let access = erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader::new(
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .access("finance.accounting", mode, clock.now())
+                            .await?;
+                            let facts = FinanceStatementPackageFacts {
+                                has_write_permission: current.has_permission("finance.write"),
+                                has_approve_permission: current.has_permission("finance.approve"),
+                                purchased: access.settle_existing,
+                                enforcement_disabled: mode
+                                    == erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+                            };
+                            let actor = Self::actor(&current);
+                            erpx_finance_server::public::finance_statement_package::decide_statement_package(
+                                connection,
+                                &actor,
+                                &facts,
+                                &key,
+                                &package_id,
+                                action,
+                                &input,
+                                clock.now().get(),
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(Self::business)?;
+            Ok(decided)
+        })
+    }
+}
+
 fn authority_flow_preview_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -6980,6 +7246,7 @@ async fn assemble_checked(
         let mut finance_report_targets = Vec::new();
         let mut sales_workspace_targets = Vec::new();
         let mut finance_money_targets = Vec::new();
+        let mut finance_statement_package_targets: Vec<erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageHttpTarget> = Vec::new();
         let mut flow_http_targets = Vec::new();
         let mut routing_attention_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -12210,6 +12477,20 @@ Arc::new(crate::legal::LegalService::new(
                         ),
                     },
                 );
+                finance_statement_package_targets.push(
+                    erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(FinanceStatementPackageBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer.clone(),
+                            company.clone(),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    },
+                );
                 sales_workspace_targets.push(
                     erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpTarget {
                         host: holding.host.clone(),
@@ -12497,6 +12778,19 @@ Arc::new(crate::legal::LegalService::new(
                     origin_policy,
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_MONEY_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !finance_statement_package_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::finance_statement_package_http::FinanceAccountingProfilesOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::finance_statement_package_http::FinanceAccountingProfilesOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::finance_statement_package_http::finance_statement_package_http_router_with_origin_policy(
+                    finance_statement_package_targets,
+                    origin_policy,
+                ).map_err(|_| "PRIVATE_API_FINANCE_STATEMENT_PACKAGE_CONFIGURATION_INVALID")?,
             );
         }
         if !flow_http_targets.is_empty() {

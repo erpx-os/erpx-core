@@ -32,6 +32,7 @@ pub(crate) mod pos_startup_prerequisites;
 pub(crate) mod finance_catchall;
 pub(crate) mod finance_owner_write;
 pub(crate) mod hospitality_tax_documents;
+pub(crate) mod finance_statement_package;
 pub(crate) mod native_r3_hospitality_tax_documents;
 pub(crate) mod revenue;
 pub(crate) mod assets_accounting;

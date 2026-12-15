@@ -1357,6 +1357,22 @@
     },
     {
       "method": "POST",
+      "path": "finance/statement-packages"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages/{id}/issue"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages/{id}/cancel"
+    },
+    {
+      "method": "POST",
       "path": "finance/invoices/{id}/confirm-no-charge"
     },
     {

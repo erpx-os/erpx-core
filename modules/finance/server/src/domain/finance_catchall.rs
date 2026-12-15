@@ -1493,7 +1493,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         ));
     }
     if s0 == "statement-packages" && n == 1 {
-        return Ok(classified(Action::StatementPackagePrepare, DUE));
+        return Ok(classified(Action::StatementPackagePrepare, RUST));
     }
     if s0 == "statement-packages" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["issue", "reject", "cancel"]) {
@@ -1502,7 +1502,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                RUST,
             ));
         }
     }
@@ -2650,7 +2650,11 @@ mod tests {
         );
         assert_eq!(
             post(&["statement-packages"]).unwrap().disposition,
-            Disposition::TsOnly
+            Disposition::RustWorkspace
+        );
+        assert_eq!(
+            post(&["statement-packages", "s1", "issue"]).unwrap().disposition,
+            Disposition::RustWorkspace
         );
     }
 

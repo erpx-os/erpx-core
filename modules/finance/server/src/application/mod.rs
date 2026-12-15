@@ -3,6 +3,7 @@ pub(crate) mod journal_batch;
 pub(crate) mod journal_review;
 
 pub(crate) mod finance_catchall;
+pub(crate) mod finance_statement_package;
 pub(crate) mod finance_owner_write;
 pub(crate) mod hospitality_tax_documents;
 pub(crate) mod manual_draft_edit;
