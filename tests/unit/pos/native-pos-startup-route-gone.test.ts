@@ -34,4 +34,27 @@ describe('pos startup route gone (native-owned)', () => {
       gateway.holdingPaths.filter((e) => e.path === 'pos/startup'),
     ).toEqual([{ method: 'GET', path: 'pos/startup' }]);
   });
+
+  it('deletes the TS startup catch-all controller and app re-export ([143])', () => {
+    for (const file of [
+      'modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts',
+      'apps/pos/src/app/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts',
+    ])
+      expect(existsSync(resolve(root, file)), file).toBe(false);
+  });
+
+  it('mounts the seven startup commands behind the Finance money port ([143])', () => {
+    const mounts = read('platform/composition/src/private_development_api.rs');
+    expect(mounts).toContain('pos_startup_command_targets');
+    expect(mounts).toContain('pos_startup_commands_router(');
+    expect(mounts).toContain('FinanceProductMoneyAdapter');
+    expect(read('modules/pos/server/src/adapters/startup_commands_pg.rs')).not.toContain(
+      'POS_STARTUP_PRODUCT_UNAVAILABLE',
+    );
+    const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
+      holdingPaths: { method: string; path: string }[];
+    };
+    for (const action of ['charts', 'accounts', 'periods', 'rates', 'mapping', 'products', 'warehouses'])
+      expect(gateway.holdingPaths).toContainEqual({ method: 'POST', path: `pos/startup/${action}` });
+  });
 });

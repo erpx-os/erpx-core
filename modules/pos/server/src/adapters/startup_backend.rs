@@ -28,6 +28,7 @@
 //! production modules, enforced purchases and every fact read), exactly
 //! as the retained TS `posStartupWorkspace` runs on
 //! `holdingResources(actor.holdingId).write`.
+use sqlx::PgConnection;
 use crate::adapters::startup_commands_http::{
     PosStartupCommandHttpBackend, StartupCommandHttpFuture, StartupCommandHttpRequest,
 };
@@ -102,6 +103,56 @@ pub trait StartupCommandPort: Send + Sync {
         actor: &'a StartupWorkspaceActor,
         command: StartupCommand,
     ) -> StartupPortFuture<'a, StartupCommandResult>;
+}
+
+/// Evidence mirror of the Finance stock-master product-money receipt
+/// (`StockMasterProductMoneyEvidence`). No `captured_at`: the TS
+/// `posStartupProductMoneyMatches` check requires only a safe-integer
+/// `captured_at`, never equality with the plan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StartupProductMoneyEvidence {
+    pub transaction_date: String,
+    pub currency: String,
+    pub currency_scale: i32,
+    pub amount_units: String,
+    pub usd_units: String,
+    pub fx_rate_id: Option<String>,
+    pub used_latest_fallback: bool,
+}
+
+/// Finance product-money snapshot quote+write on the caller's Holding
+/// unit, bound by composition from the Finance-owned producer
+/// (`prepare_stock_master_product_money`/`persist`). The POS crate
+/// carries no Finance dependency; this is the one step of the seven
+/// startup writes whose authority (currency scale rules, manual-rate
+/// resolution, FX conversion) is Finance-owned — every other action
+/// mirrors its writer owner-locally in `startup_commands_pg`.
+pub trait StartupProductMoneyPort: Send + Sync {
+    /// Quote `amount_minor` (scale-2 minor units) in `currency` at
+    /// `captured_at_ms` and insert the single
+    /// `commerce_product_revision/{product_id}:1` / `unit_price`
+    /// snapshot row; returns its evidence. Fails when a snapshot
+    /// already exists for the source (new-work only).
+    fn snapshot<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        company: &'a str,
+        product_id: &'a str,
+        currency: &'a str,
+        amount_minor: i64,
+        captured_at_ms: i64,
+    ) -> StartupPortFuture<'a, StartupProductMoneyEvidence>;
+
+    /// Re-read the snapshot for `product_id` and require it still
+    /// matches `evidence` field-for-field (TS
+    /// `posStartupProductMoneyMatches` against the created plan).
+    fn require_current<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        company: &'a str,
+        product_id: &'a str,
+        evidence: &'a StartupProductMoneyEvidence,
+    ) -> StartupPortFuture<'a, ()>;
 }
 
 fn scope_mismatch() -> BusinessError {

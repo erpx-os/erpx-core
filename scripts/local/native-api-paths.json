@@ -220,6 +220,35 @@
       "path": "pos/startup"
     },
     {
+      "method": "POST",
+      "path": "pos/startup/charts"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/periods"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/rates"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/mapping"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/products"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/warehouses"
+    },
+
+    {
       "method": "GET",
       "path": "profiles/{userId}"
     },

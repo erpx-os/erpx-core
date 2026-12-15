@@ -171,11 +171,21 @@ it('POS startup exposes initial stock on the original POS host without granting 
  expect(view.workspace.canCreateWarehouse).toBe(false);expect(view.workspace.canCreateProduct).toBe(false);expect(html).toContain('Prepare POS accounts and catalogue');expect(html).toContain('Create a chart');expect(html).toContain('Choose nine POS posting accounts');expect(html).toContain('href="/holdings/acme/pos/settings/initial-stock"');expect(html).not.toContain('Create an actual warehouse');expect(html).not.toContain('Create an actual product or service');expect(html).not.toContain('Open original POS setup, registers and catalogue');
  view.workspace.canPrepareInitialStock=false;expect(render()).not.toContain('href="/holdings/acme/pos/settings/initial-stock"');expect(fetch).not.toHaveBeenCalled();for(const operation of Object.values(frameworkRouter))if(typeof operation==='function')expect(operation).not.toHaveBeenCalled();
 });
-it('POS exact startup controller dispatches only the seven closed original schemas and rejects nested selectors before owner dispatch',async()=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),zod=await import('zod'),finance=await import('@erpx/finance-server/domain/pos-startup-prerequisites'),mapping=await import('@erpx/commerce-server/domain/pos-posting-setup'),masters=await import('@erpx/commerce-server/domain/pos-startup-masters'),source=await readFile(new URL("../../../modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-pos-startup-controller.ts',source,ts.ScriptTarget.Latest,true),fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='POST');expect(fn).toBeDefined();
- class ActualApiError extends Error{constructor(public status:number,public code:string,message:string){super(message);}}
- const calls:{name:string;actor:WorkContext;input:unknown;key:string}[]=[],handler=(name:string)=>async(current:WorkContext,input:unknown,key:string)=>{calls.push({name,actor:current,input,key});return {id:`${name}-original`};},ports={exports:{},z:zod.z,ApiError:ActualApiError,errorResponse:(cause:unknown)=>Response.json({error:{code:cause instanceof ActualApiError?cause.code:'UNEXPECTED'}},{status:cause instanceof ActualApiError?cause.status:500}),requireWorkContext:async()=>actor,requestPublicOrigin:(request:Request)=>new URL(request.url).origin,...finance,...mapping,...masters,createPosStartupChart:handler('charts'),createPosStartupAccount:handler('accounts'),createPosStartupPeriod:handler('periods'),confirmPosStartupRate:handler('rates'),initializePosPostingSetup:handler('mapping'),createPosStartupWarehouse:handler('warehouses'),createPosStartupProduct:handler('products')},compiled=ts.transpileModule(fn!.getText(tree),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,POST=new Function(...Object.keys(ports),compiled+'\nreturn POST;')(...Object.values(ports)) as (request:Request,context:{params:Promise<{holdingSlug:string;path:string[]}>})=>Promise<Response>,send=(path:string[],body:unknown,origin='https://pos.example.test')=>POST(new Request('https://pos.example.test/api/v1/holdings/test/pos/startup/'+path.join('/'),{method:'POST',headers:{origin,'Content-Type':'application/json','Idempotency-Key':'original-key'},body:JSON.stringify(body)}),{params:Promise.resolve({holdingSlug:'test',path})});
- expect((await send(['mapping','extra'],{})).status).toBe(404);expect(calls).toEqual([]);expect((await send(['accounts'],{contextKey:startupContext,expectedVersion:0,input:{}})).status).toBe(422);expect(calls).toEqual([]);expect((await send(['charts'],{},'https://other.example.test')).status).toBe(403);expect(calls).toEqual([]);const result=await send(['charts'],{contextKey:startupContext,expectedVersion:0,input:{name:'Actual chart',baseCurrency:'thb',accountingBasis:'TFRS'}});expect(result.status).toBe(201);expect(result.headers.get('Cache-Control')).toBe('private, no-store');expect(calls).toEqual([{name:'charts',actor,input:{contextKey:startupContext,expectedVersion:0,input:{name:'Actual chart',baseCurrency:'THB',accountingBasis:'TFRS'}},key:'original-key'}]);
+it('POS startup commands are native-owned; the TS catch-all controller is deleted', async () => {
+ const fs = await import('node:fs'), path = await import('node:path');
+ const root = path.resolve(__dirname, '../../..');
+ const gone = [
+  'modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts',
+  'apps/pos/src/app/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts',
+ ];
+ for (const file of gone) expect(fs.existsSync(path.join(root, file)), file).toBe(false);
+ const pda = fs.readFileSync(path.join(root, 'platform/composition/src/private_development_api.rs'), 'utf8');
+ expect(pda).toContain('pos_startup_command_targets');
+ expect(pda).toContain('pos_startup_commands_router(');
+ expect(pda).toContain('FinanceProductMoneyAdapter');
+ const gateway = JSON.parse(fs.readFileSync(path.join(root, 'scripts/local/native-api-paths.json'), 'utf8'));
+ for (const action of ['charts', 'accounts', 'periods', 'rates', 'mapping', 'products', 'warehouses'])
+  expect(gateway.holdingPaths).toContainEqual({ method: 'POST', path: `pos/startup/${action}` });
 });
 
 

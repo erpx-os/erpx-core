@@ -7475,6 +7475,8 @@ async fn assemble_checked(
         let mut pos_workspace_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut pos_startup_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut pos_startup_command_targets = Vec::new();
         let mut release_acceptance_targets = Vec::new();
         let mut feature_catalogue_targets = Vec::new();
         let mut pos_stripe_webhook_targets = Vec::new();
@@ -8162,7 +8164,7 @@ async fn assemble_checked(
                                 erpx_pos_server::public::startup_http::PgPosStartupHttpBackend::new(
                                     company.as_str().to_owned(),
                                     pools[i + 1].clone(),
-                                    startup_session,
+                                    startup_session.clone(),
                                     Arc::new(
                                         erpx_pos_server::public::startup_reads_pg::PgStartupPrerequisitesPort::new(
                                             pools[i + 1].clone(),
@@ -8173,6 +8175,26 @@ async fn assemble_checked(
                                         erpx_pos_server::public::startup_reads_pg::PgStartupMappingPort::new(
                                             pools[i + 1].clone(),
                                             holding.registration.holding_id.as_str().to_owned(),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        },
+                    );
+                    pos_startup_command_targets.push(
+                        erpx_pos_server::public::startup_commands_http::PosStartupCommandHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(
+                                erpx_pos_server::public::startup_commands_http::GatedPosStartupCommandHttpBackend::new(
+                                    company.as_str().to_owned(),
+                                    startup_session,
+                                    Arc::new(
+                                        erpx_pos_server::public::startup_commands_pg::PgStartupCommandPort::new(
+                                            pools[i + 1].clone(),
+                                            holding.registration.holding_id.as_str().to_owned(),
+                                            Arc::new(crate::pos_startup_session::FinanceProductMoneyAdapter),
                                         ),
                                     ),
                                 ),
@@ -13491,6 +13513,15 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_pos_server::public::startup_http::pos_startup_router(pos_startup_targets)
                     .map_err(|_| "PRIVATE_API_POS_STARTUP_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !pos_startup_command_targets.is_empty() {
+            router = router.merge(
+                erpx_pos_server::public::startup_commands_http::pos_startup_commands_router(
+                    pos_startup_command_targets,
+                )
+                .map_err(|_| "PRIVATE_API_POS_STARTUP_COMMAND_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

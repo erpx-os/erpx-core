@@ -20,11 +20,14 @@
 //! (`primePurchaseBoundary` before/after guards) are not written —
 //! capability verdicts are enforced by the same read/check
 //! predicates the migrated Finance/Commerce writers use.
-//! `products` creation fails closed before its INSERT: it needs
-//! the Finance product-money snapshot quote (FX conversion) which
-//! has no POS-local mirror yet. See the lane report.
+//! `products` creation delegates the Finance product-money
+//! snapshot quote to the composition-bound
+//! [`StartupProductMoneyPort`] (see `startup_backend`); the product
+//! INSERT, receipt and readbacks stay owner-local like warehouses.
 use crate::adapters::native_pos_lock_sql::{STARTUP_SOURCES, lock_plan};
-use crate::adapters::startup_backend::{StartupCommandPort, StartupPortFuture};
+use crate::adapters::startup_backend::{
+    StartupCommandPort, StartupPortFuture, StartupProductMoneyEvidence, StartupProductMoneyPort,
+};
 use crate::adapters::startup_port_facts::{
     COMMERCE_POSTING_SHARE_SQL, FINANCE_POSTING_READ_SQL, INVENTORY_POSTING_SHARE_SQL,
     QUEUED_IDENTITY_SHARE_SQL, QUEUED_ORG_SHARE_SQL, QUEUED_PEOPLE_SHARE_SQL,
@@ -2086,8 +2089,8 @@ fn master_matches(
 }
 
 /// TS masters `create()` for products/warehouses on the caller unit.
-/// Warehouse creation is fully executed; product creation fails
-/// closed at the money-snapshot step (no POS-local FX quote port).
+/// Warehouse creation is fully executed; product creation delegates
+/// its money snapshot to the bound [`StartupProductMoneyPort`].
 async fn master_command(
     c: &mut PgConnection,
     actor: &StartupWorkspaceActor,
@@ -2095,6 +2098,7 @@ async fn master_command(
     key: &str,
     product: Option<&ProductInput>,
     warehouse: Option<&WarehouseInput>,
+    product_money: &dyn StartupProductMoneyPort,
 ) -> Result<crate::domain::startup_commands::MasterResult, BusinessError> {
     use crate::domain::startup_commands::MasterResult;
     let company = actor.company_id.clone();
@@ -2162,6 +2166,7 @@ async fn master_command(
             }
         }
     }
+    let mut created_money: Option<StartupProductMoneyEvidence> = None;
     let result: MasterResult = if probe.is_some() {
         let replayed = replay_result(c, actor, key, operation, &id, &request_json).await?;
         let Some(value) = replayed else {
@@ -2189,34 +2194,68 @@ async fn master_command(
                 "Use the active original POS posting chart and document currency.",
             ));
         }
-        if kind == "products" {
-            return Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "POS_STARTUP_PRODUCT_UNAVAILABLE",
-                "The native POS startup product writer is unavailable.",
-            ));
-        }
-        let want = warehouse.ok_or_else(unavailable)?;
         let now = now_ms();
-        let inserted = sqlx::query(
-            "INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING",
-        )
-        .bind(&id)
-        .bind(&company)
-        .bind(&want.branch_id)
-        .bind(&want.code)
-        .bind(&want.name)
-        .bind(want.status.as_str())
-        .execute(&mut *c)
-        .await
-        .map_err(|_| unavailable())?
-        .rows_affected();
-        if inserted != 1 {
-            return Err(changed());
-        }
-        let created = master_source(c, actor, kind, &id).await?;
-        if !master_matches(created.as_deref(), actor, kind, product, warehouse, &id) {
-            return Err(changed());
+        if kind == "products" {
+            let want = product.ok_or_else(unavailable)?;
+            let amount_minor = decimal_to_minor(&want.price)
+                .filter(|amount| *amount >= 0)
+                .ok_or_else(changed)?;
+            let inserted = sqlx::query(
+                "INSERT INTO commerce_products(id,company_id,sku,name,unit,tracking_mode,item_type,price_minor,tax_bps,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&id)
+            .bind(&company)
+            .bind(&want.sku)
+            .bind(&want.name)
+            .bind(&want.unit)
+            .bind(want.tracking_mode.as_str())
+            .bind(want.item_type.as_str())
+            .bind(amount_minor)
+            .bind(want.tax_bps)
+            .bind(want.status.as_str())
+            .execute(&mut *c)
+            .await
+            .map_err(|_| unavailable())?
+            .rows_affected();
+            if inserted != 1 {
+                return Err(changed());
+            }
+            let created = master_source(c, actor, kind, &id).await?;
+            if !master_matches(created.as_deref(), actor, kind, product, warehouse, &id) {
+                return Err(changed());
+            }
+            // TS: quote computed in saveMaster before the insert,
+            // snapshot statement at commit; same unit + SHARE/SRE
+            // leases here freeze every quote fact (see lane report).
+            let evidence = product_money
+                .snapshot(c, &company, &id, &mapping.currency, amount_minor, now)
+                .await?;
+            product_money
+                .require_current(c, &company, &id, &evidence)
+                .await?;
+            created_money = Some(evidence);
+        } else {
+            let want = warehouse.ok_or_else(unavailable)?;
+            let inserted = sqlx::query(
+                "INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(&id)
+            .bind(&company)
+            .bind(&want.branch_id)
+            .bind(&want.code)
+            .bind(&want.name)
+            .bind(want.status.as_str())
+            .execute(&mut *c)
+            .await
+            .map_err(|_| unavailable())?
+            .rows_affected();
+            if inserted != 1 {
+                return Err(changed());
+            }
+            let created = master_source(c, actor, kind, &id).await?;
+            if !master_matches(created.as_deref(), actor, kind, product, warehouse, &id) {
+                return Err(changed());
+            }
         }
         let done = MasterResult {
             id: id.clone(),
@@ -2302,6 +2341,14 @@ async fn master_command(
         ) {
             return Err(changed());
         }
+        if kind == "products" {
+            // TS final: posStartupProductMoneyMatches(expectedMoney,
+            // createdMoney) against the retained plan.
+            let evidence = created_money.as_ref().ok_or_else(changed)?;
+            product_money
+                .require_current(c, &company, &id, evidence)
+                .await?;
+        }
         if let Some(want) = warehouse {
             let final_branch = organization_nodes(c, &company)
                 .await?
@@ -2332,13 +2379,19 @@ async fn master_command(
 pub struct PgStartupCommandPort {
     pool: DatabasePool,
     holding_id: String,
+    product_money: Arc<dyn StartupProductMoneyPort>,
 }
 
 impl PgStartupCommandPort {
-    pub fn new(pool: DatabasePool, holding_id: impl Into<String>) -> Self {
+    pub fn new(
+        pool: DatabasePool,
+        holding_id: impl Into<String>,
+        product_money: Arc<dyn StartupProductMoneyPort>,
+    ) -> Self {
         Self {
             pool,
             holding_id: holding_id.into(),
+            product_money,
         }
     }
 }
@@ -2351,12 +2404,14 @@ impl StartupCommandPort for PgStartupCommandPort {
     ) -> StartupPortFuture<'a, StartupCommandResult> {
         Box::pin(async move {
             let holding_id = self.holding_id.clone();
+            let product_money = self.product_money.clone();
             let actor = Arc::new(actor.clone());
             PgUnitOfWork::new(self.pool.clone())
                 .run(TransactionOptions::default(), move |connection| {
                     let actor = actor.clone();
                     let command = command.clone();
                     let holding_id = holding_id.clone();
+                    let product_money = product_money.clone();
                     Box::pin(async move {
                         let result = match &command {
                             StartupCommand::Chart { key, request } => {
@@ -2448,6 +2503,7 @@ impl StartupCommandPort for PgStartupCommandPort {
                                         key.as_str(),
                                         Some(input),
                                         None,
+                                        &*product_money,
                                     )
                                     .await?,
                                 )
@@ -2461,6 +2517,7 @@ impl StartupCommandPort for PgStartupCommandPort {
                                         key.as_str(),
                                         None,
                                         Some(input),
+                                        &*product_money,
                                     )
                                     .await?,
                                 )
