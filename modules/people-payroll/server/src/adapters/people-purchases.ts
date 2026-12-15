@@ -13,7 +13,7 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
-import {checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, companyPurchaseReadLocks, holdingPurchaseReadLocks, readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, companyPurchaseReadLocks, holdingPurchaseReadLocks, readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
@@ -56,7 +56,7 @@ export async function withPeoplePurchasedCommand<Result>(actor:WorkContext,comma
   const composition=compositions.get(database);if(!composition||composition.companyId&&composition.companyId!==actor.companyId)throw new ApiError(503,"PEOPLE_COMPOSITION_REQUIRED","People requires the complete owned Holding transaction.");
   await database.batch(companyPurchaseReadLocks(database,actor.companyId));
   const replay=await commandReceiptPrior(database,command.key,command.operation,actor.userId,actor.companyId);
-  const scope={companyId:actor.companyId,capability:command.capability,purpose:replay?"history" as const:command.purpose},key=`people-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;
+  const scope={companyId:actor.companyId,capability:command.capability,purpose:replay?"history" as const:command.purpose},key=`people-purchase:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,key,scope))!;
   const before=command.target?await source(database,command.target):null;
   if(command.target&&(!before||before.company_id!==actor.companyId))throw new ApiError(404,"PEOPLE_SOURCE_NOT_FOUND","The People source was not found in this Company.");
   await checkPurchasedCapability(database,mode,scope);await runPurchaseBoundary(database, boundary.before);await current(database,actor,key,command.permission);

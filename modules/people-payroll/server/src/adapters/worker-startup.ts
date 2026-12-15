@@ -3,7 +3,7 @@ import 'server-only';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {projectWorkerStartupAccountOptions,projectWorkerStartupSubject,projectWorkerStartupRetainedSubject} from '@erpx/identity-access-server/public/project-worker-startup-subject';
 import {projectWorkerOrganizationSource} from '@erpx/organization-server/public/project-worker-startup-sources';
 import {activeStaff} from '@erpx/operations-server/public/staff-policy';

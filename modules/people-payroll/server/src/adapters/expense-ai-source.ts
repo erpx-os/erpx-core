@@ -1,6 +1,6 @@
 import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
-import {checkPurchasedCapability, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import { expenseNativeEffects as workflowExpenseEffects } from "@erpx/workflow-server/public/expense-native-effects";

@@ -9,7 +9,7 @@ import {assertIamOwnerTransaction,deferIamOwnerCheck} from "@erpx/identity-acces
 import {transactionDatabase} from "@erpx/platform-runtime-server/public/runtime/postgres";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
@@ -26,7 +26,7 @@ async function prepare(client:PoolClient,actor:IamActor,key:string,capability:st
  if(actor.platform||actor.scopeKind!=="holding")throw new ApiError(403,"COMPANY_SCOPE_REQUIRED","Choose current Company authority for this work.");
  const database=transactionDatabase(client),checkKey=`people-iam:${randomUUID()}`;
  await database.batch(companyPurchaseReadLocks(database,actor.companyId));
- const replay=(await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_iam_purchase_receipt',[key,actor.companyId,actor.userId],database)).results.length>0,scope={companyId:actor.companyId,capability,purpose:replay?"history" as const:purpose},boundary=purchaseCommandBoundary(database,mode,checkKey,scope)!;
+ const replay=(await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_iam_purchase_receipt',[key,actor.companyId,actor.userId],database)).results.length>0,scope={companyId:actor.companyId,capability,purpose:replay?"history" as const:purpose},boundary=(await primePurchaseBoundary(database,mode,checkKey,scope))!;
  // The selected assignment, identity, role publication and work context remain
  // exactly those that authorized the command; no alternate account role helps.
  const authority=async()=>{

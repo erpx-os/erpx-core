@@ -3,7 +3,7 @@ import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {nativePpLock,nativePpGuard} from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import {PP_LOCK_PEOPLE_FILE_SOURCES} from './pp-lock-tail-r68-native';
 import {PP_GUARD_BASE_ATTACHMENT_ASSESSMENT_SCOPED,PP_GUARD_BASE_ATTACHMENT_ASSESSMENT_UNSCOPED,PP_GUARD_BASE_ATTACHMENT_PERSON_SCOPED,PP_GUARD_BASE_ATTACHMENT_PERSON_UNSCOPED,PP_GUARD_BASE_ATTACHMENT_LIFECYCLE_SCOPED,PP_GUARD_BASE_ATTACHMENT_LIFECYCLE_UNSCOPED,PP_GUARD_BASE_ATTACHMENT_CLEARANCE_SCOPED,PP_GUARD_BASE_ATTACHMENT_CLEARANCE_UNSCOPED} from './pp-read-tail-r69-native';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
@@ -13,7 +13,7 @@ import {clearancePermissions,type ClearanceKind} from "@erpx/people-payroll-ui/l
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/adapters/people-purchases";
@@ -39,7 +39,7 @@ export async function authorizePeopleAttachmentPurchase(database:SqlDatabase,act
  * selected permission are fenced again after all Files/deferred effects. */
 export async function peopleAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly PeopleAttachmentPurchase[]){
  const mode=await peoplePackageEnforcementMode();if(!scopes.length||mode==="disabled")return;
- const boundaries=[...new Map(scopes.map(s=>[`${s.companyId}:${s.capability}`,s])).values()].map(s=>{const key=`people-file-purchase:${crypto.randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,s)!};});
+ const boundaries=await Promise.all([...new Map(scopes.map(s=>[`${s.companyId}:${s.capability}`,s])).values()].map(async s=>{const key=`people-file-purchase:${crypto.randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,s))!};}));
  const guards=(phase:string)=>scopes.flatMap(scope=>{const key=`people-file-${phase}:${crypto.randomUUID()}`,actor=scope.actor,kind=guardKinds[scope.targetType],values=scope.permission?[scope.targetId,scope.companyId,scope.sourceImage,actor.assignmentId,actor.userId,actor.role,scope.permission,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId]:[scope.targetId,scope.companyId,scope.sourceImage,actor.assignmentId,actor.userId,actor.role,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId];
  return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativePpGuard(scope.permission?kind.scoped:kind.unscoped,key,"people-file-source",values),clearWorkflowCommandAssertions(database, key)];});
  return {before:[...boundaries.flatMap(s=>s.boundary.before),...guards("before")],after:[...financeDeferredEffectStatements(database),...guards("after"),...boundaries.flatMap(s=>s.boundary.after),...boundaries.map(s=>clearWorkflowCommandAssertions(database, s.key))],observe:mode==="shadow"?observePurchaseResults:undefined};

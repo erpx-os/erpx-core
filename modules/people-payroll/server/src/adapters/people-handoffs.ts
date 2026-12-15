@@ -5,7 +5,7 @@ import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/public/finance-transactions";
 import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
-import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, readPurchasedAccesses, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, readPurchasedAccesses, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
@@ -317,7 +317,7 @@ async function hireCommand<Result>(actor: WorkContext, handoffId: string, key: s
         await authority(database, actor, pkey);
         if (!await image(database, actor, handoffId)) throw new ApiError(404, "HIRE_HANDOFF_NOT_FOUND", "The actual Recruitment source is unavailable in this workspace.");
         await checkPurchasedCapability(database, mode, purchase);
-        const boundary = purchaseCommandBoundary(database, mode, pkey, purchase)!;
+        const boundary = (await primePurchaseBoundary(database, mode, pkey, purchase))!;
         await runPurchaseBoundary(database, boundary.before);
         const result = await run(database), witness = await image(database, actor, handoffId);
         if (!witness) throw new ApiError(409, "TALENT_SOURCE_CHANGED", "The actual Recruitment owner changed.");

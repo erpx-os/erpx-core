@@ -9,7 +9,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources,packageWriterFence} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
@@ -65,7 +65,7 @@ export async function withWorkerStartupUnit<Result>(consumer:WorkerStartupConsum
   if(write&&!schemaAvailable)throw new ApiError(503,policy.errorPrefix+'SCHEMA_REQUIRED','Apply the reviewed worker preparation schema before making changes.');
   const actualPurpose=typeof purpose==='function'?await purpose(database):purpose;
   for(const capability of projectWorkerCapabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose:actualPurpose});
-  const key=`project-worker:${randomUUID()}`,boundaries=write?projectWorkerCapabilities.map((capability,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${key}:${index}`,{companyId:actor.companyId,capability,purpose:actualPurpose})!})):[];
+  const key=`project-worker:${randomUUID()}`,boundaries=write?await Promise.all(projectWorkerCapabilities.map(async (capability,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${key}:${index}`,{companyId:actor.companyId,capability,purpose:actualPurpose}))!}))) :[];
   if(boundaries.length)await runPurchaseBoundary(database, boundaries.flatMap(item=>item.boundary.before));
   const release=registerProjectWorkerUnit(database,current,consumer),checks:(()=>Promise<void>)[]=[];
   try{

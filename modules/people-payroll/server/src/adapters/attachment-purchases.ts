@@ -5,7 +5,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {AttachmentOperation} from "@erpx/files-server/public/attachments/types";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
@@ -45,7 +45,7 @@ export async function authorizePayrollAttachmentPurchase(database:SqlDatabase,ac
 export async function payrollAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly PayrollAttachmentPurchase[]){
  const mode=await peoplePackageEnforcementMode();if(!scopes.length||mode==="disabled")return undefined;
  const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.capability}:${scope.purpose}`,scope])).values()].sort((a,b)=>a.companyId.localeCompare(b.companyId)||a.purpose.localeCompare(b.purpose));
- const boundaries=unique.map(scope=>{const key=`payroll-file-purchase:${crypto.randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const boundaries=await Promise.all(unique.map(async scope=>{const key=`payroll-file-purchase:${crypto.randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const actors=[...new Map(scopes.map(scope=>[scope.actor.assignmentId,scope.actor])).values()];
  const guards=(phase:string)=>[
   ...actors.flatMap(actor=>{const key=`payroll-file-${phase}:${crypto.randomUUID()}`;return [nativePpLock(PP_LOCK_ASSIGNMENT_SHARE,[actor.assignmentId,actor.companyId]).withContext({db:database}),...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativePpGuard("pp_guard_payroll_file_assignment",key,"payroll-file-assignment",[actor.assignmentId,actor.companyId,actor.userId,actor.role,actor.branchId,actor.branchId]),clearWorkflowCommandAssertions(database, key)];}),

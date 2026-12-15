@@ -10,7 +10,7 @@ import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import {checkPurchasedCapability, companyPurchaseReadLocks, holdingPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, companyPurchaseReadLocks, holdingPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import type { RosterCommand, RosterData } from "@erpx/people-payroll-server/domain/roster";
@@ -62,7 +62,7 @@ export async function withRosterPurchasedTransaction<Result>(owner: SqlDatabase,
       const replay = await commandReceiptPrior(transaction, command.key, command.operation, actor.userId, actor.companyId);
       const scope = {companyId: actor.companyId, capability: "people.workforce", purpose: replay ? "history" as const : command.purpose};
       await checkPurchasedCapability(transaction, mode, scope);
-      const key = `roster-purchase:${randomUUID()}`, boundary = purchaseCommandBoundary(transaction, mode, key, scope)!;
+      const key = `roster-purchase:${randomUUID()}`, boundary = (await primePurchaseBoundary(transaction, mode, key, scope))!;
       await runPurchaseBoundary(transaction, boundary.before);
       await requireCurrentRosterAuthority(transaction, actor, key);
       const result = await run(transaction);
@@ -87,14 +87,14 @@ export async function withRosterCoveragePurchasedTransaction<Result>(owner: SqlD
     return await owner.transaction(async transaction => {
       await transaction.batch(holdingPurchaseReadLocks(transaction));
       const decisions = new Map<string, boolean>();
-      const boundaries: {key: string; boundary: NonNullable<ReturnType<typeof purchaseCommandBoundary>>}[] = [];
+      const boundaries: {key: string; boundary: NonNullable<Awaited<ReturnType<typeof primePurchaseBoundary>>>}[] = [];
       const result = await run(transaction, async companyId => {
         if (decisions.has(companyId)) return decisions.get(companyId)!;
         const scope = {companyId, capability: "people.workforce", purpose: "settle-existing" as const};
         const access = await readPurchasedAccess(transaction, mode, scope);
         decisions.set(companyId, access.settleExisting);
         if (access.settleExisting) {
-          const key = `roster-coverage:${randomUUID()}`, boundary = purchaseCommandBoundary(transaction, mode, key, scope)!;
+          const key = `roster-coverage:${randomUUID()}`, boundary = (await primePurchaseBoundary(transaction, mode, key, scope))!;
           await runPurchaseBoundary(transaction, boundary.before);
           boundaries.push({key, boundary});
         }

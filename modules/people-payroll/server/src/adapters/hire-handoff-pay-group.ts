@@ -8,7 +8,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccesses,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccesses,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {nativeTalentPlan,nativeTalentStatement} from './people-handoffs';
 import {executeNativeFirst} from '@erpx/platform-runtime-server/public/native-plan';
 import {talentHirePeopleSourceReadLocks} from '@erpx/people-payroll-server/public/hire-purchase-sources';
@@ -44,7 +44,7 @@ export async function canCreateHireHandoffPayGroup(actor:WorkContext,handoffId:s
 export async function withHireHandoffPayGroupCommand<Result extends {id:string}>(actor:WorkContext,handoffId:string,input:HireHandoffPayGroupInput,key:string,run:(database:SqlDatabase)=>Promise<Result>):Promise<Result>{
  originalCompanyAuthority(actor);const database=await owner(actor);
  try{return await database.transaction(async tx=>{
-  await leases(tx,actor.companyId);const authorized=await authority(tx,actor),before=await source(tx,actor,handoffId),receipt=(await nativePeoplePayrollReadAll<{record_id:string}>('people_payroll_rd_hire_command_receipt',[key],tx)).results[0],purchase={companyId:actor.companyId,capability,purpose:receipt?'history' as const:'settle-existing' as const},fence=`hire-pay-group:${randomUUID()}`,boundary=purchaseCommandBoundary(tx,'enforced',fence,purchase)!;
+  await leases(tx,actor.companyId);const authorized=await authority(tx,actor),before=await source(tx,actor,handoffId),receipt=(await nativePeoplePayrollReadAll<{record_id:string}>('people_payroll_rd_hire_command_receipt',[key],tx)).results[0],purchase={companyId:actor.companyId,capability,purpose:receipt?'history' as const:'settle-existing' as const},fence=`hire-pay-group:${randomUUID()}`,boundary=(await primePurchaseBoundary(tx,'enforced',fence,purchase))!;
   await checkPurchasedCapability(tx,'enforced',purchase);await runPurchaseBoundary(tx, boundary.before);let result:Result;
   if(receipt){const replay=await replayCommand<Result>(tx,actor,key,operation,receipt.record_id,hireHandoffPayGroupEnvelope(handoffId,input));if(!replay)throw new ApiError(409,'IDEMPOTENCY_CONFLICT','Review the original pay-group request.');result=replay;}
   else{

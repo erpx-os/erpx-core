@@ -5,7 +5,7 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {effectiveWorkModules} from '@erpx/identity-access-server/public/rules/work-modules';
-import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
 import {expenseVisibleRecordIds} from '@erpx/people-payroll-server/adapters/expense-read';
 import {peopleFinancialPresentationAllowed,type PeopleFinancialEntry} from '@erpx/people-payroll-server/domain/financial-product-entry';

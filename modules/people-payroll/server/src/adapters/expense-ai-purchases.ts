@@ -4,7 +4,7 @@ import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-t
 import 'server-only';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
-import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {requireJobAuthority} from '@erpx/identity-access-server/public/iam-jobs';

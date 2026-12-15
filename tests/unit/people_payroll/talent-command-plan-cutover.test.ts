@@ -42,11 +42,11 @@ vi.mock('@erpx/identity-access-server/public/iam-store', () => ({ iamMutationGua
 vi.mock('@erpx/collaboration-server/public/native/native-command-assertions', () => ({
   nativeClearCommandAssertions: async () => [],
 }));
-vi.mock('@erpx/commercial-server/public/purchase-command-boundary', () => ({
+vi.mock('@erpx/commercial-server/public/purchase-boundary-client', () => ({
   checkPurchasedCapability: async (...args: unknown[]) => { h.capabilityCalls.push(args); },
   readPurchasedAccesses: async () => ({ 'recruit.offers': h.access }),
   companyPurchaseReadLocks: () => [],
-  purchaseCommandBoundary: () => null,
+  primePurchaseBoundary: async () => null,
   runPurchaseBoundary: async () => [],
   purchaseCommandFailure: () => null,
 }));

@@ -15,7 +15,7 @@ import { lifecycleOperationsEffects } from '@erpx/operations-server/public/peopl
 import { lifecycleOrganizationFacts } from '@erpx/organization-server/public/people-lifecycle-worker-effects';
 import { lifecycleOutboxEffects } from '@erpx/workflow-server/public/people-lifecycle-worker-effects';
 import {transactionDatabase} from '@erpx/platform-runtime-server/public/runtime/postgres';
-import {holdingPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, checkPurchasedCapability, purchaseCommandFailure, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {holdingPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, checkPurchasedCapability, purchaseCommandFailure, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
@@ -76,12 +76,12 @@ export async function drainPeopleLifecycle(raw: PostgresDatabase, now = Date.now
                 const database=transactionDatabase(client),original=repository(client);
                 let projectJob:Awaited<ReturnType<typeof prepareProjectWorkerJob>>|undefined;
                 if(projectTarget){await projectWorkerJobSourceLocks(database);await database.batch(companyPurchaseReadLocks(database,projectTarget.company_id).slice(1));}
-                let selected:Pick<LifecycleCase,'id'|'company_id'|'person_id'|'engagement_id'|'kind'>|undefined,boundary:ReturnType<typeof purchaseCommandBoundary>,boundaryKey:string|undefined,queuedAuthority:string|undefined,sourceImage:string|null=null;
+                let selected:Pick<LifecycleCase,'id'|'company_id'|'person_id'|'engagement_id'|'kind'>|undefined,boundary:Awaited<ReturnType<typeof primePurchaseBoundary>>,boundaryKey:string|undefined,queuedAuthority:string|undefined,sourceImage:string|null=null;
                 if(!projectTarget&&mode!=="disabled")await database.batch(holdingPurchaseReadLocks(database));
                 const guarded={...original,readPeople:async(personId:string,companyId:string)=>{if(projectTarget&&!projectJob)projectJob=await prepareProjectWorkerJob(database,projectTarget);return original.readPeople(personId,companyId);},readRow:async(time:number)=>{
                     if(projectTarget){const rows=await ppLockRows<LifecycleCase>(PP_LOCK_LIFECYCLE_CASE_CLAIM,[projectTarget.id,projectTarget.company_id,time,time],database);return { rows: parseLifecycleCases(rows.rows), rowCount: rows.rowCount };}
                     const rows=mode!=="enforced"?await ppLockRows<LifecycleCase>(PP_LOCK_LIFECYCLE_JOB_CLAIM_OPEN,[time,time],database):await ppLockRows<LifecycleCase>(PP_LOCK_LIFECYCLE_JOB_CLAIM_ENFORCED,[time,time],database);
-                    parseLifecycleCases(rows.rows);const row=rows.rows[0];if(mode!=="disabled"&&row){selected={id:row.id,company_id:row.company_id,person_id:row.person_id,engagement_id:row.engagement_id,kind:row.kind};sourceImage=await lifecycleCaseSourceImage(database, row.id);if(row.workflow==="placement")queuedAuthority=(row as LifecycleCase&{authorizing_assignment_id?:string}).authorizing_assignment_id;const scope={companyId:row.company_id,capability:"people.lifecycle",purpose:["offboarding","suspend"].includes(row.kind)?"settle-existing" as const:"new-work" as const};await checkPurchasedCapability(database,mode,scope);boundaryKey=`people-lifecycle-job:${crypto.randomUUID()}`;boundary=purchaseCommandBoundary(database,mode,boundaryKey,scope);await runPurchaseBoundary(database, boundary!.before);}
+                    parseLifecycleCases(rows.rows);const row=rows.rows[0];if(mode!=="disabled"&&row){selected={id:row.id,company_id:row.company_id,person_id:row.person_id,engagement_id:row.engagement_id,kind:row.kind};sourceImage=await lifecycleCaseSourceImage(database, row.id);if(row.workflow==="placement")queuedAuthority=(row as LifecycleCase&{authorizing_assignment_id?:string}).authorizing_assignment_id;const scope={companyId:row.company_id,capability:"people.lifecycle",purpose:["offboarding","suspend"].includes(row.kind)?"settle-existing" as const:"new-work" as const};await checkPurchasedCapability(database,mode,scope);boundaryKey=`people-lifecycle-job:${crypto.randomUUID()}`;boundary=await primePurchaseBoundary(database,mode,boundaryKey,scope);await runPurchaseBoundary(database, boundary!.before);}
                     return rows;
                 }};
                 const result = await withPpCallerUnit(database,false,()=>run({ repository: guarded }));

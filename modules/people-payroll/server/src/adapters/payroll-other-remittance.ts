@@ -2,7 +2,7 @@ import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-work
 import { nativePpLock, nativePpStatement, nativePpCommand, nativePpWriteOf } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import { PP_LOCK_PAYROLL_RUN_COMPANY_ROW } from './pp-lock-tail-r68-native';
 import 'server-only';
-import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {runtimeEnv} from '../../../../../platform/runtime/server/src/public/runtime';

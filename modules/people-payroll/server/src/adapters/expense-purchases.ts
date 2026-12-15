@@ -14,7 +14,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
-import {companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccess, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccess, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
@@ -71,7 +71,7 @@ async function owned<Result>(database:SqlDatabase,actor:Actor,command:Command,ru
   const prior=read||command.replay===false?null:await nativePeoplePayrollReadAll('people_payroll_rd_expense_purchase_command_receipt',[command.key,actor.userId,actor.companyId],transaction).then(result=>result.results[0]??null);
   const purchase={companyId:actor.companyId,capability:'people.expenses',purpose:prior?'history' as const:typeof command.purpose==='function'?await command.purpose(transaction):command.purpose};
   await checkPurchasedCapability(transaction,mode,purchase);
-  const before=await authority(transaction,actor),actorImage=identity(actor),key=`expense-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(transaction,mode,key,purchase)!;
+  const before=await authority(transaction,actor),actorImage=identity(actor),key=`expense-purchase:${randomUUID()}`,boundary=(await primePurchaseBoundary(transaction,mode,key,purchase))!;
   if(!read)await runPurchaseBoundary(transaction, boundary?.before??[]);const unit:Unit={actor:actorImage,companyId:actor.companyId,key:command.key,read,replay:!!prior,purposes:new Set([purchase.purpose]),capturedActors:new Set(),finalGuards:[]};units.set(transaction,unit);
   try{
    const result=await run(transaction);

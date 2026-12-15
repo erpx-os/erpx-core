@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {projectWorkerStartupJobAuthority,projectWorkerStartupSubject,projectWorkerAppliedEvidenceImage} from '@erpx/identity-access-server/public/project-worker-startup-subject';
 import {projectWorkerOrganizationSource} from '@erpx/organization-server/public/project-worker-startup-sources';
-import {checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-boundary-client';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {workerStartupSourcePolicy,type WorkerStartupConsumer} from '@erpx/people-payroll-server/adapters/project-worker-startup-source-sql';
@@ -27,7 +27,7 @@ export async function prepareProjectWorkerJob(database:SqlDatabase,target:{id:st
  const person=await projectWorkerPersonUser(database,source.person_id,source.company_id);if(person?.user_id!==source.account_id)throw changed();
  for(const feature of policy.releases)await assertProductionModuleEnabled(database,source.company_id,feature);
  for(const capability of projectWorkerCapabilities)await checkPurchasedCapability(database,'enforced',{companyId:source.company_id,capability,purpose:'settle-existing'});
- const key=`project-worker-job:${randomUUID()}`,boundaries=projectWorkerCapabilities.map((capability,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${key}:${index}`,{companyId:source.company_id,capability,purpose:'settle-existing'})!}));await runPurchaseBoundary(database, boundaries.flatMap(item=>item.boundary.before));
+ const key=`project-worker-job:${randomUUID()}`,boundaries=await Promise.all(projectWorkerCapabilities.map(async (capability,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${key}:${index}`,{companyId:source.company_id,capability,purpose:'settle-existing'}))!})));await runPurchaseBoundary(database, boundaries.flatMap(item=>item.boundary.before));
  return {async finish(){
   const after=(await nativePeoplePayrollReadAll<{status:string;version:number;definition:unknown;review_snapshot:unknown}>('people_payroll_rd_project_worker_job_status',[source.id,source.company_id],database)).results[0],engagement=(await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_project_worker_engagement',[source.engagement_id,source.person_id,source.company_id],database)).results[0]??null,position=beforeOrg.positions.find(row=>row.id===definition.positionId);
   if(!after||after.status!=='completed'||Number(after.version)!==Number(source.version)+1||!engagement||engagement.status!=='active'||Number(engagement.version)!==Number(beforeEngagement.version)+1||!position||engagement.position_id!==position.id||engagement.level_id!==position.level_id||engagement.manager_person_id!==(definition.managerPersonId??null))throw changed();

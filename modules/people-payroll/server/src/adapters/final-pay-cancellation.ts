@@ -11,7 +11,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks, readPurchasedAccess, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, readPurchasedAccess, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {payrollFinalPayCancellationFinanceSourceLocks} from '@erpx/finance-server/public/payroll-final-pay-cancellation-sources';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
@@ -56,7 +56,7 @@ async function owned<Result>(actor:WorkContext,runId:string,key:string|undefined
   const prior=key?await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_cancellation_receipt_prior',[key],database).then(result=>result.results[0]??null):null,purchase={companyId:actor.companyId,capability:'people.payroll',purpose:key&&!prior?'settle-existing' as const:'history' as const},fence=`final-pay-cancel:${randomUUID()}`;
   if(mode!=='disabled')await checkPurchasedCapability(database,mode,purchase);
   if(key&&!schemaAvailable)throw new ApiError(503,'FINAL_PAY_CANCELLATION_SCHEMA_REQUIRED','The reviewed final-pay cancellation schema is required.');
-  const boundary=key?purchaseCommandBoundary(database,mode,fence,purchase):null;if(boundary)await runPurchaseBoundary(database, boundary.before);
+  const boundary=key?(await primePurchaseBoundary(database,mode,fence,purchase)):null;if(boundary)await runPurchaseBoundary(database, boundary.before);
   let captured:FinalPayCancellationSource|null|undefined,expected:string|undefined;
   const source=async()=>{if(captured===undefined){captured=await readFinalPayCancellationSource(database,actor,runId);expected=captured?.image;}return captured;};
   const result=await run(database,schemaAvailable,source,image=>{expected=image;});

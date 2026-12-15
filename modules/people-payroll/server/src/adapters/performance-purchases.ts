@@ -9,7 +9,7 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
@@ -43,7 +43,7 @@ export async function withPerformancePurchasedCommand<Result>(actor:WorkContext,
  try{return await owner.transaction(async database=>{
   const locks=companyPurchaseReadLocks(database,actor.companyId);await lockPackageSettlementSources(database);await referenceSourceLeases(database);await database.batch(performanceSourceReadLocks(database));await lockQueuedCommandAuthority(database);await database.batch(locks.slice(1));
   const current=await captureJobAuthority(database,actor),context=JSON.stringify(current),prior=await commandReceiptPrior(database,command.key,command.operation,actor.userId,actor.companyId),purpose=prior?'history' as const:typeof command.purpose==='function'?await command.purpose(database):command.purpose,scope={companyId:actor.companyId,capability:'people.performance',purpose},key=`performance-purchase:${randomUUID()}`;
-  await checkPurchasedCapability(database,mode,scope);await requirePeopleCurrentAuthority(database,current,key);const boundary=purchaseCommandBoundary(database,mode,key,scope)!;await runPurchaseBoundary(database, boundary.before);const reference=await referenceSourceImage(database,current),result=await run(database,current),witness=await performanceSourceImage(database,current.companyId);
+  await checkPurchasedCapability(database,mode,scope);await requirePeopleCurrentAuthority(database,current,key);const boundary=(await primePurchaseBoundary(database,mode,key,scope))!;await runPurchaseBoundary(database, boundary.before);const reference=await referenceSourceImage(database,current),result=await run(database,current),witness=await performanceSourceImage(database,current.companyId);
   await flushFinanceDeferredEffects(database);if(JSON.stringify(current)!==context)throw new ApiError(409,'PERFORMANCE_SOURCE_CHANGED','The selected Evaluation context changed before completion.');await requirePeopleCurrentAuthority(database,current,key);
   // Retained cycle closure must still describe the same stored frozen cycle
   // after all native effects, including an immediate new unfinished review.
@@ -69,7 +69,7 @@ export async function performanceDefinitionPurpose(database:SqlDatabase,actor:Wo
 
 /** Existing queued work needs settlement authority before provider access and
  * again in its original final native effects; history alone starts no job. */
-export async function performanceJobEffects(database:SqlDatabase,actor:WorkContext){const mode=await peoplePackageEnforcementMode();if(mode==='disabled')return [];const scope={companyId:actor.companyId,capability:'people.performance',purpose:'settle-existing' as const};await checkPurchasedCapability(database,mode,scope);await requirePeopleCurrentAuthority(database,actor,`performance-job-current:${randomUUID()}`);const key=`performance-job-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;return [...boundary.before,...boundary.after,clearWorkflowCommandAssertions(database, key)];}
+export async function performanceJobEffects(database:SqlDatabase,actor:WorkContext){const mode=await peoplePackageEnforcementMode();if(mode==='disabled')return [];const scope={companyId:actor.companyId,capability:'people.performance',purpose:'settle-existing' as const};await checkPurchasedCapability(database,mode,scope);await requirePeopleCurrentAuthority(database,actor,`performance-job-current:${randomUUID()}`);const key=`performance-job-purchase:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,key,scope))!;return [...boundary.before,...boundary.after,clearWorkflowCommandAssertions(database, key)];}
 export async function performanceExecutionSourceImage(database:SqlDatabase,actor:WorkContext){return await peoplePackageEnforcementMode()==='disabled'?undefined:completeSourceImage(database,actor);}
 
 /** No SQL transaction spans the provider call. Its final result owns a new
