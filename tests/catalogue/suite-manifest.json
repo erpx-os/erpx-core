@@ -7759,6 +7759,34 @@
       ]
     },
     {
+      "id": "collaboration.beta-route-gone.unit",
+      "lane": "unit",
+      "owner": "collaboration",
+      "modules": [
+        "collaboration"
+      ],
+      "files": [
+        "tests/unit/collaboration/beta-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Beta L06 route-gone, native route and gateway assertions."
+      },
+      "apps": [
+        "apps"
+      ],
+      "packages": [
+        "@erpx/collaboration-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/product-apps-ui"
+      ]
+    },
+    {
       "id": "collaboration.demo-collaboration-attachments.e2e",
       "lane": "e2e",
       "owner": "collaboration",
@@ -94296,99 +94324,6 @@
           "CONTROL_DB",
           "H001_DB"
         ]
-      }
-    },
-    {
-      "id": "operations.work-social-api.unit",
-      "lane": "unit",
-      "owner": "operations",
-      "modules": [
-        "operations",
-        "collaboration"
-      ],
-      "files": [
-        "tests/unit/operations/work-social-api.test.ts"
-      ],
-      "fixture": "none",
-      "requires": {
-        "jobs": false,
-        "scanner": false
-      },
-      "apps": [
-        "apps"
-      ],
-      "packages": [
-        "@erpx/agent-server",
-        "@erpx/assets-server",
-        "@erpx/benefits-server",
-        "@erpx/benefits-ui",
-        "@erpx/billing-server",
-        "@erpx/billing-ui",
-        "@erpx/brand-server",
-        "@erpx/collaboration-server",
-        "@erpx/collaboration-ui",
-        "@erpx/commerce-server",
-        "@erpx/commerce-ui",
-        "@erpx/commercial-server",
-        "@erpx/crm-server",
-        "@erpx/customer-360-server",
-        "@erpx/customer-authority-server",
-        "@erpx/ecommerce-server",
-        "@erpx/files-server",
-        "@erpx/finance-server",
-        "@erpx/finance-ui",
-        "@erpx/identity-access-server",
-        "@erpx/identity-access-ui",
-        "@erpx/inventory-server",
-        "@erpx/inventory-ui",
-        "@erpx/learning-server",
-        "@erpx/legal-server",
-        "@erpx/legal-ui",
-        "@erpx/maintenance-server",
-        "@erpx/manage-erpx-server",
-        "@erpx/manufacturing-server",
-        "@erpx/marketing-server",
-        "@erpx/marketing-ui",
-        "@erpx/operations-server",
-        "@erpx/organization-server",
-        "@erpx/organization-ui",
-        "@erpx/people-payroll-server",
-        "@erpx/people-payroll-ui",
-        "@erpx/planning-server",
-        "@erpx/platform-administration-server",
-        "@erpx/platform-catalogue",
-        "@erpx/platform-contracts",
-        "@erpx/platform-native-sdk",
-        "@erpx/platform-runtime-server",
-        "@erpx/platform-runtime-ui",
-        "@erpx/platform-shared-server",
-        "@erpx/platform-shared-ui",
-        "@erpx/platform-workplace",
-        "@erpx/pms-server",
-        "@erpx/pms-ui",
-        "@erpx/pos-server",
-        "@erpx/pos-ui",
-        "@erpx/procurement-server",
-        "@erpx/procurement-ui",
-        "@erpx/product-apps-ui",
-        "@erpx/projects-server",
-        "@erpx/projects-ui",
-        "@erpx/quality-server",
-        "@erpx/quality-ui",
-        "@erpx/records-server",
-        "@erpx/records-ui",
-        "@erpx/sales-server",
-        "@erpx/sales-ui",
-        "@erpx/support-server",
-        "@erpx/support-ui",
-        "@erpx/talent-server",
-        "@erpx/work-projection-server",
-        "@erpx/work-projection-ui",
-        "@erpx/workflow-server"
-      ],
-      "ci": {
-        "critical": false,
-        "reason": "Pure Work Social transport ownership is checked when its real dependencies change."
       }
     },
     {

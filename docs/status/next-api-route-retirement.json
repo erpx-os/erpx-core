@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "82287a23c6e7822546a3da1be4ccfebab19b4fcb",
-  "generatedAt": "2026-12-15T17:38:11Z",
+  "sourceSha": "bacaa64278124b1c732bebaa6f7c96b07df6e6e2",
+  "generatedAt": "2026-12-15T17:54:41Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 224,
-    "remaining": 24,
-    "deleteReady": 69,
+    "retired": 225,
+    "remaining": 23,
+    "deleteReady": 70,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -4851,20 +4851,105 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holdingSlug}/beta/comment-uploads",
+          "path": "/api/v1/holdings/{holding_slug}/beta/home",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "collaboration beta_router (mounted)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/meta",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_http_router_no_home (Option A)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/suggestions",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_http_router_no_home (Option A)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/agent-replies/{id}",
           "methods": [
             "POST"
           ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_http_router_no_home (Option A)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/drafts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "collaboration beta_drafts_router (mounted)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/drafts/{draft_id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "collaboration beta_drafts_router (mounted)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/drafts/{draft_id}/publish",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "collaboration beta_drafts_router (mounted)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/comment-uploads",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
           "owner": "manage-erpx beta_uploads (r15w08)"
         },
         {
-          "path": "/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads",
+          "path": "/api/v1/holdings/{holding_slug}/beta/comment-uploads/{draft_id}",
           "methods": [
             "POST"
           ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_uploads (r15w08)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/post-edit-uploads",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_uploads (r15w08)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/post-edit-uploads/{draft_id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
           "owner": "manage-erpx beta_uploads (r15w08)"
         }
       ],
@@ -4872,19 +4957,26 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts"
       ],
       "blockers": [
-        "WAIVER W2: GET beta/meta, GET beta/suggestions, POST beta/agent-replies/{id} sit behind BetaHttpBackend port with no production backend binding (test Probe only)",
-        "WAIVER W1: beta_uploads_router delivered (r15w08, committed) but BetaUploadsBackend port unbound in composition",
-        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) \u2014 HEAD lacks them; lead must land or discard",
-        "TS catch-all deletion also waits on sibling posts/{id}/task|task-source|ai-drafts handlers sharing beta-api.ts"
+        "WAIVER: suggestions fail-closed 503s only if mounted bare without records/control ports (SS2 waiver); bound via beta_http_target in 8d7b5c07986bdd373f0c00f63295c1ee59a6c45f, so expected unreachable"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/beta/home",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/beta/meta",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/beta/suggestions",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/drafts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/drafts/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/drafts/{id}/publish",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/comment-uploads",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/comment-uploads/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/agent-replies/{id}"
+      ],
       "deletionPlan": [
-        "retire betaHandler TS application and all /beta subpaths onto native feed/command routes",
-        "add gateway rewrite /beta -> /feed and /stories",
-        "delete handler and launcher re-export with a retirement test"
+        "done: ed8df2efd48a26e3c31118c81d6b262ce0b8d085+8d7b5c07986bdd373f0c00f63295c1ee59a6c45f landed beta backends/binding/Option A mounts; apps-host gateway pins added; TS products/apps beta handler + launcher re-export deleted (SS3 L06) with route-gone parity test; beta-api.ts retained until routes[93]+[95] retire"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
