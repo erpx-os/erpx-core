@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "52222c70ca66c8f4ce6a7e7967e22138a7b0394e",
-  "generatedAt": "2026-12-15T16:35:51Z",
+  "sourceSha": "34015844bb4e233e656cfda283d6592174817650",
+  "generatedAt": "2026-12-15T16:49:19Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 220,
-    "remaining": 28,
-    "deleteReady": 65,
+    "retired": 221,
+    "remaining": 27,
+    "deleteReady": 66,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -2747,7 +2747,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/support-attachments/attachment-sets|files|uploads/{upload_id}/content",
@@ -2784,6 +2784,14 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/files",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -2805,11 +2813,17 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts"
       ],
       "blockers": [
-        "No gateway entry found in tracked config: ERPX_DEV_NATIVE_PATHS has no entry for this public path; native routes exist only on the private loopback service.",
-        "Generic reserve path still ends in TS reserveAttachmentFile(write,...) with SQL/native-plan execution; no exact generic Rust route (only /support-attachments, /project-attachments and /{field-service|finance/*} prefixes).",
-        "TS constructs uploadUrl and attachmentSetId in the response."
+        "WAIVER (journal leg): TS peeked fieldJournalFileOwner and delegated to nativeFinanceJournalFiles. Native generic POST .../files refuses finance_journal sets in the composition pre-read fence, 503 ATTACHMENT_OWNER_UNAVAILABLE (byte-equal FilesBackend::create_set fence). Journal evidence is written only via the prefixed finance routes; the bare path never writes it.",
+        "WAIVER (payment leg): TS peeked servicePaymentFileOwner and delegated to nativeFinancePaymentFiles. Same fence refuses finance_payment sets, 503 ATTACHMENT_OWNER_UNAVAILABLE, same message. Payment evidence only via prefixed finance routes.",
+        "WAIVER (field leg): TS peeked fieldFileWriterOwner===\"field\" and delegated to nativeFieldFamily (already native). Native generic reserve refuses via the use-case legacy-writer guard (PostgresAttachmentReserve legacy_writer_guard, erpx_files_assert_legacy_writer / field_file_native_writer), 503 FIELD_FILES_NATIVE_REQUIRED. Field sets only via prefixed field-family routes.",
+        "WAIVER (project leg + project-set rejection): TS peeked projectAttachmentTarget===\"project\" and delegated to nativeProjectAttachmentReserveFile (already native, projects owner). Native generic reserve rejects target_type==\"project\" in the use case before the legacy guard, 503 NATIVE_PROJECT_FILES_REQUIRED (byte-equal code/message). Project sets only via the project-attachments prefixed route. Order swap vs TS (project before field) is unreachable for single-owner set rows: target_type is single-valued and the field guard keys on the field legacy-writer assertion.",
+        "WAIVER (missing set): TS peeks all miss, generic writer answers 404 ATTACHMENT_SET_NOT_FOUND. Native fence pre-read falls through on None so the use case owns the identical 404. Condition for all four legs: lead confirms no live bare-path finance/field/project traffic outside the prefixed native routes (dev access logs); any such traffic now 503s fail-closed instead of delegating \u2014 never a wrong-owner write.",
+        "WAIVER (serde strictness): native reserve rejects unknown keys/query/content-type more strictly than TS leniency (fail-closed).",
+        "WAIVER (reply envelope): native reply carries an extra {context} field vs TS shape (additive, consumers verified tolerant at stamp)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/files"
+      ],
       "deletionPlan": [
         "delete handler file",
         "delete all app re-export route files",
@@ -2817,7 +2831,7 @@
         "add gateway entry and native-route parity test before removal"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L04",
