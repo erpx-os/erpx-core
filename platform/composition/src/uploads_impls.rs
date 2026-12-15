@@ -533,7 +533,7 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
         target: &'a PeelTarget,
         actor: &'a AuthorizedWorkContext,
         company: &'a CompanyId,
-    ) -> Result<PeelAuthority<'a>, BusinessError> {
+    ) -> Result<PeelAuthority<'a, C>, BusinessError> {
         match self.owner {
             IntakeOwner::FieldVisit => Ok(PeelAuthority::Visit(
                 crate::field_attachment_intake::FieldAttachmentIntakeAuthority::new(
@@ -580,22 +580,10 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
     }
 }
 
-enum PeelAuthority<'a> {
-    Visit(
-        crate::field_attachment_intake::FieldAttachmentIntakeAuthority<'a, (dyn Clock + Sync)>,
-    ),
-    Payment(
-        crate::finance_service_receipt_files::FinancePaymentIntakeAuthority<
-            'a,
-            (dyn Clock + Sync),
-        >,
-    ),
-    Journal(
-        crate::finance_field_journal_files::FinanceFieldJournalIntakeAuthority<
-            'a,
-            (dyn Clock + Sync),
-        >,
-    ),
+enum PeelAuthority<'a, C> {
+    Visit(crate::field_attachment_intake::FieldAttachmentIntakeAuthority<'a, C>),
+    Payment(crate::finance_service_receipt_files::FinancePaymentIntakeAuthority<'a, C>),
+    Journal(crate::finance_field_journal_files::FinanceFieldJournalIntakeAuthority<'a, C>),
 }
 
 fn peel_completion(value: FieldUploadCompletion) -> serde_json::Value {
