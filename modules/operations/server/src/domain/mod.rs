@@ -1,4 +1,5 @@
 pub(crate) mod field_exceptions;
+pub(crate) mod native_r3_operations;
 
 pub(crate) mod queue_read;
 
