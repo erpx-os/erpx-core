@@ -43,10 +43,13 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices edit/void cutover (row7)', () => {
   it('fails closed with no TypeScript fallback; the shadowed TS edit/void arms are deleted', () => {
-    expect(route()).toContain('const response=await nativeSalesInvoiceEdit(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).toContain('const response=await nativeSalesInvoiceVoid(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).toContain('The native Finance sales-invoice edit service is unavailable.');
-    expect(route()).toContain('The native Finance sales-invoice void service is unavailable.');
+    expect(route()).toContain('parts[0]==="invoices")throw new ApiError(404,"NOT_FOUND","Finance resource not found.");');
+    expect(route()).toContain('parts[2]==="void")throw new ApiError(404,"NOT_FOUND","Finance resource not found.");');
+    expect(route()).not.toContain('nativeSalesInvoiceEdit(request.clone(),holdingSlug,parts[1])');
+    expect(route()).not.toContain('nativeSalesInvoiceVoid(request.clone(),holdingSlug,parts[1])');
+    expect(route()).not.toContain('sales-invoice edit service is unavailable');
+    expect(route()).not.toContain('sales-invoice void service is unavailable');
+    // Eighth row (r51w14 slice): the shadowed transport arms are now 404 stubs; gateway pins own the paths.
     // Seventh row: the TS invoices/{id} edit arm (createInvoice with an
     // existing id) and invoices/{id}/void arm (voidDraftInvoice) after the
     // early native arms were unreachable — each early arm returns, throws

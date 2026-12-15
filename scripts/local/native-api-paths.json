@@ -1452,6 +1452,66 @@
       "path": "finance/bank/transactions/{id}/reconcile"
     },
     {
+      "method": "GET",
+      "path": "finance/bank"
+    },
+    {
+      "method": "GET",
+      "path": "finance/journals/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/journals/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/invoices/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/payments/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/payments/{id}/runtime"
+    },
+    {
+      "method": "GET",
+      "path": "finance/periods/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/supplier-batches/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-instructions/{id}/result"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-instructions/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/revenue-obligations/{id}/recognize"
+    },
+    {
       "method": "POST",
       "path": "billing/plans/change"
     },

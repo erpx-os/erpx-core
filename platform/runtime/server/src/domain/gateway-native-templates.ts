@@ -20,6 +20,7 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('executive', 'POST', 'executive/{id}/cancel'),
   t('executive', 'GET', 'executive/{id}/jobs'),
   t('executive', 'POST', 'executive/connections'),
+  t('executive', 'GET', 'executive'),
   t('executive', 'POST', 'executive'),
   t('executive', 'POST', 'executive/{id}/save'),
   t('executive', 'POST', 'executive/{id}/share'),
@@ -30,8 +31,11 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('executive', 'GET', 'executive/{id}/recipients'),
   t('executive', 'GET', 'executive/{id}/preview-contexts'),
   t('executive', 'GET', 'executive/{id}/transfer-candidates'),
+  t('executive', 'GET', 'executive/{id}/events'),
+  t('executive', 'POST', 'executive/ezze-demo'),
   t('leave', 'GET', 'leave/summary'),
   t('leave', 'GET', 'leave/admin'),
+  t('leave', 'POST', 'leave/admin'),
   t('leave', 'GET', 'leave-requests'),
   t('leave', 'POST', 'leave-requests'),
   t('leave', 'POST', 'leave-requests/preview'),
@@ -109,6 +113,7 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('invoicing', 'POST', 'finance/invoices/{id}/void'),
   t('invoicing', 'POST', 'finance/invoices/{id}/post'),
   t('invoicing', 'POST', 'finance/invoices/{id}/confirm-no-charge'),
+  t('invoicing', 'GET', 'finance/invoices/{id}/workspace'),
   t('iam', 'POST', 'iam/roles'),
   t('iam', 'POST', 'iam/reviews/{id}/decide'),
   t('iam', 'POST', 'iam/access-reviews'),
@@ -136,6 +141,12 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('invoicing', 'POST', 'billing/invoices/{invoice_id}/update'),
   t('invoicing', 'POST', 'billing/invoices/{invoice_id}/finalize'),
   t('invoicing', 'POST', 'billing/invoices/{invoice_id}/void'),
+  t('executive', 'GET', 'executive/{id}'),
+  t('executive', 'POST', 'executive/{id}'),
+  t('executive', 'GET', 'executive/{id}/data'),
+  t('executive', 'GET', 'executive/{id}/context'),
+  t('executive', 'GET', 'executive/{id}/evidence'),
+  t('executive', 'GET', 'executive/{id}/evidence/{metric}/{recordId}'),
 ];
 
 /** Holding prefixes: any method at or under the prefix is native. */
@@ -147,6 +158,18 @@ export const gwPrefixes: readonly { family: GwFamily; prefix: string }[] = [
 export const gwPlatform: readonly { host: string; method: string; path: string }[] = [
   { host: 'admin.jesadakorn.com', method: 'GET', path: '/api/v1/platform/executive' },
   { host: 'erpx-internal.jesadakorn.com', method: 'GET', path: '/api/v1/platform/executive' },
+  { host: 'acme.jesadakorn.com', method: 'GET', path: '/api/mcp/executive' },
+  { host: 'acme.jesadakorn.com', method: 'POST', path: '/api/mcp/executive' },
+  { host: 'acme.jesadakorn.com', method: 'DELETE', path: '/api/mcp/executive' },
+  { host: 'northstar.jesadakorn.com', method: 'GET', path: '/api/mcp/executive' },
+  { host: 'northstar.jesadakorn.com', method: 'POST', path: '/api/mcp/executive' },
+  { host: 'northstar.jesadakorn.com', method: 'DELETE', path: '/api/mcp/executive' },
+  { host: 'admin.jesadakorn.com', method: 'GET', path: '/api/mcp/executive' },
+  { host: 'admin.jesadakorn.com', method: 'POST', path: '/api/mcp/executive' },
+  { host: 'admin.jesadakorn.com', method: 'DELETE', path: '/api/mcp/executive' },
+  { host: 'ezze-dev.jesadakorn.com', method: 'GET', path: '/api/mcp/executive' },
+  { host: 'ezze-dev.jesadakorn.com', method: 'POST', path: '/api/mcp/executive' },
+  { host: 'ezze-dev.jesadakorn.com', method: 'DELETE', path: '/api/mcp/executive' },
 ];
 
 export function gwCount(family: GwFamily): number {

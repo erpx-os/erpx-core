@@ -638,14 +638,14 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                     Action::JournalWorkspace {
                         id: id(segments, 1),
                     },
-                    TRANSPORT,
+                    PINNED,
                 ));
             }
             _ => {}
         }
     }
     if n == 1 && s0 == "bank" {
-        return Ok(classified(Action::BankWorkspace, TRANSPORT));
+        return Ok(classified(Action::BankWorkspace, PINNED));
     }
     if s0.starts_with("expense-setup") {
         if s0 != "expense-setup" || n != 1 {
@@ -807,7 +807,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                 Action::SupplierBatchExportRecovery {
                     id: id(segments, 1),
                 },
-                TRANSPORT,
+                PINNED,
             ));
         }
         "supplier-batches" => {
@@ -839,7 +839,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                 Action::PeriodWorkspace {
                     id: id(segments, 1),
                 },
-                TRANSPORT,
+                PINNED,
             ));
         }
         "periods" => return Ok(classified(Action::PeriodList, RUST)),
@@ -859,7 +859,11 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                     Action::ServiceInvoiceReadback {
                         id: id(segments, 1),
                     },
-                    TRANSPORT,
+                    if n == 3 && segments[2] == "workspace" {
+                        PINNED
+                    } else {
+                        TRANSPORT
+                    },
                 )
             } else {
                 classified(Action::InvoicesGone, PINNED)
@@ -879,7 +883,11 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                     Action::ServicePaymentReadback {
                         id: id(segments, 1),
                     },
-                    TRANSPORT,
+                    if n == 3 && segments[2] == "workspace" {
+                        PINNED
+                    } else {
+                        TRANSPORT
+                    },
                 )
             } else {
                 classified(Action::PaymentsGone, PINNED)
@@ -986,7 +994,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::RevenueRecognize {
                 id: id(segments, 1),
             },
-            RUST,
+            PINNED,
         ));
     }
     if s0 == "due-drafts" && n == 1 {
@@ -1766,7 +1774,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
         ));
     }
     if s0 == "supplier-batches" && n == 1 {
-        return Ok(classified(Action::SupplierBatchCreate, TRANSPORT));
+        return Ok(classified(Action::SupplierBatchCreate, PINNED));
     }
     if s0 == "supplier-batches" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "cancel"]) {
@@ -1775,7 +1783,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                     id: id(segments, 1),
                     action: a,
                 },
-                TRANSPORT,
+                PINNED,
             ));
         }
         if segments[2] == "export" {
@@ -1783,7 +1791,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 Action::SupplierBatchExport {
                     id: id(segments, 1),
                 },
-                TRANSPORT,
+                PINNED,
             ));
         }
     }
@@ -1792,7 +1800,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             Action::SupplierInstructionResult {
                 id: id(segments, 1),
             },
-            TRANSPORT,
+            PINNED,
         ));
     }
     if s0 == "supplier-instructions" && n == 3 && segments[2] == "confirm" {
@@ -1800,7 +1808,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             Action::SupplierInstructionConfirm {
                 id: id(segments, 1),
             },
-            TRANSPORT,
+            PINNED,
         ));
     }
     if s0 == "refunds" && n == 3 && segments[2] == "approve" {
@@ -2324,7 +2332,14 @@ mod tests {
             ("workspace", "post"),
         ] {
             let c = get(&["journals", "j-1", tail]).expect("journal workspace");
-            assert_eq!(c.disposition, Disposition::NativeTransport);
+            assert_eq!(
+                c.disposition,
+                if tail == "workspace" {
+                    Disposition::NativePinned
+                } else {
+                    Disposition::NativeTransport
+                }
+            );
             assert!(matches!(
                 c.action,
                 Action::JournalEditWorkspace { .. }

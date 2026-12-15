@@ -4,7 +4,7 @@ import {nativeFinanceBankCommand} from '@erpx/finance-ui/lib/native-finance-bank
 import {nativeFinanceBankHttpGet} from '@erpx/finance-ui/lib/native-finance-bank-read';
 import {NativeFinanceReadError} from '@erpx/finance-ui/public/server';
 import {isNativeServicePaymentRequest,nativeServicePaymentCommand} from '@erpx/finance-ui/public/server';
-import { nativeServiceNoCharge,nativeServiceInvoicePost, nativeJournalEditReadback, nativeJournalCreateReadback, nativeJournalPostReadback, nativeJournalReverseReadback, nativeSalesInvoiceEdit, nativeSalesInvoiceVoid, nativeSupplierBillDetail, nativePeriodClose, nativePeriodCloseWorkspace, nativeFinanceSetupCommand, nativeOpeningBalance, nativeRevenueRecognition, nativeDueDraftSchedule, nativeDueDraftDecide } from "@erpx/finance-ui/public/server";
+import { nativeJournalEditReadback, nativeJournalCreateReadback, nativeJournalPostReadback, nativeJournalReverseReadback, nativeSupplierBillDetail, nativePeriodClose, nativePeriodCloseWorkspace, nativeFinanceSetupCommand, nativeOpeningBalance, nativeRevenueRecognition, nativeDueDraftSchedule, nativeDueDraftDecide } from "@erpx/finance-ui/public/server";
 import {expensePostingPrerequisites,createExpensePostingChart,createExpensePostingAccount,createExpensePostingPeriod,confirmExpensePostingRate,expensePostingPrerequisiteConfirmation,expensePostingChartSchema,expensePostingAccountSchema,expensePostingPeriodSchema,expensePostingRateSchema,expensePostingPrerequisiteConfirmationSchema} from '@erpx/finance-server/public/expense-posting-prerequisites';
 import {expensePostingSetup,initializeExpensePostingSetup,expensePostingSetupSchema} from '@erpx/commerce-server/public/expense-posting-setup';
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
@@ -258,22 +258,10 @@ export async function POST(request: Request, context: FinanceRouteContext) {
     const { holdingSlug, path } = await context.params;
     const parts = segments(path);
     // Journal write arms deleted (N188): gateway pins own POST finance/journals* (finance-field-write mounts).
-    if (parts.length === 3 && parts[0] === "invoices" && parts[2] === "post") {
-      const response = await nativeServiceInvoicePost(request, holdingSlug, parts[1]);
-      if (response) return response;
-      throw new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance service-invoice post service is unavailable.");
-    }
-    if(parts.length===3&&parts[0]==="invoices"&&parts[2]==="confirm-no-charge")return nativeServiceNoCharge(request,holdingSlug,parts[1]);
-    if(parts.length===2&&parts[0]==="invoices"){
-      const response=await nativeSalesInvoiceEdit(request.clone(),holdingSlug,parts[1]);
-      if(response)return response;
-      throw new ApiError(503,"NATIVE_FINANCE_UNAVAILABLE","The native Finance sales-invoice edit service is unavailable.");
-    }
-    if(parts.length===3&&parts[0]==="invoices"&&parts[2]==="void"){
-      const response=await nativeSalesInvoiceVoid(request.clone(),holdingSlug,parts[1]);
-      if(response)return response;
-      throw new ApiError(503,"NATIVE_FINANCE_UNAVAILABLE","The native Finance sales-invoice void service is unavailable.");
-    }
+    if (parts.length === 3 && parts[0] === "invoices" && parts[2] === "post") throw new ApiError(404, "NOT_FOUND", "Finance resource not found.");
+    if(parts.length===3&&parts[0]==="invoices"&&parts[2]==="confirm-no-charge")throw new ApiError(404,"NOT_FOUND","Finance resource not found.");
+    if(parts.length===2&&parts[0]==="invoices")throw new ApiError(404,"NOT_FOUND","Finance resource not found.");
+    if(parts.length===3&&parts[0]==="invoices"&&parts[2]==="void")throw new ApiError(404,"NOT_FOUND","Finance resource not found.");
     // Payables P1-P4 arms deleted (N184/N157): gateway pins own the routes (Rust mounts).
     if(parts.length===3&&parts[0]==="periods"&&["begin-close","cancel-close","close","reopen"].includes(parts[2])){
       const response=await nativePeriodClose(request.clone(),holdingSlug,parts[1],parts[2] as "begin-close"|"cancel-close"|"close"|"reopen");

@@ -336,15 +336,15 @@ fn gateway_native_templates_match_pin_slice_exactly() {
         .iter()
         .map(|x| (x.family, x.method, x.path))
         .collect();
-    assert_eq!(actual.len(), 121);
+    assert_eq!(actual.len(), 132);
     assert_eq!(actual, expected);
     for (family, want) in [
         (GwFamily::Iam, 19),
-        (GwFamily::Leave, 10),
-        (GwFamily::Executive, 15),
+        (GwFamily::Leave, 11),
+        (GwFamily::Executive, 24),
         (GwFamily::Commerce, 35),
         (GwFamily::Expenses, 20),
-        (GwFamily::Invoicing, 12),
+        (GwFamily::Invoicing, 13),
         (GwFamily::Calendar, 10),
     ] {
         assert_eq!(gw_count(family), want, "family {}", family.as_str());
@@ -397,10 +397,10 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert!(!gw_template_matches("a/{id}/b", "a/%2e/b"));
     assert!(!gw_template_matches("a/{1bad}/b", "a/x/b"));
     let expanded = gw_expand("acme.jesadakorn.com", "acme");
-    assert_eq!(expanded.len(), 1 + 121 + 2);
+    assert_eq!(expanded.len(), 1 + 132 + 14);
     assert_eq!(expanded[0], "acme.jesadakorn.com|/api/v1/holdings/acme/calendar");
     assert_eq!(expanded[1], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections");
-    assert_eq!(expanded[expanded.len() - 1], "erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive");
+    assert_eq!(expanded[expanded.len() - 1], "ezze-dev.jesadakorn.com|DELETE|/api/mcp/executive");
 }
 
 // R3 templates (integration.r3.next-api-native-reads): the pinned subset
