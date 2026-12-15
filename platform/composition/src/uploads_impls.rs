@@ -5,9 +5,9 @@
 use erpx_files_server::public::attachment_dispatcher::AttachmentDispatchActor;
 use erpx_files_server::public::field_visit_intake::{FieldIntakeAuthority, IntakeOwner};
 use erpx_files_server::public::field_visit_upload::{
-    FieldUploadCompletion, FieldUploadPreparation, LocalFieldQuarantineWriter,
-    complete_field_upload, prepare_field_upload, publish_pinned_field_upload,
-    verify_field_completion_pin,
+    FieldPublicationPin, FieldQuarantineReceipt, FieldUploadCompletion, FieldUploadPreparation,
+    LocalFieldQuarantineWriter, complete_field_upload, prepare_field_upload,
+    publish_pinned_field_upload, verify_field_completion_pin,
 };
 use erpx_files_server::public::generic_attachment_bind::AuthorizeGenericBindVersions;
 use erpx_files_server::public::native_r3_uploads::{
@@ -464,14 +464,78 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
         }
     }
 
+    async fn prepare_unit<A: FieldIntakeAuthority>(
+        &self,
+        target: &PeelTarget,
+        authority: &A,
+        actor: &AuthorizedWorkContext,
+        upload_id: &str,
+        media: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<FieldUploadPreparation, BusinessError> {
+        let mut tx = target.pool.begin().await.map_err(|_| peel_unavailable())?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| peel_unavailable())?;
+        self.prepare_sources(&mut tx).await?;
+        let prepared = prepare_field_upload(
+            &mut tx,
+            authority,
+            actor,
+            upload_id,
+            media,
+            bytes.to_vec(),
+            now,
+        )
+        .await
+        .map_err(peel_business)?;
+        tx.commit().await.map_err(|_| peel_unavailable())?;
+        Ok(prepared)
+    }
+
+    async fn complete_unit<A: FieldIntakeAuthority>(
+        &self,
+        target: &PeelTarget,
+        authority: &A,
+        actor: &AuthorizedWorkContext,
+        upload_id: &str,
+        receipt: &FieldQuarantineReceipt,
+        pin: &FieldPublicationPin,
+    ) -> Result<FieldUploadCompletion, BusinessError> {
+        let mut tx = target.pool.begin().await.map_err(|_| peel_unavailable())?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| peel_unavailable())?;
+        self.prepare_sources(&mut tx).await?;
+        let result = complete_field_upload(
+            &mut tx,
+            authority,
+            actor,
+            upload_id,
+            receipt,
+            pin,
+            self.clock.as_ref(),
+        )
+        .await
+        .map_err(peel_business)?;
+        verify_field_completion_pin(&mut tx, pin, self.clock.as_ref())
+            .await
+            .map_err(peel_business)?;
+        tx.commit().await.map_err(|_| peel_unavailable())?;
+        Ok(result)
+    }
+
     fn authority<'a>(
         &'a self,
         target: &'a PeelTarget,
         actor: &'a AuthorizedWorkContext,
         company: &'a CompanyId,
-    ) -> Result<Box<dyn FieldIntakeAuthority + 'a>, BusinessError> {
+    ) -> Result<PeelAuthority<'a>, BusinessError> {
         match self.owner {
-            IntakeOwner::FieldVisit => Ok(Box::new(
+            IntakeOwner::FieldVisit => Ok(PeelAuthority::Visit(
                 crate::field_attachment_intake::FieldAttachmentIntakeAuthority::new(
                     actor,
                     &target.holding,
@@ -488,7 +552,7 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
                         company.as_str().to_owned(),
                     ))
                     .ok_or_else(peel_unavailable)?;
-                Ok(Box::new(
+                Ok(PeelAuthority::Payment(
                     crate::finance_service_receipt_files::FinancePaymentIntakeAuthority::for_read(
                         actor,
                         config,
@@ -504,7 +568,7 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
                         company.as_str().to_owned(),
                     ))
                     .ok_or_else(peel_unavailable)?;
-                Ok(Box::new(
+                Ok(PeelAuthority::Journal(
                     crate::finance_field_journal_files::FinanceFieldJournalIntakeAuthority::for_read(
                         actor,
                         config,
@@ -514,6 +578,24 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
             }
         }
     }
+}
+
+enum PeelAuthority<'a> {
+    Visit(
+        crate::field_attachment_intake::FieldAttachmentIntakeAuthority<'a, (dyn Clock + Sync)>,
+    ),
+    Payment(
+        crate::finance_service_receipt_files::FinancePaymentIntakeAuthority<
+            'a,
+            (dyn Clock + Sync),
+        >,
+    ),
+    Journal(
+        crate::finance_field_journal_files::FinanceFieldJournalIntakeAuthority<
+            'a,
+            (dyn Clock + Sync),
+        >,
+    ),
 }
 
 fn peel_completion(value: FieldUploadCompletion) -> serde_json::Value {
@@ -552,27 +634,19 @@ impl<C: Clock + Send + Sync + 'static> PeelLegService for NativePeelLeg<C> {
             let media = content_type.ok_or_else(peel_invalid)?.to_owned();
             let now = self.clock.now().get();
             // Unit 1: prepare (mirror Action::Prepare).
-            let prepared = {
-                let mut tx = target.pool.begin().await.map_err(|_| peel_unavailable())?;
-                sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| peel_unavailable())?;
-                self.prepare_sources(&mut tx).await?;
-                let authority = self.authority(target, actor, &company)?;
-                let prepared = prepare_field_upload(
-                    &mut tx,
-                    &*authority,
-                    actor,
-                    upload_id,
-                    &media,
-                    bytes.to_vec(),
-                    now,
-                )
-                .await
-                .map_err(peel_business)?;
-                tx.commit().await.map_err(|_| peel_unavailable())?;
-                prepared
+            let prepared = match self.authority(target, actor, &company)? {
+                PeelAuthority::Visit(authority) => {
+                    self.prepare_unit(target, &authority, actor, upload_id, &media, bytes, now)
+                        .await?
+                }
+                PeelAuthority::Payment(authority) => {
+                    self.prepare_unit(target, &authority, actor, upload_id, &media, bytes, now)
+                        .await?
+                }
+                PeelAuthority::Journal(authority) => {
+                    self.prepare_unit(target, &authority, actor, upload_id, &media, bytes, now)
+                        .await?
+                }
             };
             let (publication, pin) = match prepared {
                 FieldUploadPreparation::Replay(value) => {
@@ -595,30 +669,19 @@ impl<C: Clock + Send + Sync + 'static> PeelLegService for NativePeelLeg<C> {
             .await
             .map_err(peel_business)?;
             // Unit 2: complete + verify pin (mirror Action::Complete).
-            let result = {
-                let mut tx = target.pool.begin().await.map_err(|_| peel_unavailable())?;
-                sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| peel_unavailable())?;
-                self.prepare_sources(&mut tx).await?;
-                let authority = self.authority(target, actor, &company)?;
-                let result = complete_field_upload(
-                    &mut tx,
-                    &*authority,
-                    actor,
-                    upload_id,
-                    &receipt,
-                    &pin,
-                    self.clock.as_ref(),
-                )
-                .await
-                .map_err(peel_business)?;
-                verify_field_completion_pin(&mut tx, &pin, self.clock.as_ref())
-                    .await
-                    .map_err(peel_business)?;
-                tx.commit().await.map_err(|_| peel_unavailable())?;
-                result
+            let result = match self.authority(target, actor, &company)? {
+                PeelAuthority::Visit(authority) => {
+                    self.complete_unit(target, &authority, actor, upload_id, &receipt, &pin)
+                        .await?
+                }
+                PeelAuthority::Payment(authority) => {
+                    self.complete_unit(target, &authority, actor, upload_id, &receipt, &pin)
+                        .await?
+                }
+                PeelAuthority::Journal(authority) => {
+                    self.complete_unit(target, &authority, actor, upload_id, &receipt, &pin)
+                        .await?
+                }
             };
             let data = crate::field_attachment_intake_contracts::checked_field_file_upload(
                 peel_completion(result),
