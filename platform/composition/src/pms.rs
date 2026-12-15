@@ -3,6 +3,7 @@
 //! workspace, staff and package entitlement facts.
 use crate::business_http::BusinessScopeSlugs;
 use crate::pms_night_audit_guard::precompute_night_guard;
+use crate::pms_staff_directory::precompute_staff_directory;
 use crate::pms_workspace_facts::precompute_workspace_cross_owner;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use erpx_commercial_server::public::capability_decision::{
@@ -107,13 +108,12 @@ use erpx_pms_server::public::reservation::{
 };
 use erpx_pms_server::public::room_board::{
     PgPmsBoardRead, PmsBoardActor, PmsBoardEntitlement, PmsBoardEntitlementPort,
-    PmsBoardRepository, PmsBoardSelection, PmsPropertyRow, PmsRecord, PmsStaff,
-    PmsStaffDirectory,
+    PmsBoardRepository, PmsBoardSelection, PmsPropertyRow, PmsRecord,
     not_found as pms_property_not_found, pms_room_board,
     validate_properties,
 };
 use erpx_pms_server::public::pms_workspace::{
-    PgPmsWorkspaceRead, PmsWorkspaceCrossOwner, PmsWorkspaceRepository, pms_workspace,
+    PgPmsWorkspaceRead, PmsWorkspaceCrossOwner, PmsWorkspaceRepository, gates, pms_workspace,
 };
 use erpx_pms_server::public::room_command::{
     PgPmsRoomCommandRepository, PmsRoomAssigneeScopePort, PmsRoomCommandActor,
@@ -1930,19 +1930,6 @@ impl PmsPublicBookingStripe for PmsBookingStripeImpl {
                     .to_owned(),
             })
         })
-    }
-}
-
-struct PmsStaffDirectoryImpl;
-
-impl PmsStaffDirectory for PmsStaffDirectoryImpl {
-    type Error = BusinessError;
-    fn staff<'a>(
-        &'a mut self,
-        _company_id: &'a str,
-        _branch_id: Option<&'a str>,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsStaff>, Self::Error> {
-        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
@@ -3772,10 +3759,20 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         }
                         current.require_permission("pms.read")?;
                         let actor = pms_actor(current)?;
-                        let mut repository = PgPmsBoardRead::new(connection);
-                        let mut staff = PmsStaffDirectoryImpl;
-                        let mut entitlement = PmsEntitlementImpl;
                         let now = clock.now().get();
+                        // Staff rows are precomputed on this connection
+                        // before PgPmsBoardRead borrows it: the board
+                        // owner calls staff() unconditionally, and two
+                        // live &mut PgConnection borrows cannot coexist.
+                        let mut staff = precompute_staff_directory(
+                            connection,
+                            &actor.company_id,
+                            &[actor.branch_id.clone()],
+                            now,
+                        )
+                        .await?;
+                        let mut repository = PgPmsBoardRead::new(connection);
+                        let mut entitlement = PmsEntitlementImpl;
                         let data = pms_room_board(
                             &actor,
                             &selection,
@@ -3960,8 +3957,31 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             selected.as_ref(),
                         )
                         .await?;
+                        // Staff rows (TS `readAssignments`) precomputed on
+                        // this connection before the repository borrows it,
+                        // like cross-owner facts above. The owner asks for
+                        // selected.branch ?? actor.branch, so cache both
+                        // distinct branches; views whose staff gate is off
+                        // run no query (domain `gates()` is the single
+                        // source for the staff clause).
+                        let mut staff_branches: Vec<Option<String>> = Vec::new();
+                        if gates(&actor, &selection, selected.is_some()).staff {
+                            staff_branches.push(actor.branch_id.clone());
+                            if let Some(row) = &selected {
+                                let branch = Some(row.branch_id.clone());
+                                if !staff_branches.contains(&branch) {
+                                    staff_branches.push(branch);
+                                }
+                            }
+                        }
+                        let mut staff_directory = precompute_staff_directory(
+                            connection,
+                            &actor.company_id,
+                            &staff_branches,
+                            now,
+                        )
+                        .await?;
                         let mut repository = PgPmsWorkspaceRead::new(connection);
-                        let mut staff_directory = PmsStaffDirectoryImpl;
                         let mut entitlement = PmsEntitlementImpl;
                         let data = pms_workspace(
                             &actor,
