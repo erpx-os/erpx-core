@@ -15884,6 +15884,36 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
         }
+        if let Some(erpx_index) = config
+            .holdings
+            .iter()
+            .position(|holding| holding.registration.holding_id.as_str() == "h003")
+        {
+            let platform_layout_authority = Arc::new(
+                erpx_work_projection_server::public::page_layouts_authority::PgPlatformLayoutAuthority::new(
+                    pools[0].clone(),
+                    pools[erpx_index + 1].clone(),
+                    config.policy.clone(),
+                    config.holdings_registry.clone(),
+                    clock.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+            router = router.merge(
+                erpx_work_projection_server::public::native_r3_platform_page_layouts::router_for_platforms_with_command(
+                    vec![
+                        "admin.jesadakorn.com".to_owned(),
+                        "erpx-internal.jesadakorn.com".to_owned(),
+                    ],
+                    pools[0].clone(),
+                    platform_layout_authority.clone()
+                        as Arc<dyn erpx_work_projection_server::public::native_r3_platform_page_layouts::PlatformLayoutAuthority>,
+                    platform_layout_authority
+                        as Arc<dyn erpx_work_projection_server::public::native_r3_platform_page_layouts::PlatformLayoutCommandAuthority>,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
         if !config.products.is_empty() {
             let mut switcher_holdings = Vec::new();
             let mut switcher_pools = Vec::new();
@@ -19652,6 +19682,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .any(|(target_host, _)| target_host == host),
         _ => false,
     };
+    let platform_layouts = *request.method() == axum::http::Method::GET
+        && matches!(
+            host,
+            "admin.jesadakorn.com" | "erpx-internal.jesadakorn.com"
+        )
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "platform", "page-layouts", page] => !page.is_empty(),
+            _ => false,
+        };
     let crm = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -20938,6 +20983,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || pos_command
         || operations
         || platform_operations
+        || platform_layouts
         || crm
         || crm_sales_report
         || crm_marketing_report

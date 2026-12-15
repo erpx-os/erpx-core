@@ -1817,6 +1817,16 @@
     {
       "host": "admin.jesadakorn.com",
       "method": "GET",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
       "path": "/api/v1/platform/billing/forecast"
     },
     {
