@@ -163,6 +163,8 @@ pub struct AccountSecurityRevoked {
 pub struct AccountSecurityRevokeResponse {
     pub data: AccountSecurityRevoked,
 }
-pub use crate::adapters::account_security_http::account_security_router;
+pub use crate::adapters::account_security_http::{
+    account_security_only_router, account_security_router,
+};
 #[cfg(feature = "contracts")]
 pub use crate::adapters::account_security_http::security_openapi;
