@@ -6911,6 +6911,7 @@ async fn assemble_checked(
         let mut sales_workspace_targets = Vec::new();
         let mut finance_money_targets = Vec::new();
         let mut flow_http_targets = Vec::new();
+        let mut routing_attention_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut brand_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -11922,6 +11923,65 @@ async fn assemble_checked(
                 },
             );
         }
+        for (i, holding) in config.holdings.iter().enumerate() {
+            routing_attention_targets.push(
+                erpx_workflow_server::public::native_r3_routing_attention::RoutingAttentionTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        erpx_workflow_server::public::native_r3_routing_attention::PgRoutingAttentionBackend::new(
+                            pools[i + 1].raw().clone(),
+                            erpx_workflow_server::public::native_r3_routing_attention::ports_of(
+                                |_flow_actor| {
+                                    erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
+                                        erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                                            crate::work_probe::OtherFlowInventoryGuard {
+                                                holding: holding.registration.holding_id.clone(),
+                                            },
+                                            crate::work_probe::OtherFlowMarkedAuthority,
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                                            crate::work_probe::OtherFlowWorkforceGuard,
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                                            crate::work_probe::OtherFlowJournalGuard,
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                                            crate::work_probe::OrderFlowGuard {
+                                                holding: holding.registration.holding_id.clone(),
+                                            },
+                                            crate::work_probe::OrderFlowFactsAdapter,
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                                            crate::work_probe::OtherFlowInvoiceGuard,
+                                            crate::work_probe::OtherFlowInvoiceFacts,
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                                            crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                                            crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                                            crate::work_probe::OtherFlowWorkforceGuard,
+                                        ),
+                                        erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                                            crate::work_probe::OtherFlowRequestFacts,
+                                        ),
+                                    )
+                                },
+                                |_flow_actor| (),
+                            ),
+                            erpx_workflow_server::public::native_r3_routing_attention::routing_actor_of(
+                                |headers| {
+                                    crate::flow_http_bind::flow_actor_of()(headers)
+                                        .map(|context| context.actor)
+                                },
+                            ),
+                        ),
+                    ),
+                },
+            );
+        }
         #[cfg(feature = "finance-field-write")]
         if !invoice_post_targets.is_empty() {
             router = router.merge(
@@ -12108,6 +12168,13 @@ async fn assemble_checked(
                     .map_err(|_| "PRIVATE_API_WORKFLOW_FLOW_CONFIGURATION_INVALID")?,
             );
         }
+        if !routing_attention_targets.is_empty() {
+            router = router.merge(
+                erpx_workflow_server::public::native_r3_routing_attention::routing_attention_router(routing_attention_targets)
+                    .map_err(|_| "PRIVATE_API_WORKFLOW_ROUTING_ATTENTION_CONFIGURATION_INVALID")?,
+            );
+        }
+
         if !generic_payment_targets.is_empty() {
             router = router.merge(
                 crate::finance_generic_payment_http::finance_generic_payment_router(
