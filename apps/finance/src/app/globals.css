@@ -3958,7 +3958,6 @@
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/money/[[...path]]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/pms/route.ts";

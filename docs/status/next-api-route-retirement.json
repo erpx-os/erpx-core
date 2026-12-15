@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "91f734ebdf465bb91edf9a6570d20f261a5f7ccc",
+  "sourceSha": "2e9013972b2a8a31ca63805bde29d56372a58826",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 169,
-    "remaining": 79,
+    "retired": 170,
+    "remaining": 78,
     "deleteReady": 0,
     "catchAlls": 32,
     "R3-ts-read": 122,
@@ -146,11 +146,10 @@
     },
     {
       "lane": "L16",
-      "handlers": 3,
+      "handlers": 2,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 2,
-        "R5-provider": 1
+        "R3-ts-read": 2
       }
     }
   ],
@@ -12516,33 +12515,17 @@
       "deleteReady": false,
       "rust": [
         {
-          "path": "/api/public/holdings/{holding_slug}/media-publications",
-          "methods": [],
-          "executesSql": false,
+          "path": "/api/v1/holdings/{holding_slug}/media-publications",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
           "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/media-publications/route.ts"
-      ],
-      "blockers": [
-        "R5 media content path unproven: public publication bytes and FileStore staging are still TS; no Rust route serves them.",
-        "No exact Rust GET/POST route for /media-publications.",
-        "TS still binds/executes owner effects and SQL; 15 app re-exports and live browser/SSR callers; no gateway entry or parity test."
-      ],
+      "consumers": [],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/media-publications",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/media-publications"
@@ -12553,7 +12536,7 @@
         "Add gateway entries for GET/POST, native parity tests, then delete TS handler, 15 app re-exports and update attachment-client.ts."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L16",
@@ -12968,9 +12951,9 @@
     }
   ],
   "routeFiles": {
-    "current": 396,
-    "app": 316,
-    "handlers": 79,
+    "current": 381,
+    "app": 302,
+    "handlers": 78,
     "baseline": {
       "app": 1044,
       "handlers": 181,
