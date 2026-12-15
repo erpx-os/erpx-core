@@ -7,7 +7,7 @@ import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-fea
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {manufacturingPostingCommerceReadLocks} from '@erpx/commerce-server/public/manufacturing-posting-setup-sources';
 import {manufacturingPostingInventorySourceLocks} from '@erpx/inventory-server/public/manufacturing-posting-setup-sources';
 import {requireManufacturingPostingFinanceAuthority,manufacturingPostingFinanceReadLocks,manufacturingPostingProfileReferenceSnapshot} from '@erpx/finance-server/public/manufacturing-posting-setup';

@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
-import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {engineeringVerificationContext,engineeringVerificationPredicate} from "@erpx/platform-administration-server/public/engineering-verification";
