@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 erpx-commercial-server.workspace = true
+erpx-people-payroll-server.workspace = true
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 sqlx.workspace = true

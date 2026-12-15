@@ -1,0 +1,433 @@
+//! Owner-local Projects facade for the project-worker-startup family
+//! (`/api/v1/holdings/{holding_slug}/people/project-worker-startup[...]`).
+//!
+//! Execution stays with the People/Payroll owner ports: the six
+//! workspace/accounts/prepare/preview/submit/cancel branches run on
+//! `native_r3_project_worker_startup` (the `projects` twin of the shared
+//! worker-startup engine over `PgWsPoolBackend`, four People-owned
+//! statements in its `postgres` store) and the `people` options read runs
+//! on `native_r3_worker_people_options`. This facade only binds exact
+//! registered Holding targets to those ports and merges the two owner
+//! routers; it executes no SQL and carries no TypeScript fallback.
+//!
+//! The people-options owner router also serves the Learning twin path,
+//! so composition has two mounts: the full router below, or
+//! `project_worker_startup_router_without_people` beside the existing
+//! people-options mount. Merging both full routers would duplicate the
+//! project `people` route.
+
+use erpx_commercial_server::public::purchases::CommercialCatalogue;
+use erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend;
+use erpx_people_payroll_server::public::native_r3_project_worker_startup::{
+    PgWorkerStartupStore, ProjectWorkerStartupEngine, WorkerStartupEnginePort, WorkerStartupPorts,
+    WorkerStartupTarget,
+};
+use erpx_people_payroll_server::public::native_r3_worker_people_options::{
+    PgWorkerPeopleOptionsRead, WorkerPeopleOptionsRead, WorkerPeopleOptionsTarget,
+};
+use erpx_platform_runtime_server::public::http_support::Router;
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_shared_server::public::BusinessError;
+use std::sync::Arc;
+
+pub use erpx_people_payroll_server::public::native_r3_project_worker_startup::{
+    WorkerStartupFuture, WorkerStartupStorePort,
+};
+pub use erpx_people_payroll_server::public::native_r3_worker_people_options::{
+    PeopleFuture, WorkerPersonOption,
+};
+
+/// One exact registered Holding bound to prebuilt People/Payroll ports.
+pub struct ProjectWorkerStartupTarget {
+    pub host: String,
+    pub holding_slug: String,
+    pub origin: String,
+    pub ports: Arc<WorkerStartupPorts>,
+    pub people: Arc<dyn WorkerPeopleOptionsRead>,
+}
+
+/// One exact registered Holding bound to Holding/control pools and the
+/// commercial catalogue; the Pg ports are constructed per target.
+pub struct ProjectWorkerStartupPgTarget {
+    pub host: String,
+    pub holding_slug: String,
+    pub origin: String,
+    pub pool: DatabasePool,
+    pub control_pool: DatabasePool,
+    pub catalogue: CommercialCatalogue,
+    pub holding_id: String,
+}
+
+fn startup_target(target: &ProjectWorkerStartupTarget) -> WorkerStartupTarget {
+    WorkerStartupTarget {
+        host: target.host.clone(),
+        holding_slug: target.holding_slug.clone(),
+        origin: target.origin.clone(),
+    }
+}
+
+fn people_target(target: &ProjectWorkerStartupTarget) -> WorkerPeopleOptionsTarget {
+    WorkerPeopleOptionsTarget {
+        host: target.host.clone(),
+        holding_slug: target.holding_slug.clone(),
+    }
+}
+
+/// Full seven-branch router: the six startup branches plus the `people`
+/// options read, merged from the two People/Payroll owner routers.
+pub fn project_worker_startup_router(
+    targets: Vec<ProjectWorkerStartupTarget>,
+) -> Result<Router, BusinessError> {
+    let startup = erpx_people_payroll_server::public::native_r3_project_worker_startup::router(
+        targets
+            .iter()
+            .map(|target| (startup_target(target), target.ports.clone()))
+            .collect(),
+    )?;
+    let people =
+        erpx_people_payroll_server::public::native_r3_worker_people_options::router_with_reader(
+            targets
+                .iter()
+                .map(|target| (people_target(target), target.people.clone()))
+                .collect(),
+        )?;
+    Ok(startup.merge(people))
+}
+
+/// Six-branch router without `people`, for composition mounts that keep
+/// the existing people-options router (which also serves Learning).
+pub fn project_worker_startup_router_without_people(
+    targets: Vec<ProjectWorkerStartupTarget>,
+) -> Result<Router, BusinessError> {
+    erpx_people_payroll_server::public::native_r3_project_worker_startup::router(
+        targets
+            .iter()
+            .map(|target| (startup_target(target), target.ports.clone()))
+            .collect(),
+    )
+}
+
+fn pg_targets(targets: Vec<ProjectWorkerStartupPgTarget>) -> Vec<ProjectWorkerStartupTarget> {
+    targets
+        .into_iter()
+        .map(|target| {
+            let backend = Arc::new(PgWsPoolBackend::new(
+                target.pool.clone(),
+                target.control_pool,
+                target.catalogue,
+                target.holding_id,
+            ));
+            let writes: Arc<dyn WorkerStartupStorePort> =
+                Arc::new(PgWorkerStartupStore::new(target.pool.clone()));
+            let engine: Arc<dyn WorkerStartupEnginePort> =
+                Arc::new(ProjectWorkerStartupEngine::new(backend, writes));
+            ProjectWorkerStartupTarget {
+                host: target.host,
+                holding_slug: target.holding_slug,
+                origin: target.origin,
+                ports: WorkerStartupPorts::with_pg(target.pool.clone(), engine),
+                people: Arc::new(PgWorkerPeopleOptionsRead::new(target.pool)),
+            }
+        })
+        .collect()
+}
+
+/// Full seven-branch router over production Pg ports, one per Holding.
+pub fn project_worker_startup_router_for_holdings(
+    targets: Vec<ProjectWorkerStartupPgTarget>,
+) -> Result<Router, BusinessError> {
+    project_worker_startup_router(pg_targets(targets))
+}
+
+/// Six-branch Pg router without `people` (see `..._without_people`).
+pub fn project_worker_startup_router_for_holdings_without_people(
+    targets: Vec<ProjectWorkerStartupPgTarget>,
+) -> Result<Router, BusinessError> {
+    project_worker_startup_router_without_people(pg_targets(targets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_people_payroll_server::public::native_r3_project_worker_startup::{
+        WorkerStartupActor, WorkerStartupSelection,
+    };
+    use erpx_platform_runtime_server::public::http_support::Router;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    struct FakeEngine;
+
+    impl WorkerStartupEnginePort for FakeEngine {
+        fn workspace<'a>(
+            &'a self,
+            _: &'a WorkerStartupActor,
+            selection: &'a WorkerStartupSelection,
+        ) -> WorkerStartupFuture<'a, Value> {
+            let account = selection.account_id.clone().unwrap_or_default();
+            Box::pin(async move {
+                Ok(
+                    json!({"companyId": "acme-co", "accountId": account, "readiness": "selection-required"}),
+                )
+            })
+        }
+
+        fn accounts<'a>(
+            &'a self,
+            _: &'a WorkerStartupActor,
+            query: &'a str,
+        ) -> WorkerStartupFuture<'a, Value> {
+            let query = query.to_owned();
+            Box::pin(
+                async move { Ok(json!({"companyId": "acme-co", "accounts": [], "query": query})) },
+            )
+        }
+
+        fn prepare<'a>(
+            &'a self,
+            _: &'a WorkerStartupActor,
+            _: &'a Value,
+            key: &'a str,
+        ) -> WorkerStartupFuture<'a, Value> {
+            let key = key.to_owned();
+            Box::pin(async move { Ok(json!({"id": format!("person-{key}"), "version": 1})) })
+        }
+
+        fn preview<'a>(
+            &'a self,
+            _: &'a WorkerStartupActor,
+            _: &'a str,
+            _: &'a Value,
+        ) -> WorkerStartupFuture<'a, Value> {
+            Box::pin(
+                async move { Ok(json!({"token": "a".repeat(64), "ready": true, "blockers": []})) },
+            )
+        }
+
+        fn submit<'a>(
+            &'a self,
+            _: &'a WorkerStartupActor,
+            _: &'a str,
+            _: &'a Value,
+            key: &'a str,
+        ) -> WorkerStartupFuture<'a, Value> {
+            let key = key.to_owned();
+            Box::pin(async move {
+                Ok(json!({"id": format!("lifecycle-{key}"), "version": 1, "status": "scheduled"}))
+            })
+        }
+
+        fn cancel<'a>(
+            &'a self,
+            _: &'a WorkerStartupActor,
+            _: &'a str,
+            case_id: &'a str,
+            _: &'a Value,
+            _: &'a str,
+        ) -> WorkerStartupFuture<'a, Value> {
+            let case_id = case_id.to_owned();
+            Box::pin(async move { Ok(json!({"id": case_id, "status": "cancelled"})) })
+        }
+    }
+
+    struct FakeWrites;
+
+    impl WorkerStartupStorePort for FakeWrites {
+        fn execute<'a>(&'a self, _: &'a str, _: &'a [Value]) -> WorkerStartupFuture<'a, u64> {
+            Box::pin(async move { Ok(1) })
+        }
+    }
+
+    struct FakePeople;
+
+    impl WorkerPeopleOptionsRead for FakePeople {
+        fn people<'a>(
+            &'a self,
+            company: &'a str,
+            _: &'a str,
+        ) -> PeopleFuture<'a, Vec<WorkerPersonOption>> {
+            let company = company.to_owned();
+            Box::pin(async move {
+                Ok(vec![WorkerPersonOption {
+                    id: "p-1".into(),
+                    legal_name: format!("Ada {company}"),
+                    version: 3,
+                    engagement_id: "e-1".into(),
+                    engagement_version: 2,
+                }])
+            })
+        }
+    }
+
+    fn target() -> ProjectWorkerStartupTarget {
+        ProjectWorkerStartupTarget {
+            host: "acme.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.test".into(),
+            ports: Arc::new(WorkerStartupPorts {
+                engine: Arc::new(FakeEngine),
+                writes: Arc::new(FakeWrites),
+            }),
+            people: Arc::new(FakePeople),
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let code = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+        (code, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    async fn serve(router: Router, raw: String) -> (u16, Value) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let result = http(addr, raw).await;
+        server.abort();
+        result
+    }
+
+    fn get(path: &str, extra: &str) -> String {
+        format!(
+            "GET {path} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nConnection: close\r\n{extra}\r\n"
+        )
+    }
+
+    fn post(path: &str, body: &str, extra: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn context() -> String {
+        "a".repeat(64)
+    }
+
+    #[tokio::test]
+    async fn full_router_serves_all_seven_branches() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            get(base, ""),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["readiness"], "selection-required");
+
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            get(&format!("{base}/accounts?query=Ada"), ""),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["query"], "Ada");
+
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            get(&format!("{base}/people?query=Ada"), ""),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["people"][0]["legalName"], "Ada acme-co");
+
+        let prepare = format!(
+            r#"{{"mode":"link","accountId":"acct-1","personId":"p-1","expectedVersion":2,"expectedEngagementVersion":1,"contextKey":"{}","reason":"Link the prepared worker"}}"#,
+            context()
+        );
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            post(
+                &format!("{base}/prepare"),
+                &prepare,
+                "Origin: https://acme.test\r\nIdempotency-Key: route-key\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 201);
+        assert_eq!(body["data"]["id"], "person-route-key");
+
+        let placement = format!(
+            r#"{{"positionId":"pos-1","managerPersonId":null,"effectiveAt":1798761600000,"timezone":"Asia/Bangkok","reason":"Project placement","expectedVersion":0,"contextKey":"{}"}}"#,
+            context()
+        );
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            post(
+                &format!("{base}/p-1/placement/preview"),
+                &placement,
+                "Origin: https://acme.test\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["ready"], true);
+
+        let submit = format!(
+            "{},\"token\":\"{}\"}}",
+            placement.trim_end_matches('}'),
+            context()
+        );
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            post(
+                &format!("{base}/p-1/placement/submit"),
+                &submit,
+                "Origin: https://acme.test\r\nIdempotency-Key: route-key\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 201);
+        assert_eq!(body["data"]["status"], "scheduled");
+
+        let (code, body) = serve(
+            super::project_worker_startup_router(vec![target()]).unwrap(),
+            post(
+                &format!("{base}/p-1/placements/case-1/cancel"),
+                r#"{"expectedVersion":3}"#,
+                "Origin: https://acme.test\r\nIdempotency-Key: route-key\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"], json!({"id": "case-1", "status": "cancelled"}));
+    }
+
+    #[tokio::test]
+    async fn without_people_router_leaves_people_branch_absent() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let (code, _) = serve(
+            super::project_worker_startup_router_without_people(vec![target()]).unwrap(),
+            get(&format!("{base}/people?query=Ada"), ""),
+        )
+        .await;
+        assert_eq!(code, 404);
+    }
+
+    #[test]
+    fn empty_and_duplicate_targets_fail_closed() {
+        assert!(super::project_worker_startup_router(vec![]).is_err());
+        let duplicate = |target: ProjectWorkerStartupTarget| ProjectWorkerStartupTarget {
+            host: target.host,
+            holding_slug: target.holding_slug,
+            origin: target.origin,
+            ports: target.ports,
+            people: target.people,
+        };
+        assert!(super::project_worker_startup_router(vec![duplicate(target()), target()]).is_err());
+    }
+}

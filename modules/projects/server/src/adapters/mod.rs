@@ -19,6 +19,7 @@ pub(crate) mod project_attachment_intake_http;
 pub(crate) mod project_attachment_read_http;
 pub(crate) mod project_members_postgres;
 pub(crate) mod project_members_http;
+pub(crate) mod project_worker_startup_http;
 pub(crate) mod project_read_postgres;
 pub(crate) mod project_read_http;
 pub(crate) mod project_catchall_backend;

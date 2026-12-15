@@ -21,6 +21,7 @@ pub mod project_attachment_intake_http;
 pub mod project_attachment_read_http;
 pub mod project_members;
 pub mod project_members_http;
+pub mod project_worker_startup_http;
 pub mod project_read;
 pub mod project_read_http;
 pub mod project_catchall_backend;
