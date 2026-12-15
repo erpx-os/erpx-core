@@ -1,5 +1,6 @@
 pub mod account_contracts;
 pub mod account_invitation_list_read;
+pub mod account_join_postgres;
 pub mod account_mail;
 pub mod account_profile_read;
 pub mod account_sessions;

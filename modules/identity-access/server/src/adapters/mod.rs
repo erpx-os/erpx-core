@@ -159,6 +159,7 @@ pub(crate) mod quality_same_person;
 pub(crate) mod staff_notifications;
 
 pub(crate) mod account_entry_http;
+pub(crate) mod account_join_postgres;
 pub(crate) mod iam_console_http;
 pub(crate) mod iam_console_postgres;
 pub(crate) mod iam_mutation_guards;
