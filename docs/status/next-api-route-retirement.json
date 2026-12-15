@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "14f24b199e64887127c157257efa2f871212b608",
+  "sourceSha": "e68a6e9fed82faf820a7e82a528f23f190a6e125",
   "generatedAt": "2026-12-15T13:03:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 200,
-    "remaining": 48,
-    "deleteReady": 45,
+    "retired": 201,
+    "remaining": 47,
+    "deleteReady": 46,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -12206,18 +12206,26 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
-      "consumers": [
-        "apps/pms/src/app/api/v1/front-access/quick-access/route.ts",
-        "apps/pos/src/app/api/v1/front-access/quick-access/route.ts"
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/front-access/quick-access",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
       ],
-      "blockers": [
-        "No Rust route for /api/v1/front-access/quick-access",
-        "R3: quick-access preferences read/save SQL and R2 nativeOwnerWrite statements execute in TS",
-        "Handler derives Front app from Host and enforces Origin in TS; provider-style Front semantics need explicit proof"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "pms-dev-erpx.jesadakorn.com|GET|/api/v1/front-access/quick-access",
+        "pms-dev-erpx.jesadakorn.com|POST|/api/v1/front-access/quick-access",
+        "pos-dev-erpx.jesadakorn.com|GET|/api/v1/front-access/quick-access",
+        "pos-dev-erpx.jesadakorn.com|POST|/api/v1/front-access/quick-access"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -12226,7 +12234,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L15",

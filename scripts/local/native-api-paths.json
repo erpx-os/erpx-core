@@ -2108,6 +2108,26 @@
       "method": "GET",
       "path": "/api/v1/account/quick-access/{area}"
     },
+      {
+        "host": "pms-dev-erpx.jesadakorn.com",
+        "method": "GET",
+        "path": "/api/v1/front-access/quick-access"
+      },
+      {
+        "host": "pms-dev-erpx.jesadakorn.com",
+        "method": "POST",
+        "path": "/api/v1/front-access/quick-access"
+      },
+      {
+        "host": "pos-dev-erpx.jesadakorn.com",
+        "method": "GET",
+        "path": "/api/v1/front-access/quick-access"
+      },
+      {
+        "host": "pos-dev-erpx.jesadakorn.com",
+        "method": "POST",
+        "path": "/api/v1/front-access/quick-access"
+      },
     {
       "host": "account-dev-erpx.jesadakorn.com",
       "method": "POST",

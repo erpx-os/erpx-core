@@ -110,12 +110,9 @@
 @source "../../../../modules/identity-access/ui/src/lib/verified-form-submit.ts";
 @source "../../../../modules/identity-access/ui/src/lib/work-role-display.ts";
 @source "../../../../modules/identity-access/ui/src/public/client.ts";
-@source "../../../../modules/legal/server/src/adapters/legal/body.ts";
 @source "../../../../modules/legal/server/src/adapters/native-legal-lock.ts";
 @source "../../../../modules/legal/server/src/adapters/native-legal-read.ts";
 @source "../../../../modules/legal/server/src/adapters/runtime-minio-mutation-authority.ts";
-@source "../../../../modules/legal/server/src/application/body.ts";
-@source "../../../../modules/legal/server/src/public/legal/body.ts";
 @source "../../../../modules/legal/server/src/public/runtime-minio-mutation-authority.ts";
 @source "../../../../modules/legal/ui/src/components/legal-enrollment.tsx";
 @source "../../../../modules/legal/ui/src/components/legal-portal-draft-boundary.tsx";
@@ -376,7 +373,4 @@
 @source "../../../../platform/workplace/src/routes/manifest.ts";
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../platform/workplace/src/routes/public/launch/route.ts";
-@source "../../../../products/legal-portal/ui/src/routes/api/legal-portal/[holdingSlug]/[[...path]]/route.ts";
-@source "../../../../products/legal-portal/ui/src/routes/api/legal-portal/[holdingSlug]/native-portal.ts";
-@source "../../../../products/legal-portal/ui/src/routes/api/legal-portal/[holdingSlug]/quick-access/route.ts";
 @source "../../../../products/legal-portal/ui/src/routes/legal-portal/[holdingSlug]/page.tsx";

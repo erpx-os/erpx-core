@@ -503,7 +503,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route": "./src/routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts",
-    "./routes/api/v1/front-access/quick-access/route": "./src/routes/api/v1/front-access/quick-access/route.ts",
     "./routes/api/v1/account/work-context/route": "./src/routes/api/v1/account/work-context/route.ts",
     "./routes/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route": "./src/routes/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route.ts",
     "./routes/api/auth/[...all]/route": "./src/routes/api/auth/[...all]/route.ts",
