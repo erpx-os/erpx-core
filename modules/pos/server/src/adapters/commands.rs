@@ -3,14 +3,14 @@
 //! hotel facts remain caller-supplied ports.
 use crate::application::commands::{PosCommandRepository, PosFuture};
 use crate::domain::commands::{
-    CashApproveInput, CatalogSaveInput, PosActor, PosCashMovement, PosCommand, PosFulfillment,
-    PosFulfillmentInsert, PosFulfillmentReturnFacts, PosFulfillmentSplitFacts, PosFulfillmentStock,
-    PosLine, PosLineDetail, PosLineDiscountRow, PosLineInsert, PosLineOptionsUpdate,
-    PosExceptionJob, PosLineSplitRow, PosPayment, PosPaymentInsert, PosPaymentRefundRow,
-    PosReceipt, PosRefund, PosRefundPaymentFacts,
-    PosRefundDetail, PosRefundLineRow, PosRegister, PosSale, PosSettings, PosSettledPayment,
-    PosShift, RefundRequestInput, RegisterSaveInput, SaleCreateInput, SettingsSaveInput,
-    SettingsSchedulesInput,
+    CashApproveInput, CatalogSaveInput, PosActor, PosCashMovement, PosCommand, PosExceptionJob,
+    PosFulfillment, PosFulfillmentInsert, PosFulfillmentReturnFacts, PosFulfillmentSplitFacts,
+    PosFulfillmentStock, PosLine, PosLineDetail, PosLineDiscountRow, PosLineInsert,
+    PosLineOptionsUpdate, PosLineSplitRow, PosPayment, PosPaymentInsert, PosPaymentRefundRow,
+    PosReceipt, PosRefund, PosRefundDetail, PosRefundLineRow, PosRefundPaymentFacts, PosRegister,
+    PosSale, PosSettings, PosSettledPayment, PosSettlementFacts, PosShift, RefundRequestInput,
+    RegisterSaveInput, SaleCreateInput, SettingsSaveInput, SettingsSchedulesInput,
+    image_unavailable,
 };
 use crate::domain::commands::{
     PosConsumptionPart, PosFulfillmentReservation, PosKitchenFulfillment,
@@ -196,7 +196,9 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .bind(actor.company_id.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
-            if legacy_job_id.is_some() && !existing.as_ref().is_some_and(|(_, _, verified)| *verified) {
+            if legacy_job_id.is_some()
+                && !existing.as_ref().is_some_and(|(_, _, verified)| *verified)
+            {
                 return Err(BusinessError::new(
                     erpx_platform_shared_server::public::FailureKind::Conflict,
                     "POS_STRIPE_NATIVE_PROFILE_REQUIRED",
@@ -307,9 +309,12 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                 )
                 .into());
             }
-            let mut repository = crate::adapters::stripe::PgStripeWorkRepository::new(self.connection);
+            let mut repository =
+                crate::adapters::stripe::PgStripeWorkRepository::new(self.connection);
             if let Some(legacy_job_id) = legacy_job_id {
-                repository.retire_unattempted_legacy_refresh(legacy_job_id, &payload).await?;
+                repository
+                    .retire_unattempted_legacy_refresh(legacy_job_id, &payload)
+                    .await?;
             }
             let result = repository
                 .enqueue(&id, &record, &payload, now.get())
@@ -356,9 +361,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                     payment,
                     return_url,
                 } => (payment, Some(return_url)),
-                crate::application::stripe::StripeWork::PromptPay { payment } => {
-                    (payment, None)
-                }
+                crate::application::stripe::StripeWork::PromptPay { payment } => (payment, None),
                 _ => return Err(crate::domain::stripe::provider_mismatch().into()),
             };
             payment.provider_id = row.try_get("provider_id")?;
@@ -452,9 +455,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                 .enqueue(&id, &record, &payload, now.get())
                 .await?;
             let copy_step = match &payload.work {
-                crate::application::stripe::StripeWork::Checkout { .. } => {
-                    Some("create_checkout")
-                }
+                crate::application::stripe::StripeWork::Checkout { .. } => Some("create_checkout"),
                 crate::application::stripe::StripeWork::PromptPay { .. } => {
                     Some("create_promptpay")
                 }
@@ -679,7 +680,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             }
             let connection = self.native_stripe_connection(&actor.company_id).await?;
             let row=sqlx::query("SELECT amount_minor,method,payer_email FROM pos_payments WHERE id=$1 AND company_id=$2 AND sale_id=$3 AND state='requested' FOR UPDATE").bind(payment_id).bind(actor.company_id.as_str()).bind(&sale.id).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::stripe::provider_mismatch)?;
-            let method:String=row.try_get("method")?;
+            let method: String = row.try_get("method")?;
             if !matches!(method.as_str(), "stripe_card" | "stripe_promptpay") {
                 return Err(crate::domain::stripe::provider_mismatch().into());
             }
@@ -1267,6 +1268,112 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                 }
             }
             Ok(true)
+        })
+    }
+    fn catalog_image_version<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        product_id: &'a str,
+    ) -> Fut<'a, Option<i64>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_readposcatalog1lock_549 (owner_writes.rs).
+            Ok(sqlx::query_scalar::<_, i64>(
+                "SELECT version FROM pos_catalog WHERE product_id=$1 AND company_id=$2 FOR UPDATE",
+            )
+            .bind(product_id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn catalog_in_branch<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        product_id: &'a str,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_readposregistercatalog_524 (owner_writes.rs).
+            Ok(sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pos_register_catalog rc JOIN pos_registers r ON r.id=rc.register_id WHERE rc.product_id=$1 AND r.branch_id=$2 AND r.company_id=$3)",
+            )
+            .bind(product_id)
+            .bind(branch_id)
+            .bind(company.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn require_catalog_image_source<'a>(
+        &'a mut self,
+        actor: &'a PosActor,
+        product_id: &'a str,
+        image_id: &'a str,
+        _command_key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // PG form of PRODUCT_IMAGE_SOURCE_LOCK
+            // (read_tail_r34_reads.rs, kind pos_lock_product_image_source).
+            // The files draft-bind step (pos-image-source.ts:72-78) has no
+            // Rust port in this crate yet, so draft sets fail closed with
+            // the TS bound-state error until composition binds it.
+            let row: Option<(String, String)> = sqlx::query_as(
+                "SELECT set_row.state,link.state FROM pos_product_images image \
+                 JOIN attachments source ON source.id=image.attachment_source_id AND source.company_id=image.company_id \
+                 AND source.owner_type='product' AND source.owner_id=image.product_id AND source.source_state='available' \
+                 AND source.checksum_sha256=image.sha256 AND source.object_key=image.object_key \
+                 JOIN attachment_links link ON link.id=image.attachment_link_id AND link.attachment_id=source.id \
+                 JOIN attachment_sets set_row ON set_row.id=image.attachment_set_id AND link.set_id=set_row.id \
+                 AND set_row.company_id=image.company_id AND set_row.target_type='product' AND set_row.target_id=image.product_id \
+                 AND set_row.purpose_key='product_image' AND set_row.component_kind='record' \
+                 WHERE image.id=$1 AND image.company_id=$2 AND image.product_id=$3 \
+                 FOR SHARE OF image,source,link,set_row",
+            )
+            .bind(image_id)
+            .bind(actor.company_id.as_str())
+            .bind(product_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            match row {
+                Some((set_state, link_state)) if set_state == "bound" && link_state == "bound" => {
+                    Ok(())
+                }
+                Some(_) => Err(image_unavailable(
+                    "Product image has no current bound File Source.",
+                )
+                .into()),
+                None => Err(image_unavailable(
+                    "Product image is unavailable until its File Source passes scanning.",
+                )
+                .into()),
+            }
+        })
+    }
+    fn set_catalog_image<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        product_id: &'a str,
+        image_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_writeposcatalog1_271 plus the company/version guard the
+            // application branch read above (same pattern as save_catalog).
+            let changed = sqlx::query(
+                "UPDATE pos_catalog SET image_id=$1,version=version+1 WHERE product_id=$2 AND company_id=$3 AND version=$4",
+            )
+            .bind(image_id)
+            .bind(product_id)
+            .bind(company.as_str())
+            .bind(expected_version)
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected();
+            Ok(changed == 1)
         })
     }
     fn save_register<'a>(
@@ -3317,13 +3424,13 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .await?;
             match row {
                 Some(row) => match row.try_get::<Option<String>, _>("account_id")? {
-                    Some(account_id) => Ok(Some(
-                        crate::domain::commands::PosStripeConnectionFacts {
+                    Some(account_id) => {
+                        Ok(Some(crate::domain::commands::PosStripeConnectionFacts {
                             account_id,
                             livemode: row.try_get("livemode")?,
                             version: row.try_get("version")?,
-                        },
-                    )),
+                        }))
+                    }
                     None => Ok(None),
                 },
                 None => Ok(None),
@@ -3375,8 +3482,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .fetch_optional(&mut *self.connection)
             .await?
             .ok_or_else(crate::domain::stripe::provider_mismatch)?;
-            if row.try_get::<Option<String>, _>("account_id")?.as_deref()
-                != Some(account_id)
+            if row.try_get::<Option<String>, _>("account_id")?.as_deref() != Some(account_id)
                 || row.try_get::<bool, _>("livemode")? != livemode
             {
                 return Err(crate::domain::stripe::provider_mismatch().into());
@@ -3409,6 +3515,388 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                 .enqueue(&job_id, &sync_id, &payload, now.get())
                 .await?;
             Ok(sync_id)
+        })
+    }
+    fn unmapped_settlement<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> Fut<'a, Option<PosSettlementFacts>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_readpossettlements1lock_553: same
+            // predicate and lock, narrowed to the columns the handler reads.
+            let row = sqlx::query(
+                "SELECT id,version,kind,currency,amount_minor,details_json,journal_id,bank_transaction_id FROM pos_settlements WHERE id=$1 AND company_id=$2 AND state='unmapped' FOR UPDATE",
+            )
+            .bind(id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.map(|row| {
+                Ok::<_, Error>(PosSettlementFacts {
+                    id: row.try_get("id")?,
+                    version: row.try_get("version")?,
+                    kind: row.try_get("kind")?,
+                    currency: row.try_get("currency")?,
+                    amount_minor: row.try_get("amount_minor")?,
+                    details_json: row.try_get("details_json")?,
+                    journal_id: row.try_get("journal_id")?,
+                    bank_transaction_id: row.try_get("bank_transaction_id")?,
+                })
+            })
+            .transpose()
+        })
+    }
+    fn settlement_by_journal<'a>(&'a mut self, journal_id: &'a str) -> Fut<'a, Option<String>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kind pos_stripe_settlement_by_journal, byte-identical.
+            let id: Option<String> =
+                sqlx::query_scalar("SELECT id FROM pos_settlements WHERE journal_id=$1")
+                    .bind(journal_id)
+                    .fetch_optional(&mut *self.connection)
+                    .await?;
+            Ok(id)
+        })
+    }
+    fn paid_payout_settlement<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> Fut<'a, Option<PosSettlementFacts>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_readpossettlements3lock_554: same
+            // predicate and lock, narrowed to the columns the handler reads.
+            let row = sqlx::query(
+                "SELECT id,version,kind,currency,amount_minor,details_json,journal_id,bank_transaction_id FROM pos_settlements WHERE id=$1 AND company_id=$2 AND kind='payout' AND state='paid' FOR UPDATE",
+            )
+            .bind(id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.map(|row| {
+                Ok::<_, Error>(PosSettlementFacts {
+                    id: row.try_get("id")?,
+                    version: row.try_get("version")?,
+                    kind: row.try_get("kind")?,
+                    currency: row.try_get("currency")?,
+                    amount_minor: row.try_get("amount_minor")?,
+                    details_json: row.try_get("details_json")?,
+                    journal_id: row.try_get("journal_id")?,
+                    bank_transaction_id: row.try_get("bank_transaction_id")?,
+                })
+            })
+            .transpose()
+        })
+    }
+    fn mark_settlement_journal<'a>(
+        &'a mut self,
+        state: &'a str,
+        journal_id: &'a str,
+        id: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_writepossettlements1_441, byte-identical.
+            sqlx::query(
+                "UPDATE pos_settlements SET state=$1,journal_id=$2,version=version+1 WHERE id=$3",
+            )
+            .bind(state)
+            .bind(journal_id)
+            .bind(id)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn link_settlement_bank<'a>(
+        &'a mut self,
+        bank_transaction_id: &'a str,
+        settlement_id: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_writepossettlements2_452, byte-identical.
+            sqlx::query(
+                "UPDATE pos_settlements SET bank_transaction_id=$1,version=version+1 WHERE id=$2",
+            )
+            .bind(bank_transaction_id)
+            .bind(settlement_id)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn pending_reversal_request<'a>(&'a mut self, sale_id: &'a str) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kind pos_core_keyed_pending_reversal_request: same
+            // predicate, narrowed to EXISTS.
+            Ok(sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pos_room_charge_reversal_requests WHERE sale_id=$1 AND state IN ('requested','pos_approved'))",
+            )
+            .bind(sale_id)
+            .fetch_one(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn room_charge_reversal_by_sale<'a>(&'a mut self, sale_id: &'a str) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kind pos_core_keyed_reversal_by_sale: same predicate,
+            // narrowed to EXISTS.
+            Ok(sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pos_room_charge_reversals WHERE sale_id=$1)",
+            )
+            .bind(sale_id)
+            .fetch_one(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn sale_has_any_payment<'a>(&'a mut self, sale_id: &'a str) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kinds pos_sale_child_payment_id /
+            // pos_sale_child_payment_first_id: same predicate, narrowed
+            // to EXISTS.
+            Ok(sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pos_payments WHERE sale_id=$1)",
+            )
+            .bind(sale_id)
+            .fetch_one(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn insert_reversal_request<'a>(
+        &'a mut self,
+        request: &'a crate::domain::commands::PosRoomChargeReversalRequestFacts,
+        now: TimestampMillis,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_savereversalrequest_41, byte-identical.
+            sqlx::query(
+                "INSERT INTO pos_room_charge_reversal_requests(id,sale_id,company_id,branch_id,property_id,sale_version,property_version,amount_minor,reason,restock_line_ids_json,state,requested_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'requested',$11,$12,$12)",
+            )
+            .bind(&request.id)
+            .bind(&request.sale_id)
+            .bind(&request.company_id)
+            .bind(&request.branch_id)
+            .bind(&request.property_id)
+            .bind(request.sale_version)
+            .bind(request.property_version)
+            .bind(request.amount_minor)
+            .bind(&request.reason)
+            .bind(&request.restock_line_ids_json)
+            .bind(&request.requested_by)
+            .bind(now.get())
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn reversal_request_locked<'a>(
+        &'a mut self,
+        id: &'a str,
+    ) -> Fut<'a, Option<crate::domain::commands::PosRoomChargeReversalRequestFacts>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_reversalrequestlock_545: same
+            // predicate and lock, narrowed to the columns the handler reads.
+            let row = sqlx::query(
+                "SELECT id,sale_id,company_id,branch_id,property_id,sale_version,property_version,amount_minor,reason,restock_line_ids_json,state,requested_by,pos_approved_by,version FROM pos_room_charge_reversal_requests WHERE id=$1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.map(|row| {
+                Ok::<_, Error>(crate::domain::commands::PosRoomChargeReversalRequestFacts {
+                    id: row.try_get("id")?,
+                    sale_id: row.try_get("sale_id")?,
+                    company_id: row.try_get("company_id")?,
+                    branch_id: row.try_get("branch_id")?,
+                    property_id: row.try_get("property_id")?,
+                    sale_version: row.try_get("sale_version")?,
+                    property_version: row.try_get("property_version")?,
+                    amount_minor: row.try_get("amount_minor")?,
+                    reason: row.try_get("reason")?,
+                    restock_line_ids_json: row.try_get("restock_line_ids_json")?,
+                    state: row.try_get("state")?,
+                    requested_by: row.try_get("requested_by")?,
+                    pos_approved_by: row.try_get("pos_approved_by")?,
+                    version: row.try_get("version")?,
+                })
+            })
+            .transpose()
+        })
+    }
+    fn review_reversal_request<'a>(
+        &'a mut self,
+        id: &'a str,
+        state: &'a str,
+        actor_id: &'a str,
+        reason: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_reviewreversalrequest_42, byte-identical.
+            sqlx::query(
+                "UPDATE pos_room_charge_reversal_requests SET state=$1,version=version+1,pos_approved_by=CASE WHEN $2='pos_approved' THEN $3 ELSE pos_approved_by END,pms_approved_by=CASE WHEN $4='approved' THEN $5 ELSE pms_approved_by END,rejected_by=CASE WHEN $6='rejected' THEN $7 ELSE rejected_by END,review_reason=$8,updated_at=$9 WHERE id=$10",
+            )
+            .bind(state)
+            .bind(state)
+            .bind(actor_id)
+            .bind(state)
+            .bind(actor_id)
+            .bind(state)
+            .bind(actor_id)
+            .bind(reason)
+            .bind(now.get())
+            .bind(id)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn sale_charge_actor<'a>(&'a mut self, sale_id: &'a str) -> Fut<'a, Option<String>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kind pos_audit_actor_charge_to_room, byte-identical.
+            sqlx::query_scalar(
+                "SELECT actor_id FROM pos_audit WHERE operation='sale.charge_to_room' AND record_id=$1 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(sale_id)
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(Into::into)
+        })
+    }
+    fn room_charge_lines<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> Fut<'a, Vec<crate::domain::commands::PosRoomChargeLineFacts>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kind pos_sale_child_lines_fulfillment_detail: same join
+            // and order, narrowed from l.* to the columns read.
+            let rows = sqlx::query(
+                "SELECT l.id,l.fulfillment_id,l.quantity_milli,f.kind,f.state AS fulfillment_state,f.cost_minor AS fulfillment_cost,f.quantity_milli AS fulfillment_quantity,f.warehouse_id,f.product_id FROM pos_lines l JOIN pos_fulfillments f ON f.id=l.fulfillment_id WHERE l.sale_id=$1 ORDER BY l.id",
+            )
+            .bind(sale_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok(crate::domain::commands::PosRoomChargeLineFacts {
+                        id: row.try_get("id")?,
+                        fulfillment_id: row.try_get("fulfillment_id")?,
+                        quantity_milli: row.try_get("quantity_milli")?,
+                        kind: row.try_get("kind")?,
+                        fulfillment_state: row.try_get("fulfillment_state")?,
+                        fulfillment_cost: row.try_get("fulfillment_cost")?,
+                        fulfillment_quantity: row.try_get("fulfillment_quantity")?,
+                        warehouse_id: row.try_get("warehouse_id")?,
+                        product_id: row.try_get("product_id")?,
+                    })
+                })
+                .collect()
+        })
+    }
+    fn line_returned_before<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        line_id: &'a str,
+    ) -> Fut<'a, i64> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Read kind pos_child_tail_lines_sum, byte-identical predicate.
+            sqlx::query_scalar(
+                "SELECT COALESCE(SUM(quantity_milli),0)::bigint FROM pos_lines WHERE fulfillment_id=$1 AND id<$2",
+            )
+            .bind(fulfillment_id)
+            .bind(line_id)
+            .fetch_one(&mut *self.connection)
+            .await
+            .map_err(Into::into)
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn insert_room_charge_reversal<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        company: &'a CompanyId,
+        property_id: &'a str,
+        original_entry_id: &'a str,
+        reversal_entry_id: &'a str,
+        reason: &'a str,
+        restocked_lines_json: &'a str,
+        restored_cost_minor: i64,
+        wasted_cost_minor: i64,
+        actor_id: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_writeposroomchargereversals1_365,
+            // byte-identical.
+            sqlx::query(
+                "INSERT INTO pos_room_charge_reversals(sale_id,company_id,property_id,original_entry_id,reversal_entry_id,reason,restocked_lines_json,restored_cost_minor,wasted_cost_minor,reversed_by,reversed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            )
+            .bind(sale_id)
+            .bind(company.as_str())
+            .bind(property_id)
+            .bind(original_entry_id)
+            .bind(reversal_entry_id)
+            .bind(reason)
+            .bind(restocked_lines_json)
+            .bind(restored_cost_minor)
+            .bind(wasted_cost_minor)
+            .bind(actor_id)
+            .bind(now.get())
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn complete_room_charge_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_writepossales7_389, byte-identical.
+            Ok(sqlx::query(
+                "UPDATE pos_sales SET state='completed',table_id=NULL,version=version+1,updated_at=$1 WHERE id=$2",
+            )
+            .bind(now.get())
+            .bind(sale_id)
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected()
+                == 1)
+        })
+    }
+    fn touch_sale_after_reversal<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // Owner-write kind core_writepossales6_369, byte-identical.
+            Ok(
+                sqlx::query("UPDATE pos_sales SET version=version+1,updated_at=$1 WHERE id=$2")
+                    .bind(now.get())
+                    .bind(sale_id)
+                    .execute(&mut *self.connection)
+                    .await?
+                    .rows_affected()
+                    == 1,
+            )
         })
     }
 }

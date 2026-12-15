@@ -7,3 +7,4 @@ pub mod read;
 pub mod startup_workspace;
 
 pub mod stripe;
+pub mod images;

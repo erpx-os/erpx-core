@@ -39,3 +39,5 @@ pub mod native_checkout_return;
 
 pub mod stripe;
 pub mod stripe_provider;
+pub mod images;
+pub mod images_http;

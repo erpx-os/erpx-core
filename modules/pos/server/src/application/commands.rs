@@ -5,7 +5,8 @@
 //! cross-owner SQL is constructed here.
 #![allow(clippy::too_many_arguments)]
 use crate::domain::commands::{
-    AccountingApproveInput, CashApproveInput, CatalogSaveInput, PaymentCancelTransferInput,
+    AccountingApproveInput, CashApproveInput, CatalogImageInput, CatalogSaveInput,
+    PaymentCancelTransferInput,
     PaymentCreateInput, PaymentVerifyTransferInput, PosAcknowledgement, PosActor,
     PosBankTransaction, PosCashMovement, PosCatalogSnapshot, PosCommand, PosCommandInput,
     PosConsumptionPart, PosFulfillment, PosFulfillmentInsert, PosFulfillmentReturnFacts,
@@ -20,16 +21,21 @@ use crate::domain::commands::{
     SaleApproveDiscountInput, SaleCreateInput, SaleCustomerInput, SaleDiscountInput,
     SaleMergeInput, SaleMoveTableInput, SaleRemoveInput, SaleSplitInput, SaleUpdateLineInput,
     SaleVersionInput, SettingsOperationsInput, SettingsSaveInput, SettingsSchedulesInput,
-    StripePaymentActionInput,
-    ShiftCloseInput, ShiftOpenInput, ShiftReviewInput, TableCreateInput,
-    accounting_review_required, conflict, day_closed, idempotency_conflict, independent_review,
-    not_found, parse_receipt_result, period_closed, request_invalid, setup_required,
+    ShiftCloseInput, ShiftOpenInput, ShiftReviewInput, StripePaymentActionInput, TableCreateInput,
+    accounting_review_required, conflict, day_closed, idempotency_conflict, image_unavailable,
+    independent_review, not_found, parse_receipt_result, period_closed, request_invalid,
+    setup_required,
     source_invalid, valid_uuid, version_conflict,
 };
 use crate::domain::commands::{
     ExceptionAttachProviderInput, ExceptionRetryInput, KitchenInput, PosExceptionJob,
-    PosFulfillmentReservation, PosKitchenFulfillment, PosRefundPaymentFacts,
-    PosStripeConnectionFacts, SettlementRefreshInput,
+    PosFulfillmentReservation, PosKitchenFulfillment, PosPmsPropertyFacts, PosPmsSourceFacts,
+    PosRefundPaymentFacts, PosRoomChargeApplyRequest, PosRoomChargeApplyResult,
+    PosRoomChargeLineFacts, PosRoomChargeReversalRequestFacts, PosRoomChargeReverseRequest,
+    PosRoomChargeReverseResult, PosSettlementFacts, PosStripeConnectionFacts,
+    RoomChargeReversalRequestInput, RoomChargeReversalReviewInput, SaleChargeToRoomInput,
+    SaleReverseRoomChargeInput, SettlementMapExternalInput, SettlementMatchInput,
+    SettlementRefreshInput,
 };
 use crate::domain::commands::{PosCatalogProduct, PosSaleDocumentRequest};
 use crate::domain::commands::{SaleGuestsInput, SettingsServicePolicyInput, StripeSaleCompletion};
@@ -363,6 +369,54 @@ pub trait PosCommandRepository: Send {
             )
             .into())
         })
+    }
+    /// Current catalog version for `catalog.image` (TS pos-core.ts:1279
+    /// `readPosCatalog1` row lock). `None` means no catalog row exists.
+    fn catalog_image_version<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        product_id: &'a str,
+    ) -> PosFuture<'a, Option<i64>, Self::Error> {
+        let _ = (company, product_id);
+        Box::pin(async { Ok(None) })
+    }
+    /// TS `readPosRegisterCatalog1` branch membership (pos-core.ts:1283).
+    fn catalog_in_branch<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        product_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (company, branch_id, product_id);
+        Box::pin(async { Ok(false) })
+    }
+    /// TS `requirePosImageSource(actor, imageId, productId, commandKey)`
+    /// (pos-image-source.ts:67-84): authorize the product image target and
+    /// bind a draft set/link, or require an already bound File Source.
+    /// Fail-closed until the composition files binding port is bound.
+    fn require_catalog_image_source<'a>(
+        &'a mut self,
+        actor: &'a PosActor,
+        product_id: &'a str,
+        image_id: &'a str,
+        command_key: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (actor, product_id, image_id, command_key);
+        Box::pin(async {
+            Err(image_unavailable("Product image has no current bound File Source.").into())
+        })
+    }
+    /// TS `writePosCatalog1` (core_writeposcatalog1_271) guarded by the
+    /// version read above: set `image_id` and bump the catalog version.
+    fn set_catalog_image<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        product_id: &'a str,
+        image_id: &'a str,
+        expected_version: i64,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (company, product_id, image_id, expected_version);
+        Box::pin(async { Ok(false) })
     }
     fn save_register<'a>(
         &'a mut self,
@@ -981,6 +1035,197 @@ pub trait PosCommandRepository: Send {
         let _ = (actor, input, account_id, livemode, now);
         Box::pin(async { Err(source_invalid().into()) })
     }
+    /// The unmapped settlement row locked for `settlement.map_external`
+    /// (TS `readPosSettlements1`, core_readpossettlements1lock_553).
+    fn unmapped_settlement<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> PosFuture<'a, Option<PosSettlementFacts>, Self::Error> {
+        let _ = (company, id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Whether any settlement row already carries this journal (TS
+    /// `readPosSettlements2`, pos_stripe_settlement_by_journal).
+    fn settlement_by_journal<'a>(
+        &'a mut self,
+        journal_id: &'a str,
+    ) -> PosFuture<'a, Option<String>, Self::Error> {
+        let _ = journal_id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// The paid payout settlement row locked for `settlement.match` (TS
+    /// `readPosSettlements3`, core_readpossettlements3lock_554).
+    fn paid_payout_settlement<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        id: &'a str,
+    ) -> PosFuture<'a, Option<PosSettlementFacts>, Self::Error> {
+        let _ = (company, id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Persist the mapped/paid journal link (TS `writePosSettlements1`,
+    /// core_writepossettlements1_441).
+    fn mark_settlement_journal<'a>(
+        &'a mut self,
+        state: &'a str,
+        journal_id: &'a str,
+        id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (state, journal_id, id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Persist the confirmed bank transaction link (TS
+    /// `writePosSettlements2`, core_writepossettlements2_452).
+    fn link_settlement_bank<'a>(
+        &'a mut self,
+        bank_transaction_id: &'a str,
+        settlement_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (bank_transaction_id, settlement_id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Whether a reversal request is already pending for this sale (TS
+    /// `pendingReversal`, pos_core_keyed_pending_reversal_request).
+    fn pending_reversal_request<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = sale_id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Whether a completed room-charge reversal already exists (TS
+    /// `readPosRoomChargeReversals1`, pos_core_keyed_reversal_by_sale).
+    fn room_charge_reversal_by_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = sale_id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Whether any POS payment row exists for this sale (TS
+    /// `readPosPayments6`/`readPosPayments7`, pos_sale_child_payment_id /
+    /// pos_sale_child_payment_first_id). Distinct from `payment_started`:
+    /// a room-charged bill must carry no payment row at all.
+    fn sale_has_any_payment<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = sale_id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Insert the reversal request row (TS `saveReversalRequest`,
+    /// core_savereversalrequest_41).
+    fn insert_reversal_request<'a>(
+        &'a mut self,
+        request: &'a PosRoomChargeReversalRequestFacts,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (request, now);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// The reversal request row locked for review (TS `reversalRequest`,
+    /// core_reversalrequestlock_545).
+    fn reversal_request_locked<'a>(
+        &'a mut self,
+        id: &'a str,
+    ) -> PosFuture<'a, Option<PosRoomChargeReversalRequestFacts>, Self::Error> {
+        let _ = id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Advance the reversal request stage and record the reviewer (TS
+    /// `reviewReversalRequest`, core_reviewreversalrequest_42).
+    fn review_reversal_request<'a>(
+        &'a mut self,
+        id: &'a str,
+        state: &'a str,
+        actor_id: &'a str,
+        reason: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (id, state, actor_id, reason, now);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// The actor who charged this sale to a room (TS `readPosAudit1`,
+    /// pos_audit_actor_charge_to_room).
+    fn sale_charge_actor<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Option<String>, Self::Error> {
+        let _ = sale_id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Sale lines joined with fulfillment cost facts (TS `readPosLines2`,
+    /// pos_sale_child_lines_fulfillment_detail).
+    fn room_charge_lines<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosRoomChargeLineFacts>, Self::Error> {
+        let _ = sale_id;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Restocked quantity already recorded before one line in its
+    /// fulfillment (TS `readPosLines3`, pos_child_tail_lines_sum).
+    fn line_returned_before<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        line_id: &'a str,
+    ) -> PosFuture<'a, i64, Self::Error> {
+        let _ = (fulfillment_id, line_id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Insert the completed room-charge reversal row (TS
+    /// `writePosRoomChargeReversals1`, core_writeposroomchargereversals1_365).
+    #[allow(clippy::too_many_arguments)]
+    fn insert_room_charge_reversal<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        company: &'a CompanyId,
+        property_id: &'a str,
+        original_entry_id: &'a str,
+        reversal_entry_id: &'a str,
+        reason: &'a str,
+        restocked_lines_json: &'a str,
+        restored_cost_minor: i64,
+        wasted_cost_minor: i64,
+        actor_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (
+            sale_id,
+            company,
+            property_id,
+            original_entry_id,
+            reversal_entry_id,
+            reason,
+            restocked_lines_json,
+            restored_cost_minor,
+            wasted_cost_minor,
+            actor_id,
+            now,
+        );
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Close the room-charged sale (TS `writePosSales7`,
+    /// core_writepossales7_389).
+    fn complete_room_charge_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (sale_id, now);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// Touch the reversed sale version after correction (TS
+    /// `writePosSales6`, core_writepossales6_369).
+    fn touch_sale_after_reversal<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (sale_id, now);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
 }
 
 pub trait PosFinancePort: Send {
@@ -1055,6 +1300,72 @@ pub trait PosFinancePort: Send {
         bank_transaction_id: &'a str,
         finance_payment_id: &'a str,
     ) -> PosFuture<'a, ()>;
+    /// Net of the posted manual journal on the Stripe clearing account, or
+    /// `None` when no such journal exists (TS `readFinanceJournals1`,
+    /// finance_rd_pos_manual_journal_net). Composition supplies the native
+    /// Finance read; the default fails closed.
+    fn manual_journal_net<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        journal_id: &'a str,
+        currency: &'a str,
+        stripe_account: &'a str,
+    ) -> PosFuture<'a, Option<i64>> {
+        let _ = (company, journal_id, currency, stripe_account);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_SETTLEMENT_FINANCE_SOURCE_REQUIRED",
+                "The settlement journal needs native Finance validation.",
+            ))
+        })
+    }
+    /// Net debit-minus-credit of one journal on one account, zero when the
+    /// journal carries no such line (TS `readFinanceJournalLines1/2`,
+    /// finance_rd_pos_journal_line_net).
+    fn journal_line_net<'a>(
+        &'a mut self,
+        journal_id: &'a str,
+        account: &'a str,
+    ) -> PosFuture<'a, i64> {
+        let _ = (journal_id, account);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_SETTLEMENT_FINANCE_SOURCE_REQUIRED",
+                "The settlement journal needs native Finance validation.",
+            ))
+        })
+    }
+    /// Whether a Finance bank-match target already claims a line of this
+    /// journal (TS `readFinanceBankMatchTargets1`,
+    /// finance_rd_pos_bank_match_target_line).
+    fn bank_match_target_exists<'a>(&'a mut self, journal_id: &'a str) -> PosFuture<'a, bool> {
+        let _ = journal_id;
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_SETTLEMENT_FINANCE_SOURCE_REQUIRED",
+                "The settlement journal needs native Finance validation.",
+            ))
+        })
+    }
+    /// Mark the bank transaction matched to the payout settlement (TS
+    /// `writeFinanceBankTransactions2`, owner write `pos_bank_match_payout`).
+    fn match_bank_payout<'a>(
+        &'a mut self,
+        bank_transaction_id: &'a str,
+        settlement_id: &'a str,
+    ) -> PosFuture<'a, ()> {
+        let _ = (bank_transaction_id, settlement_id);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_SETTLEMENT_FINANCE_SOURCE_REQUIRED",
+                "The settlement match needs the native Finance write.",
+            ))
+        })
+    }
     /// Record the settled refund payment row for an approved POS refund.
     fn record_refund_payment<'a>(
         &'a mut self,
@@ -1064,6 +1375,31 @@ pub trait PosFinancePort: Send {
     /// snapshot row belongs to Finance; a sale without its evidence cannot be
     /// refunded later, so the completion must state the exact source.
     fn capture_sale_money<'a>(&'a mut self, request: &'a PosSaleMoneyRequest) -> PosFuture<'a, ()>;
+    /// Capture the reversal money evidence for a corrected room charge,
+    /// naming the original sale evidence it reverses (TS
+    /// `capturePosReversal` / `snapshotMoneyReversal`). Composition supplies
+    /// the native Finance write; the default fails closed.
+    fn capture_reversal_money<'a>(
+        &'a mut self,
+        request: &'a PosSaleMoneyRequest,
+        original_source_type: &'a str,
+        original_source_id: &'a str,
+        original_amount_kind: &'a str,
+    ) -> PosFuture<'a, ()> {
+        let _ = (
+            request,
+            original_source_type,
+            original_source_id,
+            original_amount_kind,
+        );
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_FINANCE_SOURCE_REQUIRED",
+                "The room-charge reversal needs native Finance money evidence.",
+            ))
+        })
+    }
     /// Allocate the settled POS payments to the completed sale invoice. The
     /// allocation rows belong to Finance and must reference the exact payment
     /// and invoice identities the POS owner already recorded.
@@ -1146,6 +1482,72 @@ pub trait PosHospitalityPort: Send {
         date: &'a str,
     ) -> PosFuture<'a, bool>;
     fn room_charge_exists<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, bool>;
+    /// PMS property day facts for a property in this Company (TS
+    /// `readPmsProperties2`, pos_workspace_pms_property). Composition
+    /// supplies the PMS read; the default fails closed.
+    fn pms_property<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        property_id: &'a str,
+    ) -> PosFuture<'a, Option<PosPmsPropertyFacts>> {
+        let _ = (company, property_id);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_SOURCE_REQUIRED",
+                "The hotel property facts need native PMS validation.",
+            ))
+        })
+    }
+    /// The PMS property linked to one POS room-charge source key in a
+    /// branch (TS `readPmsSources1`, pos_workspace_pms_source_property).
+    fn pms_source_property<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        source_key: &'a str,
+        branch_id: &'a str,
+    ) -> PosFuture<'a, Option<PosPmsSourceFacts>> {
+        let _ = (company, source_key, branch_id);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_SOURCE_REQUIRED",
+                "The linked hotel charge needs native PMS validation.",
+            ))
+        })
+    }
+    /// Apply the guest-account charge inside the POS transaction (TS PMS
+    /// `applyPosRoomCharge`). Composition supplies the PMS writer.
+    fn apply_room_charge<'a>(
+        &'a mut self,
+        actor: &'a PosActor,
+        request: &'a PosRoomChargeApplyRequest,
+    ) -> PosFuture<'a, PosRoomChargeApplyResult> {
+        let _ = (actor, request);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_SOURCE_REQUIRED",
+                "The room charge needs the native PMS guest-account writer.",
+            ))
+        })
+    }
+    /// Reverse the guest-account charge inside the POS transaction (TS PMS
+    /// `reversePosRoomCharge`). Composition supplies the PMS writer.
+    fn reverse_room_charge<'a>(
+        &'a mut self,
+        actor: &'a PosActor,
+        request: &'a PosRoomChargeReverseRequest,
+    ) -> PosFuture<'a, PosRoomChargeReverseResult> {
+        let _ = (actor, request);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_SOURCE_REQUIRED",
+                "The room-charge reversal needs the native PMS guest-account writer.",
+            ))
+        })
+    }
 }
 pub trait PosOrganizationPort: Send {
     fn issuer_name<'a>(&'a mut self, company: &'a CompanyId) -> PosFuture<'a, String>;
@@ -1419,6 +1821,7 @@ where
             actor.require_approve(now)?;
         }
         PosOperation::CatalogSave
+        | PosOperation::CatalogImage
         | PosOperation::RegisterSave
         | PosOperation::SettingsOperations
         | PosOperation::SettingsSchedules
@@ -1427,7 +1830,22 @@ where
         }
         PosOperation::ExceptionAttachProvider => actor.require_finance_approve(now)?,
         // TS permissionFor (pos-core.ts:998): settlement.* is finance.approve.
-        PosOperation::SettlementRefresh => actor.require_finance_approve(now)?,
+        PosOperation::SettlementRefresh
+        | PosOperation::SettlementMapExternal
+        | PosOperation::SettlementMatch => actor.require_finance_approve(now)?,
+        // TS permissionFor (pos-core.ts:988-993): reversal request and
+        // charge-to-room are pos.sell, POS review is pos.approve, PMS
+        // review is pms.approve, direct reversal is finance.approve.
+        PosOperation::RoomChargeReversalRequest | PosOperation::SaleChargeToRoom => {
+            actor.require_sell(now)?;
+        }
+        PosOperation::RoomChargeReversalApprovePos | PosOperation::RoomChargeReversalRejectPos => {
+            actor.require_approve(now)?;
+        }
+        PosOperation::RoomChargeReversalApprovePms | PosOperation::RoomChargeReversalRejectPms => {
+            actor.require_pms_approve(now)?;
+        }
+        PosOperation::SaleReverseRoomCharge => actor.require_finance_approve(now)?,
         // TS pos-core.ts:1549 requires pos.approve or finance.approve by
         // the stored job kind; the handler enforces it after the job read.
         PosOperation::ExceptionRetry => {}
@@ -1449,9 +1867,18 @@ where
         return Ok(result);
     }
     let result = match &command.input {
-        PosCommandInput::StripeConnection { livemode, legacy_job_id } => {
+        PosCommandInput::StripeConnection {
+            livemode,
+            legacy_job_id,
+        } => {
             let id = repository
-                .queue_stripe_connection(actor, command.operation, legacy_job_id.as_deref(), *livemode, now)
+                .queue_stripe_connection(
+                    actor,
+                    command.operation,
+                    legacy_job_id.as_deref(),
+                    *livemode,
+                    now,
+                )
                 .await?;
             if !valid_uuid(&id) {
                 return Err(source_invalid().into());
@@ -1567,8 +1994,17 @@ where
             payment_cancel_transfer(actor, input, repository, now).await?
         }
         PosCommandInput::SaleComplete(input) => {
-            sale_complete(actor, input, stripe_completion, stock, repository, finance, inventory, now)
-                .await?
+            sale_complete(
+                actor,
+                input,
+                stripe_completion,
+                stock,
+                repository,
+                finance,
+                inventory,
+                now,
+            )
+            .await?
         }
         PosCommandInput::SaleCreate(input) => {
             sale_create(
@@ -1594,6 +2030,9 @@ where
         PosCommandInput::RefundReject(input) => refund_reject(actor, input, repository).await?,
         PosCommandInput::CatalogSave(input) => {
             catalog_save(actor, input, repository, inventory).await?
+        }
+        PosCommandInput::CatalogImage(input) => {
+            catalog_image(actor, input, repository, command.key.as_str()).await?
         }
         PosCommandInput::RegisterSave(input) => {
             register_save(actor, input, repository, inventory).await?
@@ -1636,6 +2075,44 @@ where
         }
         PosCommandInput::SettlementRefresh(input) => {
             settlement_refresh(actor, input, repository, finance, now).await?
+        }
+        PosCommandInput::SettlementMapExternal(input) => {
+            settlement_map_external(actor, input, repository, finance).await?
+        }
+        PosCommandInput::SettlementMatch(input) => {
+            settlement_match(actor, input, repository, finance).await?
+        }
+        PosCommandInput::RoomChargeReversalRequest(input) => {
+            room_charge_reversal_request(actor, input, repository, hospitality, now).await?
+        }
+        PosCommandInput::RoomChargeReversalReview(input) => {
+            room_charge_reversal_review(
+                actor,
+                command.operation,
+                input,
+                repository,
+                finance,
+                inventory,
+                hospitality,
+                now,
+            )
+            .await?
+        }
+        PosCommandInput::SaleChargeToRoom(input) => {
+            sale_charge_to_room(
+                actor,
+                input,
+                stock,
+                repository,
+                finance,
+                inventory,
+                hospitality,
+                now,
+            )
+            .await?
+        }
+        PosCommandInput::SaleReverseRoomCharge(input) => {
+            sale_reverse_room_charge(actor, input, repository).await?
         }
     };
     if !result.acknowledges(command) {
@@ -2556,6 +3033,61 @@ async fn catalog_save<R: PosCommandRepository, I: PosInventoryPort>(
     ))
 }
 
+/// TS pos-core.ts:1276-1287. Permission is `pos.configure` via
+/// `permissionFor` (`catalog*` prefix, pos-core.ts:996), enforced by the
+/// caller before dispatch.
+async fn catalog_image<R: PosCommandRepository>(
+    actor: &PosActor,
+    input: &CatalogImageInput,
+    repository: &mut R,
+    command_key: &str,
+) -> Result<PosResult, R::Error> {
+    let current = repository
+        .catalog_image_version(&actor.company_id, &input.product_id)
+        .await?
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::NotFound,
+                "POS_PRODUCT_INVALID",
+                "Catalog not found.",
+            )
+        })?;
+    if current != input.expected_version {
+        return Err(version_conflict().into());
+    }
+    if let Some(branch_id) = &actor.branch_id
+        && !repository
+            .catalog_in_branch(&actor.company_id, branch_id.as_str(), &input.product_id)
+            .await?
+    {
+        return Err(BusinessError::new(
+            FailureKind::NotFound,
+            "POS_PRODUCT_INVALID",
+            "Catalog is outside this Branch.",
+        )
+        .into());
+    }
+    repository
+        .require_catalog_image_source(actor, &input.product_id, &input.image_id, command_key)
+        .await?;
+    if !repository
+        .set_catalog_image(
+            &actor.company_id,
+            &input.product_id,
+            &input.image_id,
+            input.expected_version,
+        )
+        .await?
+    {
+        return Err(version_conflict().into());
+    }
+    Ok(PosResult::new(input.product_id.clone(), None).acknowledged(
+        PosAcknowledgement::CatalogImage {
+            image_id: input.image_id.clone(),
+        },
+    ))
+}
+
 async fn register_save<R: PosCommandRepository, I: PosInventoryPort>(
     actor: &PosActor,
     input: &RegisterSaveInput,
@@ -2922,23 +3454,19 @@ fn exception_is_checkout_kind(kind: &str) -> bool {
 /// record; native action kinds store `{payment}:action:{version}` records
 /// (adapters/commands.rs queue_stripe_action) and embed the payment in
 /// their strict payload snapshot. Derive fail-closed from that snapshot.
-fn exception_payment_id(
-    actor: &PosActor,
-    job: &PosExceptionJob,
-) -> Result<String, BusinessError> {
+fn exception_payment_id(actor: &PosActor, job: &PosExceptionJob) -> Result<String, BusinessError> {
     if !matches!(
         job.kind.as_str(),
         "stripe_native_check_payment" | "stripe_native_cancel"
     ) {
         return Ok(job.record_id.clone());
     }
-    let payload: serde_json::Value =
-        serde_json::from_str(&job.payload_json).map_err(|_| {
-            request_invalid(
-                "POS_PROVIDER_TYPE",
-                "Reference does not match the record type.",
-            )
-        })?;
+    let payload: serde_json::Value = serde_json::from_str(&job.payload_json).map_err(|_| {
+        request_invalid(
+            "POS_PROVIDER_TYPE",
+            "Reference does not match the record type.",
+        )
+    })?;
     let payment = payload
         .get("work")
         .and_then(|work| work.get("payment"))
@@ -3086,9 +3614,8 @@ where
     let mut native_attempts: Option<Vec<String>> = None;
     if native {
         if let Ok(parsed) =
-            serde_json::from_str::<crate::application::stripe::StripeWorkPayload>(
-                &job.payload_json,
-            ) {
+            serde_json::from_str::<crate::application::stripe::StripeWorkPayload>(&job.payload_json)
+        {
             if parsed.validate().is_ok() {
                 if let crate::application::stripe::StripeWork::Refund {
                     refund_instructions_attempts: attempts,
@@ -3150,9 +3677,7 @@ where
             )
             .into());
         }
-        let current = attempts
-            .last()
-            .or(facts.payer_email.as_ref());
+        let current = attempts.last().or(facts.payer_email.as_ref());
         if current == Some(email) {
             return Err(conflict(
                 "POS_REFUND_EMAIL_UNCHANGED",
@@ -3167,16 +3692,15 @@ where
             // Rewrite the strict native payload with the appended
             // correction; every other field stays byte-equivalent in
             // meaning and the worker replays attempts in order.
-            let mut parsed =
-                serde_json::from_str::<crate::application::stripe::StripeWorkPayload>(
-                    &job.payload_json,
+            let mut parsed = serde_json::from_str::<crate::application::stripe::StripeWorkPayload>(
+                &job.payload_json,
+            )
+            .map_err(|_| {
+                conflict(
+                    "POS_PROVIDER_LOOKUP_REQUIRED",
+                    "Review the refund with Stripe before another email correction.",
                 )
-                .map_err(|_| {
-                    conflict(
-                        "POS_PROVIDER_LOOKUP_REQUIRED",
-                        "Review the refund with Stripe before another email correction.",
-                    )
-                })?;
+            })?;
             match &mut parsed.work {
                 crate::application::stripe::StripeWork::Refund {
                     refund_instructions_attempts: stored,
@@ -3263,11 +3787,1163 @@ where
     if !valid_uuid(&sync_id) {
         return Err(source_invalid().into());
     }
-    Ok(PosResult::new(sync_id, None).acknowledged(
-        PosAcknowledgement::ProviderQueued {
+    Ok(
+        PosResult::new(sync_id, None).acknowledged(PosAcknowledgement::ProviderQueued {
             operation: PosOperation::SettlementRefresh.as_str().into(),
+        }),
+    )
+}
+
+async fn settlement_map_external<R, F>(
+    actor: &PosActor,
+    input: &SettlementMapExternalInput,
+    repository: &mut R,
+    finance: &mut F,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+    F: PosFinancePort,
+{
+    // TS pos-core.ts:1473-1495, in the retained order. The command gate
+    // already required finance.approve (permissionFor, :998).
+    actor.require_company_settings()?;
+    let item = repository
+        .unmapped_settlement(&actor.company_id, &input.id)
+        .await?
+        .ok_or_else(not_found)?;
+    version_matches(item.version, input.expected_version)?;
+    let settings = repository
+        .settings(&actor.company_id)
+        .await?
+        .ok_or_else(setup_required)?;
+    let accounts: serde_json::Value =
+        serde_json::from_str(&settings.accounts_json).map_err(|_| source_invalid())?;
+    let account = |name: &str| {
+        accounts
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let details: serde_json::Value =
+        serde_json::from_str(&item.details_json).map_err(|_| source_invalid())?;
+    let net = details
+        .get("net")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(source_invalid)?;
+    let journal_net = finance
+        .manual_journal_net(
+            &actor.company_id,
+            &input.journal_id,
+            &item.currency,
+            &account("stripe"),
+        )
+        .await?;
+    if journal_net != Some(net)
+        || repository
+            .settlement_by_journal(&input.journal_id)
+            .await?
+            .is_some()
+    {
+        return Err(conflict(
+            "POS_EXTERNAL_JOURNAL_MISMATCH",
+            "Select an approved journal with the matching net amount in the Stripe receivables account, and one that has not already been matched.",
+        )
+        .into());
+    }
+    let manual_payout = item.kind == "payout"
+        && details
+            .get("manualPayout")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+    let state = if manual_payout {
+        let bank_net = finance
+            .journal_line_net(&input.journal_id, &account("bank"))
+            .await?;
+        let status = details
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if status != "paid" || net != -item.amount_minor || bank_net != item.amount_minor {
+            return Err(conflict(
+                "POS_EXTERNAL_JOURNAL_MISMATCH",
+                "The approved manual payout journal must debit the configured bank account for the verified net payout amount.",
+            )
+            .into());
+        }
+        "paid"
+    } else {
+        "mapped"
+    };
+    repository
+        .mark_settlement_journal(state, &input.journal_id, &item.id)
+        .await?;
+    Ok(PosResult::new(item.id, None))
+}
+
+async fn settlement_match<R, F>(
+    actor: &PosActor,
+    input: &SettlementMatchInput,
+    repository: &mut R,
+    finance: &mut F,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+    F: PosFinancePort,
+{
+    // TS pos-core.ts:1497-1517, in the retained order. The command gate
+    // already required finance.approve (permissionFor, :998).
+    actor.require_company_settings()?;
+    let settlement = repository
+        .paid_payout_settlement(&actor.company_id, &input.id)
+        .await?;
+    let settlement = match settlement {
+        Some(settlement) if settlement.bank_transaction_id.is_none() => settlement,
+        _ => return Err(conflict("POS_PAYOUT_MATCHED", "Unreconciled payout not found.").into()),
+    };
+    version_matches(settlement.version, input.expected_version)?;
+    let journal_id = settlement.journal_id.clone().unwrap_or_default();
+    if finance.bank_match_target_exists(&journal_id).await? {
+        return Err(conflict(
+            "POS_CASH_JOURNAL_ALREADY_MATCHED",
+            "Reverse the confirmed Finance bank match before confirming this payout bank evidence.",
+        )
+        .into());
+    }
+    let bank = finance
+        .bank_transaction(&actor.company_id, &input.bank_transaction_id)
+        .await?;
+    let bank = match bank {
+        Some(bank)
+            if bank.version == input.bank_version
+                && (bank.match_status == "unmatched" || bank.match_status == "proposed")
+                && bank.currency == settlement.currency
+                && bank.amount_minor == settlement.amount_minor =>
+        {
+            bank
+        }
+        _ => {
+            return Err(conflict(
+                "POS_BANK_MISMATCH",
+                "Bank amount, currency, or status does not match the payout.",
+            )
+            .into());
+        }
+    };
+    let bank_net = finance
+        .journal_line_net(&journal_id, &bank.bank_account)
+        .await?;
+    if bank_net != settlement.amount_minor {
+        return Err(conflict(
+            "POS_BANK_ACCOUNT",
+            "Bank account net amount must match the account receiving the payout.",
+        )
+        .into());
+    }
+    finance.match_bank_payout(&bank.id, &settlement.id).await?;
+    repository
+        .link_settlement_bank(&bank.id, &settlement.id)
+        .await?;
+    Ok(PosResult::new(settlement.id, None))
+}
+
+fn scope_reversal_request(
+    actor: &PosActor,
+    request: &PosRoomChargeReversalRequestFacts,
+) -> Result<(), BusinessError> {
+    if request.company_id != actor.company_id.as_str()
+        || actor
+            .branch_id
+            .as_ref()
+            .is_some_and(|branch| request.branch_id != branch.as_str())
+    {
+        return Err(not_found());
+    }
+    Ok(())
+}
+
+fn waste_account(accounts_json: &str) -> Result<String, BusinessError> {
+    let value: serde_json::Value =
+        serde_json::from_str(accounts_json).map_err(|_| source_invalid())?;
+    value
+        .get("waste")
+        .and_then(serde_json::Value::as_str)
+        .filter(|account| !account.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            request_invalid(
+                "POS_ACCOUNT_INVALID",
+                "Configured POS accounts are incomplete.",
+            )
+        })
+}
+
+fn room_charge_restock_valid(lines: &[PosRoomChargeLineFacts], ids: &[String]) -> bool {
+    ids.iter().all(|id| {
+        lines.iter().any(|line| {
+            line.id == *id && line.kind == "stock" && line.fulfillment_state == "delivered"
+        })
+    })
+}
+
+async fn room_charge_reversal_request<R, H>(
+    actor: &PosActor,
+    input: &RoomChargeReversalRequestInput,
+    repository: &mut R,
+    hospitality: &mut H,
+    now: TimestampMillis,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+    H: PosHospitalityPort,
+{
+    // TS pos-core.ts:1170-1189, in the retained order. The command gate
+    // already required pos.sell (permissionFor, :990).
+    let sale = repository
+        .sale(&actor.company_id, &input.id)
+        .await?
+        .ok_or_else(not_found)?;
+    scope_sale(actor, &sale)?;
+    version_matches(sale.version, input.expected_version)?;
+    let source_key = format!("pos:{}:{}", sale.id, sale.id);
+    let source = hospitality
+        .pms_source_property(&actor.company_id, &source_key, &sale.branch_id)
+        .await
+        .map_err(R::Error::from)?;
+    let property = hospitality
+        .pms_property(&actor.company_id, &input.property_id)
+        .await
+        .map_err(R::Error::from)?;
+    let property = match (&source, &property) {
+        (Some(source), Some(property))
+            if source.property_id == input.property_id && property.branch_id == sale.branch_id =>
+        {
+            property
+        }
+        _ => {
+            return Err(conflict(
+                "POS_ROOM_CHARGE_MISSING",
+                "The linked hotel charge was not found.",
+            )
+            .into());
+        }
+    };
+    if property.version != input.expected_property_version {
+        return Err(conflict(
+            "PMS_VERSION_CONFLICT",
+            "Hotel data changed. Reload and request again.",
+        )
+        .into());
+    }
+    if sale.state != "completed"
+        || repository.room_charge_reversal_by_sale(&sale.id).await?
+        || repository.sale_has_any_payment(&sale.id).await?
+    {
+        return Err(conflict(
+            "POS_ROOM_CHARGE_REVERSED",
+            "Only an unreversed full room charge can be requested.",
+        )
+        .into());
+    }
+    if repository.pending_reversal_request(&sale.id).await? {
+        return Err(conflict(
+            "POS_REVERSAL_PENDING",
+            "Review or reject the existing reversal request first.",
+        )
+        .into());
+    }
+    let lines = repository.room_charge_lines(&sale.id).await?;
+    let duplicate = input.restock_line_ids.iter().any(|id| {
+        input
+            .restock_line_ids
+            .iter()
+            .filter(|other| *other == id)
+            .count()
+            > 1
+    });
+    if duplicate || !room_charge_restock_valid(&lines, &input.restock_line_ids) {
+        return Err(request_invalid(
+            "POS_RETURN_NOT_STOCK",
+            "Select each delivered stock item at most once.",
+        )
+        .into());
+    }
+    let request_id = repository.new_id().await?;
+    if !valid_uuid(&request_id) {
+        return Err(source_invalid().into());
+    }
+    let restocked_json =
+        serde_json::to_string(&input.restock_line_ids).map_err(|_| source_invalid())?;
+    repository
+        .insert_reversal_request(
+            &PosRoomChargeReversalRequestFacts {
+                id: request_id.clone(),
+                sale_id: sale.id.clone(),
+                company_id: actor.company_id.as_str().to_owned(),
+                branch_id: sale.branch_id.clone(),
+                property_id: input.property_id.clone(),
+                sale_version: input.expected_version,
+                property_version: input.expected_property_version,
+                amount_minor: sale.total_minor,
+                reason: input.reason.clone(),
+                restock_line_ids_json: restocked_json,
+                state: "requested".to_owned(),
+                requested_by: actor.user_id.as_str().to_owned(),
+                pos_approved_by: None,
+                version: 1,
+            },
+            now,
+        )
+        .await?;
+    Ok(
+        PosResult::new(request_id, Some(1)).acknowledged(PosAcknowledgement::RoomChargeRequested {
+            sale_id: sale.id.clone(),
+        }),
+    )
+}
+
+struct RoomAccounts {
+    chart_id: String,
+    inventory: String,
+    waste: String,
+    cogs: String,
+}
+
+async fn assert_hotel_and_pos_day<R, H>(
+    actor: &PosActor,
+    repository: &mut R,
+    hospitality: &mut H,
+    sale: &PosSale,
+    date: &str,
+) -> Result<(), R::Error>
+where
+    R: PosCommandRepository,
+    H: PosHospitalityPort,
+{
+    // TS assertHotelDay + assertPosDayWritable (pos-core.ts:1332-1333).
+    let register = repository
+        .register(&actor.company_id, &sale.register_id)
+        .await?;
+    if let Some(property_id) = register.and_then(|register| register.property_id)
+        && !hospitality
+            .hotel_day_open(&actor.company_id, &property_id, &sale.branch_id, date)
+            .await
+            .map_err(R::Error::from)?
+    {
+        return Err(day_closed().into());
+    }
+    if !repository
+        .day_writable(&actor.company_id, &sale.branch_id, date)
+        .await?
+    {
+        return Err(day_closed().into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_room_charge_reversal<R, F, I, H>(
+    actor: &PosActor,
+    sale: &PosSale,
+    request: &PosRoomChargeReversalRequestFacts,
+    approved_reason: &str,
+    repository: &mut R,
+    finance: &mut F,
+    inventory: &mut I,
+    hospitality: &mut H,
+    now: TimestampMillis,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+    F: PosFinancePort,
+    I: PosInventoryPort,
+    H: PosHospitalityPort,
+{
+    // TS sale.reverse_room_charge execution (pos-core.ts:1334-1376) reached
+    // through the approve_pms rewrite (:1214-1217). The caller already
+    // verified the sale still matches the request snapshot.
+    if repository
+        .prepared_day_close(&actor.company_id, &sale.branch_id, &sale.business_date)
+        .await?
+    {
+        return Err(conflict(
+            "POS_DAY_REVIEW_PENDING",
+            "Finance must confirm the original day close before a room-charge correction can change its source records.",
+        )
+        .into());
+    }
+    let today = repository.business_date(&actor.company_id, now).await?;
+    assert_hotel_and_pos_day(actor, repository, hospitality, sale, &today).await?;
+    if sale.state != "completed" || repository.room_charge_reversal_by_sale(&sale.id).await? {
+        return Err(conflict(
+            "POS_ROOM_CHARGE_REVERSED",
+            "This room charge is already reversed or the bill is not complete.",
+        )
+        .into());
+    }
+    if repository.sale_has_any_payment(&sale.id).await? {
+        return Err(conflict(
+            "POS_ROOM_CHARGE_PAYMENT",
+            "This bill has POS payments and cannot use room-charge reversal.",
+        )
+        .into());
+    }
+    let source_key = format!("pos:{}:{}", sale.id, sale.id);
+    let source = hospitality
+        .pms_source_property(&actor.company_id, &source_key, &sale.branch_id)
+        .await
+        .map_err(R::Error::from)?;
+    if source.as_ref().map(|source| source.property_id.as_str())
+        != Some(request.property_id.as_str())
+    {
+        return Err(conflict(
+            "POS_ROOM_CHARGE_MISSING",
+            "The linked hotel charge was not found.",
+        )
+        .into());
+    }
+    let restock_line_ids: Vec<String> =
+        serde_json::from_str(&request.restock_line_ids_json).map_err(|_| source_invalid())?;
+    if restock_line_ids
+        .iter()
+        .any(|id| restock_line_ids.iter().filter(|other| *other == id).count() > 1)
+    {
+        return Err(
+            request_invalid("POS_DUPLICATE_LINE", "Select each restocked line once.").into(),
+        );
+    }
+    let lines = repository.room_charge_lines(&sale.id).await?;
+    if !room_charge_restock_valid(&lines, &restock_line_ids) {
+        return Err(request_invalid(
+            "POS_RETURN_NOT_STOCK",
+            "Only delivered stock items can be restocked.",
+        )
+        .into());
+    }
+    let reversal = hospitality
+        .reverse_room_charge(
+            actor,
+            &PosRoomChargeReverseRequest {
+                property_id: request.property_id.clone(),
+                source_key: source_key.clone(),
+                expected_property_version: request.property_version,
+                reason: request.reason.clone(),
+                total: sale.total_minor,
+            },
+        )
+        .await
+        .map_err(R::Error::from)?;
+    let date = reversal.business_date.clone();
+    assert_hotel_and_pos_day(actor, repository, hospitality, sale, &date).await?;
+    finance
+        .open_period(&actor.company_id, &date)
+        .await
+        .map_err(R::Error::from)?;
+    let mut settings = repository
+        .settings(&actor.company_id)
+        .await?
+        .ok_or_else(setup_required)?;
+    settings.accounts_json = sale.accounts_json.clone();
+    let base = refund_accounts(&settings)?;
+    let accounts = RoomAccounts {
+        chart_id: base.chart_id,
+        inventory: base.inventory,
+        waste: waste_account(&sale.accounts_json)?,
+        cogs: base.cogs,
+    };
+    let mut restored = 0i64;
+    let mut wasted = 0i64;
+    for line in &lines {
+        let prior = repository
+            .line_returned_before(&line.fulfillment_id, &line.id)
+            .await?;
+        let cost = portion(
+            line.fulfillment_cost,
+            prior,
+            line.quantity_milli,
+            line.fulfillment_quantity,
+        )?;
+        if restock_line_ids.contains(&line.id) {
+            inventory
+                .queue_return(&[crate::domain::commands::PosReturnPart {
+                    fulfillment_id: line.fulfillment_id.clone(),
+                    warehouse_id: line.warehouse_id.clone(),
+                    product_id: line.product_id.clone(),
+                    quantity_milli: line.quantity_milli,
+                    expected_value_minor: cost,
+                }])
+                .await
+                .map_err(R::Error::from)?;
+            let move_id = repository.new_id().await?;
+            if !valid_uuid(&move_id) {
+                return Err(source_invalid().into());
+            }
+            repository
+                .insert_stock_return(
+                    &move_id,
+                    actor.company_id.as_str(),
+                    &line.fulfillment_id,
+                    &line.warehouse_id,
+                    &line.product_id,
+                    line.quantity_milli,
+                    cost,
+                    &date,
+                    &sale.id,
+                    &sale.number,
+                    now,
+                )
+                .await?;
+            restored = restored.checked_add(cost).ok_or_else(|| {
+                request_invalid("POS_COMMAND_INVALID", "Review the POS money amount.")
+            })?;
+        } else {
+            wasted = wasted.checked_add(cost).ok_or_else(|| {
+                request_invalid("POS_COMMAND_INVALID", "Review the POS money amount.")
+            })?;
+        }
+    }
+    if restored > 0 || wasted > 0 {
+        let mut journal_lines = Vec::new();
+        if restored > 0 {
+            journal_lines.push(PosJournalLine {
+                account_id: accounts.inventory.clone(),
+                debit: restored,
+                credit: 0,
+            });
+            journal_lines.push(PosJournalLine {
+                account_id: accounts.cogs.clone(),
+                debit: 0,
+                credit: restored,
+            });
+        }
+        if wasted > 0 {
+            journal_lines.push(PosJournalLine {
+                account_id: accounts.waste.clone(),
+                debit: wasted,
+                credit: 0,
+            });
+            journal_lines.push(PosJournalLine {
+                account_id: accounts.cogs.clone(),
+                debit: 0,
+                credit: wasted,
+            });
+        }
+        finance
+            .post_journal(&PosJournalRequest {
+                company_id: actor.company_id.clone(),
+                branch_id: Some(
+                    RecordId::new(sale.branch_id.as_str()).map_err(|_| source_invalid())?,
+                ),
+                chart_id: accounts.chart_id.clone(),
+                currency: sale.currency.clone(),
+                business_date: date.clone(),
+                source_key: format!("room-reversal:{}", sale.id),
+                source_id: sale.id.clone(),
+                actor_id: actor.user_id.clone(),
+                lines: journal_lines,
+                now,
+            })
+            .await
+            .map_err(R::Error::from)?;
+    }
+    let restocked_json = serde_json::to_string(&restock_line_ids).map_err(|_| source_invalid())?;
+    repository
+        .insert_room_charge_reversal(
+            &sale.id,
+            &actor.company_id,
+            &request.property_id,
+            &reversal.entry_id,
+            &reversal.reversal_entry_id,
+            &request.reason,
+            &restocked_json,
+            restored,
+            wasted,
+            actor.user_id.as_str(),
+            now,
+        )
+        .await?;
+    finance
+        .capture_reversal_money(
+            &PosSaleMoneyRequest {
+                company_id: actor.company_id.clone(),
+                source_type: "pos_room_charge_reversal".to_owned(),
+                source_id: sale.id.clone(),
+                amount_kind: "total".to_owned(),
+                transaction_date: date.clone(),
+                currency: sale.currency.clone(),
+                currency_scale: 2,
+                amount_units: sale.total_minor,
+                now,
+            },
+            "pos_sale",
+            &sale.id,
+            "total",
+        )
+        .await
+        .map_err(R::Error::from)?;
+    repository.touch_sale_after_reversal(&sale.id, now).await?;
+    repository
+        .review_reversal_request(
+            &request.id,
+            "approved",
+            actor.user_id.as_str(),
+            approved_reason,
+            now,
+        )
+        .await?;
+    Ok(PosResult::new(request.id.clone(), None).acknowledged(
+        PosAcknowledgement::RoomChargeReversed {
+            sale_id: sale.id.clone(),
+            reversal_entry_id: reversal.reversal_entry_id.clone(),
+            restored_cost_minor: restored,
+            wasted_cost_minor: wasted,
         },
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn room_charge_reversal_review<R, F, I, H>(
+    actor: &PosActor,
+    operation: PosOperation,
+    input: &RoomChargeReversalReviewInput,
+    repository: &mut R,
+    finance: &mut F,
+    inventory: &mut I,
+    hospitality: &mut H,
+    now: TimestampMillis,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+    F: PosFinancePort,
+    I: PosInventoryPort,
+    H: PosHospitalityPort,
+{
+    // TS pos-core.ts:1191-1217, in the retained order. The command gate
+    // already required pos.approve (POS stages) or pms.approve (PMS stages).
+    let request = repository
+        .reversal_request_locked(&input.id)
+        .await?
+        .ok_or_else(not_found)?;
+    scope_reversal_request(actor, &request)?;
+    version_matches(request.version, input.expected_version)?;
+    let pms = matches!(
+        operation,
+        PosOperation::RoomChargeReversalApprovePms | PosOperation::RoomChargeReversalRejectPms
+    );
+    let reject = matches!(
+        operation,
+        PosOperation::RoomChargeReversalRejectPos | PosOperation::RoomChargeReversalRejectPms
+    );
+    if (!pms && request.state != "requested") || (pms && request.state != "pos_approved") {
+        return Err(conflict(
+            "POS_REVERSAL_STAGE",
+            "Complete POS approval before PMS approval.",
+        )
+        .into());
+    }
+    let sale = repository
+        .sale(&actor.company_id, &request.sale_id)
+        .await?
+        .ok_or_else(not_found)?;
+    scope_sale(actor, &sale)?;
+    let charge_actor = repository.sale_charge_actor(&sale.id).await?;
+    let same_requested = repository
+        .same_person(
+            &actor.company_id,
+            actor.user_id.as_str(),
+            &request.requested_by,
+        )
+        .await?;
+    let same_creator = repository
+        .same_person(&actor.company_id, actor.user_id.as_str(), &sale.created_by)
+        .await?;
+    let same_charge = match &charge_actor {
+        Some(other) => {
+            repository
+                .same_person(&actor.company_id, actor.user_id.as_str(), other)
+                .await?
+        }
+        None => false,
+    };
+    let same_pos_approver = match (&request.pos_approved_by, pms) {
+        (Some(other), true) => {
+            repository
+                .same_person(&actor.company_id, actor.user_id.as_str(), other)
+                .await?
+        }
+        _ => false,
+    };
+    if same_requested || same_creator || same_charge || same_pos_approver {
+        return Err(independent_review().into());
+    }
+    if reject {
+        repository
+            .review_reversal_request(
+                &input.id,
+                "rejected",
+                actor.user_id.as_str(),
+                &input.reason,
+                now,
+            )
+            .await?;
+        return Ok(
+            PosResult::new(input.id.clone(), Some(input.expected_version + 1)).acknowledged(
+                PosAcknowledgement::RoomChargeReviewed {
+                    sale_id: sale.id.clone(),
+                    state: "rejected".to_owned(),
+                },
+            ),
+        );
+    }
+    if sale.version != request.sale_version || sale.total_minor != request.amount_minor {
+        return Err(conflict(
+            "POS_REVERSAL_STALE",
+            "The bill changed. Reject this request and request again.",
+        )
+        .into());
+    }
+    let property = hospitality
+        .pms_property(&actor.company_id, &request.property_id)
+        .await
+        .map_err(R::Error::from)?;
+    match &property {
+        Some(property)
+            if property.version == request.property_version && property.state == "open" => {}
+        _ => {
+            return Err(conflict(
+                "POS_REVERSAL_STALE",
+                "Hotel data changed. Reject this request and request again.",
+            )
+            .into());
+        }
+    }
+    if !pms {
+        repository
+            .review_reversal_request(
+                &input.id,
+                "pos_approved",
+                actor.user_id.as_str(),
+                &input.reason,
+                now,
+            )
+            .await?;
+        return Ok(
+            PosResult::new(input.id.clone(), Some(input.expected_version + 1)).acknowledged(
+                PosAcknowledgement::RoomChargeReviewed {
+                    sale_id: sale.id.clone(),
+                    state: "pos_approved".to_owned(),
+                },
+            ),
+        );
+    }
+    execute_room_charge_reversal(
+        actor,
+        &sale,
+        &request,
+        &input.reason,
+        repository,
+        finance,
+        inventory,
+        hospitality,
+        now,
+    )
+    .await
+}
+
+async fn sale_reverse_room_charge<R>(
+    actor: &PosActor,
+    input: &SaleReverseRoomChargeInput,
+    repository: &mut R,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+{
+    // TS pos-core.ts:1328-1329: a direct call has no approved reversal id
+    // (only the approve_pms rewrite sets one), so it always fails here.
+    let sale = repository
+        .sale(&actor.company_id, &input.id)
+        .await?
+        .ok_or_else(not_found)?;
+    scope_sale(actor, &sale)?;
+    version_matches(sale.version, input.expected_version)?;
+    Err(conflict(
+        "POS_REVERSAL_WORKFLOW_REQUIRED",
+        "Independent POS and PMS approvals are required.",
+    )
+    .into())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sale_charge_to_room<R, F, I, H>(
+    actor: &PosActor,
+    input: &SaleChargeToRoomInput,
+    stock: Option<&[PosStockRow]>,
+    repository: &mut R,
+    finance: &mut F,
+    inventory: &mut I,
+    hospitality: &mut H,
+    now: TimestampMillis,
+) -> Result<PosResult, R::Error>
+where
+    R: PosCommandRepository,
+    F: PosFinancePort,
+    I: PosInventoryPort,
+    H: PosHospitalityPort,
+{
+    // TS pos-core.ts:1380-1430, in the retained order (the production pilot
+    // gate at :1381 has no environment port in the native application; see
+    // the lane report). The command gate already required pos.sell.
+    let sale = repository
+        .sale(&actor.company_id, &input.id)
+        .await?
+        .ok_or_else(not_found)?;
+    scope_sale(actor, &sale)?;
+    version_matches(sale.version, input.expected_version)?;
+    assert_hotel_and_pos_day(
+        actor,
+        repository,
+        hospitality,
+        &sale,
+        &sale.business_date.clone(),
+    )
+    .await?;
+    if !matches!(sale.state.as_str(), "open" | "held") {
+        return Err(conflict(
+            "POS_SALE_LOCKED",
+            "Only an unpaid bill can be charged to a room.",
+        )
+        .into());
+    }
+    let linked_register = repository
+        .register(&actor.company_id, &sale.register_id)
+        .await?;
+    match &linked_register {
+        Some(register)
+            if register.mode == "restaurant"
+                && register.property_id.as_deref() == Some(input.property_id.as_str()) => {}
+        _ => {
+            return Err(conflict(
+                "POS_ROOM_CHARGE_REGISTER",
+                "Only restaurant bills can be charged to a room.",
+            )
+            .into());
+        }
+    }
+    let shift = repository.shift(&actor.company_id, &sale.shift_id).await?;
+    match &shift {
+        Some(shift) if shift.state == "open" => {}
+        _ => {
+            return Err(conflict("POS_SHIFT_CLOSED", "Cash session is closed.").into());
+        }
+    }
+    let settings = repository
+        .settings(&actor.company_id)
+        .await?
+        .ok_or_else(setup_required)?;
+    if settings
+        .accounting_approved_by
+        .as_deref()
+        .is_none_or(|approved| approved.is_empty())
+    {
+        return Err(accounting_review_required().into());
+    }
+    if !settings.enabled {
+        return Err(conflict("POS_DISABLED", "New transactions are temporarily paused.").into());
+    }
+    if repository.sale_has_any_payment(&sale.id).await? {
+        return Err(conflict(
+            "POS_PAYMENT_STARTED",
+            "Room charge requires the full unpaid bill.",
+        )
+        .into());
+    }
+    let lines = repository.sale_lines(&sale.id).await?;
+    if lines.is_empty() {
+        return Err(request_invalid("POS_EMPTY_SALE", "Add items before closing the bill.").into());
+    }
+    let gross = repository.sale_gross(&sale.id).await?;
+    if sale.discount_minor > scaled(gross, settings.cashier_discount_bps, 10_000)?
+        && sale.discount_approved_by.is_none()
+    {
+        return Err(conflict(
+            "POS_DISCOUNT_APPROVAL",
+            "This discount must be approved before room charge.",
+        )
+        .into());
+    }
+    finance
+        .open_period(&actor.company_id, &sale.business_date)
+        .await
+        .map_err(R::Error::from)?;
+    let property = hospitality
+        .pms_property(&actor.company_id, &input.property_id)
+        .await
+        .map_err(R::Error::from)?;
+    match &property {
+        Some(property) if property.branch_id == sale.branch_id => {}
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "POS_PROPERTY_SCOPE",
+                "Select a hotel in this restaurant branch.",
+            )
+            .into());
+        }
+    }
+    let property = property.ok_or_else(source_invalid)?;
+    if property.business_date != sale.business_date {
+        return Err(conflict(
+            "POS_BUSINESS_DATE",
+            "Restaurant and hotel business dates must match.",
+        )
+        .into());
+    }
+    consume_room_charge_fulfillments(actor, &sale, stock, repository, finance, inventory, now)
+        .await?;
+    let applied = hospitality
+        .apply_room_charge(
+            actor,
+            &PosRoomChargeApplyRequest {
+                sale_id: sale.id.clone(),
+                branch_id: sale.branch_id.clone(),
+                property_id: input.property_id.clone(),
+                stay_id: input.stay_id.clone(),
+                currency: sale.currency.clone(),
+                description: format!("Restaurant bill {}", sale.number),
+                net: sale.subtotal_minor,
+                tax: sale.tax_minor,
+                total: sale.total_minor,
+                expected_property_version: input.expected_property_version,
+            },
+        )
+        .await
+        .map_err(R::Error::from)?;
+    finance
+        .capture_sale_money(&PosSaleMoneyRequest {
+            company_id: actor.company_id.clone(),
+            source_type: "pos_sale".to_owned(),
+            source_id: sale.id.clone(),
+            amount_kind: "total".to_owned(),
+            transaction_date: sale.business_date.clone(),
+            currency: sale.currency.clone(),
+            currency_scale: 2,
+            amount_units: sale.total_minor,
+            now,
+        })
+        .await
+        .map_err(R::Error::from)?;
+    if !repository.complete_room_charge_sale(&sale.id, now).await? {
+        return Err(version_conflict().into());
+    }
+    // TS capturePosReceipt writes a room-charge receipt snapshot with no
+    // invoice; the native document request still requires one, so document
+    // capture stays a lead/composition gap (see lane report).
+    Ok(
+        PosResult::new(sale.id.clone(), None).acknowledged(PosAcknowledgement::RoomChargeCharged {
+            property_id: input.property_id.clone(),
+            stay_id: input.stay_id.clone(),
+            guest_account_entry_id: applied.entry_id,
+        }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn consume_room_charge_fulfillments<R, F, I>(
+    actor: &PosActor,
+    sale: &PosSale,
+    stock: Option<&[PosStockRow]>,
+    repository: &mut R,
+    finance: &mut F,
+    inventory: &mut I,
+    now: TimestampMillis,
+) -> Result<(), R::Error>
+where
+    R: PosCommandRepository,
+    F: PosFinancePort,
+    I: PosInventoryPort,
+{
+    // TS pos-core.ts:1409-1419 (room-charge consume loop); the per-item
+    // consumption mirrors sale_complete's stock discipline.
+    let mut settings = repository
+        .settings(&actor.company_id)
+        .await?
+        .ok_or_else(setup_required)?;
+    settings.accounts_json = sale.accounts_json.clone();
+    let accounts = sale_accounts(&settings)?;
+    let chart_id = settings_chart_id(&settings)?;
+    let fulfillments = repository.sale_fulfillment_stock(&sale.id).await?;
+    let mut availability: std::collections::HashMap<(String, String), (i64, i64, i64)> =
+        std::collections::HashMap::new();
+    for row in stock.unwrap_or(&[]) {
+        availability.insert(
+            (row.warehouse_id.clone(), row.product_id.clone()),
+            (row.quantity_milli, row.reserved_milli, row.value_minor),
+        );
+    }
+    for fulfillment in &fulfillments {
+        if fulfillment.state == "cancelled" {
+            return Err(conflict(
+                "POS_ITEM_CANCELLED",
+                "Remove cancelled items before closing the bill.",
+            )
+            .into());
+        }
+        if fulfillment.kind == "recipe" && fulfillment.state != "delivered" {
+            return Err(conflict(
+                "POS_SEND_KITCHEN",
+                "Deliver kitchen items before charging the room.",
+            )
+            .into());
+        }
+        if fulfillment.kind == "recipe" || fulfillment.state == "delivered" {
+            continue;
+        }
+        let parts = ingredients(&fulfillment.recipe_json, fulfillment.quantity_milli)?;
+        let own = if fulfillment.reserved {
+            repository.fulfillment_reservations(&fulfillment.id).await?
+        } else {
+            Vec::new()
+        };
+        if fulfillment.reserved
+            && (own.len() != parts.len()
+                || parts.iter().any(|(id, qty)| {
+                    !own.iter().any(|r| {
+                        r.warehouse_id == fulfillment.warehouse_id
+                            && r.product_id == *id
+                            && r.quantity_milli == *qty
+                    })
+                }))
+        {
+            return Err(conflict(
+                "POS_STOCK_CHANGED",
+                "The bill's ingredient reservation changed.",
+            )
+            .into());
+        }
+        let mut consumption = Vec::new();
+        let mut cost = 0i64;
+        for (product_id, quantity) in parts {
+            let key = (fulfillment.warehouse_id.clone(), product_id.clone());
+            let (quantity_total, reserved, value) =
+                availability.get(&key).copied().ok_or_else(|| {
+                    conflict(
+                        "POS_STOCK_UNAVAILABLE",
+                        "Insufficient product or ingredients for this item.",
+                    )
+                })?;
+            let own_quantity = if fulfillment.reserved { quantity } else { 0 };
+            if reserved < own_quantity {
+                return Err(
+                    conflict("POS_STOCK_CHANGED", "The bill reservation is unavailable.").into(),
+                );
+            }
+            let available = quantity_total.saturating_sub(reserved - own_quantity);
+            if available < quantity || quantity_total <= 0 || value < 0 {
+                return Err(conflict(
+                    "POS_STOCK_UNAVAILABLE",
+                    "Insufficient product or ingredients for this item.",
+                )
+                .into());
+            }
+            let part_value = if quantity_total == quantity {
+                value
+            } else {
+                scaled(value, quantity, quantity_total)?
+            };
+            availability.insert(
+                key,
+                (
+                    quantity_total - quantity,
+                    reserved - own_quantity,
+                    value - part_value,
+                ),
+            );
+            cost = cost.checked_add(part_value).ok_or_else(|| {
+                request_invalid("POS_STOCK_UNAVAILABLE", "Review the stock value.")
+            })?;
+            consumption.push(PosConsumptionPart {
+                fulfillment_id: fulfillment.id.clone(),
+                warehouse_id: fulfillment.warehouse_id.clone(),
+                product_id,
+                quantity_milli: quantity,
+                expected_value_minor: part_value,
+            });
+        }
+        if !consumption.is_empty() {
+            inventory
+                .require_consumption_date(&actor.company_id, &consumption, &sale.business_date)
+                .await
+                .map_err(R::Error::from)?;
+            let expected = inventory
+                .queue_consumption(&consumption)
+                .await
+                .map_err(R::Error::from)?;
+            if expected != cost {
+                return Err(conflict(
+                    "POS_STOCK_CHANGED",
+                    "Stock changed. Review it before closing the bill.",
+                )
+                .into());
+            }
+            for part in &consumption {
+                repository
+                    .delete_reservation(&part.fulfillment_id, &part.product_id)
+                    .await?;
+                let move_id = repository.new_id().await?;
+                if !valid_uuid(&move_id) {
+                    return Err(source_invalid().into());
+                }
+                repository
+                    .insert_stock_move(
+                        &move_id,
+                        actor.company_id.as_str(),
+                        &part.fulfillment_id,
+                        &part.warehouse_id,
+                        &part.product_id,
+                        part.quantity_milli,
+                        part.expected_value_minor,
+                        &sale.business_date,
+                        &format!("POS-{}", part.fulfillment_id),
+                        now,
+                    )
+                    .await?;
+            }
+            if cost > 0 {
+                finance
+                    .post_journal(&PosJournalRequest {
+                        company_id: actor.company_id.clone(),
+                        branch_id: Some(
+                            RecordId::new(sale.branch_id.as_str()).map_err(|_| source_invalid())?,
+                        ),
+                        chart_id: chart_id.clone(),
+                        currency: sale.currency.clone(),
+                        business_date: sale.business_date.clone(),
+                        source_key: format!("consume:{}", fulfillment.id),
+                        source_id: fulfillment.id.clone(),
+                        actor_id: actor.user_id.clone(),
+                        lines: vec![
+                            PosJournalLine {
+                                account_id: accounts.cogs.clone(),
+                                debit: cost,
+                                credit: 0,
+                            },
+                            PosJournalLine {
+                                account_id: accounts.inventory.clone(),
+                                debit: 0,
+                                credit: cost,
+                            },
+                        ],
+                        now,
+                    })
+                    .await
+                    .map_err(R::Error::from)?;
+            }
+        }
+        repository
+            .mark_fulfillment_delivered(&fulfillment.id, cost)
+            .await?;
+    }
+    Ok(())
 }
 
 fn sale_amounts(

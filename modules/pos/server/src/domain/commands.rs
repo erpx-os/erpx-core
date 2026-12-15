@@ -33,6 +33,7 @@ pub const OPERATION_REFUND_REQUEST: &str = "refund.request";
 pub const OPERATION_REFUND_APPROVE: &str = "refund.approve";
 pub const OPERATION_REFUND_REJECT: &str = "refund.reject";
 pub const OPERATION_CATALOG_SAVE: &str = "catalog.save";
+pub const OPERATION_CATALOG_IMAGE: &str = "catalog.image";
 pub const OPERATION_REGISTER_SAVE: &str = "register.save";
 pub const OPERATION_SETTINGS_SAVE: &str = "settings.save";
 pub const OPERATION_SETTINGS_OPERATIONS: &str = "settings.operations";
@@ -140,6 +141,9 @@ impl PosActor {
     pub fn require_finance_approve(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "finance.approve")
     }
+    pub fn require_pms_approve(&self, now: TimestampMillis) -> Result<(), BusinessError> {
+        self.require_scope(now, "pms.approve")
+    }
     pub fn require_accounting_approve(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "pos.accounting.approve")
     }
@@ -148,6 +152,9 @@ impl PosActor {
     }
     pub fn require_configure(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "pos.configure")
+    }
+    pub fn require_read(&self, now: TimestampMillis) -> Result<(), BusinessError> {
+        self.require_scope(now, "pos.read")
     }
     pub fn require_company_settings(&self) -> Result<(), BusinessError> {
         if self.branch_id.is_some() {
@@ -193,6 +200,7 @@ pub enum PosOperation {
     RefundApprove,
     RefundReject,
     CatalogSave,
+    CatalogImage,
     RegisterSave,
     SettingsSave,
     AccountingPrepare,
@@ -205,6 +213,15 @@ pub enum PosOperation {
     ExceptionAttachProvider,
     ExceptionRetry,
     SettlementRefresh,
+    SettlementMapExternal,
+    SettlementMatch,
+    RoomChargeReversalRequest,
+    RoomChargeReversalApprovePos,
+    RoomChargeReversalRejectPos,
+    RoomChargeReversalApprovePms,
+    RoomChargeReversalRejectPms,
+    SaleChargeToRoom,
+    SaleReverseRoomCharge,
 }
 
 impl PosOperation {
@@ -244,6 +261,7 @@ impl PosOperation {
             OPERATION_REFUND_APPROVE => Self::RefundApprove,
             OPERATION_REFUND_REJECT => Self::RefundReject,
             OPERATION_CATALOG_SAVE => Self::CatalogSave,
+            OPERATION_CATALOG_IMAGE => Self::CatalogImage,
             OPERATION_REGISTER_SAVE => Self::RegisterSave,
             OPERATION_SETTINGS_SAVE => Self::SettingsSave,
             "accounting.prepare" => Self::AccountingPrepare,
@@ -256,6 +274,15 @@ impl PosOperation {
             "exception.attach_provider" => Self::ExceptionAttachProvider,
             "exception.retry" => Self::ExceptionRetry,
             "settlement.refresh" => Self::SettlementRefresh,
+            "settlement.map_external" => Self::SettlementMapExternal,
+            "settlement.match" => Self::SettlementMatch,
+            "room_charge_reversal.request" => Self::RoomChargeReversalRequest,
+            "room_charge_reversal.approve_pos" => Self::RoomChargeReversalApprovePos,
+            "room_charge_reversal.reject_pos" => Self::RoomChargeReversalRejectPos,
+            "room_charge_reversal.approve_pms" => Self::RoomChargeReversalApprovePms,
+            "room_charge_reversal.reject_pms" => Self::RoomChargeReversalRejectPms,
+            "sale.charge_to_room" => Self::SaleChargeToRoom,
+            "sale.reverse_room_charge" => Self::SaleReverseRoomCharge,
             _ => return None,
         })
     }
@@ -295,6 +322,7 @@ impl PosOperation {
             Self::RefundApprove => OPERATION_REFUND_APPROVE,
             Self::RefundReject => OPERATION_REFUND_REJECT,
             Self::CatalogSave => OPERATION_CATALOG_SAVE,
+            Self::CatalogImage => OPERATION_CATALOG_IMAGE,
             Self::RegisterSave => OPERATION_REGISTER_SAVE,
             Self::SettingsSave => OPERATION_SETTINGS_SAVE,
             Self::AccountingPrepare => "accounting.prepare",
@@ -307,6 +335,15 @@ impl PosOperation {
             Self::ExceptionAttachProvider => "exception.attach_provider",
             Self::ExceptionRetry => "exception.retry",
             Self::SettlementRefresh => "settlement.refresh",
+            Self::SettlementMapExternal => "settlement.map_external",
+            Self::SettlementMatch => "settlement.match",
+            Self::RoomChargeReversalRequest => "room_charge_reversal.request",
+            Self::RoomChargeReversalApprovePos => "room_charge_reversal.approve_pos",
+            Self::RoomChargeReversalRejectPos => "room_charge_reversal.reject_pos",
+            Self::RoomChargeReversalApprovePms => "room_charge_reversal.approve_pms",
+            Self::RoomChargeReversalRejectPms => "room_charge_reversal.reject_pms",
+            Self::SaleChargeToRoom => "sale.charge_to_room",
+            Self::SaleReverseRoomCharge => "sale.reverse_room_charge",
         }
     }
 }
@@ -514,6 +551,14 @@ pub struct CatalogSaveInput {
     pub image_specified: bool,
     pub expected_version: i64,
 }
+/// `catalog.image` (TS pos-core.ts:1276-1287): bind an uploaded product
+/// image source to the catalog row at the exact read version.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatalogImageInput {
+    pub product_id: String,
+    pub image_id: String,
+    pub expected_version: i64,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegisterSaveInput {
     pub id: Option<String>,
@@ -598,6 +643,162 @@ pub struct SettlementRefreshInput {
     pub accounting_date: String,
     pub reason: String,
 }
+/// `settlement.map_external` (TS pos-core.ts:1473-1495): map an unmapped
+/// settlement row to an approved manual Finance journal with the exact net.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementMapExternalInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub journal_id: String,
+    pub reason: String,
+}
+/// `settlement.match` (TS pos-core.ts:1497-1517): confirm the imported bank
+/// evidence for a paid payout settlement row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementMatchInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub bank_transaction_id: String,
+    pub bank_version: i64,
+    pub reason: String,
+}
+/// One locked `pos_settlements` row behind the settlement map/match commands
+/// (TS `readPosSettlements1`/`readPosSettlements3`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosSettlementFacts {
+    pub id: String,
+    pub version: i64,
+    pub kind: String,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub details_json: String,
+    pub journal_id: Option<String>,
+    pub bank_transaction_id: Option<String>,
+}
+/// `room_charge_reversal.request` (TS pos-core.ts:1171): ask for an
+/// independent POS+PMS review before a completed room charge is reversed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoomChargeReversalRequestInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub property_id: String,
+    pub expected_property_version: i64,
+    pub reason: String,
+    pub restock_line_ids: Vec<String>,
+}
+/// `room_charge_reversal.approve_pos|reject_pos|approve_pms|reject_pms`
+/// (TS pos-core.ts:1191): one review stage of a reversal request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoomChargeReversalReviewInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+/// `sale.charge_to_room` (TS pos-core.ts:1383): close an open bill onto a
+/// PMS guest account instead of taking POS payment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SaleChargeToRoomInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub property_id: String,
+    pub stay_id: String,
+    pub expected_property_version: i64,
+}
+/// `sale.reverse_room_charge` (TS pos-core.ts:1338): only reachable inside
+/// the `approve_pms` rewrite; a direct call always fails the workflow gate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SaleReverseRoomChargeInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub property_id: String,
+    pub expected_property_version: i64,
+    pub reason: String,
+    pub restock_line_ids: Vec<String>,
+}
+/// One locked `pos_room_charge_reversal_requests` row (TS
+/// `reversalRequest`, core_reversalrequestlock_545 narrowed).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosRoomChargeReversalRequestFacts {
+    pub id: String,
+    pub sale_id: String,
+    pub company_id: String,
+    pub branch_id: String,
+    pub property_id: String,
+    pub sale_version: i64,
+    pub property_version: i64,
+    pub amount_minor: i64,
+    pub reason: String,
+    pub restock_line_ids_json: String,
+    pub state: String,
+    pub requested_by: String,
+    pub pos_approved_by: Option<String>,
+    pub version: i64,
+}
+/// PMS property day facts behind the room-charge cluster (TS
+/// `readPmsProperties2`, pos_workspace_pms_property narrowed).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosPmsPropertyFacts {
+    pub branch_id: String,
+    pub business_date: String,
+    pub version: i64,
+    pub state: String,
+}
+/// Linked PMS room-charge source facts (TS `readPmsSources1`,
+/// pos_workspace_pms_source_property narrowed to the property link).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosPmsSourceFacts {
+    pub property_id: String,
+}
+/// One sale line joined with its fulfillment cost facts (TS
+/// `readPosLines2`, pos_sale_child_lines_fulfillment_detail narrowed).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosRoomChargeLineFacts {
+    pub id: String,
+    pub fulfillment_id: String,
+    pub quantity_milli: i64,
+    pub kind: String,
+    pub fulfillment_state: String,
+    pub fulfillment_cost: i64,
+    pub fulfillment_quantity: i64,
+    pub warehouse_id: String,
+    pub product_id: String,
+}
+/// Exact guest-account charge the PMS owner must apply for
+/// `sale.charge_to_room` (TS `applyPosRoomCharge` raw input).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosRoomChargeApplyRequest {
+    pub sale_id: String,
+    pub branch_id: String,
+    pub property_id: String,
+    pub stay_id: String,
+    pub currency: String,
+    pub description: String,
+    pub net: i64,
+    pub tax: i64,
+    pub total: i64,
+    pub expected_property_version: i64,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosRoomChargeApplyResult {
+    pub entry_id: String,
+    pub property_version: i64,
+}
+/// Exact guest-account reversal the PMS owner must apply for an approved
+/// room-charge reversal (TS `reversePosRoomCharge` input).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosRoomChargeReverseRequest {
+    pub property_id: String,
+    pub source_key: String,
+    pub expected_property_version: i64,
+    pub reason: String,
+    pub total: i64,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosRoomChargeReverseResult {
+    pub entry_id: String,
+    pub reversal_entry_id: String,
+    pub business_date: String,
+}
 /// Ready-connection facts behind `settlement.refresh` (TS
 /// `readPosConnections2`, core_readposconnections2lock_552).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -665,7 +866,10 @@ pub struct PosFulfillmentReservation {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PosCommandInput {
-    StripeConnection { livemode: bool, legacy_job_id: Option<String> },
+    StripeConnection {
+        livemode: bool,
+        legacy_job_id: Option<String>,
+    },
     StripePaymentAction(StripePaymentActionInput),
     Kitchen(KitchenInput),
     ShiftOpen(ShiftOpenInput),
@@ -691,6 +895,7 @@ pub enum PosCommandInput {
     RefundApprove(RefundApproveInput),
     RefundReject(RefundRejectInput),
     CatalogSave(CatalogSaveInput),
+    CatalogImage(CatalogImageInput),
     RegisterSave(RegisterSaveInput),
     SettingsSave(SettingsSaveInput),
     SettingsOperations(SettingsOperationsInput),
@@ -702,6 +907,12 @@ pub enum PosCommandInput {
     ExceptionAttachProvider(ExceptionAttachProviderInput),
     ExceptionRetry(ExceptionRetryInput),
     SettlementRefresh(SettlementRefreshInput),
+    SettlementMapExternal(SettlementMapExternalInput),
+    SettlementMatch(SettlementMatchInput),
+    RoomChargeReversalRequest(RoomChargeReversalRequestInput),
+    RoomChargeReversalReview(RoomChargeReversalReviewInput),
+    SaleChargeToRoom(SaleChargeToRoomInput),
+    SaleReverseRoomCharge(SaleReverseRoomChargeInput),
 }
 
 #[derive(Clone, Debug)]
@@ -1611,6 +1822,27 @@ pub enum PosAcknowledgement {
     SaleCompleted {
         invoice_id: Option<String>,
     },
+    RoomChargeRequested {
+        sale_id: String,
+    },
+    RoomChargeReviewed {
+        sale_id: String,
+        state: String,
+    },
+    RoomChargeCharged {
+        property_id: String,
+        stay_id: String,
+        guest_account_entry_id: String,
+    },
+    RoomChargeReversed {
+        sale_id: String,
+        reversal_entry_id: String,
+        restored_cost_minor: i64,
+        wasted_cost_minor: i64,
+    },
+    CatalogImage {
+        image_id: String,
+    },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PosResult {
@@ -1666,6 +1898,40 @@ impl PosResult {
                 value["state"] = serde_json::json!("completed");
                 value["invoiceId"] = serde_json::json!(invoice_id);
             }
+            Some(PosAcknowledgement::RoomChargeRequested { sale_id }) => {
+                value["saleId"] = serde_json::json!(sale_id);
+                value["state"] = serde_json::json!("requested");
+            }
+            Some(PosAcknowledgement::RoomChargeReviewed { sale_id, state }) => {
+                value["saleId"] = serde_json::json!(sale_id);
+                value["state"] = serde_json::json!(state);
+            }
+            Some(PosAcknowledgement::RoomChargeCharged {
+                property_id,
+                stay_id,
+                guest_account_entry_id,
+            }) => {
+                value["state"] = serde_json::json!("completed");
+                value["tender"] = serde_json::json!("room_charge");
+                value["propertyId"] = serde_json::json!(property_id);
+                value["stayId"] = serde_json::json!(stay_id);
+                value["guestAccountEntryId"] = serde_json::json!(guest_account_entry_id);
+            }
+            Some(PosAcknowledgement::CatalogImage { image_id }) => {
+                value["imageId"] = serde_json::json!(image_id);
+            }
+            Some(PosAcknowledgement::RoomChargeReversed {
+                sale_id,
+                reversal_entry_id,
+                restored_cost_minor,
+                wasted_cost_minor,
+            }) => {
+                value["saleId"] = serde_json::json!(sale_id);
+                value["state"] = serde_json::json!("room_charge_reversed");
+                value["reversalEntryId"] = serde_json::json!(reversal_entry_id);
+                value["restoredCostMinor"] = serde_json::json!(restored_cost_minor);
+                value["wastedCostMinor"] = serde_json::json!(wasted_cost_minor);
+            }
             None => {}
         }
         value
@@ -1689,9 +1955,10 @@ impl PosResult {
                     && self.version == input.expected_version.checked_add(1)
                     && operation == command.operation.as_str()
             }
-            (PosCommandInput::StripeConnection { .. } | PosCommandInput::StripePaymentAction(_), _) => {
-                false
-            }
+            (
+                PosCommandInput::StripeConnection { .. } | PosCommandInput::StripePaymentAction(_),
+                _,
+            ) => false,
             (
                 PosCommandInput::SettlementRefresh(_),
                 Some(PosAcknowledgement::ProviderQueued { operation }),
@@ -1742,6 +2009,52 @@ impl PosResult {
                 PosCommandInput::SaleComplete(input),
                 Some(PosAcknowledgement::SaleCompleted { .. }),
             ) => self.id == input.id,
+            (
+                PosCommandInput::RoomChargeReversalRequest(input),
+                Some(PosAcknowledgement::RoomChargeRequested { sale_id }),
+            ) => sale_id == &input.id && self.version == Some(1),
+            (
+                PosCommandInput::RoomChargeReversalReview(input),
+                Some(PosAcknowledgement::RoomChargeReviewed { state, .. }),
+            ) => {
+                let expected = match command.operation {
+                    PosOperation::RoomChargeReversalApprovePos => "pos_approved",
+                    PosOperation::RoomChargeReversalRejectPos
+                    | PosOperation::RoomChargeReversalRejectPms => "rejected",
+                    _ => return false,
+                };
+                self.id == input.id
+                    && self.version == input.expected_version.checked_add(1)
+                    && state == expected
+            }
+            (
+                PosCommandInput::RoomChargeReversalReview(input),
+                Some(PosAcknowledgement::RoomChargeReversed { .. }),
+            ) => {
+                command.operation == PosOperation::RoomChargeReversalApprovePms
+                    && self.id == input.id
+                    && self.version.is_none()
+            }
+            (
+                PosCommandInput::SaleChargeToRoom(input),
+                Some(PosAcknowledgement::RoomChargeCharged {
+                    property_id,
+                    stay_id,
+                    ..
+                }),
+            ) => {
+                self.id == input.id
+                    && self.version.is_none()
+                    && property_id == &input.property_id
+                    && stay_id == &input.stay_id
+            }
+            (
+                PosCommandInput::SaleReverseRoomCharge(input),
+                Some(PosAcknowledgement::RoomChargeReversed { sale_id, .. }),
+            ) => sale_id == &input.id && self.version.is_none(),
+            (PosCommandInput::CatalogImage(input), Some(PosAcknowledgement::CatalogImage { image_id })) => {
+                self.id == input.product_id && self.version.is_none() && image_id == &input.image_id
+            }
             (PosCommandInput::SettingsServicePolicy(input), Some(PosAcknowledgement::Prepared)) => {
                 self.version == Some(input.expected_version + 1)
             }
@@ -1752,6 +2065,7 @@ impl PosResult {
                 | PosCommandInput::PaymentCreate(_)
                 | PosCommandInput::PaymentVerifyTransfer(_)
                 | PosCommandInput::PaymentCancelTransfer(_)
+                | PosCommandInput::CatalogImage(_)
                 | PosCommandInput::SaleComplete(_),
                 _,
             ) => false,
@@ -1767,6 +2081,10 @@ pub(crate) fn not_found() -> BusinessError {
         "POS_NOT_FOUND",
         "Record not found in this workspace.",
     )
+}
+/// TS `requirePosImageSource` failures (pos-image-source.ts:70,81).
+pub(crate) fn image_unavailable(message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "POS_IMAGE_UNAVAILABLE", message)
 }
 pub(crate) fn version_conflict() -> BusinessError {
     BusinessError::new(
@@ -1857,8 +2175,11 @@ pub(crate) fn valid_stripe_accounting_date(value: &str) -> bool {
     let days = match &value[5..7] {
         "01" | "03" | "05" | "07" | "08" | "10" | "12" => 31,
         "04" | "06" | "09" | "11" => 30,
-        "02" => 28 + u8::from(year.is_multiple_of(4)
-            && (!year.is_multiple_of(100) || year.is_multiple_of(400))),
+        "02" => {
+            28 + u8::from(
+                year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)),
+            )
+        }
         _ => return false,
     };
     year > 0 && (1..=days).contains(&day)
@@ -2037,6 +2358,39 @@ fn canonical(values: &[(&str, String)]) -> String {
 fn json_string(value: &str) -> String {
     serde_json::to_string(value).unwrap()
 }
+/// TS `z.array(z.string()).max(100).default([])` (pos-core.ts:1171,1338):
+/// absent means no restock; every entry must be a current line id shape.
+fn restock_line_ids(value: &serde_json::Value) -> Result<Vec<String>, BusinessError> {
+    match value.get("restockLineIds") {
+        None => Ok(Vec::new()),
+        Some(serde_json::Value::Array(values)) if values.len() <= 100 => {
+            let mut ids = Vec::with_capacity(values.len());
+            for entry in values {
+                let id = entry
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 200)
+                    .ok_or_else(|| {
+                        request_invalid("POS_COMMAND_INVALID", "Review the POS command fields.")
+                    })?;
+                ids.push(id.to_owned());
+            }
+            Ok(ids)
+        }
+        _ => Err(request_invalid(
+            "POS_COMMAND_INVALID",
+            "Review the POS command fields.",
+        )),
+    }
+}
+fn restock_canonical(ids: &[String]) -> String {
+    format!(
+        "[{}]",
+        ids.iter()
+            .map(|id| json_string(id))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
 fn optional_money(value: &serde_json::Value, key: &str) -> Result<Option<i64>, BusinessError> {
     match value.get(key) {
         None => Ok(None),
@@ -2101,7 +2455,10 @@ impl PosCommand {
         Ok(Self {
             key,
             operation: PosOperation::SaleComplete,
-            input: PosCommandInput::SaleComplete(SaleVersionInput { id, expected_version }),
+            input: PosCommandInput::SaleComplete(SaleVersionInput {
+                id,
+                expected_version,
+            }),
             canonical_input: canonical(&receipt_fields),
             stripe_completion: Some(StripeSaleCompletion {
                 accounting_date: accounting_date.map(str::to_owned),
@@ -2121,10 +2478,7 @@ impl PosCommand {
                 } else {
                     object(value, &["livemode"], &[])?;
                 }
-                if value
-                    .get("livemode")
-                    .is_some_and(|v| v.as_bool().is_none())
-                {
+                if value.get("livemode").is_some_and(|v| v.as_bool().is_none()) {
                     return Err(request_invalid(
                         "POS_COMMAND_INVALID",
                         "Review the Stripe mode.",
@@ -2133,10 +2487,9 @@ impl PosCommand {
                 let legacy_job_id = value
                     .get("legacyJobId")
                     .map(|value| {
-                        value
-                            .as_str()
-                            .filter(|id| valid_uuid(id))
-                            .ok_or_else(|| request_invalid("POS_COMMAND_INVALID", "Choose a current POS job."))
+                        value.as_str().filter(|id| valid_uuid(id)).ok_or_else(|| {
+                            request_invalid("POS_COMMAND_INVALID", "Choose a current POS job.")
+                        })
                     })
                     .transpose()?
                     .map(str::to_owned);
@@ -2153,7 +2506,10 @@ impl PosCommand {
                     None => canonical(&[("livemode", livemode.to_string())]),
                 };
                 (
-                    PosCommandInput::StripeConnection { livemode, legacy_job_id },
+                    PosCommandInput::StripeConnection {
+                        livemode,
+                        legacy_job_id,
+                    },
                     canonical_input,
                 )
             }
@@ -3049,6 +3405,33 @@ impl PosCommand {
                 let canonical_input = serde_json::to_string(value).map_err(|_| source_invalid())?;
                 (PosCommandInput::CatalogSave(input), canonical_input)
             }
+            PosOperation::CatalogImage => {
+                // TS pos-core.ts:1277: productId/imageId min(1), expectedVersion
+                // positive int.
+                object(
+                    value,
+                    &["productId", "imageId", "expectedVersion"],
+                    &["productId", "imageId", "expectedVersion"],
+                )?;
+                let product_id = text(value, "productId")?;
+                let image_id = text(value, "imageId")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                if expected_version >= 9_007_199_254_740_991 {
+                    return Err(version_conflict());
+                }
+                (
+                    PosCommandInput::CatalogImage(CatalogImageInput {
+                        product_id: product_id.clone(),
+                        image_id: image_id.clone(),
+                        expected_version,
+                    }),
+                    canonical(&[
+                        ("productId", json_string(&product_id)),
+                        ("imageId", json_string(&image_id)),
+                        ("expectedVersion", expected_version.to_string()),
+                    ]),
+                )
+            }
             PosOperation::RegisterSave => {
                 object(
                     value,
@@ -3561,6 +3944,244 @@ impl PosCommand {
                     ]),
                 )
             }
+            PosOperation::SettlementMapExternal => {
+                // TS pos-core.ts:1477 `base.extend({journalId, reason})`.
+                object(
+                    value,
+                    &["id", "expectedVersion", "journalId", "reason"],
+                    &["id", "expectedVersion", "journalId", "reason"],
+                )?;
+                let id = text(value, "id")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                let journal_id = text(value, "journalId")?;
+                let reason = reason(&text(value, "reason")?)?;
+                (
+                    PosCommandInput::SettlementMapExternal(SettlementMapExternalInput {
+                        id: id.clone(),
+                        expected_version,
+                        journal_id: journal_id.clone(),
+                        reason: reason.clone(),
+                    }),
+                    canonical(&[
+                        ("id", json_string(&id)),
+                        ("expectedVersion", expected_version.to_string()),
+                        ("journalId", json_string(&journal_id)),
+                        ("reason", json_string(&reason)),
+                    ]),
+                )
+            }
+            PosOperation::SettlementMatch => {
+                // TS pos-core.ts:1501 `base.extend({bankTransactionId,
+                // bankVersion, reason})`.
+                object(
+                    value,
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "bankTransactionId",
+                        "bankVersion",
+                        "reason",
+                    ],
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "bankTransactionId",
+                        "bankVersion",
+                        "reason",
+                    ],
+                )?;
+                let id = text(value, "id")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                let bank_transaction_id = text(value, "bankTransactionId")?;
+                let bank_version = version(integer(value, "bankVersion")?)?;
+                let reason = reason(&text(value, "reason")?)?;
+                (
+                    PosCommandInput::SettlementMatch(SettlementMatchInput {
+                        id: id.clone(),
+                        expected_version,
+                        bank_transaction_id: bank_transaction_id.clone(),
+                        bank_version,
+                        reason: reason.clone(),
+                    }),
+                    canonical(&[
+                        ("id", json_string(&id)),
+                        ("expectedVersion", expected_version.to_string()),
+                        ("bankTransactionId", json_string(&bank_transaction_id)),
+                        ("bankVersion", bank_version.to_string()),
+                        ("reason", json_string(&reason)),
+                    ]),
+                )
+            }
+            PosOperation::RoomChargeReversalRequest => {
+                // TS pos-core.ts:1171 `base.extend({...}).strict()`.
+                object(
+                    value,
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "propertyId",
+                        "expectedPropertyVersion",
+                        "reason",
+                        "restockLineIds",
+                    ],
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "propertyId",
+                        "expectedPropertyVersion",
+                        "reason",
+                    ],
+                )?;
+                let id = text(value, "id")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                let property_id = text(value, "propertyId")?;
+                let expected_property_version =
+                    version(integer(value, "expectedPropertyVersion")?)?;
+                let reason = reason(&text(value, "reason")?)?;
+                let restock_line_ids = restock_line_ids(value)?;
+                (
+                    PosCommandInput::RoomChargeReversalRequest(RoomChargeReversalRequestInput {
+                        id: id.clone(),
+                        expected_version,
+                        property_id: property_id.clone(),
+                        expected_property_version,
+                        reason: reason.clone(),
+                        restock_line_ids: restock_line_ids.clone(),
+                    }),
+                    canonical(&[
+                        ("id", json_string(&id)),
+                        ("expectedVersion", expected_version.to_string()),
+                        ("propertyId", json_string(&property_id)),
+                        (
+                            "expectedPropertyVersion",
+                            expected_property_version.to_string(),
+                        ),
+                        ("reason", json_string(&reason)),
+                        ("restockLineIds", restock_canonical(&restock_line_ids)),
+                    ]),
+                )
+            }
+            PosOperation::RoomChargeReversalApprovePos
+            | PosOperation::RoomChargeReversalRejectPos
+            | PosOperation::RoomChargeReversalApprovePms
+            | PosOperation::RoomChargeReversalRejectPms => {
+                // TS pos-core.ts:1191 `base.extend({reason}).strict()`.
+                object(
+                    value,
+                    &["id", "expectedVersion", "reason"],
+                    &["id", "expectedVersion", "reason"],
+                )?;
+                let id = text(value, "id")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                let reason = reason(&text(value, "reason")?)?;
+                (
+                    PosCommandInput::RoomChargeReversalReview(RoomChargeReversalReviewInput {
+                        id: id.clone(),
+                        expected_version,
+                        reason: reason.clone(),
+                    }),
+                    canonical(&[
+                        ("id", json_string(&id)),
+                        ("expectedVersion", expected_version.to_string()),
+                        ("reason", json_string(&reason)),
+                    ]),
+                )
+            }
+            PosOperation::SaleChargeToRoom => {
+                // TS pos-core.ts:1383 `base.extend({...})`.
+                object(
+                    value,
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "propertyId",
+                        "stayId",
+                        "expectedPropertyVersion",
+                    ],
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "propertyId",
+                        "stayId",
+                        "expectedPropertyVersion",
+                    ],
+                )?;
+                let id = text(value, "id")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                let property_id = text(value, "propertyId")?;
+                let stay_id = text(value, "stayId")?;
+                let expected_property_version =
+                    version(integer(value, "expectedPropertyVersion")?)?;
+                (
+                    PosCommandInput::SaleChargeToRoom(SaleChargeToRoomInput {
+                        id: id.clone(),
+                        expected_version,
+                        property_id: property_id.clone(),
+                        stay_id: stay_id.clone(),
+                        expected_property_version,
+                    }),
+                    canonical(&[
+                        ("id", json_string(&id)),
+                        ("expectedVersion", expected_version.to_string()),
+                        ("propertyId", json_string(&property_id)),
+                        ("stayId", json_string(&stay_id)),
+                        (
+                            "expectedPropertyVersion",
+                            expected_property_version.to_string(),
+                        ),
+                    ]),
+                )
+            }
+            PosOperation::SaleReverseRoomCharge => {
+                // TS pos-core.ts:1338 `base.extend({...})` (the rewritten
+                // approve_pms input carries the same fields).
+                object(
+                    value,
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "propertyId",
+                        "expectedPropertyVersion",
+                        "reason",
+                        "restockLineIds",
+                    ],
+                    &[
+                        "id",
+                        "expectedVersion",
+                        "propertyId",
+                        "expectedPropertyVersion",
+                        "reason",
+                    ],
+                )?;
+                let id = text(value, "id")?;
+                let expected_version = version(integer(value, "expectedVersion")?)?;
+                let property_id = text(value, "propertyId")?;
+                let expected_property_version =
+                    version(integer(value, "expectedPropertyVersion")?)?;
+                let reason = reason(&text(value, "reason")?)?;
+                let restock_line_ids = restock_line_ids(value)?;
+                (
+                    PosCommandInput::SaleReverseRoomCharge(SaleReverseRoomChargeInput {
+                        id: id.clone(),
+                        expected_version,
+                        property_id: property_id.clone(),
+                        expected_property_version,
+                        reason: reason.clone(),
+                        restock_line_ids: restock_line_ids.clone(),
+                    }),
+                    canonical(&[
+                        ("id", json_string(&id)),
+                        ("expectedVersion", expected_version.to_string()),
+                        ("propertyId", json_string(&property_id)),
+                        (
+                            "expectedPropertyVersion",
+                            expected_property_version.to_string(),
+                        ),
+                        ("reason", json_string(&reason)),
+                        ("restockLineIds", restock_canonical(&restock_line_ids)),
+                    ]),
+                )
+            }
         };
         Ok(Self {
             key,
@@ -3664,6 +4285,60 @@ pub fn parse_receipt_result(value: &str) -> Result<PosResult, BusinessError> {
                     state: state.to_owned(),
                 })
             }
+            Some("completed")
+                if object.get("tender").and_then(serde_json::Value::as_str)
+                    == Some("room_charge")
+                    && exact(&[
+                        "state",
+                        "tender",
+                        "propertyId",
+                        "stayId",
+                        "guestAccountEntryId",
+                    ])
+                    && version.is_none() =>
+            {
+                Some(PosAcknowledgement::RoomChargeCharged {
+                    property_id: text("propertyId")?,
+                    stay_id: text("stayId")?,
+                    guest_account_entry_id: text("guestAccountEntryId")?,
+                })
+            }
+            Some("requested") if exact(&["saleId", "state"]) && version.is_some() => {
+                Some(PosAcknowledgement::RoomChargeRequested {
+                    sale_id: text("saleId")?,
+                })
+            }
+            Some(state @ ("pos_approved" | "rejected"))
+                if exact(&["saleId", "state"]) && version.is_some() =>
+            {
+                Some(PosAcknowledgement::RoomChargeReviewed {
+                    sale_id: text("saleId")?,
+                    state: state.to_owned(),
+                })
+            }
+            Some("room_charge_reversed")
+                if exact(&[
+                    "saleId",
+                    "state",
+                    "reversalEntryId",
+                    "restoredCostMinor",
+                    "wastedCostMinor",
+                ]) && version.is_none() =>
+            {
+                let amount = |name: &str| -> Result<i64, BusinessError> {
+                    object
+                        .get(name)
+                        .and_then(serde_json::Value::as_i64)
+                        .filter(|value| (0..=9_007_199_254_740_991).contains(value))
+                        .ok_or_else(source_invalid)
+                };
+                Some(PosAcknowledgement::RoomChargeReversed {
+                    sale_id: text("saleId")?,
+                    reversal_entry_id: text("reversalEntryId")?,
+                    restored_cost_minor: amount("restoredCostMinor")?,
+                    wasted_cost_minor: amount("wastedCostMinor")?,
+                })
+            }
             Some("completed") if exact(&["state", "invoiceId"]) && version.is_some() => {
                 Some(PosAcknowledgement::SaleCompleted {
                     invoice_id: if object["invoiceId"].is_null() {
@@ -3676,6 +4351,11 @@ pub fn parse_receipt_result(value: &str) -> Result<PosResult, BusinessError> {
             None if !object.contains_key("state") && exact(&["saleId"]) && version.is_some() => {
                 Some(PosAcknowledgement::PaymentCreated {
                     sale_id: text("saleId")?,
+                })
+            }
+            None if !object.contains_key("state") && exact(&["imageId"]) && version.is_none() => {
+                Some(PosAcknowledgement::CatalogImage {
+                    image_id: text("imageId")?,
                 })
             }
             None if !object.contains_key("state") && exact(&[]) => None,
