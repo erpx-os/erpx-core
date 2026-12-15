@@ -2085,6 +2085,10 @@
     },
     {
       "method": "GET",
+      "path": "work/reports"
+    },
+    {
+      "method": "GET",
       "path": "routing-attention"
     },
     {
