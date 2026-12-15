@@ -103,7 +103,6 @@
     "./routes/holdings/[holdingSlug]/people-organization/benefits/[id]/page": "./src/routes/holdings/[holdingSlug]/people-organization/benefits/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/people-organization/benefits/page": "./src/routes/holdings/[holdingSlug]/people-organization/benefits/page.tsx",
     "./routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/people/roster/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/roster/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/explorer-detail/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/explorer-detail/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/hr-settings/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/hr-settings/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/leave/admin/route": "./src/routes/api/v1/holdings/[holdingSlug]/leave/admin/route.ts",

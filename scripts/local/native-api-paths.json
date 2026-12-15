@@ -1917,6 +1917,10 @@
     },
     {
       "method": "GET",
+      "path": "self-service/summary"
+    },
+    {
+      "method": "GET",
       "path": "work/summary"
     },
     {

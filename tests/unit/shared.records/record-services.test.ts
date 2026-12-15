@@ -5,14 +5,12 @@ import {createSourceRecordApplication} from "@erpx/records-server/application/so
 import {createBusinessEvidenceApplication} from "@erpx/records-server/application/business-evidence";
 import {createRequestPreviewApplication} from "@erpx/records-server/application/request-preview";
 import {createRequestPageApplication} from "@erpx/records-server/application/request-page";
-import {createSelfServiceApplication} from "@erpx/records-server/application/self-service";
 import {createRecordDomainDetailsApplication} from "@erpx/records-server/application/record-domain-details";
 import {createEmployeeRequestsApplication,type EmployeeRequestsRepository} from "@erpx/records-server/application/employee-requests";
 type SourceRecordPorts<Effect>=Parameters<typeof createSourceRecordApplication<Effect>>[0];
 type BusinessEvidencePorts<Effect>=Parameters<typeof createBusinessEvidenceApplication<Effect>>[0];
 type RequestPreviewPorts<Effect>=Parameters<typeof createRequestPreviewApplication<Effect>>[0];
 type RequestPagePorts<Effect>=Parameters<typeof createRequestPageApplication<Effect>>[0];
-type SelfServicePorts<Effect>=Parameters<typeof createSelfServiceApplication<Effect>>[0];
 type RecordDomainDetailsPorts<Effect>=Parameters<typeof createRecordDomainDetailsApplication<Effect>>[0];
 type EmployeeRequestsPorts<Effect>=Parameters<typeof createEmployeeRequestsApplication<Effect>>[0];
 import type {EmployeeRequest} from "@erpx/records-server/domain/employee-requests";
@@ -57,7 +55,6 @@ const route:ApprovalRoute={steps:[{userId:'reviewer',authority:'named',stage:'de
 test('route labels use supplied person facts and preserve unavailable reviewers as explicit placeholders',async()=>{const app=createRequestPreviewApplication(strict<RequestPreviewPorts<string>>({repository:{readNamedRoutePeople:async()=>({results:[{user_id:'reviewer',legal_name:'Reviewer'}]})}}));expect(await app.namedRoute(actor,route)).toMatchObject({steps:[{label:'department review',person:'Reviewer'},{label:'named',person:'Eligible reviewer'}],blockers:['Repair route'],setupPath:'/profiles/owner'});});
 const person:StaffPerson={person_id:'person',user_id:'owner',legal_name:'Owner',engagement_id:'engagement',engagement_version:1,company_id:'company',branch_id:'employee-branch',department_id:'employee-department',worker_type:'employee',start_date:'2020-01-01',end_date:null,manager_person_id:null,level_id:null,level_name:null,level_rank:null};
 test('request options adopt employee location only when it belongs to the selected workspace',async()=>{const facts={repository:{readRequestPageOptionsNodesResultcompanySettings:async()=>({results:[]}),readRequestPageOptionsNodesResultcompanySettings2:async()=>({currency:'THB'})},activeStaff:async()=>person};for(const allowed of [true,false]){const app=createRequestPageApplication(strict<RequestPagePorts<string>>({...facts,inServiceWorkspace:()=>allowed}));expect(await app.requestPageOptions(actor)).toMatchObject({branchId:allowed?'employee-branch':null,departmentId:allowed?'employee-department':null,currency:'THB'});}});
-test('self-service retains unavailable sections and never reports a false zero for unavailable Work',async()=>{const app=createSelfServiceApplication(strict<SelfServicePorts<string>>({clock:{now:()=>42},prepare:async()=>{},activeStaff:async()=>{throw new BusinessRuleError(409,'STAFF_LINK_REQUIRED','Missing');},leaveSummary:async()=>{throw Error('leave offline');},overtimeSetup:async()=>{throw new BusinessRuleError(409,'STAFF_LINK_REQUIRED','Missing');},workSnapshot:async()=>({items:[],unavailableSources:['Tasks']})}));const seed=await app.selfServiceSeed(actor);expect(seed.workCount).toBeNull();expect(seed.data).toMatchObject({asOf:42,staffSetupRequired:true,unavailableSources:['Leave','Tasks'],nextShift:null,leave:null});});
 test('employee request version guard binds retained owner row facts without a writer command',async()=>{
  const guard=vi.fn((_key:string,_kind:'request-version',_id:string,_company:string,_version:number,_state:string,_evidence:number)=>'owner-version');
  const repository=strict<EmployeeRequestsRepository<string>>({guard1:guard});

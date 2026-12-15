@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "9ff0070fa9f3102a9d3899be5c18462ce77092c6",
+  "sourceSha": "ed2990af1f53d3f90b252cee8b7d00bb4917c9f4",
   "generatedAt": "2026-12-15T13:03:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 195,
-    "remaining": 53,
-    "deleteReady": 40,
+    "retired": 196,
+    "remaining": 52,
+    "deleteReady": 41,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -1040,7 +1040,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holdingSlug}/self-service/summary",
@@ -1048,37 +1048,28 @@
             "GET"
           ],
           "owner": "records native_r3_self_service_summary (unmounted, ports pending)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/self-service/summary",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/self-service/summary"
       ],
-      "blockers": [
-        "WAIVER: composition ports backend pending — ActorPort/StaffPort/LeavePort/OvertimePort/WorkPort unbound (router+domain landed inert, r15w16); mount blocked on backend landing",
-        "WAIVER: home cache (cachedHomeRead) not reproduced (always fresh compute; response shape identical)",
-        "WAIVER: full canonicalUiHref destination selection not ported (routePrefixes subset only)"
-      ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "complete Rust route for every subpath/method",
         "remove TS SQL/business fallback",
         "add gateway entry and cutover test, then delete handler and app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
