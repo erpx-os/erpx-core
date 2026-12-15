@@ -6,9 +6,9 @@
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 222,
-    "remaining": 26,
-    "deleteReady": 67,
+    "retired": 223,
+    "remaining": 25,
+    "deleteReady": 68,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -12330,18 +12330,30 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/hospitality-tax-documents",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/pms/src/app/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route.ts"
       ],
       "blockers": [
-        "No Rust route at /hospitality-tax-documents; nativeTaxDocuments is a TS repository composing SQL, not an HTTP owner route",
-        "R3: invoice/document SELECTs and executeCommand/replayCommand run in TS; taxDocumentRequest parses the body in TS",
-        "Ledger task retire.finance.hospitality-tax-documents covers writers only, not this route"
+        "WAIVER: POST on this path is registered by the landed owner router but fails closed 503 FINANCE_HOSPITALITY_TAX_DOCUMENTS_UNAVAILABLE via the GET-only composition shim (GetOnlyHospitalityTaxBackend), with no POST gateway pin, until D1 is settled; the retired TS handler exported GET only and Rust receipt hashes are incompatible with the TS workflow fingerprint",
+        "WAIVER: owner TS hospitality-tax service (public/adapters/application/domain) + Front tax-documents GET (frontTaxDocumentView, Front catch-all register entry routes[40]) retained until the Front native-read rewire lands; handler route itself retired"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality-tax-documents",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality-tax-documents",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality-tax-documents"
+      ],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -12350,7 +12362,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
