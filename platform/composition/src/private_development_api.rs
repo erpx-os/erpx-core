@@ -17015,6 +17015,18 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || path.ends_with("/organization/owner-write")
             || path.ends_with("/organization/owner-write-plan")
             || path.ends_with("/system/collaboration/owner-write"));
+    // Public media content (idx232): booking/forms app hosts embed
+    // relative content URLs; their exact Hosts are admitted for this
+    // path only. The owner handler still requires an exact
+    // registered (host, slug) target before serving bytes.
+    let public_content_alias_host = *request.method() == axum::http::Method::GET
+        && matches!(
+            host,
+            "booking-dev-erpx.jesadakorn.com" | "forms-dev-erpx.jesadakorn.com"
+        )
+        && path.starts_with("/api/public/holdings/")
+        && path.contains("/media-publications/")
+        && path.ends_with("/content");
     let health_probe_host = *request.method() == axum::http::Method::GET
         && request.uri().path() == "/api/health"
         && matches!(
@@ -17025,6 +17037,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 | "console-dev-erpx.jesadakorn.com"
         );
     if state.policy.audience(host).is_none()
+        && !public_content_alias_host
         && !health_probe_host
         && !(host == state.loopback
             && (matches!(request.uri().path(), "/api/health" | "/api/ready")

@@ -457,11 +457,29 @@ mod tests {
             }),
             calls: calls.clone(),
         });
-        let router = public_content_router_with_readers(vec![(
-            target(),
-            reader,
-            Arc::new(FakeFiles),
-        )])
+        let router = public_content_router_with_readers(vec![
+            (
+                target(),
+                reader.clone(),
+                Arc::new(FakeFiles),
+            ),
+            (
+                PublicContentTarget {
+                    host: "booking-dev-erpx.jesadakorn.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                reader.clone(),
+                Arc::new(FakeFiles),
+            ),
+            (
+                PublicContentTarget {
+                    host: "forms-dev-erpx.jesadakorn.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                reader,
+                Arc::new(FakeFiles),
+            ),
+        ])
         .expect("router");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -497,6 +515,38 @@ mod tests {
         assert!(ok.ends_with("published-bytes"), "{ok}");
         assert_eq!(*calls.lock().unwrap(), 1);
 
+        let booking_alias = send(
+            "GET /api/public/holdings/acme/media-publications/pub-1/content HTTP/1.1\r\nHost: booking-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(booking_alias.contains(" 200 "), "{booking_alias}");
+        assert!(booking_alias.ends_with("published-bytes"), "{booking_alias}");
+        assert_eq!(*calls.lock().unwrap(), 2);
+
+        let booking_wrong_slug = send(
+            "GET /api/public/holdings/northstar/media-publications/pub-1/content HTTP/1.1\r\nHost: booking-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(booking_wrong_slug.contains(" 404 "), "{booking_wrong_slug}");
+
+        let forms_alias = send(
+            "GET /api/public/holdings/acme/media-publications/pub-1/content HTTP/1.1\r\nHost: forms-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(forms_alias.contains(" 200 "), "{forms_alias}");
+        assert!(forms_alias.ends_with("published-bytes"), "{forms_alias}");
+        assert_eq!(*calls.lock().unwrap(), 3);
+
+        let forms_wrong_slug = send(
+            "GET /api/public/holdings/northstar/media-publications/pub-1/content HTTP/1.1\r\nHost: forms-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(forms_wrong_slug.contains(" 404 "), "{forms_wrong_slug}");
+
         let wrong_host = send(
             "GET /api/public/holdings/acme/media-publications/pub-1/content HTTP/1.1\r\nHost: northstar.jesadakorn.com\r\nConnection: close\r\n\r\n"
                 .into(),
@@ -509,7 +559,7 @@ mod tests {
         )
         .await;
         assert!(wrong_slug.contains(" 404 "), "{wrong_slug}");
-        assert_eq!(*calls.lock().unwrap(), 1, "gated requests never reach the reader");
+        assert_eq!(*calls.lock().unwrap(), 3, "gated requests never reach the reader");
     }
 
     #[tokio::test]

@@ -2592,6 +2592,36 @@
       "path": "/api/public/booking/{holdingSlug}/{action}"
     },
     {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "booking-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "forms-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
       "host": "booking-dev-erpx.jesadakorn.com",
       "method": "GET",
       "path": "/api/public/booking/{holdingSlug}/{action}"
