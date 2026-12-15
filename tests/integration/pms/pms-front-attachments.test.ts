@@ -114,7 +114,7 @@ it.each(['disabled','enforced'] as const)('preserves original Hotel quarantine a
 });
 
 it('waits for an actual fenced Hotel source writer before its first snapshot and reads two Companies without hidden transaction retries',async()=>{
- const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{companyPurchaseReadLocks}=await import('@erpx/commercial-server/public/purchase-command-boundary');
+ const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{companyPurchaseReadLocks}=await import('@erpx/commercial-server/public/purchase-boundary-client');
  const other=await seedExpenseCompany(db,env.H001_FILES),second=await hotelRows(other);await purchase('active');await purchase('active',other.company);vi.stubEnv('ERPX_PMS_PACKAGE_ENFORCEMENT','enforced');
  const sources=[{actor:fixture.owner,propertyId,taskId},{actor:other.owner,...second}],files:{actor:typeof fixture.owner;propertyId:string;taskId:string;linkId:string}[]=[];
  for(const source of sources){const evidence=await seedAttachmentSet(db,source.actor,{targetType:'pms_task',targetId:source.taskId,componentKind:'action',purposeKey:'room_photo',expectedTargetVersion:1,mediaType:'image/png'}),objectKey=await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(evidence.sourceId).first<string>('object_key');if(!objectKey)throw Error('ACTUAL_HOTEL_FILE_REQUIRED');await env.H001_FILES.put(objectKey,'Retained private room evidence');files.push({...source,linkId:evidence.linkId});}
