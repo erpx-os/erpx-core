@@ -129,6 +129,10 @@ pub fn mount(
         target_hosts(),
         control.clone(),
     );
+    let platform_accounts = erpx_billing_server::public::platform_accounts_http::router(
+        target_hosts(),
+        control.clone(),
+    );
     let forecast = billing_forecast_router(forecast_targets)
         .map_err(|_| "PRIVATE_API_BILLING_R3_FORECAST_INVALID")?;
     let usage_bindings = config
@@ -186,7 +190,7 @@ pub fn mount(
         usage_platforms,
     )
     .map_err(|_| "PRIVATE_API_PLATFORM_BILLING_USAGE_INVALID")?;
-    Ok(router.merge(target).merge(forecast).merge(usage))
+    Ok(router.merge(target).merge(platform_accounts).merge(forecast).merge(usage))
 }
 
 #[cfg(test)]
