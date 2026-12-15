@@ -17,7 +17,7 @@ import {
   key,
 } from "../../support/helpers/expense-fixture";
 import {nativeTalentDetailPage} from "@erpx/talent-server/public/native-talent-detail-page";
-import { readPurchasedAccesses } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { readPurchasedAccesses } from "@erpx/commercial-server/public/purchase-boundary-client";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { consumeHireHandoff,hireConsumptionSchema,hireHandoffQueue } from "@erpx/people-payroll-server/public/people-handoffs";
 import {createPerson,createPersonSchema,createPayGroup,payGroupSchema} from "@erpx/people-payroll-server/public/people-payroll";
