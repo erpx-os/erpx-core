@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44041,
+    "revision": 44050,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:46:59.125Z",
-      "expiresAt": "2026-12-15T03:16:59.125Z",
+      "heartbeatAt": "2026-12-15T02:51:03.460Z",
+      "expiresAt": "2026-12-15T03:21:03.460Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -446390,8 +446390,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449005,23 +449005,23 @@
         "resources": [
           "owner:platform-administration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w92",
-          "claimedAt": "2026-12-15T02:43:09.512Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for L05 platform operations TS routes (migrate, operations root, recover) in docs/status/next-api-route-retirement.json. Read the register entries (status/deleteReady/rust[]/blockers) and grep platform/composition/src/private_development_api.rs mounts (read-only). For EVERY method and subpath, prove an executesSql Rust route covers it. ONLY if coverage is complete for all three route files: delete the 3 route.ts files (and their app re-exports if any in scope), add a route-gone retirement test mirroring existing patterns found by grep, run targeted vitest + tsc. If ANY gap exists: STOP, delete nothing, report BLOCKED with the exact gap table. Report to .scratch/dev/lanes/r10w92/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w92 proof BLOCKED (fail-closed, no deletions). Gaps and proof table in .scratch/dev/lanes/r10w92/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w92",
+          "at": "2026-12-15T02:51:04.642Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w92 proof BLOCKED (fail-closed, no deletions). Gaps and proof table in .scratch/dev/lanes/r10w92/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449039,23 +449039,23 @@
         "resources": [
           "owner:billing"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w93",
-          "claimedAt": "2026-12-15T02:43:11.073Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for L05 billing TS routes (ai-gateway, target, usage). Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage: delete the route.ts files in scope and run targeted vitest + tsc; report test placement for the lead (do not add test files outside allowedPaths). If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Note ai-gateway may be provider-blocked; prove or block explicitly. Report to .scratch/dev/lanes/r10w93/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w93 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w93/REPORT.md",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w93",
+          "at": "2026-12-15T02:51:05.459Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w93 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w93/REPORT.md"
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449076,23 +449076,23 @@
         "resources": [
           "owner:executive"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w94",
-          "claimedAt": "2026-12-15T02:43:12.667Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for L05 routes executive, brand, ai-providers catch-all, billing/forecast. Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage (catch-all requires exhaustive subpath proof): delete the route.ts files in scope, targeted vitest + tsc. If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Report to .scratch/dev/lanes/r10w94/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w94 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w94/REPORT.md",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w94",
+          "at": "2026-12-15T02:51:06.262Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w94 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w94/REPORT.md"
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449113,23 +449113,23 @@
         "resources": [
           "owner:workplace"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w95",
-          "claimedAt": "2026-12-15T02:43:14.219Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for L01/L02/L04 workplace TS routes finance/sales catch-all, expenses/preview, attachment-sets routes, attachment-links/status. Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage (catch-all requires exhaustive subpath proof): delete the route.ts files in scope, targeted vitest + tsc. If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Report to .scratch/dev/lanes/r10w95/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w95 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w95/REPORT.md",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w95",
+          "at": "2026-12-15T02:51:07.078Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w95 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w95/REPORT.md"
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449179,8 +449179,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w97",
           "claimedAt": "2026-12-15T02:45:59.192Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449213,8 +449213,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w98",
           "claimedAt": "2026-12-15T02:46:00.694Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449274,8 +449274,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w100",
           "claimedAt": "2026-12-15T02:46:03.200Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449308,8 +449308,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w101",
           "claimedAt": "2026-12-15T02:46:04.724Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449369,8 +449369,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w103",
           "claimedAt": "2026-12-15T02:46:07.212Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449403,8 +449403,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w104",
           "claimedAt": "2026-12-15T02:46:08.890Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449437,8 +449437,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w105",
           "claimedAt": "2026-12-15T02:46:10.505Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449471,8 +449471,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w106",
           "claimedAt": "2026-12-15T02:46:12.041Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449505,8 +449505,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w107",
           "claimedAt": "2026-12-15T02:46:13.609Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449566,8 +449566,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w109",
           "claimedAt": "2026-12-15T02:46:16.107Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449600,8 +449600,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w110",
           "claimedAt": "2026-12-15T02:46:17.673Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449661,8 +449661,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w112",
           "claimedAt": "2026-12-15T02:46:20.186Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449695,8 +449695,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w113",
           "claimedAt": "2026-12-15T02:46:21.811Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449729,8 +449729,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w114",
           "claimedAt": "2026-12-15T02:46:23.409Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449763,8 +449763,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w115",
           "claimedAt": "2026-12-15T02:46:24.949Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449797,8 +449797,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w116",
           "claimedAt": "2026-12-15T02:46:26.499Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449831,8 +449831,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w117",
           "claimedAt": "2026-12-15T02:46:28.090Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449892,8 +449892,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w119",
           "claimedAt": "2026-12-15T02:46:30.577Z",
-          "heartbeatAt": "2026-12-15T02:46:59.125Z",
-          "expiresAt": "2026-12-15T03:16:59.125Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449926,8 +449926,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w120",
           "claimedAt": "2026-12-15T02:47:00.711Z",
-          "heartbeatAt": "2026-12-15T02:47:00.711Z",
-          "expiresAt": "2026-12-15T03:17:00.711Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449960,8 +449960,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w121",
           "claimedAt": "2026-12-15T02:47:02.222Z",
-          "heartbeatAt": "2026-12-15T02:47:02.222Z",
-          "expiresAt": "2026-12-15T03:17:02.222Z",
+          "heartbeatAt": "2026-12-15T02:51:03.460Z",
+          "expiresAt": "2026-12-15T03:21:03.460Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449992,22 +449992,64 @@
         "resources": [
           "owner:records"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w122",
-          "claimedAt": "2026-12-15T02:47:03.828Z",
-          "heartbeatAt": "2026-12-15T02:47:03.828Z",
-          "expiresAt": "2026-12-15T03:17:03.828Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9cdc74c9877729694010adf58c5f93b4120969ff",
+        "lastPushedSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+            "sourceKind": "committed",
+            "note": "r10w122 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope records",
+            "result": "passed",
+            "before": 4,
+            "after": 0,
+            "sourceSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+            "sourceKind": "committed",
+            "note": "legacy files in records scope before=4 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+            "sourceKind": "committed",
+            "note": "r10w122 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope records",
+            "result": "passed",
+            "before": 4,
+            "after": 0,
+            "sourceSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+            "sourceKind": "committed",
+            "note": "legacy files in records scope before=4 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+            "sourceKind": "committed",
+            "note": "r10w122 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope records",
+            "result": "passed",
+            "before": 4,
+            "after": 0,
+            "sourceSha": "9cdc74c9877729694010adf58c5f93b4120969ff",
+            "sourceKind": "committed",
+            "note": "legacy files in records scope before=4 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Patch B pin sweep: the 3 TS inbox reader files were deleted (commit 7bcea19787, lane r10w91). Update or remove source-pins/config literals referencing the deleted files in scope, repointing to native Rust equivalents where the assertion still has meaning (see r10w91 REPORT lead-sweep section); preserve assertion intent, never weaken to pass. Zero deleted-file path literals in scope after. Targeted vitest + tsc (cargo check -p <crate> if Rust files touched). Report to .scratch/dev/lanes/r10w122/REPORT.md with before/after literal census.",
+        "nextAction": "r10w122 stamp migrated 9cdc74c9877729694010adf58c5f93b4120969ff",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -450019,20 +450061,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3756,
-      "migratedPackets": 3616,
+      "migratedPackets": 3617,
       "statusCounts": {
         "pending": 7,
-        "in_progress": 26,
+        "in_progress": 21,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3616,
-        "blocked": 107,
+        "migrated": 3617,
+        "blocked": 111,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:47:03.837Z",
+    "updatedAt": "2026-12-15T02:51:11.554Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
