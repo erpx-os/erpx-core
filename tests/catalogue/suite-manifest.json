@@ -182626,7 +182626,8 @@
         "operations"
       ],
       "files": [
-        "tests/unit/work_projection/native-switcher-route-gone.test.ts"
+        "tests/unit/work_projection/native-switcher-route-gone.test.ts",
+        "tests/unit/work_projection/page-layouts-route-gone.test.ts"
       ],
       "fixture": "none",
       "requires": {

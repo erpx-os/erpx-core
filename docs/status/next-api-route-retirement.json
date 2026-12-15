@@ -6,11 +6,11 @@
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 173,
-    "remaining": 75,
-    "deleteReady": 0,
+    "retired": 176,
+    "remaining": 72,
+    "deleteReady": 21,
     "catchAlls": 31,
-    "R3-ts-read": 70,
+    "R3-ts-read": 67,
     "R2-native-exec": 1,
     "R5-provider": 4,
     "R4-transport": 0,
@@ -3280,7 +3280,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/page-layouts/{page_key}",
@@ -3295,18 +3295,19 @@
       "consumers": [
         "apps/admin/src/app/api/v1/platform/page-layouts/[pageKey]/route.ts"
       ],
-      "blockers": [
-        "No exact Rust route for /api/v1/platform/page-layouts/{pageKey}; Rust serves /api/v1/holdings/{holding_slug}/page-layouts/{page_key}",
-        "R3: pageLayoutRequest still prepares and executes layout SQL in TypeScript",
-        "No configured ERPX_DEV_NATIVE_PATHS gateway entry for the platform path"
+      "blockers": [],
+      "gatewayEntries": [
+        "admin.jesadakorn.com|GET|/api/v1/platform/page-layouts/{pageKey}",
+        "admin.jesadakorn.com|POST|/api/v1/platform/page-layouts/{pageKey}",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/platform/page-layouts/{pageKey}",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/platform/page-layouts/{pageKey}"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Add native Platform page-layout route/rewrite or repoint callers to holding page-layout route",
         "Delete TS page-layout service SQL and handler"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -10954,7 +10955,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/page-layouts/{page_key}",
@@ -10982,12 +10983,17 @@
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route.ts",
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route.ts"
       ],
-      "blockers": [
-        "R3: page-layout adapter builds and executes SQL in TS (SELECT, advisory lock, db.batch) plus R2 nativeOwnerWrite statements",
-        "Rust page_layouts_http.rs router exists but has no Pg backend impl and is never mounted by composition",
-        "Account variant /api/v1/me/page-layouts/{page_key} has no Rust route at all"
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "erpx.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "ezze.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "erpx.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}",
+        "ezze.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey}"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -10996,7 +11002,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
@@ -11792,7 +11798,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [],
       "consumers": [
         "apps/recruit/src/app/api/v1/me/page-layouts/[pageKey]/route.ts",
@@ -11810,11 +11816,19 @@
         "apps/legal/src/app/api/v1/me/page-layouts/[pageKey]/route.ts",
         "apps/assets/src/app/api/v1/me/page-layouts/[pageKey]/route.ts"
       ],
-      "blockers": [
-        "No Rust route for /api/v1/me/page-layouts/{pageKey}; only the holding-scoped page_layouts_http.rs exists and it is unmounted",
-        "R3: account=true path runs the same TS SQL unit with CONTROL_DB and R2 nativeOwnerWrite statements"
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/me/page-layouts/{pageKey}",
+        "northstar.jesadakorn.com|GET|/api/v1/me/page-layouts/{pageKey}",
+        "erpx.jesadakorn.com|GET|/api/v1/me/page-layouts/{pageKey}",
+        "ezze.jesadakorn.com|GET|/api/v1/me/page-layouts/{pageKey}",
+        "account-dev-erpx.jesadakorn.com|GET|/api/v1/me/page-layouts/{pageKey}",
+        "acme.jesadakorn.com|POST|/api/v1/me/page-layouts/{pageKey}",
+        "northstar.jesadakorn.com|POST|/api/v1/me/page-layouts/{pageKey}",
+        "erpx.jesadakorn.com|POST|/api/v1/me/page-layouts/{pageKey}",
+        "ezze.jesadakorn.com|POST|/api/v1/me/page-layouts/{pageKey}",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/me/page-layouts/{pageKey}"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -11823,7 +11837,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
