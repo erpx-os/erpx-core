@@ -175,6 +175,8 @@ pub mod finance_asset_policy_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_instrument_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_business_contract_command;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_company_tool_command;
 #[cfg(feature = "existing-business")]
 pub mod commerce;

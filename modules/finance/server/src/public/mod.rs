@@ -155,6 +155,8 @@ pub mod finance_book_adjustment_workspace;
 pub mod finance_book_adjustment_workspace_http;
 pub mod finance_business_contract_workspace;
 pub mod finance_business_contract_workspace_http;
+pub mod finance_business_contract_command;
+pub mod finance_business_contract_command_http;
 pub mod company_tools_list;
 pub mod company_tools_list_http;
 pub mod company_tool_set;

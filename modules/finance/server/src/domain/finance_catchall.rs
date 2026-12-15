@@ -1198,7 +1198,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "business-contracts" && n == 1 {
-        return Ok(classified(Action::BusinessContractPrepare, DUE));
+        return Ok(classified(Action::BusinessContractPrepare, PINNED));
     }
     if s0 == "business-contracts" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject", "cancel"]) {
@@ -1207,7 +1207,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "bill" {
@@ -1215,7 +1215,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::BusinessContractBill {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2974,6 +2974,38 @@ mod tests {
             post(&["asset-policy-runs", "run-1", "approve"]).unwrap_err(),
             not_found()
         );
+    }
+
+    #[test]
+    fn business_contract_posts_are_native_pinned() {
+        let c = post(&["business-contracts"]).unwrap();
+        assert_eq!(c.action, Action::BusinessContractPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBusinessContract");
+        for action in ["approve", "reject", "cancel"] {
+            let c = post(&["business-contracts", "contract-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::BusinessContractDecide {
+                    id: "contract-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideBusinessContract");
+        }
+        let c = post(&["business-contracts", "contract-1", "bill"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::BusinessContractBill {
+                id: "contract-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBusinessBilling");
     }
 
     #[test]

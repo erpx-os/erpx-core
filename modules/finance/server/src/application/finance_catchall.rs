@@ -279,6 +279,26 @@ mod tests {
         let ts = classify_post(&["book-adjustments"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
+        // C5b: the business-contract POSTs flipped TsOnly ->
+        // PINNED (gateway-pinned, served by their PDA-mounted
+        // router, so the TS catch-all reports them unserved like
+        // any other pin). The route-level key gate and actor
+        // requirement are unchanged.
+        for segments in [
+            &["business-contracts"][..],
+            &["business-contracts", "contract-1", "approve"][..],
+            &["business-contracts", "contract-1", "reject"][..],
+            &["business-contracts", "contract-1", "cancel"][..],
+            &["business-contracts", "contract-1", "bill"][..],
+        ] {
+            let pinned_c5b = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_c5b), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed C5b post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         // C3: the instrument POSTs flipped TsOnly -> PINNED
         // (gateway-pinned, served by their PDA-mounted router, so
         // the TS catch-all reports them unserved like any other
