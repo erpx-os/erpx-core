@@ -591,9 +591,10 @@ impl LeaveAdministrationPort for PgLeaveAdministration {
 /// administration above. Every cross-owner field stays `None`, so its
 /// branches keep failing closed until composition supplies a port.
 pub fn pg_ports(pool: DatabasePool) -> PeopleCorePorts {
+    // Leave administration stays unwired here on purpose: the gated
+    // composition bind supplies it. Never spread an ungated leave read.
     PeopleCorePorts {
         levels: Some(Arc::new(PgStaffLevelsRead::new(pool.clone()))),
-        leave_administration: Some(Arc::new(PgLeaveAdministration::new(pool))),
         ..Default::default()
     }
 }

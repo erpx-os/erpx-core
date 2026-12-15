@@ -111,7 +111,6 @@ pub mod native_r3_evaluation;
 pub mod native_r3_leave_admin;
 pub mod native_r3_hire_handoff_pay_group;
 pub mod native_r3_hire_pay_groups;
-pub mod native_r3_hr_settings;
 pub mod native_r3_staff;
 pub mod native_r3_overtime_commands;
 pub(crate) mod overtime_evidence;

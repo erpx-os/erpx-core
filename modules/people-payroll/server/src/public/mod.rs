@@ -151,7 +151,6 @@ pub mod native_r3_evaluation;
 pub mod native_r3_roster;
 pub mod native_r3_explorer_detail;
 pub mod native_r3_leave_admin;
-pub mod native_r3_hr_settings;
 
 pub mod assistant_quota_sql;
 

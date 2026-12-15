@@ -100793,106 +100793,6 @@
       ]
     },
     {
-      "id": "people_payroll.hr-settings.integration",
-      "lane": "integration",
-      "owner": "people_payroll",
-      "modules": [
-        "people_payroll"
-      ],
-      "files": [
-        "tests/integration/people_payroll/people-hr-settings.test.ts"
-      ],
-      "fixture": "postgres",
-      "requires": {
-        "jobs": false,
-        "scanner": false
-      },
-      "ci": {
-        "critical": true,
-        "reason": "PostgreSQL-backed domain assertions retain durable transaction, current-authority, and company/data-scope regression in the PR baseline."
-      },
-      "apps": [
-        "people"
-      ],
-      "packages": [
-        "@erpx/agent-server",
-        "@erpx/assets-server",
-        "@erpx/benefits-server",
-        "@erpx/benefits-ui",
-        "@erpx/billing-ui",
-        "@erpx/brand-server",
-        "@erpx/collaboration-server",
-        "@erpx/collaboration-ui",
-        "@erpx/commerce-server",
-        "@erpx/commerce-ui",
-        "@erpx/commercial-server",
-        "@erpx/crm-server",
-        "@erpx/customer-360-server",
-        "@erpx/customer-authority-server",
-        "@erpx/ecommerce-server",
-        "@erpx/files-server",
-        "@erpx/finance-server",
-        "@erpx/finance-ui",
-        "@erpx/identity-access-server",
-        "@erpx/identity-access-ui",
-        "@erpx/inventory-server",
-        "@erpx/inventory-ui",
-        "@erpx/learning-server",
-        "@erpx/legal-server",
-        "@erpx/legal-ui",
-        "@erpx/maintenance-server",
-        "@erpx/manage-erpx-server",
-        "@erpx/manufacturing-server",
-        "@erpx/marketing-server",
-        "@erpx/marketing-ui",
-        "@erpx/operations-server",
-        "@erpx/organization-server",
-        "@erpx/organization-ui",
-        "@erpx/people-payroll-server",
-        "@erpx/people-payroll-ui",
-        "@erpx/planning-server",
-        "@erpx/platform-administration-server",
-        "@erpx/platform-catalogue",
-        "@erpx/platform-contracts",
-        "@erpx/platform-native-sdk",
-        "@erpx/platform-runtime-server",
-        "@erpx/platform-runtime-ui",
-        "@erpx/platform-shared-server",
-        "@erpx/platform-shared-ui",
-        "@erpx/platform-workplace",
-        "@erpx/pms-server",
-        "@erpx/pos-server",
-        "@erpx/procurement-server",
-        "@erpx/procurement-ui",
-        "@erpx/product-people-ui",
-        "@erpx/projects-server",
-        "@erpx/projects-ui",
-        "@erpx/quality-server",
-        "@erpx/quality-ui",
-        "@erpx/records-server",
-        "@erpx/records-ui",
-        "@erpx/sales-server",
-        "@erpx/sales-ui",
-        "@erpx/support-server",
-        "@erpx/support-ui",
-        "@erpx/talent-server",
-        "@erpx/work-projection-server",
-        "@erpx/work-projection-ui",
-        "@erpx/workflow-server"
-      ],
-      "postgres": {
-        "mode": "template",
-        "slots": [
-          "CONTROL_DB",
-          "H001_DB",
-          "H001_READ_DB"
-        ],
-        "migratedSlots": [
-          "H001_DB"
-        ]
-      }
-    },
-    {
       "id": "people_payroll.leave-approval.e2e",
       "lane": "e2e",
       "owner": "people_payroll",
@@ -192595,6 +192495,32 @@
       ],
       "packages": [
         "@erpx/pos-ui"
+      ]
+    },
+    {
+      "id": "people.native-people-hr-settings-route-gone.unit",
+      "lane": "unit",
+      "owner": "people",
+      "modules": [
+        "people-payroll"
+      ],
+      "files": [
+        "tests/unit/people/native-people-hr-settings-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "People hr-settings GET is native-owned in Rust slice B; the TS handler must never return."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/people-payroll-server"
       ]
     }
   ]

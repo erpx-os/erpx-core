@@ -641,11 +641,6 @@
     },
     {
       "runner": "vitest",
-      "file": "tests/unit/people_payroll/people-services.test.ts",
-      "title": "People working-time and move privacy new-person placement uses existing organization authority without exposing it to other HR readers"
-    },
-    {
-      "runner": "vitest",
       "file": "tests/unit/shared.architecture/test-selection.test.ts",
       "title": "rejects mixed run, non-owned and started ERPX realm browser targets before prerequisite writes"
     },
