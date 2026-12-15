@@ -460,10 +460,6 @@ pub fn legal_router(targets: Vec<LegalHttpTarget>) -> Result<Router, BusinessErr
             get(read_detail),
         )
         .route(
-            "/api/v1/holdings/{holding_slug}/legal/documents/{id}",
-            get(read_export),
-        )
-        .route(
             "/api/v1/holdings/{holding_slug}/legal/commands",
             post(command),
         )

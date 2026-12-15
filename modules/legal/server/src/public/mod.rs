@@ -208,3 +208,4 @@ pub mod native_rule_impact;
 pub mod native_r3_runtime_health {
     pub use crate::adapters::native_r3_runtime_health::*;
 }
+pub mod legal_gate;

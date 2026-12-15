@@ -3,13 +3,18 @@
 pub mod legal_document_bridge;
 #[cfg(feature = "legal-document-worker")]
 pub mod legal_document_worker;
-#[cfg(any(feature = "legal-pdf-worker", feature = "legal-document-worker"))]
+#[cfg(any(
+    feature = "legal-pdf-worker",
+    feature = "legal-document-worker",
+    feature = "existing-business"
+))]
 mod legal_owner_bridge;
 mod legal_wave3;
 #[cfg(any(
     feature = "legal-queue",
     feature = "legal-pdf-worker",
-    feature = "legal-document-worker"
+    feature = "legal-document-worker",
+    feature = "existing-business"
 ))]
 pub mod legal_owner_policy;
 #[cfg(feature = "legal-pdf-worker")]

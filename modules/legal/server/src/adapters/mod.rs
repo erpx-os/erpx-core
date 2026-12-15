@@ -106,3 +106,6 @@ pub(crate) mod postgres_destruction_bridge;
 pub(crate) mod postgres_destruction_fence;
 pub(crate) mod retention_execution;
 pub(crate) mod runtime_mutation_authority;
+pub(crate) mod legal_http_document_download;
+pub(crate) mod legal_http_release;
+pub(crate) mod postgres_legal_download;

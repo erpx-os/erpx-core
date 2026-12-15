@@ -7408,6 +7408,10 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut legal_auxiliary_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut legal_release_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut legal_document_download_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut legal_retention_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut legal_trust_targets = Vec::new();
@@ -9089,10 +9093,26 @@ async fn assemble_checked(
                     },
                 );
                 {
+                    let legal_store = {
+                        #[cfg(feature = "files-scan-worker")]
+                        let local = project_files_stores
+                            .get(&holding.registration.holding_id)
+                            .cloned();
+                        #[cfg(not(feature = "files-scan-worker"))]
+                        let local = None;
+                        crate::files_object_store::HoldingOriginalStore::from_runtime(
+                            &holding.registration.holding_id,
+                            &attachment_storage_environment,
+                            local,
+                            config.profile != Profile::Test,
+                        )
+                        .ok()
+                        .flatten()
+                    };
                     let legal_backend = Arc::new(crate::legal::LegalBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::legal::LegalService::new(
+Arc::new(crate::legal::LegalService::new(
                             authorizer.clone(),
                             crate::legal::LegalConfiguration::new(
                                 holding.registration.holding_id.clone(),
@@ -9100,6 +9120,7 @@ async fn assemble_checked(
                                 company.clone(),
                             ),
                             Arc::new(SharedClock(clock.clone())),
+                            legal_store.clone(),
                         )),
                     ));
                     legal_trust_targets.push(
@@ -9138,6 +9159,22 @@ async fn assemble_checked(
                             backend: legal_backend.clone(),
                         },
                     );
+                    #[cfg(feature = "existing-business")]
+                    legal_release_targets.push(erpx_legal_server::public::legal_gate::LegalReleaseHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: legal_backend.clone(),
+                    });
+                    #[cfg(feature = "existing-business")]
+                    legal_document_download_targets.push(
+                        erpx_legal_server::public::legal_gate::LegalDocumentDownloadHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: legal_backend.clone(),
+                        },
+                    );
                     legal_targets.push(erpx_legal_server::public::legal_records::LegalHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
@@ -9153,6 +9190,7 @@ async fn assemble_checked(
                                     company.clone(),
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
+                                legal_store.clone(),
                             )),
                         )),
                     });
@@ -14854,6 +14892,22 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_legal_server::public::auxiliary::legal_auxiliary_router(
                     legal_auxiliary_targets,
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !legal_release_targets.is_empty() {
+            router = router.merge(
+                erpx_legal_server::public::legal_gate::legal_release_router(legal_release_targets)
+                    .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !legal_document_download_targets.is_empty() {
+            router = router.merge(
+                erpx_legal_server::public::legal_gate::legal_document_download_router(
+                    legal_document_download_targets,
                 )
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
             );

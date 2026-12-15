@@ -19,3 +19,5 @@ pub(crate) mod signing;
 pub(crate) mod retention;
 pub(crate) mod runtime_preservation_authority;
 pub(crate) mod trust_management;
+pub(crate) mod legal_download;
+pub(crate) mod release_acceptance;
