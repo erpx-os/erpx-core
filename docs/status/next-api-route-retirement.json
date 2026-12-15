@@ -1,24 +1,32 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "09d16542bd4904638b09e576da3d7972b6acd5b1",
-  "generatedAt": "2026-12-15T20:13:51Z",
+  "sourceSha": "47b7367dca9c729494555059d567961c019c8498",
+  "generatedAt": "2026-12-15T20:23:03Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
     "retired": 235,
     "remaining": 13,
     "deleteReady": 81,
-    "catchAlls": 31,
-    "R3-ts-read": 62,
-    "R2-native-exec": 1,
-    "R5-provider": 4,
+    "catchAlls": 10,
+    "R3-ts-read": 13,
+    "R2-native-exec": 0,
+    "R5-provider": 0,
     "R4-transport": 0,
     "R1-native": 0
   },
   "lanes": [
     {
       "lane": "L01",
+      "handlers": 1,
+      "readyToDelete": 0,
+      "classes": {
+        "R3-ts-read": 1
+      }
+    },
+    {
+      "lane": "L02",
       "handlers": 2,
       "readyToDelete": 0,
       "classes": {
@@ -26,56 +34,40 @@
       }
     },
     {
-      "lane": "L02",
-      "handlers": 11,
-      "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 11
-      }
-    },
-    {
       "lane": "L03",
-      "handlers": 6,
+      "handlers": 5,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 6
-      }
-    },
-    {
-      "lane": "L04",
-      "handlers": 8,
-      "readyToDelete": 0,
-      "classes": {
-        "R5-provider": 3,
         "R3-ts-read": 5
       }
     },
     {
+      "lane": "L04",
+      "handlers": 0,
+      "readyToDelete": 0,
+      "classes": {}
+    },
+    {
       "lane": "L05",
-      "handlers": 14,
+      "handlers": 1,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 14,
-        "R5-provider": 1
+        "R3-ts-read": 1
       }
     },
     {
       "lane": "L06",
-      "handlers": 14,
+      "handlers": 1,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 13,
-        "R2-native-exec": 1
+        "R3-ts-read": 1
       }
     },
     {
       "lane": "L07",
-      "handlers": 3,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R2-native-exec": 1,
-        "R3-ts-read": 2
-      }
+      "classes": {}
     },
     {
       "lane": "L08",
@@ -85,72 +77,55 @@
     },
     {
       "lane": "L09",
-      "handlers": 3,
+      "handlers": 1,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 3
+        "R3-ts-read": 1
       }
     },
     {
       "lane": "L10",
-      "handlers": 8,
+      "handlers": 2,
       "readyToDelete": 0,
       "classes": {
-        "R2-native-exec": 1,
-        "R3-ts-read": 6,
-        "R5-provider": 1
+        "R3-ts-read": 2
       }
     },
     {
       "lane": "L11",
-      "handlers": 2,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 2
-      }
+      "classes": {}
     },
     {
       "lane": "L12",
-      "handlers": 8,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 5,
-        "R5-provider": 3
-      }
+      "classes": {}
     },
     {
       "lane": "L13",
-      "handlers": 32,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 32
-      }
+      "classes": {}
     },
     {
       "lane": "L14",
-      "handlers": 13,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 11,
-        "R5-provider": 2
-      }
+      "classes": {}
     },
     {
       "lane": "L15",
-      "handlers": 3,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 2,
-        "R5-provider": 1
-      }
+      "classes": {}
     },
     {
       "lane": "L16",
-      "handlers": 2,
+      "handlers": 0,
       "readyToDelete": 0,
-      "classes": {
-        "R3-ts-read": 2
-      }
+      "classes": {}
     }
   ],
   "routes": [
@@ -14033,16 +14008,16 @@
     }
   ],
   "routeFiles": {
-    "current": 376,
-    "app": 300,
-    "handlers": 76,
+    "current": 46,
+    "app": 21,
+    "handlers": 25,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
-    "retired": 727,
-    "retiredApp": 695,
-    "retiredHandlers": 83
+    "retired": 1179,
+    "retiredApp": 1023,
+    "retiredHandlers": 156
   }
 }
