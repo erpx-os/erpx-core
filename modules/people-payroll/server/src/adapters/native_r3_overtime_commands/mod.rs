@@ -15,6 +15,7 @@ mod application;
 mod domain;
 mod http;
 mod postgres;
+mod preview;
 
 pub use application::{
     OvertimeCommandPort, OvertimeFuture, OvertimePreviewPort, OvertimeWritePort,
@@ -30,6 +31,7 @@ pub use postgres::{
     SQL_OVERTIME_SET_NOTE, SQL_OVERTIME_SET_STATE, SQL_OVERTIME_SET_TOP_LEVEL,
     SQL_OVERTIME_STAGE_SNAPSHOT, SQL_OVERTIME_UPDATE_DETAILS, SQL_OVERTIME_UPSERT_ELIGIBILITY,
 };
+pub use preview::PgOvertimePreview;
 
 #[cfg(test)]
 mod tests {
