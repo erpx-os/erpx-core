@@ -620,7 +620,6 @@
 @source "../../../../modules/files/server/src/public/front-logo-facts.ts";
 @source "../../../../modules/files/server/src/public/leave-evidence-sources.ts";
 @source "../../../../modules/files/server/src/public/marketing-creative.ts";
-@source "../../../../modules/files/server/src/public/native-attachments.ts";
 @source "../../../../modules/files/server/src/public/overtime-evidence-facts.ts";
 @source "../../../../modules/files/server/src/public/pms-command-facts.ts";
 @source "../../../../modules/files/server/src/public/private-attachment-reads.ts";
@@ -3210,8 +3209,6 @@
 @source "../../../../platform/workplace/src/lib/native-learning.ts";
 @source "../../../../platform/workplace/src/lib/product-entry.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
