@@ -18,6 +18,15 @@ pub use crate::domain::hierarchy::{
     company_context,
 };
 
+pub mod workspace_choices {
+    pub use crate::adapters::workspace_choices::{
+        FrontActiveCompanyRow, FrontCompanyBrandRow, PgWorkspaceChoices,
+    };
+    pub use crate::domain::workspace_choices::{
+        AssignmentRow, BrandFact, ChoiceAssignment, HoldingIdentity, NodeRow, filter_assignments,
+        workspace_choice,
+    };
+}
 pub mod journal_flow_department;
 pub mod native_r3_business_readiness;
 

@@ -46,6 +46,8 @@ erpx-organization-server.workspace = true
 erpx-people-payroll-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 erpx-manage-erpx-server.workspace = true
+erpx-workflow-server.workspace = true
+uuid.workspace = true
 argon2.workspace = true
 scrypt.workspace = true
 getrandom.workspace = true
@@ -310,6 +312,10 @@ name = "technology_http"
 path = "../../../tests/unit/identity_access/rust-technology-http.test.rs"
 
 [[test]]
+name = "gpo_rules_http"
+path = "../../../tests/unit/identity_access/rust-gpo-rules-http.test.rs"
+
+[[test]]
 name = "position_gpo_directory"
 path = "../../../tests/unit/identity_access/rust-position-gpo-directory.test.rs"
 required-features = ["position-gpo-connector"]
@@ -319,16 +325,20 @@ name = "rfq_request_membership_postgres"
 path = "../../../tests/integration/identity_access/rust-rfq-request-membership-postgres.test.rs"
 
 [[test]]
-name = "account_entry_http"
-path = "../../../tests/unit/identity_access/rust-account-entry-http.test.rs"
-
-[[test]]
 name = "iam_platform_console_http"
 path = "../../../tests/unit/identity_access/rust-platform-iam-console-http.test.rs"
 
 [[test]]
 name = "iam_platform_assignment_user_http"
 path = "../../../tests/unit/identity_access/rust-platform-iam-assignment-user-http.test.rs"
+
+[[test]]
+name = "account_entry_http"
+path = "../../../tests/unit/identity_access/rust-account-entry-http.test.rs"
+
+[[test]]
+name = "account_iam_backend"
+path = "../../../tests/unit/identity_access/rust-account-iam-backend.test.rs"
 
 [[test]]
 name = "iam_console"

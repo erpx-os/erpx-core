@@ -84,7 +84,7 @@ pub struct ManageErpxContext {
     pub platform_assignment_ids: Vec<String>,
 }
 
-enum Bind {
+pub(crate) enum Bind {
     Text(String),
     Int(i64),
 }
@@ -110,7 +110,7 @@ fn numbered(sql: &str, count: usize) -> Result<String, BusinessError> {
 /// Execute one pinned plan on the caller's connection. Only the bind shapes
 /// used by this port are supported; anything else is a programming error
 /// surfaced as IAM unavailability rather than a partial read.
-async fn run_plan(
+pub(crate) async fn run_plan(
     connection: &mut PgConnection,
     kind: &str,
     binds: &[Bind],

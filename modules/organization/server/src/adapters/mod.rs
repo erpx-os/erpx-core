@@ -1,3 +1,4 @@
+pub(crate) mod workspace_choices;
 pub(crate) mod business_acceptance;
 pub(crate) mod authority_overview;
 pub(crate) mod native_r3_business_readiness;
