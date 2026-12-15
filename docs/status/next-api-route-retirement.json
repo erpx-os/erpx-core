@@ -1,16 +1,16 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "f0173bbcc9430d600f7fb7a6541ff4d39b214368",
+  "sourceSha": "08257bdbafc69947cbc33bdd0872287f51703061",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 177,
-    "remaining": 71,
-    "deleteReady": 22,
+    "retired": 178,
+    "remaining": 70,
+    "deleteReady": 23,
     "catchAlls": 31,
-    "R3-ts-read": 66,
+    "R3-ts-read": 65,
     "R2-native-exec": 1,
     "R5-provider": 4,
     "R4-transport": 0,
@@ -11258,8 +11258,16 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holdingSlug}/work/intake",
+          "methods": [
+            "GET"
+          ],
+          "owner": "work-projection work_intake_review_http + PgWorkIntakeReviewBackend (PDA-mounted, pin pre-existing)"
+        }
+      ],
       "consumers": [
         "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/work/intake/route.ts",
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/work/intake/route.ts",
@@ -11277,10 +11285,12 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/work/intake/route.ts"
       ],
       "blockers": [
-        "No Rust route at /work/intake; the capability gate (getWorkCapabilities) and all three kind branches are TS business logic",
-        "R3: directly imported owner adapters execute SQL for expense/leave/request-page options"
+        "WAIVER g1: leave purchase controls in enabled enforcement fail closed 503 (no LeavePurchaseProbe bound in PDA; expense probe only). Disabled-mode parity exact.",
+        "WAIVER g2: workContext authority hash key order may differ from TS JSON.stringify insertion order when authority non-null (pre-existing in mounted backend)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/work/intake"
+      ],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -11289,7 +11299,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",

@@ -498,7 +498,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route": "./src/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/work/intake/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/intake/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/work/review/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/review/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/work/summary/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/work/reports/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
