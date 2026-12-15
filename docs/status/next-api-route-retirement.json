@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "6b69fb1100516c0fbd0e636cc7cfa48256d27755",
-  "generatedAt": "2026-12-15T19:06:24Z",
+  "sourceSha": "b07b76e31ce3fb29b15f5737be8cbe919562b943",
+  "generatedAt": "2026-12-15T19:18:33Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 230,
-    "remaining": 18,
-    "deleteReady": 76,
+    "retired": 231,
+    "remaining": 17,
+    "deleteReady": 77,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -5288,23 +5288,32 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/posts/{post_id}/task",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/task/route.ts"
       ],
       "blockers": [
-        "R3: betaHandler task creation executes TS SQL through saveTask(db,...)",
-        "No Rust task-from-post route",
-        "No retirement test"
+        "WAIVER W-T3: TS taskSourceStatements also guards every deduped participant (creator/assignee/approvers) via sourceGuard after readablePost; Rust bind guards only source-participant-0 (actor). Closing needs a trait change (participants into bind or readable_post probes in save_task_mode) \u2014 follow-on owner task.",
+        "WAIVER W-PARITY: disposable-Holding receipt parity (create {id,state,version}, existing:true replay, forged body postId binds path post, projectId 422 POST_TASK_PROJECT, comment-selected create) and PDA binary smoke pending rebuild. Route-gone witnesses green (apps-posts 6 + beta-route-gone)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/posts/{id}/task"
+      ],
       "deletionPlan": [
-        "port post-to-task command to a native owner route",
-        "delete handler and re-exports"
+        "done: deep BetaTaskCreator ported (operations adapters/beta_task_creator.rs, serializable tx, path postId wins, projectId 422); composition posts_beta_bindings wires PgBetaBackend::with_task_creator + beta_backend PDA target; bind_task_source comment-hash corrected via source_snapshot; POST posts/{id}/task holdingPaths pin added (649->650) + proxy postsDetail bypass extended; TS task handler + launcher re-export + native-beta-task.ts + saveTask wiring deleted; apps-posts/beta route-gone witnesses green. Phase B ai-drafts [93] gated on AI env."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
