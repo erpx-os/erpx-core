@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 45622,
+    "revision": 45646,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r11",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T06:09:51.257Z",
-      "heartbeatAt": "2026-12-15T07:03:10.422Z",
-      "expiresAt": "2026-12-15T07:33:10.422Z",
+      "heartbeatAt": "2026-12-15T07:03:43.857Z",
+      "expiresAt": "2026-12-15T07:33:43.857Z",
       "generation": 359,
       "tokenHash": "860b0f768eff4782e12335413699f3fb8f1335b2521aff6b2709a279d231f1b6"
     },
@@ -450205,8 +450205,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r10w118",
           "claimedAt": "2026-12-15T06:34:11.432Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -450968,8 +450968,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "apps",
           "claimedAt": "2026-12-15T06:34:12.226Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -455145,8 +455145,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i12",
           "claimedAt": "2026-12-15T06:22:14.159Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -455779,8 +455779,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i24",
           "claimedAt": "2026-12-15T06:22:15.688Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -456927,8 +456927,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i26",
           "claimedAt": "2026-12-15T06:41:21.033Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457681,8 +457681,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r54",
           "claimedAt": "2026-12-15T06:33:50.276Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457785,8 +457785,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r57",
           "claimedAt": "2026-12-15T06:22:27.954Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457854,8 +457854,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r59",
           "claimedAt": "2026-12-15T06:22:29.476Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457958,8 +457958,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r62",
           "claimedAt": "2026-12-15T06:22:31.818Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457992,8 +457992,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r63",
           "claimedAt": "2026-12-15T06:22:32.589Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -458411,8 +458411,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r76",
           "claimedAt": "2026-12-15T06:33:51.075Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -458558,8 +458558,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r84",
           "claimedAt": "2026-12-15T06:35:03.145Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -458592,8 +458592,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r85",
           "claimedAt": "2026-12-15T06:33:41.512Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -460035,8 +460035,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r125",
           "claimedAt": "2026-12-15T06:40:08.340Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -460309,19 +460309,27 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "claim": {
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r133",
           "claimedAt": "2026-12-15T06:40:54.125Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "lane report reviewed .scratch/dev/lanes/r14r133/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "5c32744888e9082d60401ae5249ed9c8202a078f",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -460336,7 +460344,7 @@
         "resources": [
           "impl:r14r133"
         ],
-        "nextAction": "Implement upload_peel_off.rs per .scratch/dev/lanes/r14r99/REPORT.md (3 registry SQL kinds, journal->payment->writer precedence). cargo test files peel."
+        "nextAction": "impl delivered (cargo peel 5 passed), awaiting lead commit"
       },
       {
         "goalId": "G4",
@@ -460348,8 +460356,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r134",
           "claimedAt": "2026-12-15T06:40:55.763Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461117,8 +461125,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r152",
           "claimedAt": "2026-12-15T06:45:45.976Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461286,19 +461294,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r157",
-          "claimedAt": "2026-12-15T06:46:28.866Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "lane report reviewed .scratch/dev/lanes/r14r157/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "5c32744888e9082d60401ae5249ed9c8202a078f",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -461313,7 +461322,7 @@
         "resources": [
           "owner:reproof-r14r157"
         ],
-        "nextAction": "READ-ONLY exact NativeDailyPlanLedger code per .scratch/dev/lanes/r14r114/REPORT.md. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -461325,8 +461334,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r158",
           "claimedAt": "2026-12-15T06:46:55.317Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461354,19 +461363,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r159",
-          "claimedAt": "2026-12-15T06:49:51.549Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "lane report reviewed .scratch/dev/lanes/r14r159/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "5c32744888e9082d60401ae5249ed9c8202a078f",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -461381,7 +461391,7 @@
         "resources": [
           "owner:reproof-r14r159"
         ],
-        "nextAction": "READ-ONLY PDA smoke checklist for POS seed 201 chain per r14r80 acceptance list. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -461393,8 +461403,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r160",
           "claimedAt": "2026-12-15T06:50:57.359Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461427,8 +461437,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r161",
           "claimedAt": "2026-12-15T06:50:59.280Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461456,19 +461466,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r162",
-          "claimedAt": "2026-12-15T06:51:00.920Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "lane report reviewed .scratch/dev/lanes/r14r162/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "5c32744888e9082d60401ae5249ed9c8202a078f",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -461483,7 +461494,7 @@
         "resources": [
           "owner:reproof-r14r162"
         ],
-        "nextAction": "READ-ONLY exact TS patch for pos receipt collateral (ternary + early-return branches) per r14r82. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -461495,8 +461506,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r163",
           "claimedAt": "2026-12-15T06:51:02.751Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461529,8 +461540,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r164",
           "claimedAt": "2026-12-15T06:51:04.635Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461563,8 +461574,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r165",
           "claimedAt": "2026-12-15T06:51:06.663Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461597,8 +461608,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r166",
           "claimedAt": "2026-12-15T06:51:08.505Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461631,8 +461642,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r167",
           "claimedAt": "2026-12-15T06:51:10.527Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461665,8 +461676,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r168",
           "claimedAt": "2026-12-15T06:51:12.383Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461699,8 +461710,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r169",
           "claimedAt": "2026-12-15T06:51:14.298Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461733,8 +461744,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r170",
           "claimedAt": "2026-12-15T06:51:16.093Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461767,8 +461778,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r171",
           "claimedAt": "2026-12-15T06:51:41.287Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461801,8 +461812,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r172",
           "claimedAt": "2026-12-15T06:51:42.951Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461835,8 +461846,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r173",
           "claimedAt": "2026-12-15T06:52:10.035Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461869,8 +461880,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r174",
           "claimedAt": "2026-12-15T06:52:11.826Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461903,8 +461914,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r175",
           "claimedAt": "2026-12-15T06:52:45.776Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461937,8 +461948,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r176",
           "claimedAt": "2026-12-15T06:52:47.906Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -461971,8 +461982,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r177",
           "claimedAt": "2026-12-15T06:52:50.104Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462005,8 +462016,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r178",
           "claimedAt": "2026-12-15T06:58:58.131Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462039,8 +462050,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r179",
           "claimedAt": "2026-12-15T06:58:59.812Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462073,8 +462084,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r180",
           "claimedAt": "2026-12-15T06:59:01.528Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462107,8 +462118,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r181",
           "claimedAt": "2026-12-15T06:59:03.198Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462141,8 +462152,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r182",
           "claimedAt": "2026-12-15T06:59:05.441Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462175,8 +462186,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r183",
           "claimedAt": "2026-12-15T06:59:07.881Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462209,8 +462220,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r184",
           "claimedAt": "2026-12-15T06:59:10.758Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462243,8 +462254,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r185",
           "claimedAt": "2026-12-15T06:59:12.432Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462277,8 +462288,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r186",
           "claimedAt": "2026-12-15T06:59:14.162Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462311,8 +462322,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r187",
           "claimedAt": "2026-12-15T06:59:15.792Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462345,8 +462356,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r188",
           "claimedAt": "2026-12-15T06:59:17.473Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462379,8 +462390,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r189",
           "claimedAt": "2026-12-15T06:59:53.812Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462413,8 +462424,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r190",
           "claimedAt": "2026-12-15T06:59:55.413Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462447,8 +462458,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r191",
           "claimedAt": "2026-12-15T06:59:57.277Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462481,8 +462492,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r192",
           "claimedAt": "2026-12-15T06:59:58.871Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462515,8 +462526,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r193",
           "claimedAt": "2026-12-15T07:00:00.512Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462584,8 +462595,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r195",
           "claimedAt": "2026-12-15T07:00:52.128Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462653,8 +462664,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r197",
           "claimedAt": "2026-12-15T07:00:55.400Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462687,8 +462698,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r198",
           "claimedAt": "2026-12-15T07:00:57.073Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462721,8 +462732,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r199",
           "claimedAt": "2026-12-15T07:00:58.679Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462750,19 +462761,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r200",
-          "claimedAt": "2026-12-15T07:01:24.694Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "lane report reviewed .scratch/dev/lanes/r14r200/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "5c32744888e9082d60401ae5249ed9c8202a078f",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -462777,7 +462789,7 @@
         "resources": [
           "owner:reproof-r14r200"
         ],
-        "nextAction": "READ-ONLY GET pin landing checklist for PMS setup (453->454 index 87) per r14r154. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -462789,8 +462801,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r201",
           "claimedAt": "2026-12-15T07:01:26.352Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462823,8 +462835,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r202",
           "claimedAt": "2026-12-15T07:01:57.274Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462857,8 +462869,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r203",
           "claimedAt": "2026-12-15T07:01:59.001Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462891,8 +462903,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r204",
           "claimedAt": "2026-12-15T07:02:00.777Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462925,8 +462937,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r205",
           "claimedAt": "2026-12-15T07:02:31.694Z",
-          "heartbeatAt": "2026-12-15T07:03:10.422Z",
-          "expiresAt": "2026-12-15T07:33:10.422Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462959,8 +462971,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r206",
           "claimedAt": "2026-12-15T07:03:17.421Z",
-          "heartbeatAt": "2026-12-15T07:03:17.421Z",
-          "expiresAt": "2026-12-15T07:33:17.421Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -462993,8 +463005,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r207",
           "claimedAt": "2026-12-15T07:03:19.133Z",
-          "heartbeatAt": "2026-12-15T07:03:19.133Z",
-          "expiresAt": "2026-12-15T07:33:19.133Z",
+          "heartbeatAt": "2026-12-15T07:03:43.857Z",
+          "expiresAt": "2026-12-15T07:33:43.857Z",
           "generation": 359
         },
         "baseSha": null,
@@ -463016,6 +463028,176 @@
           "owner:reproof-r14r207"
         ],
         "nextAction": "READ-ONLY exact POST overtime-requests pin landing steps (paths json rows + PgOvertimeCreate wiring sites) per r14r196. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r208",
+          "claimedAt": "2026-12-15T07:03:56.918Z",
+          "heartbeatAt": "2026-12-15T07:03:56.918Z",
+          "expiresAt": "2026-12-15T07:33:56.918Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r208.pos-seedcapture-arm",
+        "owner": "inventory",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r208.pos-seedcapture-arm",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r208/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r208"
+        ],
+        "nextAction": "READ-ONLY exact composition SeedCapture POS dispatch patch per r14r159 section6 + r14r146. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r209",
+          "claimedAt": "2026-12-15T07:03:58.637Z",
+          "heartbeatAt": "2026-12-15T07:03:58.637Z",
+          "expiresAt": "2026-12-15T07:33:58.637Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r209.dailyplan-audit-id",
+        "owner": "work-projection",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r209.dailyplan-audit-id",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r209/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r209"
+        ],
+        "nextAction": "READ-ONLY audit/outbox id wp-daily-plan segment decision per r14r157 ambiguity (r14r114 vs executor parity). Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r210",
+          "claimedAt": "2026-12-15T07:04:00.321Z",
+          "heartbeatAt": "2026-12-15T07:04:00.321Z",
+          "expiresAt": "2026-12-15T07:34:00.321Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r210.pos-receipt-land",
+        "owner": "inventory",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r210.pos-receipt-land",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r210/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r210"
+        ],
+        "nextAction": "READ-ONLY TS patch landing checklist for pos receipt collateral per r14r162. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r211",
+          "claimedAt": "2026-12-15T07:04:02.023Z",
+          "heartbeatAt": "2026-12-15T07:04:02.023Z",
+          "expiresAt": "2026-12-15T07:34:02.023Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r211.pms-setup-parity",
+        "owner": "hospitality",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r211.pms-setup-parity",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r211/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r211"
+        ],
+        "nextAction": "READ-ONLY exact 21-case parity vectors for PMS setup Gate 1 per r14r200. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r212",
+          "claimedAt": "2026-12-15T07:04:03.723Z",
+          "heartbeatAt": "2026-12-15T07:04:03.723Z",
+          "expiresAt": "2026-12-15T07:34:03.723Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r212.files-peeloff-land",
+        "owner": "files",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r212.files-peeloff-land",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r212/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r212"
+        ],
+        "nextAction": "READ-ONLY pin landing checklist for files upload_peel_off per r14r133 + r14r99. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -463028,8 +463210,8 @@
       "migratedPackets": 3665,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 9,
-        "ready_for_integration": 16,
+        "in_progress": 8,
+        "ready_for_integration": 17,
         "integrating": 0,
         "migrated": 3665,
         "blocked": 147,
@@ -463038,7 +463220,7 @@
       }
     },
     "lastCoordinatorGeneration": 359,
-    "updatedAt": "2026-12-15T07:03:19.142Z",
+    "updatedAt": "2026-12-15T07:04:03.732Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
