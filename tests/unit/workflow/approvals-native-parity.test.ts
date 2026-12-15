@@ -77,7 +77,7 @@ describe('approvals native parity (W11)', () => {
   it('browser routes and the {data} envelope match TS, with no oversight shape', async () => {
     const http = await read('modules/workflow/server/src/adapters/staff_approvals_http.rs');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/approvals"');
-    expect(http).toContain('"/api/v1/holdings/{holding_slug}/approvals/{id}/reroute"');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/approvals/{*path}"');
     expect(http).toContain('{"data": self.data}');
     const code = http.split('#[cfg(test)]')[0].split('\n').filter((line) => !line.trimStart().startsWith('//!')).join('\n');
     expect(code).not.toContain('evaluatedAt');

@@ -1,4 +1,4 @@
-//! Public owner-local Staff approvals HTTP router (exact browser paths).
+//! Public owner-local Staff approvals HTTP router (browser catch-all dispatch).
 pub use crate::adapters::staff_approvals_http::{
     StaffApprovalHttpBackend, StaffApprovalHttpCommand, StaffApprovalHttpFuture,
     StaffApprovalHttpRequest, StaffApprovalHttpResponse, StaffApprovalHttpTarget,

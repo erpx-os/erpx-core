@@ -1,20 +1,26 @@
 //! Owner-local HTTP ingress for the browser Staff approvals paths.
 //!
-//! Routes are the exact browser paths retained by `approvals/[[...path]]`
-//! (`GET ""` queue, `POST {id}/reroute`): transport mirrors the TS
-//! `staffHandler("approvals")` contract — origin-if-present equality, a
-//! required Idempotency-Key on POST, `422 INVALID_JSON` on unparseable
-//! bodies, zod-shaped `422 VALIDATION_FAILED` on invalid input, and the
-//! `{data}` envelope (no oversight `evaluatedAt`/`approvals`/`context`).
-//! Session, Company authority, the beta expense gate and the command
-//! ledger stay behind [`StaffApprovalHttpBackend`] (composition).
+//! Mirrors the TS `approvals/[[...path]]` route plus `staffHandler`:
+//! `GET` on any subpath returns the queue with no Origin gate. `POST`
+//! dispatch: exact `{id}/reroute` first tries the native task command
+//! (JSON parsed before the origin/key gates, key defaulting to `""`;
+//! only `APPROVAL_INSTANCE_NOT_FOUND` falls back to the retained reroute,
+//! native-unavailable codes map to `503 NATIVE_APPROVAL_REROUTE_UNAVAILABLE`);
+//! `{id}/reroute/...` goes straight to the retained reroute; every other
+//! POST runs origin-if-present, required-key and JSON gates, then the
+//! `404 "Staff action not found."` envelope. Unparseable bodies fail as
+//! uniform `422 INVALID_JSON` (superseding the TS throw), invalid input
+//! as zod-shaped `422 VALIDATION_FAILED`, successes use the `{data}`
+//! envelope (no oversight `evaluatedAt`/`approvals`/`context`). Session,
+//! Company authority, the beta expense gate and the command ledger stay
+//! behind [`StaffApprovalHttpBackend`] (composition).
 use crate::domain::staff_approvals::StaffRerouteInput;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -34,6 +40,17 @@ pub enum StaffApprovalHttpCommand {
     Reroute {
         id: String,
         input: StaffRerouteInput,
+        key: String,
+    },
+    /// Native task reroute attempt (`task.approval.reroute` only), mirroring
+    /// the TS route intercept: the HTTP layer already parsed the JSON body
+    /// and defaulted a missing key to `""`, before any origin/key gate. The
+    /// backend must try ONLY the native task command and fail with
+    /// `APPROVAL_INSTANCE_NOT_FOUND` when the instance is not a task
+    /// approval; this layer then falls back to the retained reroute above.
+    TaskReroute {
+        id: String,
+        body: Value,
         key: String,
     },
 }
@@ -91,6 +108,19 @@ fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "STAFF_APPROVAL_CONFIGURATION_INVALID",
         "Use exact distinct registered Holding targets.",
+    )
+}
+fn invalid_json() -> BusinessError {
+    BusinessError::invalid("INVALID_JSON", "Use valid JSON.")
+}
+fn action_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Staff action not found.")
+}
+fn task_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_APPROVAL_REROUTE_UNAVAILABLE",
+        "The native Approval owner is unavailable.",
     )
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -205,36 +235,54 @@ pub fn staff_approval_http_router(
         }
     }
     Ok(Router::new()
-        .route("/api/v1/holdings/{holding_slug}/approvals", get(read_queue))
         .route(
-            "/api/v1/holdings/{holding_slug}/approvals/{id}/reroute",
-            post(command_reroute),
+            "/api/v1/holdings/{holding_slug}/approvals",
+            get(read_queue).post(command_post),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/approvals/{*path}",
+            get(read_queue_wild).post(command_post_wild),
         )
         .with_state(Arc::new(StaffApprovalHttpState {
             targets: configured,
         })))
 }
 
+async fn run_queue(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    headers: HeaderMap,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let target = target(state, &headers, slug)?;
+    target
+        .backend
+        .execute(StaffApprovalHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            command: StaffApprovalHttpCommand::Queue,
+        })
+        .await
+}
+
+/// TS GET has no Origin gate and ignores the subpath (bare queue).
 async fn read_queue(
     State(state): State<Arc<StaffApprovalHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    let result = async move {
-        let target = target(&state, request.headers(), &slug)?;
-        ensure_origin(target, request.headers())?;
-        let headers = request.headers().clone();
-        target
-            .backend
-            .execute(StaffApprovalHttpRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                command: StaffApprovalHttpCommand::Queue,
-            })
-            .await
-    }
-    .await;
+    reply(run_queue(&state, &slug, request.headers().clone()).await)
+}
+
+async fn read_queue_wild(
+    State(state): State<Arc<StaffApprovalHttpState>>,
+    Path((slug, _path)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    reply(run_queue(&state, &slug, request.headers().clone()).await)
+}
+
+fn reply(result: Result<StaffApprovalHttpResponse, BusinessError>) -> Response {
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
@@ -247,8 +295,18 @@ mod tests {
     use erpx_platform_runtime_server::public::http_support::serve;
     use std::sync::Mutex;
 
+    #[derive(Clone, Copy)]
+    enum TaskMode {
+        Fallback,
+        Ok,
+        Unavailable,
+        ConfigInvalid,
+        Conflict,
+    }
+
     struct Probe {
         seen: Arc<Mutex<Vec<String>>>,
+        task: TaskMode,
     }
     impl StaffApprovalHttpBackend for Probe {
         fn execute<'a>(
@@ -277,21 +335,70 @@ mod tests {
                             }),
                         })
                     }
+                    StaffApprovalHttpCommand::TaskReroute { id, body, key } => {
+                        let reason = body
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        self.seen
+                            .lock()
+                            .unwrap()
+                            .push(format!("task-reroute:{id}:{key}:{reason}"));
+                        match self.task {
+                            TaskMode::Ok => Ok(StaffApprovalHttpResponse {
+                                data: serde_json::json!({
+                                    "id": "rec-9", "instanceId": id, "version": 9
+                                }),
+                            }),
+                            TaskMode::Fallback => Err(BusinessError::new(
+                                FailureKind::NotFound,
+                                "APPROVAL_INSTANCE_NOT_FOUND",
+                                "The approval instance is not available.",
+                            )),
+                            TaskMode::Unavailable => Err(BusinessError::new(
+                                FailureKind::Unavailable,
+                                "NATIVE_OPERATIONS_UNAVAILABLE",
+                                "The native Operations service is unavailable.",
+                            )),
+                            TaskMode::ConfigInvalid => Err(BusinessError::new(
+                                FailureKind::Unavailable,
+                                "NATIVE_OPERATIONS_CONFIGURATION_INVALID",
+                                "Operations transport is misconfigured.",
+                            )),
+                            TaskMode::Conflict => Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "TASK_REROUTE_CONFLICT",
+                                "Conflicting task reroute.",
+                            )),
+                        }
+                    }
                 }
             })
         }
     }
 
-    fn target(seen: Arc<Mutex<Vec<String>>>) -> StaffApprovalHttpTarget {
+    fn target_mode(
+        seen: Arc<Mutex<Vec<String>>>,
+        task: TaskMode,
+    ) -> StaffApprovalHttpTarget {
         StaffApprovalHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend: Arc::new(Probe { seen }),
+            backend: Arc::new(Probe { seen, task }),
         }
     }
+    fn target(seen: Arc<Mutex<Vec<String>>>) -> StaffApprovalHttpTarget {
+        target_mode(seen, TaskMode::Fallback)
+    }
     async fn start(seen: Arc<Mutex<Vec<String>>>) -> std::net::SocketAddr {
-        let router = staff_approval_http_router(vec![target(seen)]).unwrap();
+        start_mode(seen, TaskMode::Fallback).await
+    }
+    async fn start_mode(
+        seen: Arc<Mutex<Vec<String>>>,
+        task: TaskMode,
+    ) -> std::net::SocketAddr {
+        let router = staff_approval_http_router(vec![target_mode(seen, task)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -365,10 +472,13 @@ mod tests {
             body,
             serde_json::json!({"data": {"id": "rec-1", "instanceId": "inst-1", "version": 5}})
         );
+        // Exact reroute tries the native task command first; the probe's
+        // APPROVAL_INSTANCE_NOT_FOUND falls back to the retained reroute.
         assert_eq!(
             *seen.lock().unwrap(),
             vec![
                 "queue".to_owned(),
+                "task-reroute:inst-1:key-1:  Approver left  ".to_owned(),
                 "reroute:inst-1:4:key-1:Approver left".to_owned()
             ]
         );
@@ -454,39 +564,288 @@ mod tests {
             body,
             serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Not found."}})
         );
+        // Every parseable exact-reroute POST above attempted the native task
+        // command first (key defaulting to ""); the retained reroute was
+        // never reached because a gate or zod failed during the fallback.
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "task-reroute:inst-1::  Approver left  ".to_owned(),
+                "task-reroute:inst-1:k:abc".to_owned(),
+                "task-reroute:inst-1:k:  Approver left  ".to_owned(),
+                "task-reroute:inst-1::  Approver left  ".to_owned()
+            ]
+        );
+    }
+
+    fn get(path: &str, headers: &[(&str, &str)]) -> String {
+        let mut raw = format!(
+            "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n"
+        );
+        for (name, value) in headers {
+            raw.push_str(&format!("{name}: {value}\r\n"));
+        }
+        raw.push_str("\r\n");
+        raw
+    }
+
+    #[tokio::test]
+    async fn wild_get_queue_ignores_subpath_and_origin() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        for (path, headers) in [
+            (
+                "/api/v1/holdings/acme/approvals/anything/deep",
+                vec![("Origin", "https://evil.example.test")],
+            ),
+            (
+                "/api/v1/holdings/acme/approvals",
+                vec![("Origin", "https://evil.example.test")],
+            ),
+        ] {
+            let (status, body) = http(addr, &get(path, &headers)).await;
+            assert_eq!(status, 200);
+            assert_eq!(body["data"][0]["id"], "inst-1");
+        }
+        assert_eq!(*seen.lock().unwrap(), vec!["queue".to_owned(); 2]);
+    }
+
+    #[tokio::test]
+    async fn post_fallthrough_runs_gates_then_action_not_found() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        for path in [
+            "/api/v1/holdings/acme/approvals",
+            "/api/v1/holdings/acme/approvals/inst-1",
+            "/api/v1/holdings/acme/approvals/inst-1/bogus",
+        ] {
+            let (status, body) =
+                http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
+            assert_eq!(status, 404);
+            assert_eq!(
+                body,
+                serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Staff action not found."}})
+            );
+        }
+        // The retained gates still run before the action 404.
+        let (status, body) = http(
+            addr,
+            &post("/api/v1/holdings/acme/approvals/inst-1/bogus", &[], GOOD),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        let (status, body) = http(
+            addr,
+            &post(
+                "/api/v1/holdings/acme/approvals/inst-1/bogus",
+                &[
+                    ("Idempotency-Key", "k"),
+                    ("Origin", "https://evil.example.test"),
+                ],
+                GOOD,
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
+        let (status, body) = http(
+            addr,
+            &post(
+                "/api/v1/holdings/acme/approvals/inst-1/bogus",
+                &[("Idempotency-Key", "k")],
+                "{nope",
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "INVALID_JSON");
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn task_reroute_precedes_retained_gates() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start_mode(seen.clone(), TaskMode::Ok).await;
+        let path = "/api/v1/holdings/acme/approvals/inst-1/reroute";
+        // No Origin and no key: the task attempt still runs (key defaults "").
+        let (status, body) = http(addr, &post(path, &[], GOOD)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({"data": {"id": "rec-9", "instanceId": "inst-1", "version": 9}})
+        );
+        // JSON is parsed before the retained key gate on this path.
+        let (status, body) = http(addr, &post(path, &[], "{nope")).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "INVALID_JSON");
+        // Longer reroute subpaths skip the task attempt (retained-only).
+        let deep = format!("{path}/extra");
+        let (status, body) = http(addr, &post(&deep, &[], GOOD)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        let (status, body) =
+            http(addr, &post(&deep, &[("Idempotency-Key", "k")], GOOD)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({"data": {"id": "rec-1", "instanceId": "inst-1", "version": 5}})
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "task-reroute:inst-1::  Approver left  ".to_owned(),
+                "reroute:inst-1:4:k:Approver left".to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn task_unavailable_maps_to_503_and_other_errors_pass_through() {
+        let path = "/api/v1/holdings/acme/approvals/inst-1/reroute";
+        for mode in [TaskMode::Unavailable, TaskMode::ConfigInvalid] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let addr = start_mode(seen, mode).await;
+            let (status, body) =
+                http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
+            assert_eq!(status, 503);
+            assert_eq!(
+                body,
+                serde_json::json!({"error": {"code": "NATIVE_APPROVAL_REROUTE_UNAVAILABLE", "message": "The native Approval owner is unavailable."}})
+            );
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start_mode(seen, TaskMode::Conflict).await;
+        let (status, body) =
+            http(addr, &post(path, &[("Idempotency-Key", "k")], GOOD)).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "TASK_REROUTE_CONFLICT", "message": "Conflicting task reroute."}})
+        );
     }
 }
 
-async fn command_reroute(
+async fn run_reroute(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    headers: &HeaderMap,
+    id: String,
+    input: StaffRerouteInput,
+    key: String,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let target = target(state, headers, slug)?;
+    target
+        .backend
+        .execute(StaffApprovalHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            command: StaffApprovalHttpCommand::Reroute { id, input, key },
+        })
+        .await
+}
+
+async fn run_task_reroute(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    headers: &HeaderMap,
+    id: String,
+    body: Value,
+    key: String,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let target = target(state, headers, slug)?;
+    target
+        .backend
+        .execute(StaffApprovalHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            command: StaffApprovalHttpCommand::TaskReroute { id, body, key },
+        })
+        .await
+}
+
+async fn json_body(request: Request) -> Result<Value, BusinessError> {
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| invalid_json())?;
+    serde_json::from_slice(&bytes).map_err(|_| invalid_json())
+}
+
+/// POST dispatch mirroring the TS route + retained chain. Unknown targets
+/// fail before every gate and before the task attempt. Exact
+/// `{id}/reroute` tries the native task command first (JSON before the
+/// origin/key gates, key defaulting to `""`); only
+/// `APPROVAL_INSTANCE_NOT_FOUND` falls back to the retained reroute, and
+/// native-unavailable codes map to the reroute owner's 503. Longer
+/// `{id}/reroute/...` subpaths and all other POSTs run the retained
+/// origin -> key -> JSON gates first.
+async fn dispatch_post(
+    state: &StaffApprovalHttpState,
+    slug: &str,
+    rest: &str,
+    request: Request,
+) -> Result<StaffApprovalHttpResponse, BusinessError> {
+    let headers = request.headers().clone();
+    let found = target(state, &headers, slug)?;
+    let segs: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('/').collect()
+    };
+    let id = (segs.len() >= 2 && segs[1] == "reroute" && !segs[0].is_empty())
+        .then(|| segs[0].to_owned());
+    if segs.len() == 2 {
+        if let Some(id) = id {
+            let key = unique_header(&headers, KEY_HEADER)?
+                .unwrap_or_default()
+                .to_owned();
+            let body = json_body(request).await?;
+            return match run_task_reroute(state, slug, &headers, id.clone(), body.clone(), key)
+                .await
+            {
+                Ok(reply) => Ok(reply),
+                Err(error) if error.code == "APPROVAL_INSTANCE_NOT_FOUND" => {
+                    ensure_origin(found, &headers)?;
+                    let key = command_key(&headers)?;
+                    let input = StaffRerouteInput::parse(&body)?;
+                    run_reroute(state, slug, &headers, id, input, key).await
+                }
+                Err(error)
+                    if error.code == "NATIVE_OPERATIONS_UNAVAILABLE"
+                        || error.code == "NATIVE_OPERATIONS_CONFIGURATION_INVALID" =>
+                {
+                    Err(task_unavailable())
+                }
+                Err(error) => Err(error),
+            };
+        }
+    }
+    ensure_origin(found, &headers)?;
+    let key = command_key(&headers)?;
+    let body = json_body(request).await?;
+    match id {
+        Some(id) => {
+            let input = StaffRerouteInput::parse(&body)?;
+            run_reroute(state, slug, &headers, id, input, key).await
+        }
+        None => Err(action_not_found()),
+    }
+}
+
+async fn command_post(
     State(state): State<Arc<StaffApprovalHttpState>>,
-    Path((slug, id)): Path<(String, String)>,
+    Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    let result = async move {
-        let target = target(&state, request.headers(), &slug)?;
-        ensure_origin(target, request.headers())?;
-        let key = command_key(request.headers())?;
-        let headers = request.headers().clone();
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| BusinessError::invalid("INVALID_JSON", "Use valid JSON."))?;
-        let body: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| BusinessError::invalid("INVALID_JSON", "Use valid JSON."))?;
-        let input = StaffRerouteInput::parse(&body)?;
-        target
-            .backend
-            .execute(StaffApprovalHttpRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                command: StaffApprovalHttpCommand::Reroute { id, input, key },
-            })
-            .await
-    }
-    .await;
-    match result {
-        Ok(reply) => bounded(reply.value()),
-        Err(error) => error_response(error),
-    }
+    reply(dispatch_post(&state, &slug, "", request).await)
+}
+
+async fn command_post_wild(
+    State(state): State<Arc<StaffApprovalHttpState>>,
+    Path((slug, rest)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    reply(dispatch_post(&state, &slug, &rest, request).await)
 }
