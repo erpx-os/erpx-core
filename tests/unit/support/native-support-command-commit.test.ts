@@ -28,7 +28,7 @@ describe('native Support workflow receipt ledger', () => {
     expect(runtime).not.toMatch(/executeCommand/);
     expect(runtime).toMatch(/import \{ replayCommand \} from "@erpx\/workflow-server\/public\/commands"/);
     expect(runtime).toMatch(/nativeSupportCommandCommit\(write, command\.actor, command\.key, command\.operation, command\.input/);
-    expect(runtime).toMatch(/purchaseCommandBoundary\(write, mode, command\.key, scope\)/);
+    expect(runtime).toMatch(/await primePurchaseBoundary\(write, mode, command\.key, scope\)/);
     expect(runtime).toMatch(/checkPurchasedCapability\(write, mode, \{ \.\.\.scope, purpose: "history" \}\)/);
     expect(runtime).toMatch(/purchaseCommandFailure\(error\) \?\? error/);
     expect(runtime).toMatch(/replayCommand\(write, a, key, operation, id, input\)/);
@@ -176,7 +176,7 @@ describe('native Support workflow receipt ledger', () => {
     const count = (s: string): number =>
       [...s.matchAll(/\b(?:SELECT|INSERT\s+INTO|UPDATE\s+[^\s]+\s+SET|DELETE\s+FROM|TRUNCATE|LOCK\s+TABLE|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory_xact_lock|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT|SET\s+(?:LOCAL\s+)?)\b/gi)].length;
     expect(commit).toContain("typeof candidate.run === 'function' && typeof candidate.sql !== 'string'");
-    expect([...purchaseBoundary.matchAll(/async run</g)]).toHaveLength(2);
+    expect([...purchaseBoundary.matchAll(/async run</g)]).toHaveLength(4);
     expect(purchaseBoundary).not.toContain('__nativeWrite');
     expect(purchaseBoundary).not.toMatch(/\bsql\s*:/);
     expect(readBridge.split('__nativeWrite').length - 1).toBe(1);

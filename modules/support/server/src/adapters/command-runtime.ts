@@ -7,7 +7,7 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import { replayCommand } from "@erpx/workflow-server/public/commands";
 import { nativeSupportCommandCommit } from "./native-support-command";
-import {checkPurchasedCapability, purchaseCommandBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {supportPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 import { supportCommandPurchase } from "@erpx/support-server/domain/package-commands";
@@ -27,7 +27,7 @@ export function nativeSupportRuntime(actor:WorkContext,supplied?:SqlDatabase){co
       // A receipt may win the race inside the native call. Require history here;
       // new effects alone execute the protected purchase guards in that batch.
       await checkPurchasedCapability(write, mode, { ...scope, purpose: "history" });
-      const boundary = purchaseCommandBoundary(write, mode, command.key, scope);
+      const boundary = await primePurchaseBoundary(write, mode, command.key, scope);
       try {
         return await nativeSupportCommandCommit(write, command.actor, command.key, command.operation, command.input,
           command.id, command.version, command.result, mutation.native as SqlStatement[], boundary, command.now);
