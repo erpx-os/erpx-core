@@ -438,7 +438,7 @@ fn int_field(value: &serde_json::Value, key: &str) -> Option<i64> {
         number
             .as_f64()
             .filter(|f| f.fract() == 0.0)
-            .map(|f| *f as i64)
+            .map(|f| f as i64)
     })
 }
 
