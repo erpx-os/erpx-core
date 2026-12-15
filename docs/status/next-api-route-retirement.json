@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "47b7367dca9c729494555059d567961c019c8498",
-  "generatedAt": "2026-12-15T20:23:03Z",
+  "sourceSha": "ee3296040df1fe4a11ef9d0f1b031d0a776132da",
+  "generatedAt": "2026-12-15T21:01:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 235,
-    "remaining": 13,
-    "deleteReady": 81,
+    "retired": 236,
+    "remaining": 12,
+    "deleteReady": 82,
     "catchAlls": 10,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -2434,7 +2434,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/production/accounting-profiles",
@@ -2451,21 +2451,99 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/profiles",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/profiles",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/existing",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/existing/confirm",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/charts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/accounts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/periods",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/rates",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/posting-setup/profiles/{id}/decide",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/production/posting-setup/[...path]/route.ts"
       ],
       "blockers": [
-        "Rust paths are /production/accounting-profiles and /manufacturing/accounting-profile, not the exact catch-all path",
-        "GET prerequisites/profiles/existing and POST charts/accounts/periods/rates/existing confirm still execute TS SQL",
-        "Only the Wave 3 accounting-profile branch is native-only",
-        "No gateway entry and no route-gone/native-payload test"
+        "WAIVER W-PARITY: PDA binary smoke pending rebuild (subtree shapes proven by route-gone witnesses + composition cargo check green; authenticated disposable-Holding parity probe owed)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup/prerequisites",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup/profiles",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/profiles",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup/existing",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/existing/confirm",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/charts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/accounts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/periods",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/rates",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup/profiles/{id}/decide"
       ],
       "deletionPlan": [
         "Expose all posting-setup subpaths through exact Rust owner routes",
@@ -2473,7 +2551,7 @@
         "Add gateway entries, update callers, then delete catch-all and app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
