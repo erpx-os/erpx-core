@@ -83,12 +83,14 @@ describe('posts routes retained on TypeScript beta blockers', () => {
     expect(read(laneMounts)).not.toContain('beta_router(');
   });
 
-  it('keeps the stories TS route because the gateway does not gate stories', () => {
+  it('retires the stories TS route to the native social handler', () => {
     const stories = `products/apps/ui/src/routes/${'api/v1/holdings/[holdingSlug]/stories'}/route.ts`;
-    expect(existsSync(resolve(root, stories)), stories).toBe(true);
-    expect(read(stories)).toContain('listStories');
-    expect(read(stories)).toContain('nativeCreateStory');
-    expect(read(gateway)).not.toContain('"stories"');
+    expect(existsSync(resolve(root, stories)), stories).toBe(false);
+    expect(read(handler)).toContain('"/api/v1/holdings/{holding_slug}/stories"');
+    expect(read(handler)).toContain('get(read_stories).post(create_story)');
+    const paths = JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] };
+    for (const method of ['GET', 'POST']) expect(paths.holdingPaths).toContainEqual({ method, path: 'stories' });
+    expect(read(gateway)).toContain('social_router(social_targets)');
   });
 
   it('mounts the social router and gates only comments and source-entry posts', () => {

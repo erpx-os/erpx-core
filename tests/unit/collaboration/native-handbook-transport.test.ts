@@ -249,8 +249,12 @@ describe('collaboration Next API route retirement',()=>{
  it('removes the shared handlers and every compat/launcher re-export',()=>{
   for(const path of retired)expect(existsSync(repoFile(path)),path).toBe(false);
  });
- it('keeps the stories list/create route',()=>{
-  expect(existsSync(repoFile('products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/stories/route.ts'))).toBe(true);
+ it('retires the stories list/create route to the native handler',()=>{
+  for(const root of ['products/apps/ui/src/routes','apps/compat/src/app','apps/launcher/src/app'])
+   expect(existsSync(repoFile(`${root}/api/v1/holdings/[holdingSlug]/stories/route.ts`)),root).toBe(false);
+  const social=repoSource('modules/collaboration/server/src/adapters/social_http.rs');
+  expect(social).toContain('"/api/v1/holdings/{holding_slug}/stories"');
+  expect(social).toContain('get(read_stories).post(create_story)');
  });
  it('keeps the checked-in development-gateway entries for all three capabilities',()=>{
   const gateway=JSON.parse(repoSource('scripts/local/native-api-paths.json')) as {holdingPrefixes:string[];holdingPaths:{method:string;path:string}[]};
