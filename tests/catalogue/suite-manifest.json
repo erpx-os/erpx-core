@@ -145440,7 +145440,12 @@
         "tests/unit/shared.executive/rust-executive-evidence-read-http.test.rs"
       ],
       "framework": "cargo",
-      "cargo": { "package": "erpx-platform-runtime-server", "targets": ["executive_evidence_read_http"] }
+      "cargo": {
+        "package": "erpx-platform-runtime-server",
+        "targets": [
+          "executive_evidence_read_http"
+        ]
+      }
     },
     {
       "id": "shared.executive.executive-mcp.integration",
@@ -153330,7 +153335,7 @@
         "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
       },
       "serial": {
-        "reason": "Owns the exclusive isolated gateway listener3104 and disposable process-fixture app ports3290–3291."
+        "reason": "Owns the exclusive isolated gateway listener3104 and disposable process-fixture app ports3290\u20133291."
       },
       "verificationInputs": [
         "scripts/local/dev.ts",
@@ -192538,6 +192543,32 @@
         "@erpx/platform-runtime-server",
         "@erpx/platform-shared-server",
         "@erpx/workflow-server"
+      ]
+    },
+    {
+      "id": "marketing.native-marketing-route-gone.unit",
+      "lane": "unit",
+      "owner": "marketing",
+      "modules": [
+        "marketing"
+      ],
+      "files": [
+        "tests/unit/marketing/native-marketing-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Marketing exact-path GET is native-owned in Rust; the TS handler must never return."
+      },
+      "apps": [
+        "sales"
+      ],
+      "packages": [
+        "@erpx/marketing-ui"
       ]
     }
   ]

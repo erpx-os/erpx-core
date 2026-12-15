@@ -109,6 +109,10 @@
     },
     {
       "method": "GET",
+      "path": "marketing"
+    },
+    {
+      "method": "GET",
       "path": "stock-transit"
     },
     {

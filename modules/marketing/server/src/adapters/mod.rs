@@ -7,6 +7,8 @@ pub mod lead_candidate_http;
 pub mod lead_candidate_use_cases;
 pub mod link_cost;
 pub mod marketing_route_command_http;
+pub mod marketing_route_http;
+pub mod marketing_workspace;
 pub mod marketing_select_head;
 pub mod native_command_http;
 pub mod native_command_postgres;

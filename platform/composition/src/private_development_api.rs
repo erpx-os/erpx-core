@@ -7742,6 +7742,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_route_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_route_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut marketing_public_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut marketing_public_presentation_targets = Vec::new();
@@ -8498,6 +8500,7 @@ async fn assemble_checked(
                                 company.clone(),
                             ),
                             Arc::new(SharedClock(clock.clone())),
+                            pools[i + 1].clone(),
                         )),
                     ));
                     marketing_targets.push(
@@ -8530,6 +8533,15 @@ async fn assemble_checked(
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
                             backend: marketing_backend.clone(),
+                        },
+                    );
+                    marketing_route_targets.push(
+                        erpx_marketing_server::public::marketing_route_http::MarketingRouteHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            lead_backend: marketing_backend.clone(),
+                            workspace_backend: marketing_backend.clone(),
                         },
                     );
                 }
@@ -15992,6 +16004,15 @@ Arc::new(crate::legal::LegalService::new(
                     marketing_route_command_targets,
                 )
                 .map_err(|_| "PRIVATE_API_MARKETING_ROUTE_COMMAND_ROUTER_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !marketing_route_targets.is_empty() {
+            router = router.merge(
+                erpx_marketing_server::public::marketing_route_http::marketing_route_http_router(
+                    marketing_route_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_ROUTE_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
