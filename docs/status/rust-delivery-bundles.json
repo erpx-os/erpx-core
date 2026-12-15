@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44143,
+    "revision": 44147,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:01:28.559Z",
-      "expiresAt": "2026-12-15T03:31:28.559Z",
+      "heartbeatAt": "2026-12-15T03:01:50.540Z",
+      "expiresAt": "2026-12-15T03:31:50.540Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -449661,8 +449661,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w102",
           "claimedAt": "2026-12-15T02:55:21.495Z",
-          "heartbeatAt": "2026-12-15T03:01:28.559Z",
-          "expiresAt": "2026-12-15T03:31:28.559Z",
+          "heartbeatAt": "2026-12-15T03:01:50.540Z",
+          "expiresAt": "2026-12-15T03:31:50.540Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449860,8 +449860,15 @@
         "resources": [
           "owner:products-apps-ui"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w108",
+          "claimedAt": "2026-12-15T03:01:54.972Z",
+          "heartbeatAt": "2026-12-15T03:01:54.972Z",
+          "expiresAt": "2026-12-15T03:31:54.972Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -450649,8 +450656,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w131",
           "claimedAt": "2026-12-15T03:00:33.069Z",
-          "heartbeatAt": "2026-12-15T03:01:28.559Z",
-          "expiresAt": "2026-12-15T03:31:28.559Z",
+          "heartbeatAt": "2026-12-15T03:01:50.540Z",
+          "expiresAt": "2026-12-15T03:31:50.540Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450684,8 +450691,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w133",
           "claimedAt": "2026-12-15T03:01:06.329Z",
-          "heartbeatAt": "2026-12-15T03:01:28.559Z",
-          "expiresAt": "2026-12-15T03:31:28.559Z",
+          "heartbeatAt": "2026-12-15T03:01:50.540Z",
+          "expiresAt": "2026-12-15T03:31:50.540Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450876,6 +450883,42 @@
         "nextAction": "Per-route fail-closed retirement for the 12 residual routes classified in retire.r10w97.routes stamp (chk-r10w97.json residual): implement missing Rust coverage per r10w97 REPORT proof-table gaps (owner crates + PDA mounts are lead-integrated), then delete each TS handler with route-gone test. Stall-free order: daily-plan mount, handover port binding, ai-drafts/task ports, then catch-all branch parity (beta, collaboration, staff, approvals, executive, operations, posts).",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.collaboration.stories-test-flips",
+        "goalId": "G4",
+        "owner": "collaboration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Stories route-gone test flips after handler deletion",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/unit/collaboration/apps-posts-route-gone.test.ts",
+          "tests/unit/collaboration/collaboration-services.test.ts",
+          "tests/unit/collaboration/native-handbook-transport.test.ts"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w136",
+          "claimedAt": "2026-12-15T03:01:54.176Z",
+          "heartbeatAt": "2026-12-15T03:01:54.176Z",
+          "expiresAt": "2026-12-15T03:31:54.176Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "The TS stories route handler was deleted in commit 40a84d5f64 (r10w97 proof: native GET+POST executesSql, PDA social_router mounted, gateway entries present). Flip the 3 test assertions listed in .scratch/dev/lanes/r10w97/REPORT.md section 3 to route-gone form: apps-posts-route-gone.test.ts:88, native-handbook-transport.test.ts:253, collaboration-services.test.ts:484 (remove stale 'No native GET /stories handler exists yet' comment). Mirror existing route-gone test patterns in these files. Targeted vitest green on the 3 files. Report to .scratch/dev/lanes/r10w136/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -450884,11 +450927,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3763,
+      "totalPackets": 3764,
       "migratedPackets": 3628,
       "statusCounts": {
-        "pending": 4,
-        "in_progress": 3,
+        "pending": 3,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3628,
@@ -450898,7 +450941,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:01:29.395Z",
+    "updatedAt": "2026-12-15T03:01:54.980Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
