@@ -37,8 +37,8 @@ use crate::adapters::native_r3_me_page_layouts::{
     MeLayoutAuthority, MeLayoutCommandAuthority, MeLayoutCommandContext, MeLayoutContext,
 };
 use crate::adapters::native_r3_page_layouts_read::{
-    PageLayoutsCommandAuthority, PageLayoutsCommandContext, PageLayoutsReadAuthority,
-    PageLayoutsReadContext,
+    HoldingsGuardBinds, PageLayoutsCommandAuthority, PageLayoutsCommandContext,
+    PageLayoutsReadAuthority, PageLayoutsReadContext,
 };
 use crate::adapters::native_r3_platform_page_layouts::{
     PlatformLayoutAuthority, PlatformLayoutCommandAuthority, PlatformLayoutCommandContext,
@@ -54,6 +54,7 @@ use erpx_identity_access_server::public::account_inbound_http::{
 };
 use erpx_identity_access_server::public::account_sessions::verify_session_in_transaction;
 use erpx_identity_access_server::public::control_read_plan::plan as identity_plan;
+use erpx_identity_access_server::public::control_read_plan::queued_assignment_version;
 use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
     WorkAuthorizationRequest, WorkPermissionRequirement,
@@ -482,6 +483,7 @@ struct HoldingsFacts {
     assignment: String,
     allowed_widget_ids: BTreeSet<String>,
     can_publish: bool,
+    guards: HoldingsGuardBinds,
 }
 
 /// Pg-backed holdings authority serving both the read and command traits
@@ -565,6 +567,7 @@ impl PgHoldingsLayoutAuthority {
         let clock = self.clock.clone();
         let available = self.available_app_ids.clone();
         let host_owned = host.to_owned();
+        let is_mutation = mutation;
         authorizer
             .execute_with_sources_deferred(
                 &host_owned,
@@ -590,6 +593,7 @@ impl PgHoldingsLayoutAuthority {
                             &page,
                             &*clock,
                             available.as_ref(),
+                            is_mutation,
                         )
                         .await
                     })
@@ -607,6 +611,7 @@ async fn holdings_facts(
     page_key: &str,
     clock: &(dyn Clock + Send + Sync),
     available_app_ids: Option<&BTreeSet<String>>,
+    mutation: bool,
 ) -> Result<HoldingsFacts, PgTransactionError<BusinessError>> {
     let now = clock.now().get();
     let selection = current.selection();
@@ -661,6 +666,35 @@ async fn holdings_facts(
             available_app_ids,
         },
     );
+    // Guard binds for the command transaction, captured from the sealed
+    // work context. The queued assignment version is resolved here (the
+    // retained `loadIamAuthority` stamp) only on the mutation path, so
+    // read resolution keeps its exact prior behaviour.
+    let metadata = current.command_iam_metadata();
+    let queued_assignment_version = if mutation {
+        Some(queued_assignment_version(connection, &assignment_id, &company, &user, &role).await?)
+    } else {
+        None
+    };
+    let guards = HoldingsGuardBinds {
+        session_id: current.session_id().as_str().to_owned(),
+        revision: selection.revision(),
+        assignment_version: assignment.version,
+        role: role.clone(),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        queued_assignment_version,
+        identity_version: Some(metadata.identity_version),
+        emergency_until: metadata.emergency_until,
+        role_revision: Some(metadata.role_revision),
+        hr_appointment_version: metadata.hr_appointment_version,
+    };
     Ok(HoldingsFacts {
         company,
         user,
@@ -668,6 +702,7 @@ async fn holdings_facts(
         assignment: assignment_id,
         allowed_widget_ids,
         can_publish,
+        guards,
     })
 }
 
@@ -713,6 +748,7 @@ impl PageLayoutsCommandAuthority for PgHoldingsLayoutAuthority {
                 assignment: Some(facts.assignment),
                 allowed_widget_ids: facts.allowed_widget_ids,
                 can_publish: facts.can_publish,
+                guards: facts.guards,
             })
         })
     }
@@ -752,7 +788,7 @@ impl PgMeLayoutAuthority {
         })
     }
 
-    async fn session_user(&self, headers: &HeaderMap) -> Result<String, BusinessError> {
+    async fn session_facts(&self, headers: &HeaderMap) -> Result<(String, String), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         let audience = inbound.audience().clone();
         let proof = inbound.into_proof();
@@ -781,7 +817,7 @@ impl PgMeLayoutAuthority {
             })
             .await
             .map_err(transaction)?;
-        Ok(session.user.id)
+        Ok((session.user.id, session.id))
     }
 
     fn widgets(&self, page_key: &str) -> BTreeSet<String> {
@@ -818,7 +854,7 @@ impl MeLayoutAuthority for PgMeLayoutAuthority {
         Box::pin(async move {
             Ok(MeLayoutContext {
                 company: "account".to_owned(),
-                user: self.session_user(headers).await?,
+                user: self.session_facts(headers).await?.0,
                 base: "/account".to_owned(),
                 allowed_widget_ids: self.widgets(page_key),
                 can_publish: false,
@@ -835,12 +871,14 @@ impl MeLayoutCommandAuthority for PgMeLayoutAuthority {
         headers: &'a HeaderMap,
     ) -> crate::adapters::native_r3_me_page_layouts::ContextFuture<'a, MeLayoutCommandContext> {
         Box::pin(async move {
+            let (user, session_id) = self.session_facts(headers).await?;
             Ok(MeLayoutCommandContext {
                 company: "account".to_owned(),
-                user: self.session_user(headers).await?,
+                user,
                 base: "/account".to_owned(),
                 allowed_widget_ids: self.widgets(page_key),
                 can_publish: false,
+                session_id,
             })
         })
     }
@@ -891,6 +929,8 @@ struct PlatformFacts {
     assignment: String,
     allowed_widget_ids: BTreeSet<String>,
     can_publish: bool,
+    session_id: String,
+    role: String,
 }
 
 /// Pg-backed platform authority: session verify on Control, the
@@ -945,7 +985,7 @@ impl PgPlatformLayoutAuthority {
         let selected_cookie = cookie_value(headers, "erpx_assignment_platform");
         let holding_unit = PgUnitOfWork::new(self.erpx_holding.clone());
         let control_unit = PgUnitOfWork::new(self.control.clone());
-        let (user, role, assignment, permissions) = control_unit
+        let (user, role, assignment, permissions, session_id) = control_unit
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |control| {
                 let proof = proof.clone();
                 let audience = audience.clone();
@@ -1010,6 +1050,7 @@ impl PgPlatformLayoutAuthority {
                         gate.platform_role.clone(),
                         gate.platform_assignment_id.clone(),
                         permissions,
+                        session.id.clone(),
                     ))
                 })
             })
@@ -1039,6 +1080,8 @@ impl PgPlatformLayoutAuthority {
             can_publish: role == "platform_admin",
             assignment,
             allowed_widget_ids,
+            session_id,
+            role,
         })
     }
 }
@@ -1083,6 +1126,8 @@ impl PlatformLayoutCommandAuthority for PgPlatformLayoutAuthority {
                 assignment: Some(facts.assignment),
                 allowed_widget_ids: facts.allowed_widget_ids,
                 can_publish: facts.can_publish,
+                session_id: facts.session_id,
+                role: facts.role,
             })
         })
     }

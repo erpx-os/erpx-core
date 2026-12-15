@@ -6,7 +6,9 @@
 use crate::adapters::native_r3_page_layouts_read::application::{
     PageLayoutsCommandPort, PageLayoutsReadPort, handle, handle_command,
 };
-use crate::adapters::native_r3_page_layouts_read::domain::{CommandQuery, ReadQuery};
+use crate::adapters::native_r3_page_layouts_read::domain::{
+    CommandQuery, HoldingsGuardBinds, ReadQuery,
+};
 use crate::adapters::native_r3_page_layouts_read::postgres::{
     PgPageLayoutCommand, PgPageLayoutRead,
 };
@@ -72,6 +74,9 @@ pub struct PageLayoutsCommandContext {
     pub assignment: Option<String>,
     pub allowed_widget_ids: BTreeSet<String>,
     pub can_publish: bool,
+    /// Captured work/IAM guard binds staged inside the command
+    /// transaction (retained `workGuards`/`iamGuards` effects).
+    pub guards: HoldingsGuardBinds,
 }
 
 /// Composition resolves the current Account session, Holding work context,
@@ -201,6 +206,7 @@ impl PageLayoutsHttpBackend for NativePageLayoutsBackend {
                 assignment: context.assignment,
                 allowed_widget_ids: context.allowed_widget_ids,
                 can_publish: context.can_publish,
+                guards: context.guards,
                 key: request.key.to_owned(),
                 input: request.input,
             };
@@ -542,6 +548,19 @@ mod tests {
                     assignment: Some("assignment-1".into()),
                     allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
                     can_publish: true,
+                    guards: HoldingsGuardBinds {
+                        session_id: "session-1".into(),
+                        revision: 2,
+                        assignment_version: 3,
+                        role: "hr_admin".into(),
+                        branch_id: None,
+                        department_id: None,
+                        queued_assignment_version: Some(3),
+                        identity_version: Some(9),
+                        emergency_until: None,
+                        role_revision: Some(13),
+                        hr_appointment_version: None,
+                    },
                 })
             })
         }

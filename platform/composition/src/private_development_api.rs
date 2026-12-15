@@ -16560,6 +16560,11 @@ async fn assemble_checked(
                     .map(|h| (h.host.clone(), h.registration.slug.clone()))
             })
             .collect(),
+        holding_targets: config
+            .holdings
+            .iter()
+            .map(|h| (h.host.clone(), h.registration.slug.clone()))
+            .collect(),
         crm_targets: config
             .crm_companies
             .keys()
@@ -16972,6 +16977,7 @@ struct Boundary {
     pos_targets: BTreeSet<(String, String)>,
     operations_targets: BTreeSet<(String, String)>,
     platform_targets: BTreeSet<(String, String)>,
+    holding_targets: BTreeSet<(String, String)>,
     crm_targets: BTreeSet<(String, String)>,
     crm_command_targets: BTreeSet<(String, String)>,
     crm_identity_targets: BTreeSet<(String, String)>,
@@ -19697,6 +19703,35 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             ["", "api", "v1", "platform", "page-layouts", page] => !page.is_empty(),
             _ => false,
         };
+    let people_core_read = *request.method() == axum::http::Method::GET
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "holdings", slug, "people", "hr-settings"] => state
+                .holding_targets
+                .contains(&(host.to_owned(), (*slug).to_owned())),
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "people",
+                "hire-handoffs",
+                id,
+                "pay-groups",
+            ] => {
+                !id.is_empty()
+                    && state
+                        .holding_targets
+                        .contains(&(host.to_owned(), (*slug).to_owned()))
+            }
+            _ => false,
+        };
     let crm = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -20984,6 +21019,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || operations
         || platform_operations
         || platform_layouts
+        || people_core_read
         || crm
         || crm_sales_report
         || crm_marketing_report

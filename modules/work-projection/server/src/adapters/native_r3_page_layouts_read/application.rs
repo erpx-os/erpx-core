@@ -150,9 +150,22 @@ mod tests {
             page_key: "people-directory".into(),
             user: "user-1".into(),
             base: "/holdings/acme/people".into(),
-            assignment: None,
+            assignment: Some("assignment-1".into()),
             allowed_widget_ids: BTreeSet::from(["w1".to_owned()]),
             can_publish: false,
+            guards: crate::adapters::native_r3_page_layouts_read::domain::HoldingsGuardBinds {
+                session_id: "session-1".into(),
+                revision: 2,
+                assignment_version: 3,
+                role: "hr_admin".into(),
+                branch_id: None,
+                department_id: None,
+                queued_assignment_version: Some(3),
+                identity_version: Some(9),
+                emergency_until: None,
+                role_revision: Some(13),
+                hr_appointment_version: None,
+            },
             key: "wp-layout:save:9".into(),
             input: PageLayoutInput {
                 action: PageLayoutAction::Reset,
@@ -173,9 +186,22 @@ mod tests {
             page_key: "people-directory".into(),
             user: "user-1".into(),
             base: "/holdings/acme/people".into(),
-            assignment: None,
+            assignment: Some("assignment-1".into()),
             allowed_widget_ids: BTreeSet::from(["w1".to_owned()]),
             can_publish: false,
+            guards: crate::adapters::native_r3_page_layouts_read::domain::HoldingsGuardBinds {
+                session_id: "session-1".into(),
+                revision: 2,
+                assignment_version: 3,
+                role: "hr_admin".into(),
+                branch_id: None,
+                department_id: None,
+                queued_assignment_version: Some(3),
+                identity_version: Some(9),
+                emergency_until: None,
+                role_revision: Some(13),
+                hr_appointment_version: None,
+            },
             key: "wp-layout:save:bad".into(),
             input: PageLayoutInput {
                 action: PageLayoutAction::Publish,
@@ -188,8 +214,25 @@ mod tests {
         bad.input.action = PageLayoutAction::Save;
         bad.can_publish = true;
         assert_eq!(
-            handle_command(&port, bad, 42).await.unwrap_err().code,
+            handle_command(&port, bad.clone(), 42)
+                .await
+                .unwrap_err()
+                .code,
             "LAYOUT_REQUIRED"
+        );
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        // Guard binds are a pre-dispatch fence: without a captured session
+        // the command port is never reached, so no transaction can write.
+        bad.guards.session_id.clear();
+        bad.input.action = PageLayoutAction::Save;
+        bad.input.layout = Some(crate::domain::page_layouts::PageLayout {
+            schema_version: 1,
+            widgets: vec![],
+        });
+        bad.can_publish = true;
+        assert_eq!(
+            handle_command(&port, bad, 42).await.unwrap_err().code,
+            "PAGE_LAYOUT_READ_INVALID"
         );
         assert_eq!(port.seen.lock().unwrap().len(), 1);
     }

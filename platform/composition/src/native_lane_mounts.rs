@@ -2831,6 +2831,42 @@ pub fn mount(
     // (fail-closed until the preview/command engine lands; see overtime_r3).
     router = crate::overtime_r3::mount(router, config, pools)?;
 
+    // People & Payroll: people-core reads, DORMANT (no gateway pins).
+    // pg_ports wires the same-owner subset; leave_administration stays None
+    // until composition supplies the TS company-authority + purchase wrapper
+    // (r11w03 gate), so leave/calendars keep failing closed 503.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_r3_people_core::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    let ports = Arc::new(
+                        erpx_people_payroll_server::public::native_r3_people_core::PeopleCorePorts {
+                            leave_administration: None,
+                            ..erpx_people_payroll_server::public::native_r3_people_core::pg_ports(
+                                pools[i + 1].clone(),
+                            )
+                        },
+                    );
+                    erpx_people_payroll_server::public::native_r3_people_core::PeopleCoreTarget::new(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        Arc::new(
+                            erpx_people_payroll_server::public::native_r3_people_core::PgPeopleCoreRead::new(
+                                pools[i + 1].clone(),
+                            ),
+                        ),
+                    )
+                    .with_ports(ports)
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_CORE_CONFIGURATION_INVALID")?,
+    );
+
     // Files R3: sanitization attestation (authority-hardened per attestation-w25.md §6).
     router = crate::attestation_r3::mount(router, config, pools)?;
 

@@ -6,10 +6,10 @@
 //! [`router_for_holdings`] remains the read-only constructor (POST fail-closed).
 
 pub use crate::adapters::native_r3_page_layouts_read::{
-    CommandQuery, LaneTarget, NativePageLayoutsBackend, PageLayoutsCommandAuthority,
-    PageLayoutsCommandContext, PageLayoutsCommandPort, PageLayoutsReadAuthority,
-    PageLayoutsReadContext, PageLayoutsReadPort, PgPageLayoutCommand, PgPageLayoutRead,
-    ReadFuture, ReadQuery, command_hash, handle, handle_command, project_snapshot,
-    replay_snapshot, router_for_holdings, router_for_holdings_with_command, validate,
-    validate_command,
+    CommandQuery, HoldingsGuardBinds, LaneTarget, NativePageLayoutsBackend,
+    PageLayoutsCommandAuthority, PageLayoutsCommandContext, PageLayoutsCommandPort,
+    PageLayoutsReadAuthority, PageLayoutsReadContext, PageLayoutsReadPort, PgPageLayoutCommand,
+    PgPageLayoutRead, ReadFuture, ReadQuery, command_hash, handle, handle_command,
+    project_snapshot, replay_snapshot, router_for_holdings, router_for_holdings_with_command,
+    validate, validate_command,
 };

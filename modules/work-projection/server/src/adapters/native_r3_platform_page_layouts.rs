@@ -26,12 +26,14 @@
 //! exactly as in TypeScript; the data path below is retained unchanged for
 //! when the configurable catalogue gains a platform key.
 
+use crate::adapters::account_switcher_launcher::{plan_args, positional_sql};
 use crate::adapters::page_layouts_read::{PageLayoutRow, read_page_layout_rows, select_layouts};
 use crate::domain::navigation_wire::canonical_envelope;
 use crate::domain::page_layouts::{
     PageLayoutAction, PageLayoutInput, decode_layout, is_configurable_page, layout_snapshot_json,
     parse_page_layout_input,
 };
+use erpx_identity_access_server::public::control_read_plan::plan as identity_plan;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, get, header,
@@ -40,8 +42,8 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::Value;
-use sqlx::Row;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc};
 
 // ---------------------------------------------------------------------------
@@ -161,6 +163,11 @@ pub struct PlatformLayoutCommandQuery {
     pub assignment: Option<String>,
     pub allowed_widget_ids: BTreeSet<String>,
     pub can_publish: bool,
+    /// Captured session and platform role rechecked inside the command
+    /// transaction (retained `currentSession`/`currentPlatform` effects).
+    /// Never caller input.
+    pub session_id: String,
+    pub role: String,
     pub key: String,
     pub input: PageLayoutInput,
 }
@@ -189,6 +196,14 @@ pub fn validate_command(query: &PlatformLayoutCommandQuery) -> Result<(), Busine
             .as_deref()
             .is_some_and(|assignment| !valid_id(assignment))
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
+        // The retained platform branch always carries a platform context
+        // with an assignment plus captured session/role binds; without
+        // them the in-transaction rechecks cannot run, so fail closed.
+        || query.assignment.is_none()
+        || !valid_id(&query.session_id)
+        || query.role.is_empty()
+        || query.role.len() > 128
+        || query.role.chars().any(char::is_control)
     {
         return Err(invalid());
     }
@@ -351,6 +366,21 @@ pub fn version_conflict() -> BusinessError {
     )
 }
 
+/// Retained in-transaction session recheck failure (`401 SESSION_EXPIRED`).
+pub fn session_expired() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "SESSION_EXPIRED",
+        "Sign in again.",
+    )
+}
+
+/// Retained in-transaction platform recheck failure
+/// (`403 ASSIGNMENT_UNAVAILABLE`).
+pub fn assignment_unavailable() -> BusinessError {
+    forbidden("ASSIGNMENT_UNAVAILABLE", "Your platform role changed.")
+}
+
 // ---------------------------------------------------------------------------
 // application: ports, no SQL
 // ---------------------------------------------------------------------------
@@ -394,6 +424,11 @@ pub struct PlatformLayoutCommandContext {
     pub assignment: Option<String>,
     pub allowed_widget_ids: BTreeSet<String>,
     pub can_publish: bool,
+    /// Captured session id and platform role rechecked inside the
+    /// command transaction (`pc_session_local_share` /
+    /// `pc_platform_assignment_share`). Never caller input.
+    pub session_id: String,
+    pub role: String,
 }
 
 /// Composition resolves the current platform session, platform assignment,
@@ -525,6 +560,59 @@ fn action_str(action: PageLayoutAction) -> &'static str {
     }
 }
 
+async fn plan_row_exists(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<bool, PgTransactionError<BusinessError>> {
+    let planned = identity_plan(kind, values)?;
+    let row = sqlx::query_with(
+        sqlx::AssertSqlSafe(positional_sql(planned.sql)),
+        plan_args(&planned.values)?,
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    Ok(row.is_some())
+}
+
+/// Retained platform-branch rechecks inside the command transaction, in
+/// TS order: current session, then current platform assignment. Any
+/// failure returns before the receipt read, so the unit rolls back.
+async fn stage_platform_rechecks(
+    connection: &mut PgConnection,
+    query: &PlatformLayoutCommandQuery,
+    now: i64,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    let session_current = plan_row_exists(
+        connection,
+        "pc_session_local_share",
+        &[json!(query.session_id), json!(query.user)],
+    )
+    .await?;
+    if !session_current {
+        return Err(session_expired().into());
+    }
+    if let Some(assignment) = query.assignment.as_deref() {
+        let platform_current = plan_row_exists(
+            connection,
+            "pc_platform_assignment_share",
+            &[
+                json!(assignment),
+                json!(query.user),
+                json!(query.role),
+                json!(now),
+                json!(now),
+            ],
+        )
+        .await?;
+        if !platform_current {
+            return Err(assignment_unavailable().into());
+        }
+    }
+    Ok(())
+}
+
 fn read_query(query: &PlatformLayoutCommandQuery) -> PlatformLayoutQuery {
     PlatformLayoutQuery {
         company: query.company.clone(),
@@ -538,11 +626,12 @@ fn read_query(query: &PlatformLayoutCommandQuery) -> PlatformLayoutQuery {
 
 /// Pg-backed owner writer bound to the Control pool. One transaction proves
 /// the retained platform command sequence: advisory lock on
-/// `company:base:pageKey`, receipt replay/conflict, expected-version fence,
-/// layout upsert, re-read and receipt insert. `run_once` keeps the admitted
-/// transaction single-shot, matching the retained `db.transaction` call. No
-/// authority is granted here: composition resolved the verified context
-/// before dispatch.
+/// `company:base:pageKey`, in-tx session/platform rechecks, receipt
+/// replay/conflict, expected-version fence, layout upsert, re-read and
+/// receipt insert. `run_once` keeps the admitted transaction single-shot,
+/// matching the retained `db.transaction` call. No authority is granted
+/// here: composition resolved the verified context (and its session/role
+/// binds) before dispatch; the rechecks revalidate them on this connection.
 pub struct PgPlatformLayoutCommand {
     pool: DatabasePool,
 }
@@ -571,6 +660,9 @@ impl PlatformLayoutCommand for PgPlatformLayoutCommand {
                         .bind(scope)
                         .execute(&mut *connection)
                         .await?;
+                    // Retained order: session + platform rechecks stage
+                    // before the receipt read, inside this same unit.
+                    stage_platform_rechecks(&mut *connection, &query, now).await?;
                     let prior = sqlx::query(PAGE_LAYOUT_RECEIPT_SQL)
                         .bind(&query.key)
                         .fetch_optional(&mut *connection)
@@ -883,6 +975,8 @@ impl PlatformLayoutState {
             assignment: context.assignment,
             allowed_widget_ids: context.allowed_widget_ids,
             can_publish: context.can_publish,
+            session_id: context.session_id,
+            role: context.role,
             key: key.to_owned(),
             input,
         };
@@ -1246,6 +1340,8 @@ mod tests {
                     assignment: Some("assignment-1".into()),
                     allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
                     can_publish: true,
+                    session_id: "session-1".into(),
+                    role: "platform_admin".into(),
                 })
             })
         }
@@ -1442,6 +1538,8 @@ mod tests {
                     assignment: Some("assignment-1".into()),
                     allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
                     can_publish: true,
+                    session_id: "session-1".into(),
+                    role: "platform_admin".into(),
                 })
             })
         }
@@ -1656,6 +1754,8 @@ mod tests {
             assignment: Some("assignment-1".into()),
             allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
             can_publish: true,
+            session_id: "session-1".into(),
+            role: "platform_admin".into(),
             key: "wp-layout:save:1".into(),
             input: PageLayoutInput {
                 action: PageLayoutAction::Save,
@@ -1726,6 +1826,36 @@ mod tests {
             validate_command(&bad).unwrap_err().code,
             "WIDGET_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn command_validation_fails_closed_without_recheck_binds() {
+        let mut bad = command_query();
+        bad.assignment = None;
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PLATFORM_LAYOUT_READ_INVALID"
+        );
+        let mut bad = command_query();
+        bad.session_id.clear();
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PLATFORM_LAYOUT_READ_INVALID"
+        );
+        let mut bad = command_query();
+        bad.role.clear();
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PLATFORM_LAYOUT_READ_INVALID"
+        );
+        let expired = session_expired();
+        assert_eq!(expired.code, "SESSION_EXPIRED");
+        assert_eq!(expired.kind, FailureKind::Unauthenticated);
+        assert_eq!(expired.message, "Sign in again.");
+        let unavailable = assignment_unavailable();
+        assert_eq!(unavailable.code, "ASSIGNMENT_UNAVAILABLE");
+        assert_eq!(unavailable.kind, FailureKind::Forbidden);
+        assert_eq!(unavailable.message, "Your platform role changed.");
     }
 
     #[test]

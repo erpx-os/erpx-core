@@ -26,12 +26,14 @@
 //! when the configurable catalogue gains an account key. Publishing is
 //! never granted on this variant (`canPublish` is forced false here).
 
+use crate::adapters::account_switcher_launcher::{plan_args, positional_sql};
 use crate::adapters::page_layouts_read::{PageLayoutRow, read_page_layout_rows, select_layouts};
 use crate::domain::navigation_wire::canonical_envelope;
 use crate::domain::page_layouts::{
     PageLayoutAction, PageLayoutInput, decode_layout, is_configurable_page, layout_snapshot_json,
     parse_page_layout_input,
 };
+use erpx_identity_access_server::public::control_read_plan::plan as identity_plan;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, get, header,
@@ -40,8 +42,8 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::Value;
-use sqlx::Row;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc};
 
 // ---------------------------------------------------------------------------
@@ -159,6 +161,9 @@ pub struct MeLayoutCommandQuery {
     pub base: String,
     pub allowed_widget_ids: BTreeSet<String>,
     pub can_publish: bool,
+    /// Captured account session id rechecked inside the command
+    /// transaction (retained `currentSession` effect). Never caller input.
+    pub session_id: String,
     pub key: String,
     pub input: PageLayoutInput,
 }
@@ -183,6 +188,9 @@ pub fn validate_command(query: &MeLayoutCommandQuery) -> Result<(), BusinessErro
         || query.base.is_empty()
         || query.base.len() > 200
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
+        // The retained account branch always carries a verified session;
+        // without its id the in-transaction recheck cannot run.
+        || !valid_id(&query.session_id)
     {
         return Err(invalid());
     }
@@ -342,6 +350,15 @@ pub fn version_conflict() -> BusinessError {
     )
 }
 
+/// Retained in-transaction session recheck failure (`401 SESSION_EXPIRED`).
+pub fn session_expired() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "SESSION_EXPIRED",
+        "Sign in again.",
+    )
+}
+
 // ---------------------------------------------------------------------------
 // application: ports, no SQL
 // ---------------------------------------------------------------------------
@@ -384,6 +401,9 @@ pub struct MeLayoutCommandContext {
     pub base: String,
     pub allowed_widget_ids: BTreeSet<String>,
     pub can_publish: bool,
+    /// Captured account session id rechecked inside the command
+    /// transaction (`pc_session_local_share`). Never caller input.
+    pub session_id: String,
 }
 
 /// Composition resolves the current account session, workspace scope and
@@ -507,6 +527,41 @@ fn action_str(action: PageLayoutAction) -> &'static str {
     }
 }
 
+async fn plan_row_exists(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<bool, PgTransactionError<BusinessError>> {
+    let planned = identity_plan(kind, values)?;
+    let row = sqlx::query_with(
+        sqlx::AssertSqlSafe(positional_sql(planned.sql)),
+        plan_args(&planned.values)?,
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    Ok(row.is_some())
+}
+
+/// Retained account-branch recheck inside the command transaction: the
+/// captured session must still be current. Failure returns before the
+/// receipt read, so the unit rolls back with no write.
+async fn stage_me_session_recheck(
+    connection: &mut PgConnection,
+    query: &MeLayoutCommandQuery,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    let current = plan_row_exists(
+        connection,
+        "pc_session_local_share",
+        &[json!(query.session_id), json!(query.user)],
+    )
+    .await?;
+    if !current {
+        return Err(session_expired().into());
+    }
+    Ok(())
+}
+
 fn read_query(query: &MeLayoutCommandQuery) -> MeLayoutQuery {
     MeLayoutQuery {
         company: query.company.clone(),
@@ -519,11 +574,12 @@ fn read_query(query: &MeLayoutCommandQuery) -> MeLayoutQuery {
 }
 
 /// Pg-backed owner writer. One transaction proves the retained account
-/// command sequence: advisory lock on `company:base:pageKey`, receipt
-/// replay/conflict, expected-version fence, layout upsert, re-read and
-/// receipt insert. `run_once` keeps the admitted transaction single-shot,
-/// matching the retained `db.transaction` call. No authority is granted
-/// here: composition resolved the verified context before dispatch.
+/// command sequence: advisory lock on `company:base:pageKey`, in-tx session
+/// recheck, receipt replay/conflict, expected-version fence, layout upsert,
+/// re-read and receipt insert. `run_once` keeps the admitted transaction
+/// single-shot, matching the retained `db.transaction` call. No authority
+/// is granted here: composition resolved the verified context (and its
+/// session bind) before dispatch; the recheck revalidates it in-unit.
 pub struct PgMeLayoutCommand {
     pool: DatabasePool,
 }
@@ -552,6 +608,9 @@ impl MeLayoutCommand for PgMeLayoutCommand {
                         .bind(scope)
                         .execute(&mut *connection)
                         .await?;
+                    // Retained order: session recheck stages before the
+                    // receipt read, inside this same unit.
+                    stage_me_session_recheck(&mut *connection, &query).await?;
                     let prior = sqlx::query(PAGE_LAYOUT_RECEIPT_SQL)
                         .bind(&query.key)
                         .fetch_optional(&mut *connection)
@@ -860,6 +919,7 @@ impl MeLayoutState {
             allowed_widget_ids: context.allowed_widget_ids,
             // The retained account variant never grants publishing.
             can_publish: false,
+            session_id: context.session_id,
             key: key.to_owned(),
             input,
         };
@@ -1067,6 +1127,7 @@ mod tests {
                     base: "/account".into(),
                     allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
                     can_publish: false,
+                    session_id: "session-1".into(),
                 })
             })
         }
@@ -1342,6 +1403,7 @@ mod tests {
             base: "/account".into(),
             allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
             can_publish: false,
+            session_id: "session-1".into(),
             key: "wp-layout:save:1".into(),
             input: PageLayoutInput {
                 action: PageLayoutAction::Save,
@@ -1404,6 +1466,20 @@ mod tests {
             validate_command(&bad).unwrap_err().code,
             "WIDGET_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn command_validation_fails_closed_without_session_bind() {
+        let mut bad = command_query();
+        bad.session_id.clear();
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "ME_LAYOUT_READ_INVALID"
+        );
+        let expired = session_expired();
+        assert_eq!(expired.code, "SESSION_EXPIRED");
+        assert_eq!(expired.kind, FailureKind::Unauthenticated);
+        assert_eq!(expired.message, "Sign in again.");
     }
 
     #[test]

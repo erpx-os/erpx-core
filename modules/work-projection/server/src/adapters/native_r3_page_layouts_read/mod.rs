@@ -22,8 +22,8 @@ pub use application::{
     PageLayoutsCommandPort, PageLayoutsReadPort, ReadFuture, handle, handle_command,
 };
 pub use domain::{
-    CommandQuery, ReadQuery, command_hash, project_snapshot, replay_snapshot, validate,
-    validate_command,
+    CommandQuery, HoldingsGuardBinds, ReadQuery, command_hash, project_snapshot, replay_snapshot,
+    validate, validate_command,
 };
 pub use http::{
     LaneTarget, NativePageLayoutsBackend, PageLayoutsCommandAuthority, PageLayoutsCommandContext,

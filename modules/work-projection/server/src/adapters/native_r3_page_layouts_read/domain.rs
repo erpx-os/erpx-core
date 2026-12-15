@@ -85,11 +85,33 @@ pub fn project_snapshot(rows: &[PageLayoutRow], query: &ReadQuery) -> Result<Val
     ))
 }
 
+/// Guard binds captured from the verified work context at authority
+/// resolution. They stage the retained in-transaction fences
+/// (`workGuards`, `iamGuards`, assertion clear, publish recheck) on the
+/// command connection; none are caller input. Absent IAM versions bind
+/// null exactly as the retained `?? null` branches; an absent HR
+/// appointment version stages no HR assertion, as retained.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HoldingsGuardBinds {
+    pub session_id: String,
+    pub revision: i64,
+    pub assignment_version: i64,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub queued_assignment_version: Option<i64>,
+    pub identity_version: Option<i64>,
+    pub emergency_until: Option<i64>,
+    pub role_revision: Option<i64>,
+    pub hr_appointment_version: Option<i64>,
+}
+
 /// All facts the owner needs to execute the retained Holding-scoped command.
 /// `company`, `user`, `base` and `assignment` are the exact hash and bind
 /// facts of the retained service; `allowed_widget_ids` and `can_publish` are
-/// composition-resolved authority facts, never caller input. `key` is the
-/// transport Idempotency-Key already fenced by the HTTP router.
+/// composition-resolved authority facts, never caller input. `guards` are
+/// the captured work/IAM binds the command transaction revalidates.
+/// `key` is the transport Idempotency-Key already fenced by the HTTP router.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandQuery {
     pub company: String,
@@ -99,6 +121,7 @@ pub struct CommandQuery {
     pub assignment: Option<String>,
     pub allowed_widget_ids: BTreeSet<String>,
     pub can_publish: bool,
+    pub guards: HoldingsGuardBinds,
     pub key: String,
     pub input: PageLayoutInput,
 }
@@ -134,6 +157,24 @@ pub fn validate_command(query: &CommandQuery) -> Result<(), BusinessError> {
             .as_deref()
             .is_some_and(|assignment| !valid_id(assignment))
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
+        // The retained holdings branch always carries a work context with
+        // an assignment and captured guard binds; without them the
+        // in-transaction fences cannot be staged, so fail closed here.
+        || query.assignment.is_none()
+        || !valid_id(&query.guards.session_id)
+        || query.guards.role.is_empty()
+        || query.guards.role.len() > 128
+        || query.guards.role.chars().any(char::is_control)
+        || query
+            .guards
+            .branch_id
+            .as_deref()
+            .is_some_and(|branch| !valid_id(branch))
+        || query
+            .guards
+            .department_id
+            .as_deref()
+            .is_some_and(|department| !valid_id(department))
     {
         return Err(invalid());
     }
@@ -296,6 +337,25 @@ pub fn version_conflict() -> BusinessError {
     )
 }
 
+/// Retained staged-guard denial: the `command_assertions` trigger raises
+/// sqlstate `23514` when a work/IAM guard predicate is false, and the
+/// retained command executor maps it to `WORK_CONTEXT_CHANGED`.
+pub fn guard_denied() -> BusinessError {
+    conflict(
+        "WORK_CONTEXT_CHANGED",
+        "Your access changed. Reload and review before retrying.",
+    )
+}
+
+/// Retained in-transaction publish recheck (`application/page-layouts.ts`):
+/// company authority lost between resolution and the command transaction.
+pub fn publish_authority_changed() -> BusinessError {
+    forbidden(
+        "LAYOUT_PUBLISH_FORBIDDEN",
+        "Your organization authority changed.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +444,19 @@ mod tests {
             assignment: Some("assignment-1".into()),
             allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
             can_publish: true,
+            guards: HoldingsGuardBinds {
+                session_id: "session-1".into(),
+                revision: 2,
+                assignment_version: 3,
+                role: "hr_admin".into(),
+                branch_id: None,
+                department_id: None,
+                queued_assignment_version: Some(3),
+                identity_version: Some(9),
+                emergency_until: None,
+                role_revision: Some(13),
+                hr_appointment_version: None,
+            },
             key: "wp-layout:save:1".into(),
             input: PageLayoutInput {
                 action: PageLayoutAction::Save,
@@ -454,6 +527,44 @@ mod tests {
             validate_command(&bad).unwrap_err().code,
             "WIDGET_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn command_validation_fails_closed_without_guard_binds() {
+        let mut bad = command_query();
+        bad.assignment = None;
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_READ_INVALID"
+        );
+        let mut bad = command_query();
+        bad.guards.session_id.clear();
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_READ_INVALID"
+        );
+        let mut bad = command_query();
+        bad.guards.role.clear();
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_READ_INVALID"
+        );
+        let mut bad = command_query();
+        bad.guards.branch_id = Some("../bad".into());
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_READ_INVALID"
+        );
+        assert_eq!(guard_denied().code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(guard_denied().kind, FailureKind::Conflict);
+        assert_eq!(
+            guard_denied().message,
+            "Your access changed. Reload and review before retrying."
+        );
+        let changed = publish_authority_changed();
+        assert_eq!(changed.code, "LAYOUT_PUBLISH_FORBIDDEN");
+        assert_eq!(changed.kind, FailureKind::Forbidden);
+        assert_eq!(changed.message, "Your organization authority changed.");
     }
 
     #[test]
