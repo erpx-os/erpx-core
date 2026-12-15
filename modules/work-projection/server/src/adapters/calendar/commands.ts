@@ -6,7 +6,7 @@ import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runt
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { replayCommand } from "@erpx/workflow-server/public/commands";
 import { rescheduleRosterShift } from "@erpx/people-payroll-server/public/people-roster";
-import { publishInboxEvent } from "@erpx/collaboration-server/public/inbox";
+import { nativeInboxPublish } from "../native-inbox-write";
 import { executeWithNativeEffects } from "@erpx/workflow-server/public/native-workflow-evidence";
 import { prepareAttachmentBinding } from "@erpx/files-server/public/attachments/service";
 import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
@@ -84,7 +84,7 @@ function calendarCommandsUnit(db: SqlDatabase, roster?: {actor: WorkContext; key
         bindAttachments: (...args) => prepareAttachmentBinding(db, ...args),
         clearancePlan: (...args) => requireClearancePlan(db, ...args),
         clearanceCompletion: (actor, task, input) => requireClearanceCompletion(db, actor, task, input, cookie),
-        publish: input => publishInboxEvent(db, input),
+        publish: input => nativeInboxPublish(input),
         transaction: callback => roster
             ? withRosterPurchasedTransaction(db, roster.actor, {key: roster.key, operation: "calendar.shift.reschedule", purpose: "settle-existing"}, tx => callback(calendarCommandsUnit(tx, roster, people, manual, cookie)))
             : people?withPeoplePreparationTransaction(db,people.actor,people.input,people.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual, cookie))):manual?withCalendarPurchasedTransaction(db,manual.actor,manual.input,manual.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual, cookie))):(db as PostgresDatabase).transaction(tx => callback(calendarCommandsUnit(tx, roster, people, manual, cookie))) };

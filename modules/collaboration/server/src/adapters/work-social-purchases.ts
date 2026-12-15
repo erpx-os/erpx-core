@@ -28,7 +28,6 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {nativeOwnerReadAll,nativeOwnerReadFirst} from './native-owner-read';
 
-import { nativeCollaborationCommit } from '@erpx/collaboration-server/adapters/native-command-commit';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import { checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure } from '@erpx/commercial-server/public/purchase-command-boundary';
 
@@ -102,15 +101,6 @@ export async function withWorkSocialCommand<Result>(owner:SqlDatabase,actor:Staf
  },command.privateImages,command.providerSources);
 }
 
-/** This is invoked only by the original Operations typed handover adapter.
- * Freeform Social APIs cannot supply the private marker or mint its receipt. */
-export async function withOperationsHandoverPurchaseUnit<Result extends {id:string;version:number}>(owner:SqlDatabase,actor:StaffActor,input:{date:string;body:string;sources:Array<Source&{sourceVersion:number}>;recipientIds:string[]},key:string,run:(database:SqlDatabase)=>Promise<Result>):Promise<Result>{
- if((await socialOwnerModes()).disabled)return run(owner);
- return inSocialUnit(owner,actor,async database=>{const unit=units.get(database),sources=input.sources.map(({kind,id})=>({kind,id})),id=`post-post-draft-${key}`;if(!unit||unit.handover)throw new ApiError(503,'WORK_SOCIAL_TRANSACTION_REQUIRED','A fresh original Operations handover unit is required.');unit.handover={key,id,sources};
-  return withWorkSocialCommand(database,actor,{key:`${key}-operations`,operation:'work.handover.publish',type:'post',id,sources,purpose:'new-work'},async tx=>{const result=await run(tx);if(result.id!==id)throw new ApiError(409,'WORK_SOCIAL_SOURCE_CHANGED','The original typed handover identity changed.');await nativeCollaborationCommit(tx,actor,`${key}-operations`,'work.handover.publish',input,id,result.version,{...result,sourceBindings:sources},[]);
-   return result;});
- });
-}
 
 /** Reserve/complete each native AI phase in its own owner unit. External
  * provider IO occurs between these calls, never inside a Holding transaction. */

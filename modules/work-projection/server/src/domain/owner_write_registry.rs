@@ -46,6 +46,11 @@ pub const WP_PROJECTION_CHECKPOINT: &str = "wp_projection_checkpoint";
 /// values carry the caller's workflow-compatible replay identity; the owner
 /// adapter writes the ledger rows under the Idempotency-Key in one Rust unit.
 pub const WP_CAL_COMMAND_RECEIPT: &str = "wp_cal_command_receipt";
+/// Generic inbox publish for calendar-originated events: event insert,
+/// key lookup and one delivery per recipient in the owner unit.
+pub const WP_INBOX_PUBLISH: &str = "wp_inbox_publish";
+pub const WP_INBOX_DELIVERY_NATIVE_OWNED: &str = "wp_inbox_delivery_native_owned";
+pub const WP_INBOX_STAFF_NOTIFICATION_READ: &str = "wp_inbox_staff_notification_read";
 
 const KINDS: &[(&str, usize)] = &[
     (WP_CAL_OCCURRENCE_EXCEPTION_UPSERT, 5),
@@ -88,6 +93,9 @@ const KINDS: &[(&str, usize)] = &[
     (WP_WORK_ITEM_UPSERT, 11),
     (WP_PROJECTION_CHECKPOINT, 3),
     (WP_CAL_COMMAND_RECEIPT, 8),
+    (WP_INBOX_PUBLISH, 12),
+    (WP_INBOX_DELIVERY_NATIVE_OWNED, 3),
+    (WP_INBOX_STAFF_NOTIFICATION_READ, 4),
 ];
 
 pub fn supported(kind: &str) -> bool {
@@ -99,7 +107,7 @@ pub fn supported(kind: &str) -> bool {
 /// model. Composition uses this to select the same Holding pool as the native
 /// calendar read router instead of the projection read-model writer.
 pub fn is_calendar_write(kind: &str) -> bool {
-    kind.starts_with("wp_cal_")
+    kind.starts_with("wp_cal_") || kind.starts_with("wp_inbox_")
 }
 
 pub fn validate(kind: &str, value_count: usize) -> Result<(), BusinessError> {
@@ -142,7 +150,10 @@ pub fn returning(kind: &str) -> bool {
 pub fn reading(kind: &str) -> bool {
     matches!(
         kind,
-        WP_DAILY_PLAN_READ | WP_CAL_REMINDER_RECEIPT_READ | WP_CAL_REMINDER_HISTORY_READ
+        WP_DAILY_PLAN_READ
+            | WP_CAL_REMINDER_RECEIPT_READ
+            | WP_CAL_REMINDER_HISTORY_READ
+            | WP_INBOX_DELIVERY_NATIVE_OWNED
     )
 }
 
@@ -168,6 +179,23 @@ mod tests {
         assert!(is_calendar_write(WP_CAL_COMMAND_RECEIPT));
         assert!(validate(WP_CAL_COMMAND_RECEIPT, 8).is_ok());
         assert!(validate(WP_CAL_COMMAND_RECEIPT, 7).is_err());
+    }
+
+    #[test]
+    fn inbox_kinds_are_exact_and_arity_fenced() {
+        assert!(supported(WP_INBOX_PUBLISH));
+        assert!(supported(WP_INBOX_DELIVERY_NATIVE_OWNED));
+        assert!(supported(WP_INBOX_STAFF_NOTIFICATION_READ));
+        assert!(is_calendar_write(WP_INBOX_PUBLISH));
+        assert!(validate(WP_INBOX_PUBLISH, 12).is_ok());
+        assert!(validate(WP_INBOX_PUBLISH, 11).is_err());
+        assert!(validate(WP_INBOX_DELIVERY_NATIVE_OWNED, 3).is_ok());
+        assert!(validate(WP_INBOX_DELIVERY_NATIVE_OWNED, 2).is_err());
+        assert!(validate(WP_INBOX_STAFF_NOTIFICATION_READ, 4).is_ok());
+        assert!(validate(WP_INBOX_STAFF_NOTIFICATION_READ, 3).is_err());
+        assert!(reading(WP_INBOX_DELIVERY_NATIVE_OWNED));
+        assert!(!reading(WP_INBOX_PUBLISH));
+        assert!(!returning(WP_INBOX_PUBLISH));
     }
 
     #[test]

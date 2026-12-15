@@ -15,6 +15,7 @@ use crate::domain::owner_write_registry::{
     WP_CAL_REMINDER_RECEIPT_READ, WP_CAL_SERIES_DELETE, WP_CAL_SERIES_INSERT, WP_CAL_SERIES_UNTIL,
     WP_CAL_SERIES_UPSERT, WP_DAILY_PLAN_READ, WP_DAILY_PLAN_WRITE, WP_PAGE_LAYOUT_RECEIPT_SAVE,
     WP_PAGE_LAYOUT_SAVE, WP_PROJECTION_CHECKPOINT, WP_PROJECTION_RECEIPT,
+    WP_INBOX_DELIVERY_NATIVE_OWNED, WP_INBOX_PUBLISH, WP_INBOX_STAFF_NOTIFICATION_READ,
     WP_QUICK_ACCESS_RECEIPT_SAVE, WP_QUICK_ACCESS_SAVE, WP_REMINDER_AUTHORIZATION_INSERT,
     WP_REMINDER_DELIVERY_CLAIM, WP_REMINDER_DELIVERY_UPSERT, WP_WORK_ITEM_UPSERT, reading,
     returning,
@@ -25,6 +26,18 @@ use serde_json::{Value, json};
 use sqlx::{Connection, Database, PgConnection, Postgres, Row, query::Query};
 
 pub type OwnerWriteError = PgTransactionError<BusinessError>;
+
+/// Retained `inbox_event_insert` owner literal with `?` rendered to `$n`.
+const INBOX_EVENT_INSERT_SQL: &str = "INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(company_id,event_key) DO NOTHING";
+/// Retained `inbox_event_by_key` owner literal.
+const INBOX_EVENT_BY_KEY_SQL: &str = "SELECT id FROM inbox_events WHERE company_id=$1 AND event_key=$2";
+/// Retained `inbox_delivery_insert` owner literal.
+const INBOX_DELIVERY_INSERT_SQL: &str = "INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_id,user_id) DO NOTHING";
+/// Retained `inbox_delivery_native_owned` owner literal.
+const INBOX_DELIVERY_NATIVE_OWNED_SQL: &str = "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3";
+/// Retained `inbox_staff_notification_read` owner literal.
+const STAFF_NOTIFICATION_READ_SQL: &str =
+    "UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4";
 
 type BoundQuery<'q> = Query<'q, Postgres, <Postgres as Database>::Arguments>;
 
@@ -156,6 +169,8 @@ impl<'c> PgOwnerWrite<'c> {
             WP_PROJECTION_CHECKPOINT => {
                 "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,updated_at=excluded.updated_at"
             }
+            WP_INBOX_STAFF_NOTIFICATION_READ => STAFF_NOTIFICATION_READ_SQL,
+            WP_INBOX_DELIVERY_NATIVE_OWNED => INBOX_DELIVERY_NATIVE_OWNED_SQL,
             _ => {
                 return Err(BusinessError::invalid(
                     "WORK_OWNER_WRITE_INVALID",
@@ -282,6 +297,187 @@ async fn command_receipt(
     Ok(serde_json::from_str(result_json).unwrap_or(Value::Null))
 }
 
+/// Receipt/audit/outbox ledger rows shared by every owner write kind.
+async fn ledger_rows(
+    connection: &mut PgConnection,
+    command: &OwnerWriteCommand<'_>,
+    key: &str,
+) -> Result<(), OwnerWriteError> {
+    let receipt_id = format!("work-owner-write:{}:{}", command.kind, key);
+    let audit_id = format!("work-owner-write-audit:{}:{}", command.kind, key);
+    let outbox_id = format!("work-owner-write-outbox:{}:{}", command.kind, key);
+    let ledger = json!({"kind": command.kind, "companyId": command.company_id});
+    sqlx::query(
+        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+    )
+    .bind(&receipt_id)
+    .bind(command.kind)
+    .bind(command.actor_id)
+    .bind(key)
+    .bind(command.company_id)
+    .bind(&ledger)
+    .bind(command.now)
+    .bind(json!({}))
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(&audit_id)
+    .bind(&receipt_id)
+    .bind(command.actor_id)
+    .bind("")
+    .bind(command.kind)
+    .bind("owner_write")
+    .bind(command.company_id)
+    .bind(1_i64)
+    .bind("Work native owner write")
+    .bind(command.now)
+    .bind(json!({}))
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(&outbox_id)
+    .bind(&receipt_id)
+    .bind(format!("{}.written", command.kind))
+    .bind("owner_write")
+    .bind(command.company_id)
+    .bind(1_i64)
+    .bind(ledger.to_string())
+    .bind(command.now)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+struct InboxPublish {
+    event_id: String,
+    company_id: String,
+    event_key: String,
+    source_type: String,
+    source_id: String,
+    source_version: i64,
+    actor_user_id: Option<String>,
+    category: String,
+    preview: String,
+    now: i64,
+    recipients: Vec<String>,
+    delivery_ids: Vec<String>,
+}
+
+fn inbox_publish_invalid() -> OwnerWriteError {
+    BusinessError::invalid(
+        "WORK_OWNER_WRITE_INVALID",
+        "Provide the complete native inbox publish envelope.",
+    )
+    .into()
+}
+
+fn publish_text(values: &[Value], index: usize) -> Result<String, OwnerWriteError> {
+    values
+        .get(index)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(inbox_publish_invalid)
+}
+
+/// Positional inbox publish envelope: event fields, then the recipient
+/// and delivery-id JSON arrays (aligned, already de-duplicated by the
+/// caller exactly as the retained application de-duplicated them).
+fn parse_inbox_publish(values: &[Value]) -> Result<InboxPublish, OwnerWriteError> {
+    let event_id = publish_text(values, 0)?;
+    let company_id = publish_text(values, 1)?;
+    let event_key = publish_text(values, 2)?;
+    if event_id.is_empty() || company_id.is_empty() || event_key.is_empty() {
+        return Err(inbox_publish_invalid());
+    }
+    let actor_user_id = match values.get(6) {
+        Some(Value::Null) | None => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        _ => return Err(inbox_publish_invalid()),
+    };
+    let recipients: Vec<String> = serde_json::from_str(&publish_text(values, 10)?)
+        .map_err(|_| inbox_publish_invalid())?;
+    let delivery_ids: Vec<String> = serde_json::from_str(&publish_text(values, 11)?)
+        .map_err(|_| inbox_publish_invalid())?;
+    if recipients.len() != delivery_ids.len() {
+        return Err(inbox_publish_invalid());
+    }
+    Ok(InboxPublish {
+        event_id,
+        company_id,
+        event_key,
+        source_type: publish_text(values, 3)?,
+        source_id: publish_text(values, 4)?,
+        source_version: values
+            .get(5)
+            .and_then(Value::as_i64)
+            .ok_or_else(inbox_publish_invalid)?,
+        actor_user_id,
+        category: publish_text(values, 7)?,
+        preview: publish_text(values, 8)?,
+        now: values
+            .get(9)
+            .and_then(Value::as_i64)
+            .ok_or_else(inbox_publish_invalid)?,
+        recipients,
+        delivery_ids,
+    })
+}
+
+/// Generic inbox publish mirroring the retained `publishInboxEvent`
+/// sequencing: insert the event by key, read back its id, then deliver
+/// once per recipient. Every statement is idempotent, so a repeated
+/// publish with the same key keeps the first event and deliveries.
+async fn inbox_publish(
+    connection: &mut PgConnection,
+    command: &OwnerWriteCommand<'_>,
+) -> Result<Value, OwnerWriteError> {
+    let parsed = parse_inbox_publish(command.values)?;
+    sqlx::query(INBOX_EVENT_INSERT_SQL)
+        .bind(&parsed.event_id)
+        .bind(&parsed.company_id)
+        .bind(&parsed.event_key)
+        .bind(&parsed.source_type)
+        .bind(&parsed.source_id)
+        .bind(parsed.source_version)
+        .bind(parsed.actor_user_id.as_deref())
+        .bind(&parsed.category)
+        .bind(&parsed.preview)
+        .bind(parsed.now)
+        .execute(&mut *connection)
+        .await?;
+    let event_id: Option<String> = sqlx::query_scalar(INBOX_EVENT_BY_KEY_SQL)
+        .bind(&parsed.company_id)
+        .bind(&parsed.event_key)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(event_id) = event_id else {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "INBOX_EVENT_MISSING",
+            "The inbox event is unavailable.",
+        )
+        .into());
+    };
+    for (delivery_id, user_id) in parsed.delivery_ids.iter().zip(parsed.recipients.iter()) {
+        sqlx::query(INBOX_DELIVERY_INSERT_SQL)
+            .bind(delivery_id)
+            .bind(&event_id)
+            .bind(&parsed.company_id)
+            .bind(user_id)
+            .bind(parsed.now)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(json!({"id": event_id}))
+}
+
 impl OwnerWritePort for PgOwnerWrite<'_> {
     type Error = OwnerWriteError;
 
@@ -295,6 +491,11 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
         }
         if command.kind == WP_CAL_COMMAND_RECEIPT {
             return command_receipt(&mut *self.connection, command, key).await;
+        }
+        if command.kind == WP_INBOX_PUBLISH {
+            let result = inbox_publish(&mut *self.connection, command).await?;
+            ledger_rows(&mut *self.connection, command, key).await?;
+            return Ok(result);
         }
         if let Some(plan) = crate::domain::native_read_registry::plan(command.kind, command.values)
         {
@@ -323,6 +524,12 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
                         })
                     })
                     .unwrap_or(Value::Null),
+                WP_INBOX_DELIVERY_NATIVE_OWNED => rows
+                    .first()
+                    .map(|row| {
+                        json!({"native_owned": row.try_get::<i32, _>("native_owned").unwrap_or(0)})
+                    })
+                    .unwrap_or_else(|| json!({"native_owned": 0})),
                 _ => {
                     if rows.is_empty() {
                         Value::Null
@@ -367,55 +574,88 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
             Value::Null
         };
 
-        let receipt_id = format!("work-owner-write:{}:{}", command.kind, key);
-        let audit_id = format!("work-owner-write-audit:{}:{}", command.kind, key);
-        let outbox_id = format!("work-owner-write-outbox:{}:{}", command.kind, key);
-        let ledger = json!({"kind": command.kind, "companyId": command.company_id});
-        sqlx::query(
-            "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
-        )
-        .bind(&receipt_id)
-        .bind(command.kind)
-        .bind(command.actor_id)
-        .bind(key)
-        .bind(command.company_id)
-        .bind(&ledger)
-        .bind(command.now)
-        .bind(json!({}))
-        .execute(&mut *self.connection)
-        .await?;
-        sqlx::query(
-            "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING",
-        )
-        .bind(&audit_id)
-        .bind(&receipt_id)
-        .bind(command.actor_id)
-        .bind("")
-        .bind(command.kind)
-        .bind("owner_write")
-        .bind(command.company_id)
-        .bind(1_i64)
-        .bind("Work native owner write")
-        .bind(command.now)
-        .bind(json!({}))
-        .execute(&mut *self.connection)
-        .await?;
-        sqlx::query(
-            "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING",
-        )
-        .bind(&outbox_id)
-        .bind(&receipt_id)
-        .bind(format!("{}.written", command.kind))
-        .bind("owner_write")
-        .bind(command.company_id)
-        .bind(1_i64)
-        .bind(ledger.to_string())
-        .bind(command.now)
-        .execute(&mut *self.connection)
-        .await?;
+        ledger_rows(&mut *self.connection, command, key).await?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn inbox_sql_literals_are_exact() {
+        assert_eq!(
+            INBOX_EVENT_INSERT_SQL,
+            "INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(company_id,event_key) DO NOTHING"
+        );
+        assert_eq!(
+            INBOX_EVENT_BY_KEY_SQL,
+            "SELECT id FROM inbox_events WHERE company_id=$1 AND event_key=$2"
+        );
+        assert_eq!(
+            INBOX_DELIVERY_INSERT_SQL,
+            "INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_id,user_id) DO NOTHING"
+        );
+        assert_eq!(
+            INBOX_DELIVERY_NATIVE_OWNED_SQL,
+            "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3"
+        );
+        assert_eq!(
+            STAFF_NOTIFICATION_READ_SQL,
+            "UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4"
+        );
+        assert_eq!(
+            PgOwnerWrite::sql(WP_INBOX_STAFF_NOTIFICATION_READ).unwrap(),
+            STAFF_NOTIFICATION_READ_SQL
+        );
+        assert_eq!(
+            PgOwnerWrite::sql(WP_INBOX_DELIVERY_NATIVE_OWNED).unwrap(),
+            INBOX_DELIVERY_NATIVE_OWNED_SQL
+        );
+    }
+
+    fn publish_values() -> Vec<Value> {
+        vec![
+            json!("evt-1"),
+            json!("co-1"),
+            json!("calendar:a:2:invited"),
+            json!("calendar_appointment"),
+            json!("a"),
+            json!(2),
+            Value::Null,
+            json!("calendar"),
+            json!("Meeting invitation: T"),
+            json!(100),
+            json!("[\"u-1\",\"u-2\"]"),
+            json!("[\"d-1\",\"d-2\"]"),
+        ]
+    }
+
+    #[test]
+    fn inbox_publish_envelope_parses() {
+        let parsed = parse_inbox_publish(&publish_values()).unwrap();
+        assert_eq!(parsed.event_key, "calendar:a:2:invited");
+        assert_eq!(parsed.source_version, 2);
+        assert_eq!(parsed.actor_user_id, None);
+        assert_eq!(parsed.now, 100);
+        assert_eq!(parsed.recipients, ["u-1", "u-2"]);
+        assert_eq!(parsed.delivery_ids, ["d-1", "d-2"]);
+    }
+
+    #[test]
+    fn inbox_publish_envelope_rejects_mismatch() {
+        let mut values = publish_values();
+        values[11] = json!("[\"d-1\"]");
+        assert!(parse_inbox_publish(&values).is_err());
+        let mut values = publish_values();
+        values[10] = json!("not-json");
+        assert!(parse_inbox_publish(&values).is_err());
+        let values = publish_values();
+        assert!(parse_inbox_publish(&values[..11]).is_err());
+        let mut values = publish_values();
+        values[6] = json!(7);
+        assert!(parse_inbox_publish(&values).is_err());
     }
 }

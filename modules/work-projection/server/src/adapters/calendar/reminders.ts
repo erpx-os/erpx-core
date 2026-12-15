@@ -1,7 +1,7 @@
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import "server-only";
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
-import { publishInboxEvent } from "@erpx/collaboration-server/public/inbox";
+import { nativeInboxPublish } from "../native-inbox-write";
 import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
 import { fail } from "@erpx/work-projection-server/adapters/calendar/access";
 import { calendarRemindersWorkProjectionFacts } from "../calendar-reminders-facts";
@@ -17,7 +17,7 @@ function calendarRemindersUnit(db: SqlDatabase): CalendarRemindersUnit<SqlStatem
         read4: facts => calendarRemindersWorkProjectionFacts(db).read4(facts),
         write5: facts => calendarRemindersWorkProjectionFacts(db).write5(facts),
         read6: facts => calendarRemindersWorkProjectionFacts(db).read6(facts),
-        publish: input => publishInboxEvent(db, input),
+        publish: input => nativeInboxPublish(input),
         transaction: callback => (db as PostgresDatabase).transaction(tx => callback(calendarRemindersUnit(tx))),
         deliver:(row,occurrence,callback)=>withCalendarReminderDelivery(db,row,occurrence,tx=>tx===db?(db as PostgresDatabase).transaction(owned=>callback(calendarRemindersUnit(owned))):callback(calendarRemindersUnit(tx))) };
 }

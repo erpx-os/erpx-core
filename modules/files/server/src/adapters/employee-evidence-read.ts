@@ -6,7 +6,7 @@ import {identityAccessWorkforceActorScope} from '@erpx/identity-access-server/pu
 import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {nativeRecordsReadFirst} from '@erpx/records-server/public/native-records-read';
 import {recordsCallerUnitStatement,RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK,RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK} from '@erpx/records-server/public/native-caller-unit';

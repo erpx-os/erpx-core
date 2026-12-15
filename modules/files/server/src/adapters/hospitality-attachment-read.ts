@@ -6,7 +6,7 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {isPmsAttachmentReadTarget,pmsAttachmentReadSourceLocks,pmsAttachmentReadSourceImage} from '@erpx/pms-server/public/attachment-read-sources';
 import {isPosAttachmentReadTarget,posAttachmentReadSourceLocks,posAttachmentReadSourceImage} from '@erpx/pos-server/public/attachment-read-sources';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx/platform-runtime-server/public/runtime/types';

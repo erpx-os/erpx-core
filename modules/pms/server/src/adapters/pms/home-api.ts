@@ -5,7 +5,7 @@ import { requirePermission } from "@erpx/identity-access-server/public/iam-permi
 import { pmsWorkspace } from "../../public/pms";
 import { pmsHome, pmsHotelSources } from "@erpx/pms-server/public/pms/home";
 import {postAction,postComments,postView,postDraftSchema,publishPost,savePostDraft} from '@erpx/collaboration-server/public/social-home';
-import { handoverAcknowledgement, publishHandover } from "@erpx/operations-server/public/handover";
+import { handoverAcknowledgement } from "@erpx/operations-server/public/handover";
 import { nativeAcknowledgeHandoverServer } from "@erpx/operations-ui/public/native/native-handover-ack";
 import { textSuggestions, mentionsSchema } from "@erpx/collaboration-server/public/social-text";
 import {readablePost} from '@erpx/collaboration-server/public/social-source';
@@ -20,7 +20,6 @@ const application = createPmsHomeApi({ require: requirePermission, postDraft: ra
             textSuggestions: (...args) => textSuggestions(write, ...args),
             savePostDraft: (...args) => savePostDraft(write, ...args),
             publishPost: (...args) => publishPost(write, ...args),
-            publishHandover: (...args) => publishHandover(write, ...args),
             acknowledgeHandoverNative: (actor, postId, key, version) => nativeAcknowledgeHandoverServer({
                 holdingSlug: actor.holdingSlug,
                 holdingId: actor.holdingId,

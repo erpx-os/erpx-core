@@ -13,11 +13,9 @@ vi.mock('@erpx/commercial-server/adapters/native-owner-read', async (importOrigi
 });
 import {createStaffPolicyApplication,type StaffPolicyRepository} from "@erpx/operations-server/application/staff-policy";
 import {createStaffTasksApplication,type StaffTasksRepository} from "@erpx/operations-server/application/staff-tasks";
-import {createHandoverApplication} from "@erpx/operations-server/application/handover";
 import {createOperationsExceptionsApplication} from "@erpx/operations-server/application/operations-exceptions";
 type StaffPolicyPorts<Effect> = Parameters<typeof createStaffPolicyApplication<Effect>>[0];
 type StaffTasksPorts<Effect> = Parameters<typeof createStaffTasksApplication<Effect>>[0];
-type HandoverPorts<Effect> = Parameters<typeof createHandoverApplication<Effect>>[0];
 type OperationsExceptionsPorts<Effect> = Parameters<typeof createOperationsExceptionsApplication<Effect>>[0];
 import {reportingChain,type StaffPerson} from "@erpx/operations-server/domain/staff-policy";
 import type {TaskRow} from "@erpx/operations-server/domain/staff-tasks";
@@ -378,7 +376,6 @@ describe('Handover source and colleague constraints',()=>{
  test('Bangkok day derives entirely from the supplied instant',()=>{expect(bangkokToday(Date.UTC(2026,0,1,20))).toBe('2026-01-02');});
  test('duplicate recipients and source references fail validation',()=>{const source={id:'task',sourceVersion:1,kind:'staff_task' as const},base={date:'2026-01-02',body:'Shift report',sources:[source],recipientIds:['colleague']};expect(handoverPublishSchema.safeParse({...base,sources:[source,source]}).success).toBe(false);expect(handoverPublishSchema.safeParse({...base,recipientIds:['colleague','colleague']}).success).toBe(false);});
  test('recipient facts are deduplicated and limited to selected branch and department',()=>{const selected={...actor,branchId:'branch',departmentId:'department'},one=person('one',{branch_id:'branch',department_id:'department'});expect(peopleInScope(selected,[one,one,person('other'),person('self',{user_id:'owner',branch_id:'branch',department_id:'department'})])).toEqual([one]);});
- test('a stale handover day fails before opening any source or post port',async()=>{const app=createHandoverApplication(strict<HandoverPorts<string>>({clock:{now:()=>Date.UTC(2026,0,2,20)}}));await expect(app.publishHandover(actor,{items:[],unavailableSources:[]} satisfies WorkSnapshot,{date:'2026-01-02',body:'Shift report',sources:[{id:'task',sourceVersion:1}],recipientIds:['colleague']},'key')).rejects.toMatchObject({code:'HANDOVER_DATE_CHANGED'});});
 });
 test('Operations module access fails before database resource preparation',async()=>{const app=createOperationsExceptionsApplication(strict<OperationsExceptionsPorts<string>>({requirePermission:a=>a}));await expect(app.operationsWorkspace({...actor,modules:[]})).rejects.toMatchObject({code:'MODULE_FORBIDDEN'});});
 
@@ -501,6 +498,9 @@ import {handoverSourcesReadableSql} from '../../../modules/operations/server/src
 import {operationsSocialTaskOriginExists} from '../../../modules/operations/server/src/adapters/social-task-origin-exists';
 import {operationsProjectSourceExists} from '../../../modules/operations/server/src/adapters/project-source-exists';
 import {finalRootOwnerProjectionSources as collaborationProjectionSources} from '@erpx/collaboration-server/public/final-root-owner-projection-sources';
+import {setNativeProjectReadTransportForTest} from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3198',timeoutMs:1000,holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}]});
+setNativeProjectReadTransportForTest(async(_url,init)=>{const body=JSON.parse(String(init.body)) as {kind:string;values:unknown[]};const oracle:Record<string,string>={'projects_rd_fragment_task_owner_ht':"EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))",'projects_rd_fragment_task_member_ht':"EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)",'projects_rd_fragment_handover_hp':"SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=hp.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))"};const sql=oracle[body.kind];if(!sql)throw new Error(`unstubbed fragment kind ${body.kind}`);return new Response(JSON.stringify({data:{statements:[{sql,values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});});
 describe('Operations task delegation source dedupe',()=>{
  const fragment='(SELECT jsonb_agg(to_jsonb(delegation) ORDER BY delegation.id) FROM staff_task_delegations delegation WHERE delegation.task_id=t.id AND delegation.company_id=t.company_id)';
  test('the TS delegation projection is retired and the native plan owns the read',()=>{
@@ -593,19 +593,20 @@ describe('Operations task approver access dedupe',()=>{
 
 describe('Operations approver JSON exists alias/column family dedupe',()=>{
  const canonical=(alias:string,column:string,value:string)=>'EXISTS(SELECT 1 FROM erpx_json_each('+alias+'.'+column+'_approvers_json) WHERE value='+value+')';
- test('one alias/column-parameterized helper renders every prior site byte-identically',()=>{
+ test('one alias/column-parameterized helper renders every prior site byte-identically',async()=>{
   const sites:[string,'start'|'completion',string][]=[['t','start','?'],['t','completion','?'],['ht','start','?'],['t','completion','v.user_id'],['project_task_record','start','v.user_id'],['project_task_record','completion','v.user_id']];
   for(const [alias,column,value] of sites)expect(approverJsonExistsSql(alias,column,value)).toBe(canonical(alias,column,value));
-  for(const render of [()=>approverJsonExistsSql('x','start','?'),()=>handoverSourcesReadableSql('x','hu')]){let code:unknown;try{render();}catch(error){code=(error as {code?:unknown}).code;}expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');}
+  {let code:unknown;try{approverJsonExistsSql('x','start','?');}catch(error){code=(error as {code?:unknown}).code;}expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');}
+  await expect(handoverSourcesReadableSql('x','a.user_id')).rejects.toMatchObject({code:'OPERATIONS_NATIVE_PLAN_UNAVAILABLE'});
   // Cohort `t` approver bytes are fenced in the Rust successor.
   const native=readFileSync(new URL('../../../modules/operations/server/src/adapters/native_operations_read_sql.rs',import.meta.url),'utf8');
   expect(native).toContain(canonical('t','start','?'));
   expect(native).toContain(canonical('t','completion','?'));
  });
- test('handover and project task policies compose the helper without local literals',()=>{
-  const handover=handoverSourcesReadableSql('hp','?');
-  expect(handover).toContain(canonical('ht','start','?'));
-  expect(handover).toContain(canonical('ht','completion','?'));
+ test('handover and project task policies compose the helper without local literals',async()=>{
+  const handover=await handoverSourcesReadableSql('hp','a.user_id');
+  expect(handover).toContain(canonical('ht','start','a.user_id'));
+  expect(handover).toContain(canonical('ht','completion','a.user_id'));
   // Project task policy is Rust-owned: the kind fragment carries the same
   // approver EXISTS bytes for work_projection_viewer, fetched by record-purchases.
   const native=readFileSync(new URL('../../../modules/operations/server/src/adapters/native_operations_read_sql.rs',import.meta.url),'utf8');

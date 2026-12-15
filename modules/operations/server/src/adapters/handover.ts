@@ -1,41 +1,31 @@
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { readDailyPlan } from "@erpx/work-projection-server/public/daily-plan";
-import {publishPost,savePostDraft} from '@erpx/collaboration-server/public/social-home';
 import {readablePost} from '@erpx/collaboration-server/public/social-source';
 import { staffPeople } from "@erpx/operations-server/public/staff-policy";
-import {getTask} from '@erpx/operations-server/public/staff-task-read';
 import { readablePmsSource, pmsSourceRecipients } from "@erpx/pms-server/public/pms/source";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { WorkSnapshot } from "@erpx/work-projection-server/public/work-items";
 import { holdingResources as nativeHoldingResources } from '../../../../../platform/runtime/server/src/public/runtime';
 import { policyRead as nativePolicyRead, policyNow as nativePolicyNow } from '@erpx/identity-access-server/public/iam-read-snapshot';
 import { ApiError as NativeApiError } from '@erpx/platform-runtime-server/public/http';
-import {nativeOperationsReadFirst} from './native-operations-read';
-import {handoverPublishSchema, type HandoverView, type HandoverAcknowledgement } from '@erpx/operations-server/domain/handover';
-import {withOperationsHandoverPurchaseUnit} from '@erpx/collaboration-server/public/work-social-purchases';
+import { type HandoverView, type HandoverAcknowledgement } from '@erpx/operations-server/domain/handover';
 import { createHandoverApplication, type HandoverRepository } from '@erpx/operations-server/application/handover';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import type { SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { HandoverCollaborationFacts } from '@erpx/collaboration-server/public/operations-handover-facts';
-import { HandoverPmsFacts } from '@erpx/pms-server/public/operations-handover-facts';
 export type { HandoverView } from '@erpx/operations-server/domain/handover';
 export { handoverPublishSchema } from '@erpx/operations-server/domain/handover';
 export type { HandoverAcknowledgement } from '@erpx/operations-server/domain/handover';
 function application(provided?: SqlDatabase) {
     let database = provided!;
     const repository: HandoverRepository<SqlStatement> = { readHandoverViewVersions(...args) { return HandoverCollaborationFacts(database).readHandoverViewVersions(...args); },
-        readPublishHandoverExisting(...args) { return HandoverCollaborationFacts(database).readPublishHandoverExisting(...args); },
-        readPublishHandoverAccessible(...args) { return HandoverPmsFacts(database).readPublishHandoverAccessible(...args) as Promise<Record<string, unknown> | null>; },
-        readPublishHandoverAccessible2(recipientId: string, id: string, companyId: string) {
-            return nativeOperationsReadFirst<Record<string, unknown>>('operations_rd_publish_handover_accessible',[recipientId,id,companyId],database);
-        },
         readHandoverAcknowledgementRecipients(...args) { return HandoverCollaborationFacts(database).readHandoverAcknowledgementRecipients(...args); },
         readHandoverAcknowledgementAcknowledgements(...args) { return HandoverCollaborationFacts(database).readHandoverAcknowledgementAcknowledgements(...args); } };
     return createHandoverApplication({ repository, clock: { now: Date.now }, identifiers: { next: () => crypto.randomUUID() }, prepare: async (holding) => {
             if (!provided)
                 database = (await nativeHoldingResources(holding)).write;
-        }, production: process.env.NODE_ENV === 'production', batch: effects => database.batch(effects), policyRead: (key, read) => nativePolicyRead(database, key, read), policyNow: nativePolicyNow, readDailyPlan: (...args) => fromNative(() => readDailyPlan(database, ...args)), publishPost: (...args) => fromNative(() => publishPost(database, ...args)), savePostDraft: (...args) => fromNative(() => savePostDraft(database, ...args)), readablePost: (...args) => fromNative(() => readablePost(database, ...args)), staffPeople: (...args) => fromNative(() => staffPeople(database, ...args)), getTask: (...args) => fromNative(() => getTask(database, ...args)), readablePmsSource: (...args) => fromNative(() => readablePmsSource(database, ...args)), pmsSourceRecipients: (...args) => fromNative(() => pmsSourceRecipients(database, ...args)) });
+        }, production: process.env.NODE_ENV === 'production', batch: effects => database.batch(effects), policyRead: (key, read) => nativePolicyRead(database, key, read), policyNow: nativePolicyNow, readDailyPlan: (...args) => fromNative(() => readDailyPlan(database, ...args)), readablePost: (...args) => fromNative(() => readablePost(database, ...args)), staffPeople: (...args) => fromNative(() => staffPeople(database, ...args)), readablePmsSource: (...args) => fromNative(() => readablePmsSource(database, ...args)), pmsSourceRecipients: (...args) => fromNative(() => pmsSourceRecipients(database, ...args)) });
 }
 async function fromNative<Result>(run: () => Promise<Result> | Result): Promise<Result> {
     try {
@@ -58,6 +48,5 @@ async function invoke<Result>(run: () => Promise<Result>) {
     }
 }
 export async function handoverView(db: SqlDatabase, actor: WorkContext, snapshot: WorkSnapshot, now = Date.now()): Promise<HandoverView> { return invoke(() => application(db).handoverView(actor, snapshot, now)); }
-export async function publishHandover(db: SqlDatabase, actor: WorkContext, snapshot: WorkSnapshot, raw: unknown, key: string) { const input=handoverPublishSchema.parse(raw);return withOperationsHandoverPurchaseUnit(db,actor,input,key,tx=>invoke(() => application(tx).publishHandover(actor, snapshot, input, key))); }
 export async function handoverAcknowledgement(db: SqlDatabase, actor: WorkContext, postId: string): Promise<HandoverAcknowledgement> { return invoke(() => application(db).handoverAcknowledgement(actor, postId)); }
 

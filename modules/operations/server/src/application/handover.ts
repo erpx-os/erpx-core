@@ -2,14 +2,11 @@ import { bangkokToday, handoverKind, type HandoverItem } from "@erpx/operations-
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { WorkSnapshot } from "@erpx/work-projection-server/public/work-items";
 import type { readDailyPlan } from "@erpx/work-projection-server/public/daily-plan";
-import type {publishPost} from '@erpx/collaboration-server/public/social-home';
-import type {savePostDraft} from '@erpx/collaboration-server/public/social-home';
 import type {readablePost} from '@erpx/collaboration-server/public/social-source';
 import type { staffPeople } from "@erpx/operations-server/public/staff-policy";
-import type {getTask} from '@erpx/operations-server/public/staff-task-read';
 import type { readablePmsSource } from "@erpx/pms-server/public/pms/source";
 import type { pmsSourceRecipients } from "@erpx/pms-server/public/pms/source";
-import { type HandoverView, handoverPublishSchema, peopleInScope, type HandoverAcknowledgement } from '@erpx/operations-server/domain/handover';
+import { type HandoverView, peopleInScope, type HandoverAcknowledgement } from '@erpx/operations-server/domain/handover';
 import { BusinessRuleError, type Clock, type IdentifierSource } from '@erpx/platform-shared-server/index';
 type Tail<Value extends unknown[]> = Value extends [
     unknown,
@@ -30,14 +27,6 @@ export interface HandoverRepository<Effect> {
             version: number;
         })[];
     }>;
-    readPublishHandoverExisting(value: string, companyId: string, userId: string): Promise<{
-        body: string;
-        participants_json: string;
-        sources_json: string;
-        published_post_id: string | null;
-    } | null>;
-    readPublishHandoverAccessible(recipientId: string, id: string, companyId: string): Promise<Record<string, unknown> | null>;
-    readPublishHandoverAccessible2(recipientId: string, id: string, companyId: string): Promise<Record<string, unknown> | null>;
     readHandoverAcknowledgementRecipients(postId: string, author_id: string): Promise<{
         results: ({
             user_id: string;
@@ -59,11 +48,8 @@ interface HandoverPorts<Effect> {
     policyRead<Result>(key: string, read: () => Promise<Result>): Promise<Result>;
     policyNow(): number;
     readDailyPlan(...args: Tail<Parameters<typeof readDailyPlan>>): PortResult<ReturnType<typeof readDailyPlan>, Effect>;
-    publishPost(...args: Tail<Parameters<typeof publishPost>>): PortResult<ReturnType<typeof publishPost>, Effect>;
-    savePostDraft(...args: Tail<Parameters<typeof savePostDraft>>): PortResult<ReturnType<typeof savePostDraft>, Effect>;
     readablePost(...args: Tail<Parameters<typeof readablePost>>): PortResult<ReturnType<typeof readablePost>, Effect>;
     staffPeople(...args: Tail<Parameters<typeof staffPeople>>): PortResult<ReturnType<typeof staffPeople>, Effect>;
-    getTask(...args: Tail<Parameters<typeof getTask>>): PortResult<ReturnType<typeof getTask>, Effect>;
     readablePmsSource(...args: Tail<Parameters<typeof readablePmsSource>>): PortResult<ReturnType<typeof readablePmsSource>, Effect>;
     pmsSourceRecipients(...args: Tail<Parameters<typeof pmsSourceRecipients>>): PortResult<ReturnType<typeof pmsSourceRecipients>, Effect>;
 }
@@ -108,59 +94,6 @@ export function createHandoverApplication<Effect>(ports: HandoverPorts<Effect>) 
             unavailable, reason: unavailable && snapshot.unavailableSources.includes("Tasks") ? "Tasks are temporarily unavailable. Try again when they return."
                 : items.length === 0 ? "No readable task work is available for a handover yet." : null };
     }
-    async function publishHandover(actor: WorkContext, snapshot: WorkSnapshot, raw: unknown, key: string) {
-        const input = handoverPublishSchema.parse(raw);
-        if (input.date !== bangkokToday(ports.clock.now()))
-            throw new BusinessRuleError(409, "HANDOVER_DATE_CHANGED", "Refresh your handover for today.");
-        const existing = await r.readPublishHandoverExisting(`post-draft-${key}`, actor.companyId, actor.userId);
-        const sources = input.sources.map(item => ({ kind: item.kind, id: item.id, ...(item.kind === "pms_record" ? { version: item.sourceVersion } : {}) }));
-        const recipients = [...input.recipientIds].sort();
-        if (existing?.published_post_id) {
-            await ports.readablePost(actor, existing.published_post_id);
-            const storedRecipients = (JSON.parse(existing.participants_json) as string[]).sort();
-            const storedSources = JSON.parse(existing.sources_json) as typeof sources;
-            if (existing.body !== input.body || JSON.stringify(storedRecipients) !== JSON.stringify(recipients) ||
-                JSON.stringify(storedSources) !== JSON.stringify(sources))
-                throw new BusinessRuleError(409, "IDEMPOTENCY_CONFLICT", "This publish key was already used for another handover.");
-            return { id: existing.published_post_id, version: 1 };
-        }
-        if (input.sources.some(source => source.kind === "staff_task") && snapshot.unavailableSources.includes("Tasks"))
-            throw new BusinessRuleError(503, "HANDOVER_SOURCE_UNAVAILABLE", "Tasks are temporarily unavailable.");
-        const visible = new Set(snapshot.items.filter(item => item.type === "staff_task").map(item => item.id));
-        const pmsOnly = input.sources.every(source => source.kind === "pms_record");
-        const eligible = new Set(pmsOnly ? (await ports.pmsSourceRecipients(actor)).map(person => person.id)
-            : [...peopleInScope(actor, await ports.staffPeople(actor.companyId)).map(person => person.user_id), ...(await ports.pmsSourceRecipients(actor)).map(person => person.id)]);
-        if (recipients.some(id => !eligible.has(id)))
-            throw new BusinessRuleError(403, "HANDOVER_RECIPIENT_UNAVAILABLE", "Choose current colleagues within your work scope.");
-        for (const source of input.sources) {
-            if (source.kind === "pms_record") {
-                const item = await ports.readablePmsSource(actor, source.id);
-                if (Number(item.version) !== source.sourceVersion)
-                    throw new BusinessRuleError(409, "HANDOVER_SOURCE_CHANGED", "Selected hotel work changed. Refresh before publishing.");
-                for (const recipientId of recipients) {
-                    const accessible = await r.readPublishHandoverAccessible(recipientId, source.id, actor.companyId);
-                    if (!accessible)
-                        throw new BusinessRuleError(403, "HANDOVER_RECIPIENT_ACCESS", "A colleague cannot open every linked hotel item. Choose another recipient or fewer items.");
-                }
-                continue;
-            }
-            if (!visible.has(source.id))
-                throw new BusinessRuleError(403, "HANDOVER_SOURCE_UNAVAILABLE", "A selected task is no longer available to you.");
-            const task = await ports.getTask(actor, source.id);
-            if (Number(task.version) !== source.sourceVersion)
-                throw new BusinessRuleError(409, "HANDOVER_SOURCE_CHANGED", "A selected task changed. Refresh the handover before publishing.");
-            if (task.source_post_id)
-                throw new BusinessRuleError(403, "HANDOVER_SOURCE_PRIVATE", "This task comes from a conversation and cannot be included in a handover.");
-            for (const recipientId of recipients) {
-                const accessible = await r.readPublishHandoverAccessible2(recipientId, source.id, actor.companyId);
-                if (!accessible)
-                    throw new BusinessRuleError(403, "HANDOVER_RECIPIENT_ACCESS", "A selected colleague cannot open every linked task. Choose another recipient or fewer tasks.");
-            }
-        }
-        const draft = await ports.savePostDraft(actor, null, { body: input.body, content: [{ type: "text", text: input.body }],
-            mentions: [], audience: { kind: "participants", userIds: recipients }, sources, purpose: "handover", expectedVersion: 1 }, key);
-        return ports.publishPost(actor, draft.id, draft.version, `${key}-publish`);
-    }
     async function handoverAcknowledgement(actor: WorkContext, postId: string): Promise<HandoverAcknowledgement> {
         const post = await ports.readablePost(actor, postId);
         if (post.purpose !== "handover" || post.audience_kind !== "participants")
@@ -172,5 +105,5 @@ export function createHandoverApplication<Effect>(ports: HandoverPorts<Effect>) 
         return { postId, postVersion: post.version, canAcknowledge, acknowledged: canAcknowledge && acknowledgements.some(item => item.user_id === actor.userId),
             recipientCount: ids.length, acknowledgedCount: acknowledgements.length };
     }
-    return { handoverView, publishHandover, handoverAcknowledgement };
+    return { handoverView, handoverAcknowledgement };
 }

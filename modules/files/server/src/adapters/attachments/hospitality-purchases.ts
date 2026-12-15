@@ -27,7 +27,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import type { AttachmentOperation, AttachmentPolicy } from "@erpx/files-server/public/attachments/types";
 import { posAttachmentPurchase } from "@erpx/pos-server/public/rules/attachment-purchases";
 import { pmsAttachmentPurchase } from "@erpx/pms-server/public/rules/attachment-purchases";
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {posPackageEnforcementMode, pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 export type HospitalityAttachmentPurchase = { owner: "pos" | "pms"; companyId: string; capability: string; purpose: "new-work" | "settle-existing" };
@@ -59,7 +59,7 @@ async function hospitalityBoundary(database: SqlDatabase, scopes: readonly Hospi
     const mode = await modeFor(scope.owner);
     if (mode === "disabled") continue;
     const key = `hospitality-file-purchase:${crypto.randomUUID()}`;
-    boundaries.push({ key, companyId: scope.companyId, boundary: purchaseCommandBoundary(database, mode, key, scope)! });
+    boundaries.push({ key, companyId: scope.companyId, boundary: (await primePurchaseBoundary(database, mode, key, scope))! });
   }
   if (!boundaries.length) return undefined;
   return { before: boundaries.flatMap(item => item.boundary.before), after: [...boundaries.flatMap(item => item.boundary.after),

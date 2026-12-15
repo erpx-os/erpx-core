@@ -11,7 +11,6 @@ export type PmsHomeApiRepository = {
     textSuggestions: DropDatabase<typeof import("@erpx/collaboration-server/public/social-text").textSuggestions>;
     savePostDraft: DropDatabase<typeof import("@erpx/collaboration-server/public/social-home").savePostDraft>;
     publishPost: DropDatabase<typeof import("@erpx/collaboration-server/public/social-home").publishPost>;
-    publishHandover: DropDatabase<typeof import("@erpx/operations-server/public/handover").publishHandover>;
     acknowledgeHandoverNative: (actor: WorkContext, postId: string, key: string, version?: number) => Promise<NativeHandoverAckView>;
     postAction: DropDatabase<typeof import("@erpx/collaboration-server/public/social-home").postAction>;
 };
@@ -77,8 +76,6 @@ export function createPmsHomeApi(ports: {
             const saved = await write.savePostDraft(actor, null, draft, key, cookie);
             return write.publishPost(actor, saved.id, saved.version, `${key}-publish`, cookie);
         }
-        if (path.length === 1 && path[0] === "handover")
-            return write.publishHandover(actor, { items: [], unavailableSources: [] }, input, key);
         if (path.length === 3 && path[0] === "handover" && path[2] === "acknowledgement") {
             await assertPostScope(actor, path[1]);
             const version=z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional().parse(expectedHandoverVersion);

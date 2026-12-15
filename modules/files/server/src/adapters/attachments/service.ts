@@ -54,7 +54,7 @@ import {commerceAttachmentPurchaseScope,commerceAttachmentFailure,type CommerceA
 import {assertExpenseAttachmentPurchases,payrollAttachmentPurchaseScope,type PayrollAttachmentPurchase} from "@erpx/people-payroll-server/public/attachment-purchases";
 import {financeAttachmentPurchaseScopes,type FinanceAttachmentPurchase} from "@erpx/finance-server/public/attachment-purchases";
 import { hospitalityAttachmentPurchaseScope, attachmentPurchaseBoundary, type HospitalityAttachmentPurchase } from "@erpx/files-server/adapters/attachments/hospitality-purchases";
-import { purchaseCommandFailure } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { purchaseCommandFailure } from "@erpx/commercial-server/public/purchase-boundary-client";
 import { executeWithNativeEffects } from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
