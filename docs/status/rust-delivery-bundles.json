@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44168,
+    "revision": 44172,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:04:45.450Z",
-      "expiresAt": "2026-12-15T03:34:45.450Z",
+      "heartbeatAt": "2026-12-15T03:06:57.654Z",
+      "expiresAt": "2026-12-15T03:36:57.654Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451066,8 +451066,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w138",
           "claimedAt": "2026-12-15T03:03:07.762Z",
-          "heartbeatAt": "2026-12-15T03:04:45.450Z",
-          "expiresAt": "2026-12-15T03:34:45.450Z",
+          "heartbeatAt": "2026-12-15T03:06:57.654Z",
+          "expiresAt": "2026-12-15T03:36:57.654Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451095,22 +451095,64 @@
         "resources": [
           "owner:crm"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w137",
-          "claimedAt": "2026-12-15T03:03:38.258Z",
-          "heartbeatAt": "2026-12-15T03:04:45.450Z",
-          "expiresAt": "2026-12-15T03:34:45.450Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1c0e391461938c760a30f681d110e707bed8d84b",
+        "lastPushedSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+            "sourceKind": "committed",
+            "note": "r10w137 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope crm",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+            "sourceKind": "committed",
+            "note": "scope files before=1 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+            "sourceKind": "committed",
+            "note": "r10w137 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope crm",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+            "sourceKind": "committed",
+            "note": "scope files before=1 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+            "sourceKind": "committed",
+            "note": "r10w137 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope crm",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "1c0e391461938c760a30f681d110e707bed8d84b",
+            "sourceKind": "committed",
+            "note": "scope files before=1 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Wave D step 1 third item per r10w119 REPORT: fix modules/crm/server/docs/SALES_CRM_MANIFEST_EVIDENCE.md lines 11-13 prose to cite the client+dev-enf split (purchase-boundary-client + development-package-enforcement) instead of the legacy purchase-command-boundary specifier. Verify the cited split against modules/commercial/server/src/public/purchase-boundary-client.ts exports (read-only). Zero legacy specifier strings in the file after. Report to .scratch/dev/lanes/r10w137/REPORT.md.",
+        "nextAction": "r10w137 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -451136,8 +451178,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w139",
           "claimedAt": "2026-12-15T03:04:14.749Z",
-          "heartbeatAt": "2026-12-15T03:04:45.450Z",
-          "expiresAt": "2026-12-15T03:34:45.450Z",
+          "heartbeatAt": "2026-12-15T03:06:57.654Z",
+          "expiresAt": "2026-12-15T03:36:57.654Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451158,20 +451200,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3767,
-      "migratedPackets": 3631,
+      "migratedPackets": 3632,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 3,
+        "in_progress": 2,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3631,
+        "migrated": 3632,
         "blocked": 130,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:04:53.663Z",
+    "updatedAt": "2026-12-15T03:07:04.560Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
