@@ -1,3 +1,4 @@
+pub(crate) mod native_r3_front_quick_access;
 pub(crate) mod native_r3_account_quick_access;
 pub(crate) mod native_r3_account_work_context;
 pub(crate) mod account_auth;
