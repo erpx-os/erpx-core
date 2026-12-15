@@ -7,8 +7,41 @@ import { Button, Field, Select, TextInput } from "@erpx/platform-ui/components/f
 import Link from "@erpx/platform-workplace/components/workspace-link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";
-import type { DailyPlanView } from "@erpx/work-projection-server/public/daily-plan";
 import styles from "@erpx/work-projection-ui/components/today/daily-plan.module.css";
+
+// Wire shape of the native daily-plan read (Rust owner router); the TS
+// owner service is retired, so the view type lives with its consumer.
+type DailyPlanWork = {
+  type: string;
+  id: string;
+  variant: "record" | "override";
+  title: string;
+  detail: string;
+  href: string;
+  status: string;
+  queue: string;
+  dueAt: number | null;
+  updatedAt: number;
+  nextAction?: string;
+};
+
+type DailyPlanView = {
+  date: string;
+  ownerKey: string;
+  version: number;
+  items: ({
+    type: string;
+    id: string;
+    variant: "record" | "override";
+    startMinute: number | null;
+    plannedMinutes: number | null;
+    sourceUpdatedAt: number;
+    work: DailyPlanWork;
+  })[];
+  choices: DailyPlanWork[];
+  hiddenCount: number;
+  sourcesUnavailable: boolean;
+};
 
 type PlanItem = DailyPlanView["items"][number];
 

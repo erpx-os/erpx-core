@@ -19,7 +19,6 @@ const formerNoopSites = [
   'calendar-commands-facts.ts',
   'calendar-reminders-facts.ts',
   'calendar/reminder-authority.ts',
-  'daily-plan.ts',
   'page-layouts.ts',
   'workflow-projector.ts',
 ];
@@ -119,10 +118,7 @@ describe('work_projection read-tail r11 dedupe', () => {
     }
   });
 
-  it('retires the daily-plan lock and moves the page-layout lock to the native plan', async () => {
-    expect(await readFile(src('daily-plan.ts'), 'utf8')).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write'",
-    );
+  it('moves the page-layout lock to the native plan', async () => {
     const layouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(layouts).not.toContain('SELECT pg_advisory_xact_lock');
     expect(layouts).toContain('WP_LOCK_PAGE_LAYOUT');

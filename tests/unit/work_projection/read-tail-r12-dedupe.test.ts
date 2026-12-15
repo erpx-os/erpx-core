@@ -48,9 +48,6 @@ describe('work_projection read-tail r12 dedupe', () => {
     expect(await readFile(src('calendar/purchases.ts'), 'utf8')).toContain(
       'WP_LOCK_CALENDAR_MANUAL_SOURCES',
     );
-    expect(await readFile(src('daily-plan.ts'), 'utf8')).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write'",
-    );
     expect(await readFile(src('page-layouts.ts'), 'utf8')).toContain('WP_LOCK_PAGE_LAYOUT');
   });
 });

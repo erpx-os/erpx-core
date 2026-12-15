@@ -1,7 +1,6 @@
 import { bangkokToday, handoverKind, type HandoverItem } from "@erpx/operations-server/domain/handover-time";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { WorkSnapshot } from "@erpx/work-projection-server/public/work-items";
-import type { readDailyPlan } from "@erpx/work-projection-server/public/daily-plan";
 import type {readablePost} from '@erpx/collaboration-server/public/social-source';
 import type { staffPeople } from "@erpx/operations-server/public/staff-policy";
 import type { readablePmsSource } from "@erpx/pms-server/public/pms/source";
@@ -47,7 +46,9 @@ interface HandoverPorts<Effect> {
     batch(effects: Effect[]): Promise<unknown>;
     policyRead<Result>(key: string, read: () => Promise<Result>): Promise<Result>;
     policyNow(): number;
-    readDailyPlan(...args: Tail<Parameters<typeof readDailyPlan>>): PortResult<ReturnType<typeof readDailyPlan>, Effect>;
+    // Stored daily-plan references resolved against the snapshot; the
+    // handover only consumes type/id of the visible planned items.
+    readDailyPlan(actor: WorkContext, date: string, snapshot: WorkSnapshot): Promise<{ items: { type: string; id: string }[] }>;
     readablePost(...args: Tail<Parameters<typeof readablePost>>): PortResult<ReturnType<typeof readablePost>, Effect>;
     staffPeople(...args: Tail<Parameters<typeof staffPeople>>): PortResult<ReturnType<typeof staffPeople>, Effect>;
     readablePmsSource(...args: Tail<Parameters<typeof readablePmsSource>>): PortResult<ReturnType<typeof readablePmsSource>, Effect>;

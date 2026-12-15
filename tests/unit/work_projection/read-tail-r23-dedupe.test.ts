@@ -66,8 +66,6 @@ describe('work_projection read-tail r23 dedupe', () => {
     );
     expect(purchases).toContain('WP_RD_CALENDAR_COMMAND_RECEIPT');
     expect(purchases).toContain('calendarManualSourceReadLocks');
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).toContain("nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]");
     const pageLayouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(pageLayouts).toContain('WP_LOCK_PAGE_LAYOUT');
   });

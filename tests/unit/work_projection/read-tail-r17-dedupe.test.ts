@@ -28,10 +28,7 @@ describe('work_projection read-tail r17 dedupe', () => {
     expect(rust).toContain(original.pageLayout);
   });
 
-  it('leaves the native daily-plan and page-layout consumers intact', async () => {
-    expect(await readFile(src('daily-plan.ts'), 'utf8')).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write'",
-    );
+  it('leaves the native page-layout consumer intact', async () => {
     const layouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(layouts).toContain('WP_LOCK_PAGE_LAYOUT');
     expect(layouts).toContain('pageLayoutRequest');

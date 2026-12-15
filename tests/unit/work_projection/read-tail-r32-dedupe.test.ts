@@ -48,8 +48,6 @@ describe('work_projection read-tail r32 dedupe', () => {
       'WP_LOCK_CALENDAR_MANUAL_SOURCES',
     );
     expect(purchases).toContain('WP_RD_CALENDAR_APPOINTMENT_VERSION');
-    expect((await readFile(src('daily-plan.ts'), 'utf8')))
-      .toContain("nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]");
     expect((await readFile(src('page-layouts.ts'), 'utf8')))
       .toContain('WP_LOCK_PAGE_LAYOUT');
     expect((await readFile(src('work-items.ts'), 'utf8')).length).toBeGreaterThan(0);

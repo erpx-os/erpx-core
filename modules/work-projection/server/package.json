@@ -6,7 +6,6 @@
   "exports": {
     "./adapters/calendar/access": "./src/adapters/calendar/access.ts",
     "./adapters/calendar/leave": "./src/adapters/calendar/leave.ts",
-    "./adapters/daily-plan": "./src/adapters/daily-plan.ts",
     "./adapters/domain-work": "./src/adapters/domain-work.ts",
     "./adapters/native-work-plan": "./src/adapters/native-work-plan.ts",
     "./adapters/navigation-counts": "./src/adapters/navigation-counts.ts",
@@ -15,7 +14,6 @@
     "./application/admin-launcher": "./src/application/admin-launcher.ts",
     "./application/calendar/access": "./src/application/calendar/access.ts",
     "./application/calendar/commands": "./src/application/calendar/commands.ts",
-    "./application/daily-plan": "./src/application/daily-plan.ts",
     "./application/domain-work": "./src/application/domain-work.ts",
     "./application/flow-settings-hub": "./src/application/flow-settings-hub.ts",
     "./application/front-app": "./src/application/front-app.ts",
@@ -50,7 +48,6 @@
     "./public/calendar/index": "./src/public/calendar/index.ts",
     "./public/calendar/presentation": "./src/public/calendar/presentation.ts",
     "./public/calendar/reminders": "./src/public/calendar/reminders.ts",
-    "./public/daily-plan": "./src/public/daily-plan.ts",
     "./public/flow-settings-hub": "./src/public/flow-settings-hub.ts",
     "./public/front-app": "./src/public/front-app.ts",
     "./public/front-icon": "./src/public/front-icon.ts",

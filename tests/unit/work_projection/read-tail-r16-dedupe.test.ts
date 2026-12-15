@@ -45,9 +45,6 @@ describe('work_projection read-tail r16 dedupe', () => {
     ]) {
       expect(shared).not.toContain(`export const ${helper} =`);
     }
-    expect(await readFile(src('daily-plan.ts'), 'utf8')).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]",
-    );
     expect(await readFile(src('page-layouts.ts'), 'utf8')).toContain(
       'WP_LOCK_PAGE_LAYOUT',
     );

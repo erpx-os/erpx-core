@@ -39,8 +39,6 @@ describe('work_projection read-tail r22 dedupe', () => {
     const purchases = await readFile(src('calendar/purchases.ts'), 'utf8');
     expect(purchases).toContain('WP_LOCK_CALENDAR_MANUAL_SOURCES');
     expect(purchases).toContain('WP_RD_CALENDAR_APPOINTMENT_IMAGE');
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).toContain("nativeOwnerWrite('wp_daily_plan_write'");
     const layouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(layouts).toContain('WP_LOCK_PAGE_LAYOUT');
   });

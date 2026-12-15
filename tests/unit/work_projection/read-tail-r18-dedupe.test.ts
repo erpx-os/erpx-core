@@ -7,27 +7,17 @@ const src = (name: string) =>
 const rust = (name: string) =>
   new URL(`../../../modules/work-projection/server/src/adapters/${name}`, import.meta.url);
 
-const nativeWrite =
-  "nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]";
 const nativeRead =
   'SELECT items_json,version FROM staff_daily_plans WHERE company_id=$1 AND user_id=$2 AND plan_date=$3';
 const nativeWriteSql =
   'INSERT INTO staff_daily_plans(company_id,user_id,plan_date,items_json,version,last_command_id,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(company_id,user_id,plan_date) DO UPDATE SET items_json=excluded.items_json,version=excluded.version,last_command_id=excluded.last_command_id,updated_at=excluded.updated_at WHERE staff_daily_plans.version=$8';
 
 describe('work_projection read-tail r18 dedupe', () => {
-  it('retires the TypeScript daily-plan builder and keeps the native consumer', async () => {
+  it('retires the TypeScript daily-plan builder', async () => {
     const shared = '';
     expect(existsSync(src('read-tail-sql.ts'))).toBe(false);
     expect(shared).not.toContain('export const dailyPlanSql =');
     expect(shared).not.toContain('dailyPlanSql');
-
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).not.toContain('COALESCE((SELECT version FROM staff_daily_plans');
-    expect(daily).not.toContain('EXISTS(SELECT 1 FROM staff_daily_plans');
-    expect(daily).not.toContain('dailyPlanSql(');
-    expect(daily).toContain(nativeWrite);
-    expect(daily).toContain('wp_daily_plan_read');
-    expect(daily).toContain('wp_daily_plan_write');
   });
 
   it('pins the native daily-plan read and version-guarded write', async () => {
@@ -44,9 +34,5 @@ describe('work_projection read-tail r18 dedupe', () => {
       'reminderAttendeePointSql',     ]) {
       expect(shared).not.toContain(`export const ${helper} =`);
     }
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).toContain(nativeWrite);
-    expect(daily).toContain('wp_daily_plan_read');
-    expect(daily).toContain('wp_daily_plan_write');
   });
 });

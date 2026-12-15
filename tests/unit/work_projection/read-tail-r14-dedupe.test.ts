@@ -69,9 +69,6 @@ describe('work_projection read-tail r14 dedupe', () => {
   it('leaves the r9-r13 helpers, locks and retained consumers intact', async () => {
     const shared = '';
     expect(shared).not.toContain('export const inList =');
-    expect(await readFile(src('daily-plan.ts'), 'utf8')).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]",
-    );
     expect(await readFile(src('page-layouts.ts'), 'utf8')).toContain(
       'WP_LOCK_PAGE_LAYOUT',
     );

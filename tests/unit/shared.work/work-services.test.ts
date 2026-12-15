@@ -1,8 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import type { WorkItem } from "@erpx/work-projection-ui/lib/work-item";
 import type { FlowView } from "@erpx/platform-shared-ui/lib/flow";
-import { createDailyPlan, type DailyPlanUnit } from "@erpx/work-projection-server/application/daily-plan";
 import { createWorkCapabilities } from "@erpx/work-projection-server/application/work-capabilities";
 import { createWorkReports, type WorkReportUnit, type WorkReportProjection, workReportCsv } from "@erpx/work-projection-server/application/work-reports";
 import type { WorkReportCandidate } from "@erpx/work-projection-server/domain/work-reports";
@@ -14,12 +12,6 @@ function repository<T extends object>(operations: Partial<T>): T { return new Pr
 const scope = { kind: "holding" as const, holdingSlug: "test", holdingName: "Test" };
 // Role restore/live-context/concurrent-restore assertions moved to native
 // rust-work-role-initialization and native_account_role_selection PostgreSQL cases.
-const item: WorkItem = { id: "task", type: "staff_task", title: "Task", detail: "Review task", href: "/task", status: "pending", updatedAt: 20, queue: "todo" };
-const daily = createDailyPlan<string>({ clock: { now: () => 123 }, error });
-const plan = { date: "2026-10-06", expectedVersion: 1, items: [{ type: "staff_task", id: "task", variant: "record", startMinute: null, plannedMinutes: null, sourceUpdatedAt: 10 }] };
-it("Daily plan requires the current source version before locking or writing the plan", async () => { const unit = repository<DailyPlanUnit<string>>({ replay: async () => null }); await expect(daily.saveDailyPlan(unit, actor, plan, "receipt-key", { items: [item], unavailableSources: [] })).rejects.toMatchObject({ code: "PLAN_ITEM_CHANGED" }); });
-it("Daily plan distinguishes a revoked item from an unavailable owner without granting visibility", async () => { const unit = repository<DailyPlanUnit<string>>({ replay: async () => null }); await expect(daily.saveDailyPlan(unit, actor, plan, "receipt-key", { items: [], unavailableSources: [] })).rejects.toMatchObject({ status: 403, code: "PLAN_ITEM_UNAVAILABLE" }); await expect(daily.saveDailyPlan(unit, actor, plan, "receipt-key", { items: [], unavailableSources: ["Tasks"] })).rejects.toMatchObject({ status: 503, code: "PLAN_SOURCE_UNAVAILABLE" }); });
-it("Daily plan hides references whose current owner no longer allows the item", async () => { const stored = plan.items.map(({type,id,variant,startMinute,plannedMinutes})=>({type,id,variant,startMinute,plannedMinutes})), unit = repository<DailyPlanUnit<string>>({ read: async () => ({ items_json: JSON.stringify(stored), version: 2 }) }); expect(await daily.readDailyPlan(unit, actor, plan.date, { items: [], unavailableSources: [] })).toMatchObject({ items: [], hiddenCount: 1, version: 2 }); });
 it("Work capability failures remain visible and do not grant task or team actions", async () => { const service = createWorkCapabilities({ publicScope: () => scope, canPrepareCounts: () => false, canPrepareTransfers: () => false, errorStatus: () => 503 }); const result = await service.getWorkCapabilities({ activeStaff: async () => { throw error(503, "UNAVAILABLE", "unavailable"); }, coveredTeam: async () => { throw error(503, "UNAVAILABLE", "unavailable"); } }, actor); expect(result.unavailable).toEqual(["Employee setup", "Team coverage"]); expect(result.teamQueue).toBe(false); expect(result.creation.some(c => c.kind === "task")).toBe(false); });
 const candidate: WorkReportCandidate = { id: "expense", kind: "expense", type: "expense", title: "Expense", status: "draft", requester: "reviewer", branch: null, department: null, currency: "THB", amount: 100, units: null, submitted_at: null, created_at: 1, updated_at: 1, approval_json: null, items_json: null };
 const flow: FlowView = { kind: "expense", recordId: "expense", recordVersion: 1, version: 1, defaultsRevision: 1, state: "draft", steps: [], current: null, next: null, canAct: false, canManage: false, blocker: null, history: [] };
@@ -50,15 +42,4 @@ it('clamps native current Expense Work actions to history-only without changing 
  const ports={listExpenses:async()=>[row],canEditExpense:()=>false,canReviewExpense:()=>false,canPostExpenses:()=>true,listTasks:unused,taskWorkState:unused,listCounts:unused,listTransfers:unused,canReadCounts:()=>false,canEditCount:()=>false,canReviewCount:()=>false,canEditTransfer:()=>false,canReviewTransfer:()=>false};
  expect((await createDomainWork(ports).getDomainWork(actor,'expense'))[0]).toMatchObject({id:row.id,canAct:false,queue:'waiting'});
 });
-it('reads the daily plan through the mounted native owner-read kind without local SQL',async()=>{
- const ownerRow=vi.fn(async()=>({items_json:'[]',version:1})),ownerWrite=vi.fn(async()=>({})),prepare=vi.fn();
- vi.doMock('../../../modules/work-projection/server/src/adapters/native-owner-write',()=>({nativeOwnerWrite:ownerWrite,nativeOwnerWriteRow:ownerRow}));
- try{
-  const {readDailyPlan}=await import('@erpx/work-projection-server/adapters/daily-plan');
-  const row=await readDailyPlan({prepare} as never,{companyId:'company',userId:'user'},'2026-09-26',{items:[],unavailableSources:[]});
-  expect(row.version).toBe(1);expect(row.items).toEqual([]);
-  expect(ownerRow).toHaveBeenCalledWith('wp_daily_plan_read',['company','user','2026-09-26'],'wp-daily-plan-read:company:user:2026-09-26',{companyId:'company'});
-  expect(ownerWrite).not.toHaveBeenCalled();
-  expect(prepare).not.toHaveBeenCalled();
- }finally{vi.doUnmock('../../../modules/work-projection/server/src/adapters/native-owner-write');}
-});
+

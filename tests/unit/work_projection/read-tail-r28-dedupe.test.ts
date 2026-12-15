@@ -62,8 +62,6 @@ describe('work_projection read-tail r28 dedupe', () => {
     expect(purchases).toContain(
       'WP_LOCK_CALENDAR_MANUAL_SOURCES',
     );
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).toContain("nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]");
     const layouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(layouts).toContain('WP_LOCK_PAGE_LAYOUT');
     expect((await readFile(src('work-items.ts'), 'utf8')).length).toBeGreaterThan(0);

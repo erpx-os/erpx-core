@@ -1,6 +1,6 @@
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import { readDailyPlan } from "@erpx/work-projection-server/public/daily-plan";
+import { nativeOwnerWriteRow } from "../../../../work-projection/server/src/adapters/native-owner-write";
 import {readablePost} from '@erpx/collaboration-server/public/social-source';
 import { staffPeople } from "@erpx/operations-server/public/staff-policy";
 import { readablePmsSource, pmsSourceRecipients } from "@erpx/pms-server/public/pms/source";
@@ -17,6 +17,16 @@ import { HandoverCollaborationFacts } from '@erpx/collaboration-server/public/op
 export type { HandoverView } from '@erpx/operations-server/domain/handover';
 export { handoverPublishSchema } from '@erpx/operations-server/domain/handover';
 export type { HandoverAcknowledgement } from '@erpx/operations-server/domain/handover';
+// The work-projection TS daily-plan service is retired; the stored plan is
+// read through the native owner-read kind and resolved against the snapshot
+// exactly as the retired readDailyPlan did (visible references only).
+type StoredPlanItem = { type: string; id: string; variant: string };
+async function readDailyPlan(actor: WorkContext, date: string, snapshot: WorkSnapshot) {
+    const row = await nativeOwnerWriteRow<{ items_json: string; version: number }>('wp_daily_plan_read', [actor.companyId, actor.userId, date], `wp-daily-plan-read:${actor.companyId}:${actor.userId}:${date}`, { companyId: actor.companyId });
+    const stored = row ? JSON.parse(row.items_json) as StoredPlanItem[] : [];
+    const visible = new Set(snapshot.items.map(item => JSON.stringify([item.type, item.id, item.actionKind === "override" ? "override" : "record"])));
+    return { items: stored.filter(item => visible.has(JSON.stringify([item.type, item.id, item.variant]))) };
+}
 function application(provided?: SqlDatabase) {
     let database = provided!;
     const repository: HandoverRepository<SqlStatement> = { readHandoverViewVersions(...args) { return HandoverCollaborationFacts(database).readHandoverViewVersions(...args); },
@@ -25,7 +35,7 @@ function application(provided?: SqlDatabase) {
     return createHandoverApplication({ repository, clock: { now: Date.now }, identifiers: { next: () => crypto.randomUUID() }, prepare: async (holding) => {
             if (!provided)
                 database = (await nativeHoldingResources(holding)).write;
-        }, production: process.env.NODE_ENV === 'production', batch: effects => database.batch(effects), policyRead: (key, read) => nativePolicyRead(database, key, read), policyNow: nativePolicyNow, readDailyPlan: (...args) => fromNative(() => readDailyPlan(database, ...args)), readablePost: (...args) => fromNative(() => readablePost(database, ...args)), staffPeople: (...args) => fromNative(() => staffPeople(database, ...args)), readablePmsSource: (...args) => fromNative(() => readablePmsSource(database, ...args)), pmsSourceRecipients: (...args) => fromNative(() => pmsSourceRecipients(database, ...args)) });
+        }, production: process.env.NODE_ENV === 'production', batch: effects => database.batch(effects), policyRead: (key, read) => nativePolicyRead(database, key, read), policyNow: nativePolicyNow, readDailyPlan: (...args) => fromNative(() => readDailyPlan(...args)), readablePost: (...args) => fromNative(() => readablePost(database, ...args)), staffPeople: (...args) => fromNative(() => staffPeople(database, ...args)), readablePmsSource: (...args) => fromNative(() => readablePmsSource(database, ...args)), pmsSourceRecipients: (...args) => fromNative(() => pmsSourceRecipients(database, ...args)) });
 }
 async function fromNative<Result>(run: () => Promise<Result> | Result): Promise<Result> {
     try {

@@ -80,12 +80,6 @@ describe('work_projection read-tail r21 dedupe', () => {
     );
     expect(purchases).toContain('nativeClearCommandAssertions');
     expect(purchases).toContain('WP_RD_CALENDAR_APPOINTMENT_IMAGE');
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]",
-    );
-    expect(daily).toContain('wp_daily_plan_read');
-    expect(daily).toContain('wp_daily_plan_write');
     const pageLayouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(pageLayouts).toContain('WP_LOCK_PAGE_LAYOUT');
     const reminders = await readFile(src('calendar-reminders-facts.ts'), 'utf8');

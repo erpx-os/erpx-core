@@ -90,12 +90,6 @@ describe('work_projection read-tail r20 dedupe', () => {
       'WP_LOCK_CALENDAR_MANUAL_SOURCES',
     );
     expect(purchases).toContain('nativeClearCommandAssertions');
-    const daily = await readFile(src('daily-plan.ts'), 'utf8');
-    expect(daily).toContain(
-      "nativeOwnerWrite('wp_daily_plan_write',[companyId,userId,date,items,version,key,now,expected]",
-    );
-    expect(daily).toContain('wp_daily_plan_read');
-    expect(daily).toContain('wp_daily_plan_write');
     const pageLayouts = await readFile(src('page-layouts.ts'), 'utf8');
     expect(pageLayouts).toContain('WP_LOCK_PAGE_LAYOUT');
 
