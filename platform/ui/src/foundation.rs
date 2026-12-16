@@ -331,6 +331,16 @@ fn recruit_active(
             || tiles.iter().any(|tile| area_term(tile) == "talent"))
 }
 
+fn service_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("field_service")
+        && (sections.iter().any(|section| section.id() == "field_service")
+            || tiles.iter().any(|tile| area_term(tile) == "field_service"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2453,6 +2463,58 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct ServicePort(Arc<dyn erpx_service_product_ui::ServicePort>);
+
+impl PartialEq for ServicePort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_service_port() -> ServicePort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_service_product_ui::HttpServicePort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    ServicePort(Arc::new(http))
+}
+
+#[component]
+fn ServicePanel(port: ServicePort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Service",
+            { erpx_service_product_ui::ServiceHome(port.clone(), slug.clone()) }
+            { erpx_service_product_ui::JobList(port.clone(), slug.clone()) }
+            { erpx_service_product_ui::ExceptionList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2502,6 +2564,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let supply_port = use_signal(live_supply_port);
     let learn_port = use_signal(live_learn_port);
     let recruit_port = use_signal(live_recruit_port);
+    let service_port = use_signal(live_service_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2648,6 +2711,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let learn = learn_port.read().clone();
     let recruit_on = recruit_active(area_now.as_deref(), &sections, &tiles);
     let recruit = recruit_port.read().clone();
+    let service_on = service_active(area_now.as_deref(), &sections, &tiles);
+    let service = service_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2916,7 +2981,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if recruit_on {
                     RecruitPanel { port: recruit.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on {
+                if service_on {
+                    ServicePanel { port: service.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -3112,7 +3180,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -3183,7 +3251,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -4006,6 +4074,42 @@ mod tests {
             &tiles
         ));
         assert!(!recruit_active(Some("talent"), &[], &[]));
+    }
+
+    #[test]
+    fn service_active_requires_the_field_service_area_and_an_entitlement() {
+        let work = work_context(true, &["module.field_service.read", "records.read"])
+            .with_sections(vec![erpx_client::Section::new(
+                "field_service",
+                "Field Service",
+                Some("module.field_service.read".to_owned()),
+            )]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(service_active(Some("field_service"), &sections, &tiles));
+        assert!(!service_active(Some("finance"), &sections, &tiles));
+        assert!(!service_active(Some("service"), &sections, &tiles));
+        assert!(!service_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn service_active_ignores_the_module_and_records_tiles_without_a_server_section() {
+        let module_work = work_context(true, &["module.field_service.read"]);
+        let module_tiles = area_tiles(Some(&module_work));
+        assert!(!service_active(
+            Some("field_service"),
+            &[],
+            &module_tiles
+        ));
+        let records_work = work_context(true, &["records.read"]);
+        let records_tiles = area_tiles(Some(&records_work));
+        assert!(!service_active(
+            Some("field_service"),
+            &[],
+            &records_tiles
+        ));
+        assert!(!service_active(Some("field_service"), &[], &[]));
     }
 
     #[test]
