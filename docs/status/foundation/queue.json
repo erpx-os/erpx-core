@@ -156,8 +156,12 @@
     {
       "id": "P03-DEV",
       "title": "Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64",
-      "status": "blocked",
-      "evidence": "delivery/p03.md"
+      "status": "in_progress",
+      "evidence": "delivery/p03.md",
+      "worker": "w-dev",
+      "resources": [
+        ".devcontainer/foundation"
+      ]
     },
     {
       "id": "P03-RENDER",
@@ -182,8 +186,12 @@
     {
       "id": "P03-QUALITY",
       "title": "Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points",
-      "status": "blocked",
-      "evidence": "delivery/p03.md"
+      "status": "in_progress",
+      "evidence": "delivery/p03.md",
+      "worker": "w-quality",
+      "resources": [
+        "docs/status/foundation/delivery/p03-quality.md"
+      ]
     },
     {
       "id": "P04-LOGIN",
@@ -197,7 +205,11 @@
     {
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-shell",
+      "resources": [
+        "docs/status/foundation/delivery/p04-shell.md"
+      ]
     },
     {
       "id": "P04-LOCAL",
@@ -737,7 +749,11 @@
     {
       "id": "P05-EXIT-NEXT-MAP",
       "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-exit",
+      "resources": [
+        "docs/status/foundation/delivery/p05-exit-next.md"
+      ]
     },
     {
       "id": "P05-EXIT-NEXT-RUNTIME",
