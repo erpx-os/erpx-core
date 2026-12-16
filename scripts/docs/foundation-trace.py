@@ -108,6 +108,18 @@ def lane_crates(lane, by_legacy, by_folder):
     return sorted(by_legacy.get(lane, []))
 
 
+def owner_crates(text, by_folder):
+    crates = []
+    for o in text.split(";"):
+        o = o.strip()
+        if not o:
+            continue
+        if o not in by_folder:
+            raise ValueError("Unknown verified owner: " + o)
+        crates.append(by_folder[o]["rust_crate"])
+    return crates
+
+
 def route_url(path):
     m = re.fullmatch(r"apps/([^/]+)/src/app/(.*)", path)
     if not m:
@@ -282,7 +294,12 @@ def build():
         _, url = route_url(r["source_path"])
         action, basis = route_action(r["file_kind"], r["source_path"])
         lane = r["review_lane_hint"] or "unassigned_pending_review"
-        crates = lane_crates(lane, by_legacy, by_folder)
+        vo = r["verified_owner"].strip()
+        crates = (
+            owner_crates(vo, by_folder)
+            if vo
+            else lane_crates(lane, by_legacy, by_folder)
+        )
         ag = short_id("A", url) if len(url_groups[url]) > 1 else ""
         allow, deny, fail = expected(action, "route")
         cases.append(
@@ -324,12 +341,12 @@ def build():
             disp = "duplicate_of_route_file_likely_false_positive"
         mk = mirror_key(r["source_path"], owner)
         mg = short_id("M", mk) if len(mirror_groups[mk]) > 1 else ""
-        crates = [owner] if owner in by_folder else "unassigned_pending_review"
-        if isinstance(crates, list):
-            crates = (
-                ";".join(by_folder[c]["rust_crate"] for c in crates if c in by_folder)
-                or "unassigned_pending_review"
-            )
+        if r["owner"].strip():
+            crates = ";".join(owner_crates(r["owner"], by_folder))
+        elif owner in by_folder:
+            crates = by_folder[owner]["rust_crate"]
+        else:
+            crates = "unassigned_pending_review"
         allow, deny, fail = expected(action, "background")
         _, url = (
             route_url(r["source_path"])
