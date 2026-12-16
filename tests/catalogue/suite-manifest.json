@@ -166090,6 +166090,47 @@
       ]
     },
     {
+      "id": "talent.rust-talent-attachment-lease.unit",
+      "lane": "unit",
+      "owner": "talent",
+      "modules": [
+        "talent"
+      ],
+      "files": [
+        "tests/unit/talent/rust-talent-attachment-lease.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "A leased attachment read must revalidate access and denial evidence before returning an outcome."
+      },
+      "apps": [
+        "recruit"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-talent-server",
+        "targets": [
+          "talent_attachment_lease"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/talent/server/Cargo.toml"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/talent-server"
+      ]
+    },
+    {
       "id": "talent.rust-talent-candidate-privacy.unit",
       "lane": "unit",
       "owner": "talent",
