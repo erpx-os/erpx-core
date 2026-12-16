@@ -1348,9 +1348,10 @@ impl BrandingBind {
     }
 
     pub async fn branding(&self, actor: &ExplorerActor) -> Result<Value, BusinessError> {
-        let holding_name = self
+        let holding_name = actor
             .holding_name
             .as_deref()
+            .or(self.holding_name.as_deref())
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .ok_or_else(unavailable)?;

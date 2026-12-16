@@ -40,6 +40,10 @@ pub struct ExplorerActor {
     /// the gateway renders one (PeopleCoreActor.session_id posture,
     /// native_r3_people_core/application.rs:110-114).
     pub session_id: Option<String>,
+    /// K3: verified Holding display name (x-erpx-holding-name, minted
+    /// by the gateway from the Account lease; TS actor.holdingName).
+    /// None = header absent; BrandingBind falls back to its static bind.
+    pub holding_name: Option<String>,
     pub permissions: Vec<String>,
     pub branch_id: Option<String>,
     pub department_id: Option<String>,

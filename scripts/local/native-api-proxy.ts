@@ -324,7 +324,13 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
     "x-erpx-context-role": text("role"),
     "x-erpx-context-assignment-scope": text("assignmentScopeKind"),
     "x-erpx-context-modules": Array.isArray(value.modules) ? value.modules.filter((item): item is string => typeof item === "string").join(",") : undefined,
-    "x-erpx-context-beta": text("beta"),
+    "x-erpx-context-permissions": Array.isArray(value.permissions) ? value.permissions.filter((item): item is string => typeof item === "string").join(",") : undefined,
+    "x-erpx-context-beta": typeof value.beta === "boolean" ? String(value.beta) : undefined,
+    "x-erpx-holding-name": text("holdingName"),
+    "x-erpx-context-session": text("sessionId"),
+    "x-erpx-context-scope-kind": text("scopeKind"),
+
+######## 02-T1..T3 test-literal fixes (r74h flagged; T3 exact-shape added by refresh)
     "x-erpx-workspace-branch": workspace ? workspace.branch : text("branchSlug"),
     "x-erpx-workspace-department": workspace ? workspace.department : text("departmentSlug"),
     ...(usageOwner ? { "x-erpx-context-scope": "holding" } : {}),

@@ -13,6 +13,11 @@ use super::assignments_active::{
 };
 use crate::adapters::account_work_roles::read_account_work_roles;
 use crate::adapters::holding_work_context::HoldingAccountWorkScope;
+use crate::adapters::postgres_effective_authority::{
+    current_iam_authority_facts, lock_effective_authority_sources,
+};
+use crate::application::effective_authority::evaluate_current_iam_authority;
+use crate::domain::effective_authority::IamAuthorityQuery;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, json, routing::get,
@@ -79,7 +84,63 @@ fn pg_work(now: i64) -> ActiveWorkFn {
                     .is_some_and(|verdicts| verdicts.first() == Some(&true)),
                 None => false,
             };
+            // K3/K5: verified lease facts, no new read.
+            view.holding_name = scope.holding_name().to_owned();
+            view.session_id = scope.request().session_id.as_str().to_owned();
+            // K6: requested workspace kind from the lease selector slugs
+            // (TS requested.kind, native-account-context.ts:21-27).
+            let request = scope.request();
+            view.scope_kind = if request.department_slug.is_some() {
+                "department".to_owned()
+            } else if request.branch_slug.is_some() {
+                "branch".to_owned()
+            } else {
+                "holding".to_owned()
+            };
+            // K4: beta_policy EXISTS for the workspace company (TS
+            // betaAccess -> pc_beta_access_policy; direct-query precedent
+            // eligible_role_permissions above).
+            let company_id = roles.workspace().company_id.clone();
+            view.beta = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM beta_policy WHERE company_id=$1)",
+            )
+            .bind(company_id.as_str())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "ACCOUNT_ACCESS_UNAVAILABLE",
+                    "Unable to read current account access.",
+                )
+            })?;
+            // K7 option (ii): EFFECTIVE permissions for the selected
+            // assignment (appointment-adjusted; same crate-local loader
+            // and evaluator TS selected_context_read uses). Locks first:
+            // loader doc precondition (retain full policy source locks).
+            // Empty when no assignment is selected (fail-closed).
+            if let Some(fact) = selected {
+                lock_effective_authority_sources(connection)
+                    .await
+                    .map_err(business)?;
+                let request = scope.request();
+                let facts = current_iam_authority_facts(
+                    connection,
+                    &IamAuthorityQuery {
+                        company_id: request.company_id.clone(),
+                        user_id: request.user_id.clone(),
+                        role: fact.role.clone(),
+                        session_id: Some(request.session_id.clone()),
+                    },
+                    now,
+                )
+                .await
+                .map_err(business)?;
+                view.permissions =
+                    evaluate_current_iam_authority(&facts, now)?.permissions;
+            }
             Ok(view)
+
         })
     })
 }
@@ -225,6 +286,19 @@ impl SessionContextService {
                 scope_node_id,
                 branch_id,
                 billing_usage_read: view.billing_usage_read,
+                holding_name: if view.holding_name.trim().is_empty() {
+                    return Err(work_context_changed());
+                } else {
+                    view.holding_name.clone()
+                },
+                beta: view.beta,
+                session_id: if view.session_id.is_empty() {
+                    return Err(work_context_changed());
+                } else {
+                    view.session_id.clone()
+                },
+                scope_kind: view.scope_kind.clone(),
+                permissions: view.permissions.clone(),
             })
         })
     }
@@ -247,6 +321,11 @@ pub struct SessionContext {
     pub scope_node_id: Option<String>,
     pub branch_id: Option<String>,
     pub billing_usage_read: bool,
+    pub holding_name: String,
+    pub beta: bool,
+    pub session_id: String,
+    pub scope_kind: String,
+    pub permissions: Vec<String>,
 }
 
 impl SessionContext {
@@ -266,6 +345,11 @@ impl SessionContext {
             "scopeNodeId": self.scope_node_id,
             "branchId": self.branch_id,
             "billingUsageRead": self.billing_usage_read,
+            "holdingName": self.holding_name,
+            "beta": self.beta,
+            "sessionId": self.session_id,
+            "scopeKind": self.scope_kind,
+            "permissions": self.permissions,
         })
     }
 }
@@ -558,6 +642,11 @@ mod tests {
                     }],
                     selection,
                     billing_usage_read: false,
+                    holding_name: "Test Holding".into(),
+                    beta: false,
+                    session_id: "session-1".into(),
+                    scope_kind: "branch".into(),
+                    permissions: vec![],
                 })
             })
         }
@@ -654,10 +743,15 @@ mod tests {
                 "scopeNodeId": null,
                 "branchId": null,
                 "billingUsageRead": false,
+                "holdingName": "Test Holding",
+                "beta": false,
+                "sessionId": "session-1",
+                "scopeKind": "branch",
+                "permissions": [],
             })
         );
         assert_eq!(body["data"]["modules"], json!(["work.get", "finance.read"]));
-        assert_eq!(body["data"].as_object().unwrap().len(), 14);
+        assert_eq!(body["data"].as_object().unwrap().len(), 19);
         assert!(headers.contains("cache-control: private, no-store"));
         assert_eq!(sessions.load(Ordering::SeqCst), 1);
     }

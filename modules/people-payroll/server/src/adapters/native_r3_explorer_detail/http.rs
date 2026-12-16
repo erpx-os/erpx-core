@@ -32,6 +32,7 @@ const CONTEXT_SCOPE_KIND: HeaderName = HeaderName::from_static("x-erpx-context-s
 const CONTEXT_BETA: HeaderName = HeaderName::from_static("x-erpx-context-beta");
 const CONTEXT_MODULES: HeaderName = HeaderName::from_static("x-erpx-context-modules");
 const CONTEXT_SESSION: HeaderName = HeaderName::from_static("x-erpx-context-session");
+const CONTEXT_HOLDING_NAME: HeaderName = HeaderName::from_static("x-erpx-holding-name");
 
 
 /// Everything the owner needs to serve explorer-detail. Composition injects
@@ -138,6 +139,9 @@ fn actor(headers: &HeaderMap, holding_slug: &str) -> Result<ExplorerActor, Busin
         session_id: unique(headers, CONTEXT_SESSION)?
             .filter(|value| valid_id(value))
             .map(str::to_owned),
+        holding_name: unique(headers, CONTEXT_HOLDING_NAME)?
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned),
         permissions,
         branch_id: unique(headers, WORKSPACE_BRANCH)?
             .filter(|value| valid_id(value))
@@ -208,7 +212,11 @@ fn ports_for<'a>(
 }
 
 fn ok(data: Value) -> Response {
-    let mut response = (StatusCode::OK, Json(json!({"data": data}))).into_response();
+    let mut envelope = json!({"data": data});
+    erpx_records_server::public::native_r3_self_service_summary::canonical_destination_links(
+        &mut envelope,
+    );
+    let mut response = (StatusCode::OK, Json(envelope)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
