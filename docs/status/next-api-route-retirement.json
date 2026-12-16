@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
-  "generatedAt": "2026-12-16T08:39:56Z",
+  "sourceSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+  "generatedAt": "2026-12-16T08:55:34Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 246,
-    "remaining": 2,
-    "deleteReady": 92,
+    "retired": 247,
+    "remaining": 1,
+    "deleteReady": 93,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -2181,18 +2181,820 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/access",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/access/management",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/readiness",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/posting-prerequisites",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/compensation",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/compensation/{id}/transition",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory/{person}/grant",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory/{person}/invitations/{id}/retry",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory/{person}/invitations/{id}/revoke",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory/{person}/invite",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory/{person}/revoke",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/engagements",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/engagements/{id}/pay-group",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/engagements/{id}/transition",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/hire-handoffs",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/hire-handoffs/consume",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/cases/draft",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/cases/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/cases/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/cases/{id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/cases/{id}/request-access",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/packages/draft",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/packages/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/packages/publish",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/placements/batch/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/placements/batch/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/placements/draft",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/placements/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/placements/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/placements/{id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/position/bind",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/position/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/rehire",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/settings",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/tasks/{id}/complete",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/lifecycle/tasks/{id}/final-pay",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/acceptance/review",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/acceptance/revoke",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/acceptance/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts/{id}/continue",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts/{id}/discard",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts/{id}/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts/{id}/rebase",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts/{id}/save",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization/drafts/{id}/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/pay-groups",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payments/batches",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payments/batches/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payments/batches/{id}/confirm",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payments/batches/{id}/export",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payments/batches/{id}/import-result",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payments/batches/{id}/retry",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/account-mappings/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/advances",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/advances/{id}/decide",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/corrections/{id}/decide",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/cost-assignments/{id}/verify",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/pay-groups/{id}/account-mappings",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/posting-prerequisites/accounts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/posting-prerequisites/charts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/posting-prerequisites/confirmations",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/posting-prerequisites/periods",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/posting-prerequisites/rates",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/recoveries/{id}/consent",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/recoveries/{id}/recognize",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/recoveries/{id}/review",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/accounting-preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/adjustment-edit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/adjustments",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/corrections",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/export-review",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/issue-payslips",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/other-remittances",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/other-remittances/bank-evidence",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/other-remittances/bank-evidence/ignore",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/recoveries",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/remit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/submit-review",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/thai-profiles",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/payroll/thai-profiles/{id}/decision",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/people",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/templates/adopt",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/templates/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/templates/publish",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/time-entries",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/time-entries/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/time-entries/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/time-entries/{id}/reject",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/refresh",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/configure",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/apply",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/retry",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/fields/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/directory-operations/fields/sync",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/organization",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/learn/src/app/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts",
         "apps/projects/src/app/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts",
         "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all serves dozens of payroll/organization/directory subpaths; only some have native subroutes",
-        "TS branches still execute raw SQL and nativePpStatement bindings",
-        "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)",
-        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields). Slice D2b-fields closed: people/directory-operations/fields/preview|sync pinned to native technology_http aliases behind the composition field-sync executor (owner facts/authorize port in directory_operation_postgres), TS POST arm and import deleted. Slice D3a closed: people/organization/levels/{id}/default-leave POST pinned to the native organization_setup route, TS catch-all arm and staff-defaults import deleted (TS application retained for direct callers/tests). Slice D2a closed: people/templates publish/preview/adopt pinned to native people_templates_http behind the composition PeopleTemplatesBackend (lane-12 attributes port on the Holding pool), TS templates arm and imports deleted. Slice D5a closed: people/country-packs POST create/transition pinned to native native_r3_people_country_packs writes behind the composition PeopleCountryPacksBackend (payroll purchase boundary), TS catch-all arms and route imports deleted (TS application retained for direct callers/tests). B2 org GET hybrid and D1a posting-prerequisites remain open."
+        "WAIVER W-A7-PARITY: GET people/organization served native-only by organization_nodes_router (mounted+pinned); TS people.manage gate and retained-overview merge (defaults/monthlyPayGroups/spendingTemplate, leave null->0 coercion) dropped \u2014 parity probes owed.",
+        "WAIVER W-C1-GET: POST people/directory-operations/* live via gateway rewrite /people/directory-operations=/technology/directory to pinned technology templates (browser callers unchanged); GET people/directory-operations list has no technology GET template (iam GET template unpinned) \u2014 pin kept dead, bind owed.",
+        "WAIVER W-PEOPLE-PORTS: cross-owner ports fail-closed interim (OrgGraphGuard writes/cases, StaffOrganization, Notification, CalendarTask, HireMoney/Boundary, PayrollFileRead, lifecycle org/iam/gpo/purchase facts, org-readiness department port, posting PurchasePort::access + module fences) \u2014 mounted families 503 at fences, never fabricated data.",
+        "WAIVER W-UNPINNED: unmounted Table C/D subpaths stay unpinned with no native claim (lifecycle gaps D11-D17, org writes D18-D22, core-write remainders); directory writes D23-D27 are mounted via mount_people_directory_access.",
+        "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover. Route-gone witnesses green (native-catchall-people 3 tests + people-access 4 tests)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
@@ -2407,15 +3209,100 @@
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/adopt",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/preview",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/publish",
-        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/{id}"
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/access",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/access/management",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/lifecycle",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/readiness",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/posting-prerequisites",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/compensation",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/compensation/{id}/transition",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory/{person}/grant",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory/{person}/invitations/{id}/retry",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory/{person}/invitations/{id}/revoke",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory/{person}/invite",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory/{person}/revoke",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/engagements",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/engagements/{id}/pay-group",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/engagements/{id}/transition",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/hire-handoffs",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/hire-handoffs/consume",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/cases/draft",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/cases/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/cases/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/cases/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/cases/{id}/request-access",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/packages/draft",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/packages/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/packages/publish",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/placements/batch/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/placements/batch/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/placements/draft",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/placements/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/placements/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/placements/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/position/bind",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/position/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/rehire",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/settings",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/tasks/{id}/complete",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/lifecycle/tasks/{id}/final-pay",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/acceptance/review",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/acceptance/revoke",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/acceptance/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts/{id}/continue",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts/{id}/discard",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts/{id}/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts/{id}/rebase",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts/{id}/save",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/drafts/{id}/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/pay-groups",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payments/batches",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payments/batches/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payments/batches/{id}/confirm",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payments/batches/{id}/export",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payments/batches/{id}/import-result",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payments/batches/{id}/retry",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/account-mappings/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/advances",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/advances/{id}/decide",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/corrections/{id}/decide",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/cost-assignments/{id}/verify",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/pay-groups/{id}/account-mappings",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/posting-prerequisites/accounts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/posting-prerequisites/charts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/posting-prerequisites/confirmations",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/posting-prerequisites/periods",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/posting-prerequisites/rates",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/recoveries/{id}/consent",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/recoveries/{id}/recognize",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/recoveries/{id}/review",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/accounting-preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/adjustment-edit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/adjustments",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/corrections",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/export-review",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/issue-payslips",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-remittances",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-remittances/bank-evidence",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-remittances/bank-evidence/ignore",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/recoveries",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/remit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/submit-review",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/thai-profiles",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/thai-profiles/{id}/decision",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/people",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/time-entries",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/time-entries/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/time-entries/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/time-entries/{id}/reject"
       ],
       "deletionPlan": [
-        "complete Rust route for every subpath/method",
-        "remove TS SQL/business fallback",
-        "add gateway entry and cutover test, then delete handler and app re-exports"
+        "done: Table A/B/D slices + lifecycle-extras + posting-prerequisites (incl A1/A2 GETs) + lifecycle-read (A6) + org-readiness (A10) mounted in native_lane_mounts (23 mounts) with 24 PDA people_*_admits arms; people/access reads restored (HEAD PDA wiring kept); 90 gateway pins added + directory-operations/access-management rewrites; TS catch-all handler + 3 app re-exports + workplace export deleted, access sub-handler files (WT-only, absent at HEAD) + products export + app @source lines removed in bind 9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253. Retained TS consumers untouched (modules/people-payroll TS services)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
