@@ -317,7 +317,12 @@
     {
       "id": "P05-APPS-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-apps.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-apps.md"
+      ]
     },
     {
       "id": "P05-POS-01",
@@ -687,7 +692,7 @@
     {
       "id": "P05-PROJECTS-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-projects.md",
       "resources": [
@@ -734,7 +739,7 @@
     {
       "id": "P05-RECRUIT-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-recruit.md",
       "resources": [
@@ -781,7 +786,12 @@
     {
       "id": "P05-LEARN-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-learn.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-learn.md"
+      ]
     },
     {
       "id": "P05-SUPPORT-01",
@@ -870,7 +880,12 @@
     {
       "id": "P05-SERVICE-05",
       "title": "Submit for release review",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-service.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-service.md"
+      ]
     },
     {
       "id": "P05-LEGAL-01",
