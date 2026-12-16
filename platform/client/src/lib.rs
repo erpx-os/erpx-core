@@ -34,6 +34,30 @@ pub trait InboxPort {
     fn items(&self) -> &[Item];
     fn complete(&mut self, id: u64) -> Result<(), String>;
 
+    fn refresh(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn flush_pending(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn retry_pending(&mut self, id: u64) -> Result<(), String> {
+        Err(format!("inbox item {id} is not pending"))
+    }
+
+    fn pending_completions(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn last_checked(&self) -> Option<i64> {
+        None
+    }
+
+    fn session_expired(&self) -> bool {
+        false
+    }
+
     fn has_more(&self) -> bool {
         false
     }
@@ -157,6 +181,30 @@ impl<P: InboxPort> Inbox<P> {
         self.inner.complete(id)
     }
 
+    pub fn refresh(&mut self) -> Result<(), String> {
+        self.inner.refresh()
+    }
+
+    pub fn flush_pending(&mut self) -> Result<(), String> {
+        self.inner.flush_pending()
+    }
+
+    pub fn retry_pending(&mut self, id: u64) -> Result<(), String> {
+        self.inner.retry_pending(id)
+    }
+
+    pub fn pending_completions(&self) -> Vec<u64> {
+        self.inner.pending_completions()
+    }
+
+    pub fn last_checked(&self) -> Option<i64> {
+        self.inner.last_checked()
+    }
+
+    pub fn session_expired(&self) -> bool {
+        self.inner.session_expired()
+    }
+
     pub fn has_more(&self) -> bool {
         self.inner.has_more()
     }
@@ -231,6 +279,21 @@ mod tests {
             Err("inbox item 1 is already completed".to_string())
         );
         assert!(inbox.items()[0].done);
+    }
+
+    #[test]
+    fn sample_wrapper_has_no_pending_expiry_or_last_checked() {
+        let mut inbox = Inbox::sample();
+
+        assert_eq!(inbox.refresh(), Ok(()));
+        assert_eq!(inbox.flush_pending(), Ok(()));
+        assert_eq!(
+            inbox.retry_pending(1),
+            Err("inbox item 1 is not pending".to_string())
+        );
+        assert!(inbox.pending_completions().is_empty());
+        assert_eq!(inbox.last_checked(), None);
+        assert!(!inbox.session_expired());
     }
 
     #[test]

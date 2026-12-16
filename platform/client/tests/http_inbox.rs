@@ -70,6 +70,31 @@ fn ok(body: &str) -> Result<TransportResponse, String> {
     })
 }
 
+fn status(status: u16, code: &str, message: &str) -> Result<TransportResponse, String> {
+    Ok(TransportResponse {
+        status,
+        body: format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#),
+    })
+}
+
+fn receipt(wire_id: &str) -> Result<TransportResponse, String> {
+    ok(&format!(
+        r#"{{"data":{{"id":"{wire_id}","readAt":1710000200,"archivedAt":null}}}}"#
+    ))
+}
+
+fn key_of(call: &Call) -> String {
+    call.headers
+        .iter()
+        .find(|(name, _)| name == "idempotency-key")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+const OPEN_PAGE: &str = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+
+const READ_PAGE: &str = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":1710000200,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000201,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+
 const PAGE: &str = r#"{"data":{"items":[{"id":"n-1","eventId":"e-1","category":"work","message":"Approve the March payroll run","href":null,"createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","eventId":"e-2","category":"finance","message":"Issue invoice INV-1","href":"/x","createdAt":1710000001,"readAt":1710000100,"archivedAt":null,"sourceType":"invoice","sourceId":"inv-1","source":null}],"nextCursor":"cur-2","hasMore":true}}"#;
 
 fn inbox(mock: Mock) -> HttpInbox<Mock> {
@@ -442,4 +467,317 @@ fn refresh_after_load_more_replaces_loaded_pages_with_the_first_page() {
         inbox.transport().calls.borrow()[2].url,
         "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
     );
+}
+
+#[test]
+fn failed_complete_stays_pending_open_until_a_receipt() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![Err("connection refused".into()), receipt("n-1")],
+    ));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("transport: connection refused".to_string())
+    );
+
+    assert!(!inbox.items()[0].done);
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert!(inbox.is_pending(1));
+    assert!(!inbox.is_pending(2));
+
+    assert_eq!(inbox.retry_pending(1), Ok(()));
+
+    assert!(inbox.items()[0].done);
+    assert!(inbox.pending_completions().is_empty());
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(key_of(&calls[1]), "erpx-client-n-1");
+    assert_eq!(key_of(&calls[2]), "erpx-client-n-1");
+}
+
+#[test]
+fn refresh_flushes_pending_in_order_with_the_same_keys() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE), ok(READ_PAGE)],
+        vec![
+            Err("connection refused".into()),
+            status(503, "UNAVAILABLE", "try later"),
+            receipt("n-1"),
+            receipt("n-2"),
+        ],
+    ));
+    inbox.refresh().unwrap();
+    assert!(inbox.complete(1).is_err());
+    assert!(inbox.complete(2).is_err());
+    assert_eq!(inbox.pending_completions(), vec![1, 2]);
+
+    inbox.refresh().unwrap();
+
+    assert!(inbox.items().iter().all(|item| item.done));
+    assert!(inbox.pending_completions().is_empty());
+    assert!(inbox.last_checked().is_some());
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 6);
+    assert_eq!(calls[3].method, "POST");
+    assert!(calls[3].url.ends_with("/notifications/n-1/state"));
+    assert_eq!(calls[4].method, "POST");
+    assert!(calls[4].url.ends_with("/notifications/n-2/state"));
+    assert_eq!(calls[5].method, "GET");
+    assert_eq!(key_of(&calls[3]), key_of(&calls[1]));
+    assert_eq!(key_of(&calls[4]), key_of(&calls[2]));
+    assert_eq!(key_of(&calls[3]), "erpx-client-n-1");
+    assert_eq!(key_of(&calls[4]), "erpx-client-n-2");
+}
+
+#[test]
+fn repeated_complete_and_flush_dedupe_without_extra_posts() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE), ok(READ_PAGE)],
+        vec![status(503, "UNAVAILABLE", "try later"), receipt("n-1")],
+    ));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("http 503 UNAVAILABLE: try later".to_string())
+    );
+    assert_eq!(
+        inbox.complete(1),
+        Err("inbox item 1 completion is already pending".to_string())
+    );
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert_eq!(inbox.transport().calls.borrow().len(), 2);
+
+    assert_eq!(inbox.flush_pending(), Ok(()));
+    assert_eq!(inbox.flush_pending(), Ok(()));
+    assert!(inbox.items()[0].done);
+    assert!(inbox.pending_completions().is_empty());
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(
+        calls.iter().filter(|call| call.method == "POST").count(),
+        2
+    );
+    assert_eq!(key_of(&calls[2]), key_of(&calls[1]));
+}
+
+#[test]
+fn flush_failure_stops_at_the_head_and_keeps_the_queue() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![
+            Err("connection refused".into()),
+            Err("connection refused".into()),
+            Err("still down".into()),
+            receipt("n-1"),
+            receipt("n-2"),
+        ],
+    ));
+    inbox.refresh().unwrap();
+    assert!(inbox.complete(1).is_err());
+    assert!(inbox.complete(2).is_err());
+
+    assert_eq!(
+        inbox.flush_pending(),
+        Err(HttpError::Transport("still down".into()))
+    );
+
+    assert_eq!(inbox.pending_completions(), vec![1, 2]);
+    assert!(inbox.items().iter().all(|item| !item.done));
+    assert_eq!(inbox.transport().calls.borrow().len(), 4);
+
+    assert_eq!(inbox.flush_pending(), Ok(()));
+
+    assert_eq!(inbox.pending_completions(), Vec::<u64>::new());
+    assert!(inbox.items().iter().all(|item| item.done));
+    let calls = inbox.transport().calls.borrow();
+    assert!(calls[4].url.ends_with("/notifications/n-1/state"));
+    assert!(calls[5].url.ends_with("/notifications/n-2/state"));
+}
+
+#[test]
+fn refresh_flush_failure_keeps_rows_last_checked_and_skips_fetch() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE), ok(READ_PAGE)],
+        vec![Err("connection refused".into()), Err("still down".into())],
+    ));
+    inbox.refresh().unwrap();
+    let checked = inbox.last_checked();
+    assert!(checked.is_some());
+    assert!(inbox.complete(1).is_err());
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::Transport("still down".into()))
+    );
+
+    assert_eq!(inbox.last_checked(), checked);
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.items()[0].title, "One");
+    assert!(!inbox.items()[0].done);
+    assert_eq!(inbox.transport().calls.borrow().len(), 3);
+    assert_eq!(
+        inbox.transport().calls.borrow()[2].method,
+        "POST"
+    );
+}
+
+#[test]
+fn load_more_flushes_pending_before_fetching_the_next_page() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let second = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(
+        vec![ok(first), ok(second)],
+        vec![Err("connection refused".into()), receipt("n-1")],
+    ));
+    inbox.refresh().unwrap();
+    assert!(inbox.complete(1).is_err());
+
+    assert_eq!(inbox.load_more(), Ok(1));
+
+    assert!(inbox.items()[0].done);
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.items()[1].title, "Three");
+    assert!(inbox.pending_completions().is_empty());
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[2].method, "POST");
+    assert_eq!(calls[3].method, "GET");
+    assert!(calls[3].url.contains("cursor=cur-2"));
+}
+
+#[test]
+fn load_more_at_end_still_flushes_pending_without_fetching() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![Err("connection refused".into()), receipt("n-2")],
+    ));
+    inbox.refresh().unwrap();
+    assert!(inbox.complete(2).is_err());
+
+    assert_eq!(inbox.load_more(), Ok(0));
+
+    assert!(inbox.items()[1].done);
+    assert!(inbox.pending_completions().is_empty());
+    assert_eq!(inbox.transport().calls.borrow().len(), 3);
+}
+
+#[test]
+fn expired_refresh_is_typed_and_keeps_rows_and_last_checked() {
+    let mut inbox = inbox(Mock::new(
+        vec![
+            ok(OPEN_PAGE),
+            status(401, "SESSION_EXPIRED", "sign in again"),
+            ok(READ_PAGE),
+        ],
+        vec![],
+    ));
+    inbox.refresh().unwrap();
+    let checked = inbox.last_checked();
+    assert!(checked.is_some());
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::SessionExpired {
+            status: 401,
+            code: "SESSION_EXPIRED".into(),
+            message: "sign in again".into(),
+        })
+    );
+
+    assert!(inbox.session_expired());
+    assert_eq!(inbox.last_checked(), checked);
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.items()[0].title, "One");
+
+    inbox.refresh().unwrap();
+
+    assert!(!inbox.session_expired());
+    assert!(inbox.last_checked().is_some_and(|value| value >= checked.unwrap()));
+}
+
+#[test]
+fn any_401_is_typed_as_session_expired() {
+    let mut inbox = inbox(Mock::new(
+        vec![status(401, "UNAUTHORIZED", "no session")],
+        vec![],
+    ));
+
+    let error = inbox.refresh().unwrap_err();
+
+    assert!(error.is_session_expired(), "{error:?}");
+    assert_eq!(
+        error,
+        HttpError::SessionExpired {
+            status: 401,
+            code: "UNAUTHORIZED".into(),
+            message: "no session".into(),
+        }
+    );
+    assert!(inbox.session_expired());
+}
+
+#[test]
+fn expired_complete_queues_and_a_successful_retry_clears_expiry() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(PAGE)],
+        vec![
+            status(401, "SESSION_EXPIRED", "sign in again"),
+            receipt("n-1"),
+        ],
+    ));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("http 401 SESSION_EXPIRED: sign in again".to_string())
+    );
+
+    assert!(!inbox.items()[0].done);
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert!(inbox.session_expired());
+
+    assert_eq!(inbox.retry_pending(1), Ok(()));
+
+    assert!(inbox.items()[0].done);
+    assert!(inbox.pending_completions().is_empty());
+    assert!(!inbox.session_expired());
+}
+
+#[test]
+fn last_checked_updates_only_on_successful_refresh() {
+    let second_page = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(
+        vec![
+            Err("connection refused".into()),
+            ok(PAGE),
+            Err("connection refused".into()),
+            ok(second_page),
+            ok(PAGE),
+        ],
+        vec![],
+    ));
+
+    assert_eq!(inbox.last_checked(), None);
+    assert!(inbox.refresh().is_err());
+    assert_eq!(inbox.last_checked(), None);
+
+    inbox.refresh().unwrap();
+    let first = inbox.last_checked();
+    assert!(first.is_some());
+
+    assert!(inbox.refresh().is_err());
+    assert_eq!(inbox.last_checked(), first);
+
+    assert_eq!(inbox.load_more(), Ok(1));
+    assert_eq!(inbox.last_checked(), first);
+
+    inbox.refresh().unwrap();
+    assert!(inbox.last_checked().is_some_and(|value| value >= first.unwrap()));
 }

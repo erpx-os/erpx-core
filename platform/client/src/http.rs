@@ -83,8 +83,19 @@ pub enum HttpError {
         code: String,
         message: String,
     },
+    SessionExpired {
+        status: u16,
+        code: String,
+        message: String,
+    },
     Malformed(String),
     Invalid(String),
+}
+
+impl HttpError {
+    pub fn is_session_expired(&self) -> bool {
+        matches!(self, HttpError::SessionExpired { .. })
+    }
 }
 
 impl fmt::Display for HttpError {
@@ -92,6 +103,11 @@ impl fmt::Display for HttpError {
         match self {
             HttpError::Transport(message) => write!(f, "transport: {message}"),
             HttpError::Status {
+                status,
+                code,
+                message,
+            }
+            | HttpError::SessionExpired {
                 status,
                 code,
                 message,
@@ -104,6 +120,12 @@ impl fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
+#[derive(Clone)]
+struct Pending {
+    wire_id: String,
+    key: String,
+}
+
 pub struct HttpInbox<T: Transport> {
     base: String,
     slug: String,
@@ -114,6 +136,9 @@ pub struct HttpInbox<T: Transport> {
     next_cursor: Option<String>,
     has_more: bool,
     loaded_once: bool,
+    pending: Vec<Pending>,
+    last_checked: Option<i64>,
+    expired: bool,
 }
 
 impl<T: Transport> HttpInbox<T> {
@@ -133,6 +158,9 @@ impl<T: Transport> HttpInbox<T> {
             next_cursor: None,
             has_more: false,
             loaded_once: false,
+            pending: Vec::new(),
+            last_checked: None,
+            expired: false,
         }
     }
 
@@ -153,6 +181,119 @@ impl<T: Transport> HttpInbox<T> {
             .iter()
             .position(|item| item.id == id)
             .map(|index| self.wire_ids[index].as_str())
+    }
+
+    pub fn last_checked(&self) -> Option<i64> {
+        self.last_checked
+    }
+
+    pub fn session_expired(&self) -> bool {
+        self.expired
+    }
+
+    pub fn pending_completions(&self) -> Vec<u64> {
+        self.pending
+            .iter()
+            .filter_map(|entry| self.local_id(&entry.wire_id))
+            .collect()
+    }
+
+    pub fn is_pending(&self, id: u64) -> bool {
+        self.pending_completions().contains(&id)
+    }
+
+    fn local_id(&self, wire_id: &str) -> Option<u64> {
+        self.wire_ids
+            .iter()
+            .position(|candidate| candidate == wire_id)
+            .map(|index| self.items[index].id)
+    }
+
+    fn enqueue(&mut self, wire_id: &str) {
+        if self.pending.iter().any(|entry| entry.wire_id == wire_id) {
+            return;
+        }
+        self.pending.push(Pending {
+            wire_id: wire_id.to_owned(),
+            key: format!("erpx-client-{wire_id}"),
+        });
+    }
+
+    fn note(&mut self, error: &HttpError) {
+        if error.is_session_expired() {
+            self.expired = true;
+        }
+    }
+
+    fn post_state(&mut self, wire_id: &str, key: &str) -> Result<(), HttpError> {
+        let extra = vec![
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let url = self.url(&format!("/notifications/{}/state", escape(wire_id)));
+        let response = self
+            .transport
+            .post(&url, &self.send_headers(&extra), "{\"read\":true}")
+            .map_err(HttpError::Transport)?;
+        if let Err(error) = ensure_ok(&response) {
+            self.note(&error);
+            return Err(error);
+        }
+        let root = parse_json(&response.body)?;
+        let receipt = root
+            .get("data")
+            .ok_or_else(|| HttpError::Malformed("missing data envelope".into()))?;
+        if let Some(receipt_id) = receipt.get("id").and_then(Json::as_str)
+            && receipt_id != wire_id
+        {
+            return Err(HttpError::Malformed(format!(
+                "state receipt id {receipt_id} does not match {wire_id}"
+            )));
+        }
+        self.expired = false;
+        Ok(())
+    }
+
+    fn mark_done(&mut self, wire_id: &str) {
+        if let Some(index) = self
+            .wire_ids
+            .iter()
+            .position(|candidate| candidate == wire_id)
+        {
+            self.items[index].done = true;
+        }
+    }
+
+    pub fn flush_pending(&mut self) -> Result<(), HttpError> {
+        while let Some(entry) = self.pending.first().cloned() {
+            self.post_state(&entry.wire_id, &entry.key)?;
+            self.pending.remove(0);
+            self.mark_done(&entry.wire_id);
+        }
+        Ok(())
+    }
+
+    pub fn retry_pending(&mut self, id: u64) -> Result<(), HttpError> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or_else(|| HttpError::Invalid(format!("inbox item {id} was not found")))?;
+        let wire_id = self.wire_ids[index].clone();
+        let Some(position) = self
+            .pending
+            .iter()
+            .position(|entry| entry.wire_id == wire_id)
+        else {
+            return Err(HttpError::Invalid(format!(
+                "inbox item {id} is not pending"
+            )));
+        };
+        let key = self.pending[position].key.clone();
+        self.post_state(&wire_id, &key)?;
+        self.pending.remove(position);
+        self.items[index].done = true;
+        Ok(())
     }
 
     pub fn counts(&self) -> Counts {
@@ -226,14 +367,24 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn refresh(&mut self) -> Result<(), HttpError> {
-        let page = self.fetch(None)?;
+        self.flush_pending()?;
+        let page = match self.fetch(None) {
+            Ok(page) => page,
+            Err(error) => {
+                self.note(&error);
+                return Err(error);
+            }
+        };
+        self.expired = false;
         self.items = Vec::new();
         self.wire_ids = Vec::new();
         self.append(page);
+        self.last_checked = Some(now_ms());
         Ok(())
     }
 
     pub fn load_more(&mut self) -> Result<usize, HttpError> {
+        self.flush_pending()?;
         if !self.loaded_once || !self.has_more {
             return Ok(0);
         }
@@ -241,7 +392,14 @@ impl<T: Transport> HttpInbox<T> {
             Some(cursor) if !cursor.is_empty() => cursor.to_owned(),
             _ => return Err(HttpError::Invalid("next cursor is missing".into())),
         };
-        let page = self.fetch(Some(&cursor))?;
+        let page = match self.fetch(Some(&cursor)) {
+            Ok(page) => page,
+            Err(error) => {
+                self.note(&error);
+                return Err(error);
+            }
+        };
+        self.expired = false;
         Ok(self.append(page))
     }
 }
@@ -263,6 +421,30 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         HttpInbox::counts(self)
     }
 
+    fn refresh(&mut self) -> Result<(), String> {
+        HttpInbox::refresh(self).map_err(|error| error.to_string())
+    }
+
+    fn flush_pending(&mut self) -> Result<(), String> {
+        HttpInbox::flush_pending(self).map_err(|error| error.to_string())
+    }
+
+    fn retry_pending(&mut self, id: u64) -> Result<(), String> {
+        HttpInbox::retry_pending(self, id).map_err(|error| error.to_string())
+    }
+
+    fn pending_completions(&self) -> Vec<u64> {
+        HttpInbox::pending_completions(self)
+    }
+
+    fn last_checked(&self) -> Option<i64> {
+        HttpInbox::last_checked(self)
+    }
+
+    fn session_expired(&self) -> bool {
+        HttpInbox::session_expired(self)
+    }
+
     fn complete(&mut self, id: u64) -> Result<(), String> {
         let index = self
             .items
@@ -273,31 +455,20 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
             return Err(format!("inbox item {id} is already completed"));
         }
         let wire_id = self.wire_ids[index].clone();
-        let key = format!("erpx-client-{wire_id}");
-        let extra = vec![
-            ("content-type".to_owned(), "application/json".to_owned()),
-            ("idempotency-key".to_owned(), key),
-        ];
-        let url = self.url(&format!("/notifications/{}/state", escape(&wire_id)));
-        let response = self
-            .transport
-            .post(&url, &self.send_headers(&extra), "{\"read\":true}")
-            .map_err(|error| HttpError::Transport(error).to_string())?;
-        ensure_ok(&response).map_err(|error| error.to_string())?;
-        let root = parse_json(&response.body).map_err(|error| error.to_string())?;
-        let receipt = root
-            .get("data")
-            .ok_or_else(|| HttpError::Malformed("missing data envelope".into()).to_string())?;
-        if let Some(receipt_id) = receipt.get("id").and_then(Json::as_str)
-            && receipt_id != wire_id
-        {
-            return Err(HttpError::Malformed(format!(
-                "state receipt id {receipt_id} does not match {wire_id}"
-            ))
-            .to_string());
+        if self.pending.iter().any(|entry| entry.wire_id == wire_id) {
+            return Err(format!("inbox item {id} completion is already pending"));
         }
-        self.items[index].done = true;
-        Ok(())
+        let key = format!("erpx-client-{wire_id}");
+        match self.post_state(&wire_id, &key) {
+            Ok(()) => {
+                self.items[index].done = true;
+                Ok(())
+            }
+            Err(error) => {
+                self.enqueue(&wire_id);
+                Err(error.to_string())
+            }
+        }
     }
 }
 
@@ -306,11 +477,34 @@ fn ensure_ok(response: &TransportResponse) -> Result<(), HttpError> {
         return Ok(());
     }
     let (code, message) = parse_error(&response.body);
+    if response.status == 401 || code == "SESSION_EXPIRED" {
+        return Err(HttpError::SessionExpired {
+            status: response.status,
+            code,
+            message,
+        });
+    }
     Err(HttpError::Status {
         status: response.status,
         code,
         message,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now_ms() -> i64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map(|performance| (performance.time_origin() + performance.now()) as i64)
+        .unwrap_or(0)
 }
 
 fn parse_error(body: &str) -> (String, String) {

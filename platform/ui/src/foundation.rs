@@ -7,6 +7,8 @@ const REVIEW_ID: &str = "fx-review";
 const DRAWER_CLOSE_ID: &str = "fx-drawer-close";
 const DRAWER_CANCEL_ID: &str = "fx-drawer-cancel";
 const DRAWER_DONE_ID: &str = "fx-drawer-complete";
+const DRAWER_RETRY_ID: &str = "fx-drawer-retry";
+const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired. Sign in again, then try again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -21,6 +23,7 @@ struct Row {
     title: String,
     context: String,
     done: bool,
+    pending: bool,
     href: Option<String>,
 }
 
@@ -54,6 +57,10 @@ fn safe_link(href: &str) -> Option<&str> {
 }
 
 fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
+    snapshot_with_pending(items, &[])
+}
+
+fn snapshot_with_pending(items: &[erpx_client::Item], pending: &[u64]) -> Vec<Row> {
     items
         .iter()
         .map(|item| Row {
@@ -61,6 +68,7 @@ fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
             title: item.title.clone(),
             context: item.context.clone(),
             done: item.done,
+            pending: pending.contains(&item.id),
             href: item
                 .href
                 .as_deref()
@@ -68,6 +76,32 @@ fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
                 .map(str::to_owned),
         })
         .collect()
+}
+
+fn is_expiry_message(message: &str) -> bool {
+    message.contains("SESSION_EXPIRED") || message.contains("http 401")
+}
+
+fn last_checked_line(checked: Option<i64>) -> Option<String> {
+    checked.map(|ms| format!("Last checked {} UTC", format_ms(ms)))
+}
+
+fn format_ms(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86400);
+    let tod = secs.rem_euclid(86400);
+    let (hour, minute, second) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+    let shifted = days + 719468;
+    let era = shifted.div_euclid(146097);
+    let doe = shifted.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
 }
 
 fn visible(rows: &[Row], filter: Filter, query: &str) -> Vec<Row> {
@@ -275,11 +309,21 @@ fn row_id(id: u64) -> String {
 }
 
 fn drawer_targets(done: bool) -> Vec<&'static str> {
+    drawer_targets_for(done, false)
+}
+
+fn drawer_targets_for(done: bool, pending: bool) -> Vec<&'static str> {
     let mut targets = vec![DRAWER_CLOSE_ID, DRAWER_CANCEL_ID];
-    if !done {
+    if pending && !done {
+        targets.push(DRAWER_RETRY_ID);
+    } else if !done {
         targets.push(DRAWER_DONE_ID);
     }
     targets
+}
+
+fn retry_id(id: u64) -> String {
+    format!("fx-retry-{id}")
 }
 
 fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
@@ -315,9 +359,37 @@ fn close_drawer(mut drawer: Signal<bool>) {
     }
 }
 
+fn refresh_task<P: erpx_client::InboxPort + 'static>(
+    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut selected: Signal<Option<u64>>,
+    mut error: Signal<Option<String>>,
+    mut notice: Signal<Option<String>>,
+) {
+    let result = { state.write().0.refresh() };
+    match result {
+        Ok(()) => {
+            state.write().1 = None;
+            error.set(None);
+            notice.set(None);
+            let rows = snapshot(state.read().0.items());
+            if selected
+                .read()
+                .is_none_or(|id| !rows.iter().any(|row| row.id == id))
+            {
+                selected.set(rows.first().map(|row| row.id));
+            }
+        }
+        Err(message) => {
+            error.set(Some(message));
+            notice.set(None);
+        }
+    }
+}
+
 fn complete_task<P: erpx_client::InboxPort + 'static>(
     mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
     id: u64,
+    retry: bool,
     mut selected: Signal<Option<u64>>,
     mut drawer: Signal<bool>,
     mut error: Signal<Option<String>>,
@@ -328,7 +400,13 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
         .find(|row| row.id == id)
         .map(|row| row.title)
         .unwrap_or_default();
-    let result = { state.write().0.complete(id) };
+    let result = {
+        if retry {
+            state.write().0.retry_pending(id)
+        } else {
+            state.write().0.complete(id)
+        }
+    };
     match result {
         Ok(()) => {
             let was_open = *drawer.read();
@@ -569,8 +647,17 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         reflect_url(*filter.read(), &query.read().clone());
     });
 
-    let rows = snapshot(state.read().0.items());
+    let pending_ids = state.read().0.pending_completions();
+    let rows = snapshot_with_pending(state.read().0.items(), &pending_ids);
     let load_error = state.read().1.clone();
+    let checked_line = last_checked_line(state.read().0.last_checked());
+    let expired = state.read().0.session_expired()
+        || load_error.as_deref().is_some_and(is_expiry_message)
+        || error
+            .read()
+            .clone()
+            .as_deref()
+            .is_some_and(is_expiry_message);
     let slug = state.read().2.clone();
     let user = if slug.is_empty() {
         "ERPX Shell".to_owned()
@@ -597,6 +684,26 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let active_context = active.map(|row| row.context.clone()).unwrap_or_default();
     let active_href = active.and_then(|row| row.href.clone());
     let active_done = active.is_none_or(|row| row.done);
+    let active_pending = active.is_some_and(|row| row.pending);
+    let retry_target = if active_pending && !active_done {
+        active_id
+    } else {
+        None
+    };
+    let empty_title = if expired {
+        "Sign-in required"
+    } else if total == 0 {
+        "Your inbox is clear"
+    } else {
+        "No tasks match this view"
+    };
+    let empty_text = if expired {
+        SIGN_IN_TEXT
+    } else if total == 0 {
+        "New work will appear here as soon as it arrives."
+    } else {
+        "Try another filter or a different search."
+    };
     let shown_ids: Vec<u64> = shown.iter().map(|row| row.id).collect();
     let query_text = query.read().clone();
 
@@ -669,9 +776,32 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     div { class: "fx-inbox-head",
                         h2 { class: "fx-h2", "Tasks" }
                         p { class: "fx-muted fx-inbox-meta", "{meta}" }
+                        if let Some(line) = checked_line.clone() {
+                            p { class: "fx-muted fx-last-checked", "{line}" }
+                        }
                     }
-                    if let Some(message) = load_error.clone() {
-                        p { class: "fx-error", role: "alert", "{message}" }
+                    if expired {
+                        div { class: "fx-signin", role: "alert",
+                            p { class: "fx-signin-title", "Sign-in required" }
+                            p { class: "fx-muted", "{SIGN_IN_TEXT}" }
+                            button {
+                                class: "fx-btn fx-btn-ghost",
+                                onclick: move |_| refresh_task(state, selected, error, notice),
+                                "Try again"
+                            }
+                        }
+                    }
+                    if !expired {
+                        if let Some(message) = load_error.clone() {
+                            div { class: "fx-load-error",
+                                p { class: "fx-error", role: "alert", "{message}" }
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    onclick: move |_| refresh_task(state, selected, error, notice),
+                                    "Try again"
+                                }
+                            }
+                        }
                     }
                     div { class: "fx-search",
                         label { r#for: "fx-query", "Search tasks" }
@@ -699,16 +829,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                     if shown.is_empty() {
                         div { class: "fx-empty",
-                            p { class: "fx-empty-title",
-                                if total == 0 { "Your inbox is clear" } else { "No tasks match this view" }
-                            }
-                            p { class: "fx-muted",
-                                if total == 0 {
-                                    "New work will appear here as soon as it arrives."
-                                } else {
-                                    "Try another filter or a different search."
-                                }
-                            }
+                            p { class: "fx-empty-title", "{empty_title}" }
+                            p { class: "fx-muted", "{empty_text}" }
                             if total > 0 {
                                 button {
                                     class: "fx-btn fx-btn-ghost",
@@ -784,7 +906,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     }
                                     span {
                                         class: if row.done { "fx-chip fx-chip-done" } else { "fx-chip fx-chip-open" },
-                                        if row.done { "Done" } else { "Open" }
+                                        if row.done { "Done" } else if row.pending { "Pending" } else { "Open" }
                                     }
                                 }
                                 if let Some(url) = row.href.clone() {
@@ -822,14 +944,19 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         p { class: "fx-detail-context", "{active_context}" }
                         p {
                             class: if active_done { "fx-chip fx-chip-done" } else { "fx-chip fx-chip-open" },
-                            if active_done { "Completed" } else { "Open" }
+                            if active_done { "Completed" } else if active_pending { "Pending" } else { "Open" }
                         }
                         div { class: "fx-progress", aria_hidden: "true",
                             span { class: "fx-progress-fill", style: format!("width: {}%;", pct) }
                         }
                         p { class: "fx-muted", "{progress}" }
-                        if let Some(message) = error.read().clone() {
-                            p { class: "fx-error", role: "alert", "{message}" }
+                        if expired {
+                            p { class: "fx-signin-required", role: "alert", "{SIGN_IN_TEXT}" }
+                        }
+                        if !expired {
+                            if let Some(message) = error.read().clone() {
+                                p { class: "fx-error", role: "alert", "{message}" }
+                            }
                         }
                         div { class: "fx-actions",
                             if let Some(url) = active_href.clone() {
@@ -842,13 +969,24 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             }
                             button {
                                 class: "fx-btn fx-btn-primary",
-                                disabled: active_done,
+                                disabled: active_done || active_pending,
                                 onclick: move |_| {
                                     if let Some(id) = active_id {
-                                        complete_task(state, id, selected, drawer_open, error, notice);
+                                        complete_task(state, id, false, selected, drawer_open, error, notice);
                                     }
                                 },
                                 if active_done { "Completed" } else { "Complete task" }
+                            }
+                            if let Some(id) = retry_target {
+                                button {
+                                    id: retry_id(id),
+                                    class: "fx-btn fx-btn-ghost",
+                                    aria_label: "Retry completion: {active_title}",
+                                    onclick: move |_| {
+                                        complete_task(state, id, true, selected, drawer_open, error, notice);
+                                    },
+                                    "Retry"
+                                }
                             }
                             button {
                                 id: REVIEW_ID,
@@ -882,7 +1020,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         }
                         if evt.key() == Key::Named(NamedKey::Tab) {
                             evt.prevent_default();
-                            let targets = drawer_targets(active_done);
+                            let targets = if active_pending {
+                                drawer_targets_for(active_done, active_pending)
+                            } else {
+                                drawer_targets(active_done)
+                            };
                             let next = trap_next(
                                 *drawer_focus.read(),
                                 targets.len(),
@@ -912,14 +1054,19 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     div { class: "fx-drawer-body",
                         p {
                             class: if active_done { "fx-chip fx-chip-done" } else { "fx-chip fx-chip-open" },
-                            if active_done { "Completed" } else { "Open" }
+                            if active_done { "Completed" } else if active_pending { "Pending" } else { "Open" }
                         }
                         div { class: "fx-field",
                             span { class: "fx-label", "Context" }
                             p { class: "fx-detail-context", "{active_context}" }
                         }
-                        if let Some(message) = error.read().clone() {
-                            p { class: "fx-error", role: "alert", "{message}" }
+                        if expired {
+                            p { class: "fx-signin-required", role: "alert", "{SIGN_IN_TEXT}" }
+                        }
+                        if !expired {
+                            if let Some(message) = error.read().clone() {
+                                p { class: "fx-error", role: "alert", "{message}" }
+                            }
                         }
                     }
                     div { class: "fx-drawer-foot",
@@ -930,14 +1077,26 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onclick: move |_| close_drawer(drawer_open),
                             "Cancel"
                         }
+                        if let Some(id) = retry_target {
+                            button {
+                                class: "fx-btn fx-btn-ghost",
+                                id: DRAWER_RETRY_ID,
+                                aria_label: "Retry completion: {active_title}",
+                                onfocus: move |_| drawer_focus.set(2),
+                                onclick: move |_| {
+                                    complete_task(state, id, true, selected, drawer_open, error, notice);
+                                },
+                                "Retry"
+                            }
+                        }
                         button {
                             class: "fx-btn fx-btn-primary",
                             id: DRAWER_DONE_ID,
-                            disabled: active_done,
-                            onfocus: move |_| drawer_focus.set(2),
+                            disabled: active_done || active_pending,
+                            onfocus: move |_| drawer_focus.set(if active_pending { 3 } else { 2 }),
                             onclick: move |_| {
                                 if let Some(id) = active_id {
-                                    complete_task(state, id, selected, drawer_open, error, notice);
+                                    complete_task(state, id, false, selected, drawer_open, error, notice);
                                 }
                             },
                             if active_done { "Completed" } else { "Complete task" }
@@ -1789,5 +1948,135 @@ mod tests {
         assert_eq!(inbox.counts().loaded, 3);
         assert_eq!(inbox.counts().total_known, Some(3));
         assert_eq!(inbox.load_more(), Ok(0));
+    }
+
+    #[test]
+    fn last_checked_line_formats_utc_and_hides_none() {
+        assert_eq!(last_checked_line(None), None);
+        assert_eq!(
+            last_checked_line(Some(0)).as_deref(),
+            Some("Last checked 1970-01-01 00:00:00 UTC")
+        );
+        assert_eq!(
+            last_checked_line(Some(1710000000000)).as_deref(),
+            Some("Last checked 2024-03-09 16:00:00 UTC")
+        );
+        assert_eq!(
+            last_checked_line(Some(1710000001999)).as_deref(),
+            Some("Last checked 2024-03-09 16:00:01 UTC")
+        );
+    }
+
+    #[test]
+    fn expiry_message_detection_covers_session_expired_and_401_only() {
+        assert!(is_expiry_message("http 401 SESSION_EXPIRED: sign in"));
+        assert!(is_expiry_message(
+            "http 401 UNAUTHORIZED: no session"
+        ));
+        assert!(!is_expiry_message("transport: connection refused"));
+        assert!(!is_expiry_message(
+            "http 403 ORIGIN_FORBIDDEN: Use the application origin."
+        ));
+        assert!(!is_expiry_message("http 500 INTERNAL: boom"));
+    }
+
+    #[test]
+    fn snapshot_with_pending_marks_only_the_pending_row() {
+        let mut inbox = http_inbox(
+            vec![ok(PAGE)],
+            vec![Err("connection refused".into())],
+        );
+        assert_eq!(
+            inbox.complete(1),
+            Err("transport: connection refused".to_string())
+        );
+
+        let rows = snapshot_with_pending(inbox.items(), &inbox.pending_completions());
+
+        assert!(rows[0].pending);
+        assert!(!rows[0].done);
+        assert!(!rows[1].pending);
+    }
+
+    #[test]
+    fn drawer_targets_for_pending_swaps_complete_for_retry() {
+        assert_eq!(
+            drawer_targets_for(false, true),
+            vec![DRAWER_CLOSE_ID, DRAWER_CANCEL_ID, DRAWER_RETRY_ID]
+        );
+        assert_eq!(
+            drawer_targets_for(true, true),
+            vec![DRAWER_CLOSE_ID, DRAWER_CANCEL_ID]
+        );
+        assert_eq!(drawer_targets_for(false, false), drawer_targets(false));
+        assert_eq!(retry_id(7), "fx-retry-7");
+    }
+
+    #[test]
+    fn http_401_on_load_sets_wrapper_expiry_without_rows_or_last_checked() {
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(
+                vec![Ok(erpx_client::TransportResponse {
+                    status: 401,
+                    body: r#"{"error":{"code":"SESSION_EXPIRED","message":"sign in"}}"#
+                        .to_owned(),
+                })],
+                vec![],
+            ),
+        );
+        assert_eq!(
+            http.refresh(),
+            Err(erpx_client::HttpError::SessionExpired {
+                status: 401,
+                code: "SESSION_EXPIRED".into(),
+                message: "sign in".into(),
+            })
+        );
+        let inbox = erpx_client::Inbox::new(http);
+
+        assert!(inbox.session_expired());
+        assert_eq!(inbox.last_checked(), None);
+        assert!(snapshot(inbox.items()).is_empty());
+    }
+
+    #[test]
+    fn refresh_through_the_wrapper_flushes_a_pending_completion() {
+        let read_page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Approve the March payroll run","href":null,"createdAt":1710000000,"readAt":1710000200,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","category":"finance","message":"Issue invoice INV-1","href":"/x","createdAt":1710000001,"readAt":1710000100,"archivedAt":null,"sourceType":"invoice","sourceId":"inv-1","source":null}],"nextCursor":null,"hasMore":false}}"#;
+        let receipt = r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#;
+        let mut inbox = http_inbox(
+            vec![ok(PAGE), ok(read_page)],
+            vec![Err("connection refused".into()), ok(receipt)],
+        );
+        assert!(inbox.last_checked().is_some());
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending_completions(), vec![1]);
+
+        assert_eq!(inbox.refresh(), Ok(()));
+
+        let rows = snapshot(inbox.items());
+        assert!(rows[0].done);
+        assert!(inbox.pending_completions().is_empty());
+        assert!(inbox.last_checked().is_some());
+    }
+
+    #[test]
+    fn wrapper_last_checked_survives_a_failed_refresh() {
+        let mut inbox = http_inbox(
+            vec![ok(PAGE), Err("connection refused".into())],
+            vec![],
+        );
+        let checked = inbox.last_checked();
+        assert!(checked.is_some());
+
+        assert_eq!(
+            inbox.refresh(),
+            Err("transport: connection refused".to_string())
+        );
+
+        assert_eq!(inbox.last_checked(), checked);
+        assert_eq!(snapshot(inbox.items()).len(), 2);
     }
 }

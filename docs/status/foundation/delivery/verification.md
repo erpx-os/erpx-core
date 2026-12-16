@@ -215,3 +215,12 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | P04-SHELL G6 URL state | Pass: filter/search initialize from URL query (wasm) with replaceState sync and IME-safe search handling; UI suite 76 tests, clippy clean, wasm32 check passes. |
 | P04-LOGIN C1 CLI | Leased-database run recorded in [p04-login.md](p04-login.md): create succeeds (`users=1, platform_assignments=1`), second create and pre-existing-admin create refuse `FIRST_ADMIN_EXISTS`, missing password and relative config path refuse typed codes. Leased databases dropped after the run. P04-LOGIN marked done. |
 | P03-QUALITY comments | All 84 `f037456033`-added comment lines now removed (66 owner + 18 composition); task blocked only on GitHub Projects write access and the remaining platform-matrix item. |
+
+### Batch I addendum — 2026-12-16 (v2.2 lead session, wave six integration)
+
+| Gate | Result |
+| --- | --- |
+| P04-SHELL G7 retry/offline | Pass: pending read-state queue flushed on refresh/load-more with stable idempotency keys, typed sign-in-required state on 401/SESSION_EXPIRED, last-checked timestamp; client 34 tests, UI 83 tests, clippy clean, wasm check passes. A transient invalid `web-sys` feature in the lane was corrected to `Performance`/`Window`/`XmlHttpRequest` before acceptance. |
+| P03-RENDER browser matrix | Pass (lead-run, headless Chrome + Playwright): WebGPU-on → `/blitz/` canvas, adapter-null → `/dom/`, overrides, deep-link suffix preservation, noscript links, JS-disabled note. Blitz release 19,541,901 B, DOM release 20,239,359 B, macOS `ErpxLauncher.app` 25,249,791 B. One DOM completion driven through the real browser transport (5 open → 4 open). Screen readers, native keyboard focus and long-session performance remain open. |
+| Holding-context contract | Server accepts the all-or-nothing `x-erpx-context-*` set plus workspace slug headers; client sender is the only missing piece. Lead decisions Q1–Q6 recorded in [p04-shell-context.md](p04-shell-context.md) §5 (fallback-first reads, permissions-keyed tiles, workspace-preference persistence). |
+| P04-LOCAL G2 spec | ClientConfig + `/api/health` version-probe contract recorded in [p04-local-g2.md](p04-local-g2.md); runtime-owner confirmation of the schema derivation is the blocking decision before implementation lanes 1–3. |
