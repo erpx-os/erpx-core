@@ -1,0 +1,456 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_supply_product_ui::port::{
+    Bill, BillPage, Fut, HttpSupplyPort, Rfq, RfqPage, SupplyError, SupplyPort,
+};
+use erpx_supply_product_ui::screens::{
+    Pick, bill_rows, error_line, find_bill, find_rfq, money, pick_bill, pick_rfq, retryable,
+    rfq_rows,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    rfqs: Vec<Rfq>,
+    bills: Vec<Bill>,
+    fail: Option<SupplyError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            rfqs: vec![
+                Rfq {
+                    id: "rfq1".to_owned(),
+                    title: "Office chairs".to_owned(),
+                    status: "collecting".to_owned(),
+                    currency: "THB".to_owned(),
+                    needed_date: "2027-02-01".to_owned(),
+                },
+                Rfq {
+                    id: "rfq2".to_owned(),
+                    title: "Laptops".to_owned(),
+                    status: "review".to_owned(),
+                    currency: "THB".to_owned(),
+                    needed_date: "2027-03-15".to_owned(),
+                },
+            ],
+            bills: vec![Bill {
+                id: "bill1".to_owned(),
+                reference: "INV-900".to_owned(),
+                supplier: "Acme".to_owned(),
+                order_number: "PO-1".to_owned(),
+                total_minor: 186_400,
+                currency: "THB".to_owned(),
+                state: "review".to_owned(),
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl SupplyPort for Mock {
+    fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+        let page = RfqPage {
+            items: self.rfqs.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_rfq<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Rfq>> {
+        let found = self.rfqs.iter().find(|rfq| rfq.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+        let page = BillPage {
+            items: self.bills.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_bill<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Bill>> {
+        let found = self.bills.iter().find(|bill| bill.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_rfq_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_rfqs()).expect("rfq page");
+    let rows = rfq_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Office chairs");
+    assert_eq!(rows[0].sub, "collecting · THB");
+    assert_eq!(rows[0].tag, "2027-02-01");
+    assert_eq!(pick_rfq(&page, "rfq2"), Pick::Show("rfq2".to_owned()));
+    assert_eq!(pick_rfq(&page, "gone"), Pick::Missing("gone".to_owned()));
+    let found = run(mock.get_rfq("rfq2")).expect("rfq read");
+    assert_eq!(found.map(|rfq| rfq.title), Some("Laptops".to_owned()));
+    let absent = run(mock.get_rfq("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_rfq(&page, "rfq1").is_some());
+}
+
+#[test]
+fn mock_bill_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_bills()).expect("bill page");
+    let rows = bill_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "INV-900");
+    assert_eq!(rows[0].sub, "Acme · review");
+    assert_eq!(rows[0].tag, "1,864.00 THB");
+    assert_eq!(pick_bill(&page, "bill1"), Pick::Show("bill1".to_owned()));
+    assert_eq!(pick_bill(&page, "nope"), Pick::Missing("nope".to_owned()));
+    assert!(find_bill(&page, "bill1").is_some());
+    let found = run(mock.get_bill("bill1")).expect("bill read");
+    assert_eq!(found.map(|bill| bill.order_number), Some("PO-1".to_owned()));
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let rfqs = RfqPage { items: Vec::new() };
+    let bills = BillPage { items: Vec::new() };
+    assert!(rfq_rows(&rfqs).is_empty());
+    assert!(bill_rows(&bills).is_empty());
+    assert_eq!(pick_rfq(&rfqs, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(pick_bill(&bills, "x"), Pick::Missing("x".to_owned()));
+}
+
+#[test]
+fn money_formats_minor_units() {
+    assert_eq!(money(186_400, "THB"), "1,864.00 THB");
+    assert_eq!(money(0, "THB"), "0.00 THB");
+    assert_eq!(money(5, ""), "0.05");
+    assert_eq!(money(-500, "USD"), "-5.00 USD");
+    assert_eq!(money(1_234_567_890, "THB"), "12,345,678.90 THB");
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&SupplyError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&SupplyError::Unauthorized));
+    assert_eq!(
+        error_line(&SupplyError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&SupplyError::NotFound));
+    assert_eq!(
+        error_line(&SupplyError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&SupplyError::Unavailable("down".to_owned())));
+    assert!(!retryable(&SupplyError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(SupplyError::Unavailable("down".to_owned()));
+    let err = run(mock.list_rfqs()).expect_err("page must fail");
+    assert_eq!(err, SupplyError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpSupplyPort<Rec> {
+    HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn http_list_rfqs_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[],"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_rfqs()).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_rfqs_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[{"id":"rfq1","title":"Office chairs","status":"collecting","currency":"THB","needed_date":"2027-02-01","warehouse_id":"w1"}],"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_rfqs()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let rfq = &page.items[0];
+    assert_eq!(rfq.id, "rfq1");
+    assert_eq!(rfq.title, "Office chairs");
+    assert_eq!(rfq.status, "collecting");
+    assert_eq!(rfq.currency, "THB");
+    assert_eq!(rfq.needed_date, "2027-02-01");
+}
+
+#[test]
+fn http_get_rfq_parse_detail() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"rfq":{"id":"rfq1","title":"Office chairs","status":"review","currency":"THB","needed_date":"2027-02-01"},"lines":[],"offers":[],"offerLines":[],"events":[],"current":[],"sourceBlocked":false}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_rfq("rfq1")).expect("rfq");
+    let rfq = got.expect("some rfq");
+    assert_eq!(rfq.status, "review");
+    assert_eq!(rfq.needed_date, "2027-02-01");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/procurement-rfqs/rfq1"
+    );
+}
+
+#[test]
+fn http_list_bills_parse_array() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","receipt_count":1}]}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_bills()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let bill = &page.items[0];
+    assert_eq!(bill.id, "bill1");
+    assert_eq!(bill.reference, "INV-900");
+    assert_eq!(bill.supplier, "Acme");
+    assert_eq!(bill.order_number, "PO-1");
+    assert_eq!(bill.total_minor, 186_400);
+    assert_eq!(bill.currency, "THB");
+    assert_eq!(bill.state, "review");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-bills"
+    );
+}
+
+#[test]
+fn http_get_bill_parse_detail() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"approved","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"},"lines":[],"receipts":[],"events":[],"accounts":[],"canReview":true,"canPrepare":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_bill("bill1")).expect("bill");
+    let bill = got.expect("some bill");
+    assert_eq!(bill.supplier, "Acme");
+    assert_eq!(bill.total_minor, 186_400);
+    assert_eq!(bill.state, "approved");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/supplier-bills/bill1"
+    );
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_rfqs()).expect_err("must be unauthorized");
+    assert_eq!(err, SupplyError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant Finance read access."}}"#,
+    ));
+    let err = run(port.get_bill("bill1")).expect_err("must be unauthorized");
+    assert_eq!(err, SupplyError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Request not found"}}"#,
+    ));
+    assert_eq!(run(port.get_rfq("rfq9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"SUPPLIER_BILL_NOT_FOUND","message":"Supplier invoice review not found in this scope."}}"#,
+    ));
+    assert_eq!(run(port.get_bill("bill9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_bills()).expect_err("list 404 must fail");
+    assert_eq!(err, SupplyError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_bills()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"SUPPLIER_BILL_WORKSPACE_UNAVAILABLE","message":"The Procurement supplier-bill workspace is unavailable."}}"#,
+    ));
+    let err = run(port.list_bills()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        SupplyError::Unavailable(
+            "The Procurement supplier-bill workspace is unavailable.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpSupplyPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_rfqs()).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_rfq("")).expect_err("empty id must fail");
+    assert_eq!(err, SupplyError::Invalid("rfq id is required".to_owned()));
+    let err = run(port.get_bill("")).expect_err("empty id must fail");
+    assert_eq!(err, SupplyError::Invalid("bill id is required".to_owned()));
+}
