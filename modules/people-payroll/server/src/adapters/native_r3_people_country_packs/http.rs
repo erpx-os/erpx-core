@@ -8,11 +8,11 @@ use super::domain::{CountryPackRow, invalid, valid_id, valid_slug};
 use super::postgres::PgCountryPacksRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    header, routing::get, serde_json,
+    body::to_bytes, HeaderValue, header, routing::{get, post}, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use std::{collections::BTreeMap, sync::Arc};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
+use std::{collections::BTreeMap, pin::Pin, sync::Arc};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
@@ -149,6 +149,170 @@ async fn country_packs(
     .await;
     match result {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+const WRITE_BODY_LIMIT: usize = 256 * 1024;
+const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
+const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+
+pub type CountryPackWriteFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CountryPackWriteKind {
+    Create,
+    Transition { pack_id: String },
+}
+
+impl CountryPackWriteKind {
+    pub fn destination(&self) -> &'static str {
+        match self {
+            Self::Create => "people/country-packs",
+            Self::Transition { .. } => "people/country-packs/{id}/transition",
+        }
+    }
+}
+
+pub struct CountryPackWriteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: CountryPackWriteKind,
+    pub body: &'a serde_json::Value,
+    pub key: &'a CommandKey,
+}
+
+#[derive(Clone, Debug)]
+pub struct CountryPackWriteResponse {
+    pub data: serde_json::Value,
+}
+
+impl CountryPackWriteResponse {
+    pub fn value(self) -> serde_json::Value {
+        serde_json::json!({"data": self.data})
+    }
+}
+
+/// Composition-owned Account/IAM/purchase/owner-unit adapter.
+pub trait CountryPackWritesBackend: Send + Sync {
+    fn command<'a>(
+        &'a self,
+        request: CountryPackWriteRequest<'a>,
+    ) -> CountryPackWriteFuture<'a, CountryPackWriteResponse>;
+}
+
+pub struct CountryPackWritesTarget {
+    pub host: String,
+    pub holding_slug: String,
+    /// Exact browser origin for this registered Holding.
+    pub origin: String,
+    pub backend: Arc<dyn CountryPackWritesBackend>,
+}
+
+struct PackWritesState {
+    targets: BTreeMap<(String, String), CountryPackWritesTarget>,
+}
+
+fn write_malformed() -> BusinessError {
+    BusinessError::invalid(
+        "PEOPLE_PAYROLL_COUNTRY_PACKS_REQUEST_INVALID",
+        "Use one bounded country-pack write request.",
+    )
+}
+
+fn write_forbidden() -> BusinessError {
+    BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the registered application origin.")
+}
+
+fn write_configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PEOPLE_PAYROLL_COUNTRY_PACKS_CONFIGURATION_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn mutation_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
+    unique_header(headers, KEY_HEADER)?
+        .ok_or_else(|| BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key for this action."))
+        .and_then(CommandKey::new)
+}
+
+async fn bounded_write_body(request: Request) -> Result<serde_json::Value, BusinessError> {
+    if request.uri().query().is_some() {
+        return Err(write_malformed());
+    }
+    let body = to_bytes(request.into_body(), WRITE_BODY_LIMIT).await.map_err(|_| write_malformed())?;
+    let body: serde_json::Value = serde_json::from_slice(&body).map_err(|_| write_malformed())?;
+    if !body.is_object() {
+        return Err(write_malformed());
+    }
+    Ok(body)
+}
+
+fn bounded_write(body: serde_json::Value, created: bool) -> Response {
+    let code = if created { StatusCode::CREATED } else { StatusCode::OK };
+    let mut response = (code, Json(body)).into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response.headers_mut().insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+pub fn country_pack_writes_router(
+    targets: Vec<CountryPackWritesTarget>,
+) -> Result<Router, BusinessError> {
+    let mut configured = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty() || !valid_slug(&target.holding_slug) || target.origin.is_empty()
+            || configured.insert((target.host.clone(), target.holding_slug.clone()), target).is_some() {
+            return Err(write_configuration_invalid());
+        }
+    }
+    if configured.is_empty() {
+        return Err(write_configuration_invalid());
+    }
+    Ok(Router::new()
+        .route("/api/v1/holdings/{holding_slug}/people/country-packs", post(create_country_pack))
+        .route("/api/v1/holdings/{holding_slug}/people/country-packs/{pack_id}/transition", post(transition_country_pack))
+        .with_state(Arc::new(PackWritesState { targets: configured })))
+}
+
+async fn create_country_pack(State(state): State<Arc<PackWritesState>>, Path(slug): Path<String>, request: Request) -> Response {
+    dispatch_pack_write(state, slug, request, CountryPackWriteKind::Create).await
+}
+
+async fn transition_country_pack(State(state): State<Arc<PackWritesState>>, Path((slug, pack_id)): Path<(String, String)>, request: Request) -> Response {
+    if erpx_platform_shared_server::public::RecordId::new(&pack_id).is_err() {
+        return error_response(missing());
+    }
+    dispatch_pack_write(state, slug, request, CountryPackWriteKind::Transition { pack_id }).await
+}
+
+async fn dispatch_pack_write(state: Arc<PackWritesState>, slug: String, request: Request, kind: CountryPackWriteKind) -> Response {
+    let created = matches!(kind, CountryPackWriteKind::Create);
+    let result = async move {
+        let headers = request.headers().clone();
+        let host = unique_header(&headers, header::HOST)?.filter(|h| !h.is_empty()).ok_or_else(missing)?;
+        let target = state.targets.get(&(host.to_owned(), slug.clone())).ok_or_else(missing)?;
+        let origin = unique_header(&headers, ORIGIN_HEADER)?.ok_or_else(write_forbidden)?;
+        if origin != target.origin {
+            return Err(write_forbidden());
+        }
+        let key = mutation_key(&headers)?;
+        let body = bounded_write_body(request).await?;
+        target.backend.command(CountryPackWriteRequest {
+            host: &target.host, holding_slug: &target.holding_slug,
+            headers: &headers, kind, body: &body, key: &key,
+        }).await
+    }.await;
+    match result {
+        Ok(reply) => bounded_write(reply.value(), created),
         Err(error) => error_response(error),
     }
 }

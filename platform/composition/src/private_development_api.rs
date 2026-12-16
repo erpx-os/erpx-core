@@ -7975,6 +7975,7 @@ async fn assemble_checked(
         let mut people_explorer_targets = Vec::new();
         let mut people_catchall_read_targets = Vec::new();
         let mut people_template_targets = Vec::new();
+        let mut people_country_pack_write_targets = Vec::new();
         let mut people_country_pack_targets = Vec::new();
         let mut people_payroll_money_read_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -12487,6 +12488,23 @@ Arc::new(crate::legal::LegalService::new(
                     },
                     pools[i + 1].clone(),
                 ));
+                people_country_pack_write_targets.push(
+                    erpx_people_payroll_server::public::native_r3_people_country_packs::CountryPackWritesTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            crate::people_country_packs::PeopleCountryPacksBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer.clone(),
+                                holding.registration.holding_id.clone(),
+                                company.clone(),
+                                Arc::new(SharedClock(clock.clone())),
+                            ),
+                        ),
+                    },
+                );
                 people_payroll_money_read_targets.push((
                     erpx_people_payroll_server::public::native_r3_payroll_money_reads::MoneyReadsTarget {
                         host: holding.host.clone(),
@@ -17908,6 +17926,14 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_people_payroll_server::public::native_r3_people_country_packs::router(
                     people_country_pack_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !people_country_pack_write_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_people_country_packs::country_pack_writes_router(
+                    people_country_pack_write_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
             );
@@ -25117,6 +25143,20 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         }
         _ => false,
     };
+    let people_country_packs = match (
+        request.method(),
+        request.uri().path().split('/').collect::<Vec<_>>().as_slice(),
+    ) {
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "people", "country-packs"],
+        ) if !slug.is_empty() => state.policy.audience(host).is_some(),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "people", "country-packs", id, "transition"],
+        ) if !slug.is_empty() && !id.is_empty() => state.policy.audience(host).is_some(),
+        _ => false,
+    };
     let landed_cost_detail = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -25471,6 +25511,7 @@ _ => false,
         || assets
         || payroll
         || people_templates
+        || people_country_packs
         || people_evaluation
         || landed_cost_detail
         || holding_people_read

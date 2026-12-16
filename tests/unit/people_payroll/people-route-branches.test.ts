@@ -85,6 +85,11 @@ const deletedBranches = [
   'adoptHoldingTemplate',
   'adoptTemplateInput',
   'iamActorFromWork',
+  // Slice D5a: country-packs create/transition POST arms deleted (native pin).
+  'countryPackSchema',
+  'countryPackTransitionSchema',
+  'createCountryPack',
+  'transitionCountryPack',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -157,6 +162,8 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/templates/adopt'],
   ['POST', '/api/v1/holdings/{slug}/people/templates/preview'],
   ['POST', '/api/v1/holdings/{slug}/people/templates/publish'],
+  ['POST', '/api/v1/holdings/{slug}/people/country-packs'],
+  ['POST', '/api/v1/holdings/{slug}/people/country-packs/{id}/transition'],
 ] as const;
 
 describe('people catch-all retired payroll branches are native transport', () => {
@@ -417,5 +424,19 @@ describe('people catch-all retired payroll branches are native transport', () =>
     expect(pda).toContain('people_templates_http::people_templates_router(');
     expect(pda).toContain('people_template_targets');
     expect(pda).toContain('let people_templates =');
+  });
+  it('serves the Slice D5a country-packs POSTs from exact native axum routes', () => {
+    const http = read('modules/people-payroll/server/src/adapters/native_r3_people_country_packs/http.rs');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/country-packs"');
+    expect(http).toContain('post(create_country_pack)');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/country-packs/{pack_id}/transition"');
+    expect(http).toContain('post(transition_country_pack)');
+    const pda = read(gateway);
+    expect(pda).toContain('native_r3_people_country_packs::country_pack_writes_router(');
+    expect(pda).toContain('people_country_pack_write_targets');
+    expect(pda).toContain('let people_country_packs =');
+    const source = read(route);
+    expect(source).not.toContain('createCountryPack');
+    expect(source).not.toContain('transitionCountryPack');
   });
 });

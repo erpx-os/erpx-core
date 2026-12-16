@@ -3080,6 +3080,14 @@
       "path": "people/country-packs"
     },
     {
+      "method": "POST",
+      "path": "people/country-packs"
+    },
+    {
+      "method": "POST",
+      "path": "people/country-packs/{id}/transition"
+    },
+    {
       "method": "GET",
       "path": "people/payroll/payslips"
     },

@@ -31,9 +31,7 @@ import {
   compensationTransitionSchema,
   confirmPaymentBatch,
   importSyntheticPaymentResults,
-  countryPackSchema,
   createCompensation,
-  createCountryPack,
   createEngagement,
   createPayGroup,
   createPerson,
@@ -58,8 +56,6 @@ import {
   savePayrollAccountMapping,
   approvePayrollAccountMapping,
   approvePaymentBatch,
-  transitionCountryPack,
-  countryPackTransitionSchema,
   timeEntrySchema,
   timeEntryUpdateSchema, timeEntryReviewSchema, updateTimeEntry, rejectTimeEntry,
   createTimeEntry,
@@ -148,8 +144,6 @@ export async function POST(request: Request, context: Context) {
     if (p[0] === "pay-groups" && p.length === 1) { const data=parsed(payGroupSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await createPayGroup(actor,data,id)}),{status:201}); }
     if (p[0] === "payroll" && p[1] === "thai-profiles" && p.length === 2) return Response.json(canonicalDestinationLinks({data:await createThaiPayrollProfile(actor,parsed(thaiPayrollProfileSchema.safeParse(input)),id)}),{status:201});
     if (p[0] === "payroll" && p[1] === "thai-profiles" && p[3] === "decision") return Response.json(canonicalDestinationLinks({data:await decideThaiPayrollProfile(actor,p[2],parsed(thaiPayrollProfileDecisionSchema.safeParse(input)),id)}));
-    if (p[0] === "country-packs" && p.length === 1) { const data=parsed(countryPackSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await createCountryPack(actor,data,id)}),{status:201}); }
-    if (p[0] === "country-packs" && p[2] === "transition") { const data=parsed(countryPackTransitionSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await transitionCountryPack(actor,p[1],data,id)})); }
     if (p[0] === "expenses") throw new ApiError(410,"EXPENSE_API_MOVED","Use the /expenses workflow for claims, receipts, approval and reimbursement.");
     if (p[0] === "time-entries" && p.length === 1) { const data=parsed(timeEntrySchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await createTimeEntry(actor,data,id)}),{status:201}); }
     if (p[0] === "time-entries" && p.length === 2) return Response.json(canonicalDestinationLinks({data:await updateTimeEntry(actor,p[1],parsed(timeEntryUpdateSchema.safeParse(input)),id)}));
