@@ -385,3 +385,381 @@ pub fn FoundationScreen() -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(rows: &[Row]) -> Vec<u64> {
+        rows.iter().map(|row| row.id).collect()
+    }
+
+    fn counts(rows: &[Row]) -> (usize, usize, usize) {
+        let total = rows.len();
+        let done = rows.iter().filter(|row| row.done).count();
+        (total, total - done, done)
+    }
+
+    fn sample_rows() -> Vec<Row> {
+        snapshot(&erpx_client::Inbox::sample())
+    }
+
+    #[test]
+    fn visible_all_filter_shows_every_sample_row_in_sample_order() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "")), vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn visible_open_filter_shows_every_row_before_any_completion() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::Open, "")), vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn visible_done_filter_shows_no_rows_before_any_completion() {
+        let rows = sample_rows();
+
+        assert!(visible(&rows, Filter::Done, "").is_empty());
+    }
+
+    #[test]
+    fn visible_open_filter_excludes_a_completed_row() {
+        let mut inbox = erpx_client::Inbox::sample();
+        assert_eq!(inbox.complete(3), Ok(()));
+
+        assert_eq!(
+            ids(&visible(&snapshot(&inbox), Filter::Open, "")),
+            vec![1, 2, 4, 5]
+        );
+    }
+
+    #[test]
+    fn visible_done_filter_shows_only_the_completed_row() {
+        let mut inbox = erpx_client::Inbox::sample();
+        assert_eq!(inbox.complete(3), Ok(()));
+
+        assert_eq!(ids(&visible(&snapshot(&inbox), Filter::Done, "")), vec![3]);
+    }
+
+    #[test]
+    fn visible_all_filter_shows_open_and_completed_rows_together() {
+        let mut inbox = erpx_client::Inbox::sample();
+        assert_eq!(inbox.complete(3), Ok(()));
+
+        assert_eq!(
+            ids(&visible(&snapshot(&inbox), Filter::All, "")),
+            vec![1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn visible_search_matches_a_title_fragment() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "invoice")), vec![3]);
+    }
+
+    #[test]
+    fn visible_search_matches_a_context_fragment() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "stationery")), vec![2]);
+    }
+
+    #[test]
+    fn visible_search_matches_a_title_regardless_of_query_case() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "PAYROLL")), vec![1]);
+        assert_eq!(ids(&visible(&rows, Filter::All, "pAyRoLl")), vec![1]);
+    }
+
+    #[test]
+    fn visible_search_matches_a_context_regardless_of_query_case() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "STATIONERY")), vec![2]);
+    }
+
+    #[test]
+    fn visible_search_trims_surrounding_whitespace_from_the_query() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "  invoice  ")), vec![3]);
+    }
+
+    #[test]
+    fn visible_whitespace_only_query_matches_every_row_within_the_filter() {
+        let rows = sample_rows();
+
+        assert_eq!(
+            ids(&visible(&rows, Filter::Open, "   ")),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert!(visible(&rows, Filter::Done, "   ").is_empty());
+    }
+
+    #[test]
+    fn visible_search_with_no_match_returns_no_rows() {
+        let rows = sample_rows();
+
+        assert!(visible(&rows, Filter::All, "zzzqqq").is_empty());
+    }
+
+    #[test]
+    fn visible_search_applies_within_the_selected_filter() {
+        let mut inbox = erpx_client::Inbox::sample();
+        assert_eq!(inbox.complete(1), Ok(()));
+        let rows = snapshot(&inbox);
+
+        assert!(visible(&rows, Filter::Open, "payroll").is_empty());
+        assert_eq!(ids(&visible(&rows, Filter::Done, "payroll")), vec![1]);
+        assert_eq!(ids(&visible(&rows, Filter::All, "payroll")), vec![1]);
+    }
+
+    #[test]
+    fn visible_search_matches_a_fragment_inside_a_word() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "yrol")), vec![1]);
+        assert_eq!(ids(&visible(&rows, Filter::All, "ompress")), vec![5]);
+    }
+
+    #[test]
+    fn visible_search_requires_the_query_text_verbatim() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&visible(&rows, Filter::All, "march payroll")), vec![1]);
+        assert!(visible(&rows, Filter::All, "march  payroll").is_empty());
+    }
+
+    #[test]
+    fn visible_search_results_keep_sample_order() {
+        let rows = sample_rows();
+
+        assert_eq!(
+            ids(&visible(&rows, Filter::All, "the")),
+            vec![1, 2, 4, 5]
+        );
+    }
+
+    #[test]
+    fn visible_on_empty_rows_returns_no_rows_for_every_filter() {
+        for filter in [Filter::All, Filter::Open, Filter::Done] {
+            assert!(visible(&[], filter, "").is_empty());
+            assert!(visible(&[], filter, "the").is_empty());
+        }
+    }
+
+    #[test]
+    fn step_forward_from_a_middle_row_selects_the_next_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, Some(2), true), Some(3));
+    }
+
+    #[test]
+    fn step_backward_from_a_middle_row_selects_the_previous_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, Some(3), false), Some(2));
+    }
+
+    #[test]
+    fn step_forward_from_the_last_row_wraps_to_the_first_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, Some(5), true), Some(1));
+    }
+
+    #[test]
+    fn step_backward_from_the_first_row_wraps_to_the_last_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, Some(1), false), Some(5));
+    }
+
+    #[test]
+    fn step_forward_without_a_selection_selects_the_first_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, None, true), Some(1));
+    }
+
+    #[test]
+    fn step_backward_without_a_selection_selects_the_first_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, None, false), Some(1));
+    }
+
+    #[test]
+    fn step_forward_with_an_unknown_selection_selects_the_first_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, Some(99), true), Some(1));
+    }
+
+    #[test]
+    fn step_backward_with_an_unknown_selection_selects_the_first_row() {
+        let rows = sample_rows();
+
+        assert_eq!(step(&rows, Some(99), false), Some(1));
+    }
+
+    #[test]
+    fn step_on_a_single_row_keeps_that_row_selected_in_both_directions() {
+        let rows = sample_rows();
+        let single = &rows[..1];
+
+        assert_eq!(step(single, Some(1), true), Some(1));
+        assert_eq!(step(single, Some(1), false), Some(1));
+        assert_eq!(step(single, None, true), Some(1));
+        assert_eq!(step(single, None, false), Some(1));
+    }
+
+    #[test]
+    fn step_on_empty_rows_returns_none_without_a_selection() {
+        assert_eq!(step(&[], None, true), None);
+        assert_eq!(step(&[], None, false), None);
+    }
+
+    #[test]
+    fn step_on_empty_rows_returns_none_with_a_selection() {
+        assert_eq!(step(&[], Some(1), true), None);
+        assert_eq!(step(&[], Some(1), false), None);
+    }
+
+    #[test]
+    fn step_forward_after_the_selected_row_leaves_the_rows_selects_the_first_remaining_row() {
+        let rows = visible(&sample_rows(), Filter::All, "the");
+        assert_eq!(ids(&rows), vec![1, 2, 4, 5]);
+
+        assert_eq!(step(&rows, Some(3), true), Some(1));
+    }
+
+    #[test]
+    fn step_backward_after_the_selected_row_leaves_the_rows_selects_the_first_remaining_row() {
+        let rows = visible(&sample_rows(), Filter::All, "the");
+        assert_eq!(ids(&rows), vec![1, 2, 4, 5]);
+
+        assert_eq!(step(&rows, Some(3), false), Some(1));
+    }
+
+    #[test]
+    fn step_forward_from_the_last_of_shrunk_rows_wraps_to_their_first_row() {
+        let rows = sample_rows();
+        let shrunk = &rows[..3];
+
+        assert_eq!(step(shrunk, Some(3), true), Some(1));
+    }
+
+    #[test]
+    fn step_backward_from_the_first_of_shrunk_rows_wraps_to_their_last_row() {
+        let rows = sample_rows();
+        let shrunk = &rows[..3];
+
+        assert_eq!(step(shrunk, Some(1), false), Some(3));
+    }
+
+    #[test]
+    fn snapshot_copies_the_sample_rows_in_order() {
+        let rows = sample_rows();
+
+        assert_eq!(ids(&rows), vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            rows.iter().map(|row| row.done).collect::<Vec<_>>(),
+            vec![false, false, false, false, false]
+        );
+        assert_eq!(
+            rows[0].title,
+            "Approve the March payroll run for the Bangkok office"
+        );
+        assert_eq!(
+            rows[4].title,
+            "Schedule maintenance for compressor COMP-07 before the holiday shutdown"
+        );
+        assert!(rows.iter().all(|row| !row.context.is_empty()));
+    }
+
+    #[test]
+    fn snapshot_counts_five_open_and_zero_done_for_the_sample() {
+        assert_eq!(counts(&sample_rows()), (5, 5, 0));
+    }
+
+    #[test]
+    fn counts_after_completing_one_task_are_four_open_and_one_done() {
+        let mut inbox = erpx_client::Inbox::sample();
+        assert_eq!(inbox.complete(3), Ok(()));
+        let rows = snapshot(&inbox);
+
+        assert_eq!(counts(&rows), (5, 4, 1));
+        assert_eq!(
+            rows.iter().map(|row| row.done).collect::<Vec<_>>(),
+            vec![false, false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn counts_after_completing_every_task_are_zero_open_and_five_done() {
+        let mut inbox = erpx_client::Inbox::sample();
+        for id in [1, 2, 3, 4, 5] {
+            assert_eq!(inbox.complete(id), Ok(()));
+        }
+
+        assert_eq!(counts(&snapshot(&inbox)), (5, 0, 5));
+    }
+
+    #[test]
+    fn snapshot_after_a_completion_keeps_every_row_in_order_with_titles_and_contexts_intact() {
+        let mut inbox = erpx_client::Inbox::sample();
+        let before = snapshot(&inbox);
+        assert_eq!(inbox.complete(2), Ok(()));
+        let after = snapshot(&inbox);
+
+        assert_eq!(ids(&after), ids(&before));
+        assert_eq!(
+            after.iter().map(|row| &row.title).collect::<Vec<_>>(),
+            before.iter().map(|row| &row.title).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            after.iter().map(|row| &row.context).collect::<Vec<_>>(),
+            before.iter().map(|row| &row.context).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            after.iter().map(|row| row.done).collect::<Vec<_>>(),
+            vec![false, true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn snapshot_rows_do_not_change_when_the_inbox_is_completed_later() {
+        let mut inbox = erpx_client::Inbox::sample();
+        let before = snapshot(&inbox);
+        assert_eq!(inbox.complete(1), Ok(()));
+
+        assert_eq!(counts(&before), (5, 5, 0));
+        assert_eq!(counts(&snapshot(&inbox)), (5, 4, 1));
+    }
+
+    #[test]
+    fn a_fresh_sample_restores_five_open_rows_after_completions() {
+        let mut inbox = erpx_client::Inbox::sample();
+        let original = snapshot(&inbox);
+        assert_eq!(inbox.complete(1), Ok(()));
+        assert_eq!(inbox.complete(2), Ok(()));
+        assert_eq!(counts(&snapshot(&inbox)), (5, 3, 2));
+
+        let restored = sample_rows();
+
+        assert_eq!(counts(&restored), (5, 5, 0));
+        assert_eq!(ids(&restored), ids(&original));
+        assert_eq!(
+            restored.iter().map(|row| &row.title).collect::<Vec<_>>(),
+            original.iter().map(|row| &row.title).collect::<Vec<_>>()
+        );
+    }
+}
