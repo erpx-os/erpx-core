@@ -181,9 +181,9 @@
       "id": "P04-LOGIN",
       "title": "Set up the first machine administrator and test branch and organization accounts",
       "status": "in_progress",
-      "worker": "w-pglogin",
+      "worker": "w-cli",
       "resources": [
-        "modules/identity-access/server"
+        "docs/status/foundation/delivery/p04-login.md"
       ]
     },
     {
