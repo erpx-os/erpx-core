@@ -6566,11 +6566,21 @@ async fn assemble_checked(
                     crate::messaging_attachment_content::MessagingAttachmentContentConfiguration {
                         store: store.clone(),
                         catalogue: catalogue.clone(),
-                        mode: messaging_mode,
+                        mode: messaging_mode.clone(),
                         scheduled_release: std::env::var("NODE_ENV")
                             .map(|value| value == "production")
                             .unwrap_or(config.environment != "development"),
                         read_only,
+                    },
+                );
+                files_service = files_service.with_talent_content(
+                    crate::talent_attachment_content::TalentAttachmentContentConfiguration {
+                        store: store.clone(),
+                        catalogue: catalogue.clone(),
+                        mode: crate::records::package_mode("ERPX_TALENT_PACKAGE_ENFORCEMENT"),
+                        scheduled_release: std::env::var("NODE_ENV")
+                            .map(|value| value == "production")
+                            .unwrap_or(config.environment != "development"),
                     },
                 );
                 files_service = files_service.with_incident_content(

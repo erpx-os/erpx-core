@@ -141,3 +141,16 @@ Retained next actions: Files dispatcher arm for the talent reader (with the gene
 | `integration.final` review pack | Classified read-only: 156 blocked tasks split a=67 still-blocked, b=5 superseded, c=55 stale-evidence, d=29 needs-decision, plus the 3 pending retirements. Only 20/156 carry structured checks and 45 cite git-ignored scratch reports, so most waivers need rerun evidence before the 2026-12-23 review. The migration ledger stays unchanged on this branch. |
 
 The Files dispatcher now routes talent targets to the native lease reader and excludes them from the generic reader. Production configuration construction and the shared-talent HTTP trait/route remain lead-owned follow-ups; until they land, talent reads stay fail-closed. The revoked-actor parity delta is retained: production and the test harness share the same final authorizer recheck, so a revoked actor's denial audit rolls back exactly as Messaging does; the TypeScript lease committed it. Deleting the TypeScript path still waits on that decision plus proven native serving.
+
+### Batch B addendum — 2026-12-16 (same lead session, continuous goal)
+
+| Gate | Result |
+| --- | --- |
+| Talent production wiring | Pass: PDA construction, shared-talent HTTP trait/route, `content_owner = "talent"`, shared-link `Owner::Talent` dispatch and the TypeScript sender routing land together; composition clippy and files-server typecheck pass, talent PG 3/3 and attachment-read PG 26/26 stay green. The lead corrected the talent enforcement mode to the canonical `ERPX_TALENT_PACKAGE_ENFORCEMENT` resolution after review caught reuse of the Messaging mode. TypeScript lease code is retained until native serving is proven end to end. |
+| First platform administrator | Pass: native port plus Control migration `0045` extending the credential-event CHECK; leased-PostgreSQL suite 3/3 (create + sign-in, second-create refusal, pre-existing-admin refusal). CLI wiring is the next slice. |
+| Catalog signing + external product | Pass: signing 7, external-product 2, trust 14, catalog 9, persistence 5. The detached fixture crate builds standalone (its lockfile is seeded from the root lock because the workspace serde pin is yanked upstream). |
+| Fallback loader + builds | Pass: DOM web, Blitz web and macOS `dx` builds succeed; the loader logic passes an 11-case harness. Served-bundle browser matrix remains open. |
+| Shell design slice | Pass: 48 UI tests. Tokens unified onto `--ui-*`, gradients/glass removed, AA-contrast pairs computed; product tiles beyond existing filters are honest inert placeholders until data wiring. |
+| Supply lint (CI blocker) | Pass: 0 errors (452 pre-existing warnings) after the `prefer-const` fix in Legal service. |
+| People-payroll clippy | Fixed by the lead (two `unwrap_or` lazy-evaluation sites); reverification rides the next clippy gate/CI. |
+| Repository hygiene | `.gitignore` now covers detached fixture `target/` output (608 build files had flooded status). `.scratch/` evidence stays ignored. |

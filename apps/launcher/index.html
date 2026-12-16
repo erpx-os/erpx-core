@@ -8,7 +8,40 @@
     <style>
         body { margin: 0; background: #f4f1fa; }
         body > canvas, #main > canvas { display: block; width: 100vw !important; height: 100vh !important; height: 100dvh !important; }
+        .fx-loader { display: none; margin: 0; padding: 1rem; font: 1rem/1.4 system-ui, sans-serif; color: #3f3a52; }
+        html.fx-loading .fx-loader { display: block; }
+        .fx-note { margin: 0; padding: 1rem; font: 1rem/1.4 system-ui, sans-serif; color: #3f3a52; }
     </style>
+    <script>
+        (function () {
+            var path = window.location.pathname;
+            if (path === "/blitz" || path.indexOf("/blitz/") === 0 || path === "/dom" || path.indexOf("/dom/") === 0) return;
+            var forced = null;
+            try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
+            if (forced === "self") return;
+            document.documentElement.className += " fx-loading";
+            var done = false;
+            function go(renderer) {
+                if (done) return;
+                done = true;
+                window.location.replace("/" + renderer + path + window.location.search + window.location.hash);
+            }
+            if (forced === "blitz" || forced === "dom") { go(forced); return; }
+            if (!window.isSecureContext || !navigator.gpu || typeof navigator.gpu.requestAdapter !== "function") { go("dom"); return; }
+            var timer = window.setTimeout(function () { go("dom"); }, 1500);
+            navigator.gpu.requestAdapter().then(function (adapter) {
+                window.clearTimeout(timer);
+                go(adapter ? "blitz" : "dom");
+            }, function () {
+                window.clearTimeout(timer);
+                go("dom");
+            });
+        })();
+    </script>
 </head>
-<body><div id="main"></div></body>
+<body>
+<div id="main"></div>
+<p class="fx-loader" role="status">Loading ERPX inbox…</p>
+<noscript><p class="fx-note">ERPX My inbox needs JavaScript. Enable JavaScript to continue, or open the <a href="/dom/">DOM version</a> or the <a href="/blitz/">Blitz version</a>.</p></noscript>
+</body>
 </html>

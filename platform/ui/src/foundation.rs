@@ -215,6 +215,7 @@ pub fn FoundationScreen() -> Element {
                     span { class: "fx-tile-value", "{open_count}" }
                     span { class: "fx-tile-caption", "Waiting for you" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: format!("width: {}%;", 100 - pct) } }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
                 button {
                     class: if *filter.read() == Filter::Done { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -224,6 +225,7 @@ pub fn FoundationScreen() -> Element {
                     span { class: "fx-tile-value", "{done_count}" }
                     span { class: "fx-tile-caption", "Finished so far" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-done", style: format!("width: {}%;", pct) } }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
                 button {
                     class: if *filter.read() == Filter::All { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -233,6 +235,16 @@ pub fn FoundationScreen() -> Element {
                     span { class: "fx-tile-value", "{total}" }
                     span { class: "fx-tile-caption", "{pct}% complete" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-all", style: "width: 100%;" } }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: "fx-tile fx-tile-inert",
+                    disabled: true,
+                    aria_disabled: "true",
+                    span { class: "fx-tile-label", "More areas" }
+                    span { class: "fx-tile-value", "—" }
+                    span { class: "fx-tile-caption", "Not available yet" }
+                    span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-inert", style: "width: 0%;" } }
                 }
             }
             if let Some(message) = notice.read().clone() {
@@ -242,6 +254,7 @@ pub fn FoundationScreen() -> Element {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { class: "fx-h2", "Tasks" }
+                        p { class: "fx-muted fx-inbox-meta", "{open_count} open · {done_count} completed" }
                     }
                     div { class: "fx-search",
                         label { r#for: "fx-query", "Search tasks" }

@@ -3543,6 +3543,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                                 match target_type.as_deref() {
                                     Some("supplier_bill") => "supplier-bill",
                                     Some("messaging_room") => "messaging",
+                                    Some("talent_candidate" | "talent_offer") => "talent",
                                     Some("support_incident") => "support-incident",
                                     Some("support_ticket") => "support-ticket",
                                     Some("holding_brand" | "branch_brand" | "company_storefront_brand") if brand_content_enabled => "brand",
@@ -3767,6 +3768,85 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                                 link_id: &link_id,
                                 variant,
                                 expected_attachment: expected_attachment.as_ref(),
+                            },
+                        ).await
+                    })
+                },
+            ).await.map_err(business)?
+        })
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn shared_talent_content<'a>(
+        &'a self,
+        request: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async move {
+            use erpx_files_server::public::attachment_content::ContentVariant;
+            use erpx_identity_access_server::public::{
+                account_inbound_http::CapturedHoldingMutation,
+                effective_authority::WorkPermissionRequirement,
+            };
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let config = self.service.talent_content.clone().ok_or_else(unavailable)?;
+            let holding = self.service.configuration.holding.clone();
+            let clock = self.service.clock.clone();
+            let link_id = request.link_id.to_owned();
+            let expected_attachment = unique_request_header(
+                request.headers, "x-erpx-talent-attachment-id",
+            )?.map(crate::supplier_bill_attachment_content::decode_attachment_id).transpose()?;
+            let variant = ContentVariant::parse(request.variant)?;
+            self.service.authorizer.execute_with_sources_deferred(
+                request.host,
+                inbound.into_proof(),
+                move || selection.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "files".into(),
+                    api: true,
+                },
+                TalentContentSources { scheduled_release: config.scheduled_release },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let config = config.clone();
+                    let clock = clock.clone();
+                    let link_id = link_id.clone();
+                    let expected_attachment = expected_attachment.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let company = &current.selection().workspace().company_id;
+                        let id = RecordId::new(&link_id)?;
+                        let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {
+                            return Ok(Ok(None));
+                        };
+                        if !matches!(witness.target_type.as_str(), "talent_candidate" | "talent_offer") {
+                            return Ok(Ok(None));
+                        }
+                        let selected = talent_route(&witness)?;
+                        require_talent_expected_attachment(
+                            connection,
+                            company,
+                            &link_id,
+                            expected_attachment.as_ref(),
+                        ).await?;
+                        crate::talent_attachment_content::read_talent_link_content(
+                            crate::talent_attachment_content::TalentLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                selected: &selected,
                             },
                         ).await
                     })
@@ -4497,78 +4577,7 @@ impl<C: Clock + Send + Sync + 'static> FilesBackend<C> {
         &'a self,
         request: AttachmentContentHttpByLinkRequest<'a>,
     ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
-        Box::pin(async move {
-            use erpx_files_server::public::attachment_content::ContentVariant;
-            use erpx_identity_access_server::public::{
-                account_inbound_http::CapturedHoldingMutation,
-                effective_authority::WorkPermissionRequirement,
-            };
-            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
-            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
-                return Err(not_found());
-            }
-            let (branch, department) = self.scopes.slugs(request.headers)?;
-            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
-            let config = self.service.talent_content.clone().ok_or_else(unavailable)?;
-            let holding = self.service.configuration.holding.clone();
-            let clock = self.service.clock.clone();
-            let link_id = request.link_id.to_owned();
-            let expected_attachment = unique_request_header(
-                request.headers, "x-erpx-talent-attachment-id",
-            )?.map(crate::supplier_bill_attachment_content::decode_attachment_id).transpose()?;
-            let variant = ContentVariant::parse(request.variant)?;
-            self.service.authorizer.execute_with_sources_deferred(
-                request.host,
-                inbound.into_proof(),
-                move || selection.resolve_rendered_read(),
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::SelectedAssignment,
-                    module: None,
-                    destination: "files".into(),
-                    api: true,
-                },
-                TalentContentSources { scheduled_release: config.scheduled_release },
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let config = config.clone();
-                    let clock = clock.clone();
-                    let link_id = link_id.clone();
-                    let expected_attachment = expected_attachment.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding {
-                            return Err(scope().into());
-                        }
-                        let company = &current.selection().workspace().company_id;
-                        let id = RecordId::new(&link_id)?;
-                        let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {
-                            return Ok(Ok(None));
-                        };
-                        if !matches!(witness.target_type.as_str(), "talent_candidate" | "talent_offer") {
-                            return Ok(Ok(None));
-                        }
-                        let selected = talent_route(&witness)?;
-                        require_talent_expected_attachment(
-                            connection,
-                            company,
-                            &link_id,
-                            expected_attachment.as_ref(),
-                        ).await?;
-                        crate::talent_attachment_content::read_talent_link_content(
-                            crate::talent_attachment_content::TalentLinkRead {
-                                connection,
-                                current,
-                                company,
-                                config: &config,
-                                clock: clock.as_ref(),
-                                link_id: &link_id,
-                                variant,
-                                selected: &selected,
-                            },
-                        ).await
-                    })
-                },
-            ).await.map_err(business)?
-        })
+        <Self as AttachmentReadHttpBackend>::shared_talent_content(self, request)
     }
 
     #[cfg(all(feature = "existing-business", feature = "private-field-api"))]

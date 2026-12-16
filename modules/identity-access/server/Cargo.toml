@@ -363,3 +363,7 @@ path = "tests/collaboration_mention_principals.rs"
 [[test]]
 name = "control_read_plan_revocation_http"
 path = "../../../tests/integration/identity_access/rust-control-read-plan-revocation-http.test.rs"
+
+[[test]]
+name = "first_admin_postgres"
+path = "../../../tests/integration/identity_access/rust-first-admin-postgres.test.rs"

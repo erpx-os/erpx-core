@@ -15,6 +15,15 @@ pub mod native_r3_front_quick_access;
 pub mod native_r3_account_quick_access;
 pub mod native_r3_quick_access_ports;
 pub mod portal_session;
+#[path = "../application/first_admin.rs"]
+pub mod first_admin;
+#[path = "../adapters/first_admin_postgres.rs"]
+pub mod first_admin_postgres;
+pub use first_admin::{
+    CreateFirstAdmin, CreatedFirstAdmin, FirstAdmin, FirstAdminRepository,
+    first_admin_email_exists, first_admin_exists,
+};
+pub use first_admin_postgres::PostgresFirstAdmin;
 pub mod front_authority;
 pub mod private_session_preferences;
 pub mod provider_context;

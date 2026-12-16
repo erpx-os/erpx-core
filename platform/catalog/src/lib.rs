@@ -12,7 +12,11 @@ pub use store::{RegistryStore, StoreError};
 pub use store::FileStore;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod signing;
+#[cfg(not(target_arch = "wasm32"))]
 mod trust;
+#[cfg(not(target_arch = "wasm32"))]
+pub use signing::{package_digest, sign};
 #[cfg(not(target_arch = "wasm32"))]
 pub use trust::{
     Ed25519Trust, PackageTrust, SIGNING_DOMAIN, TrustSnapshot, TrustedEntry, signing_payload,

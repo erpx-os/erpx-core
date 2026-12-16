@@ -306,6 +306,12 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
         Box::pin(async { Err(content_unavailable()) })
     }
+    fn shared_talent_content<'a>(
+        &'a self,
+        _: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
     fn shared_incident_content<'a>(
         &'a self,
         _: AttachmentContentHttpByLinkRequest<'a>,
@@ -1393,6 +1399,9 @@ fn routes(
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-messaging-content",
             get(shared_messaging_content),
+        ).route(
+            "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-talent-content",
+            get(shared_talent_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-incident-content",
             get(shared_incident_content),
@@ -2571,6 +2580,14 @@ async fn shared_messaging_content(
     .await
 }
 
+async fn shared_talent_content(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path((slug, link_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Talent).await
+}
+
 async fn shared_incident_content(
     State(state): State<Arc<AttachmentReadHttpState>>,
     Path((slug, link_id)): Path<(String, String)>,
@@ -2606,6 +2623,7 @@ async fn shared_generic_content(
 enum PrivateContentOwner {
     SupplierBill,
     Messaging,
+    Talent,
     Incident,
     Ticket,
     Brand,
@@ -2657,6 +2675,7 @@ async fn shared_private_content(
             PrivateContentOwner::Messaging => {
                 target.backend.shared_messaging_content(request).await
             }
+            PrivateContentOwner::Talent => target.backend.shared_talent_content(request).await,
             PrivateContentOwner::Incident => target.backend.shared_incident_content(request).await,
             PrivateContentOwner::Ticket => target.backend.shared_ticket_content(request).await,
             PrivateContentOwner::Brand => target.backend.shared_brand_content(request).await,

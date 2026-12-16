@@ -111,7 +111,7 @@ impl Ed25519Trust {
     pub fn package(&self, bytes: &[u8]) -> PackageTrust<'_> {
         PackageTrust {
             authority: self,
-            digest: hex::encode(digest(&SHA256, bytes)),
+            digest: package_digest(bytes),
         }
     }
 }
@@ -183,6 +183,10 @@ pub fn signing_payload(manifest: &Manifest) -> Result<Vec<u8>, TrustError> {
     payload.push(0);
     payload.extend_from_slice(json.as_bytes());
     Ok(payload)
+}
+
+pub(crate) fn package_digest(bytes: &[u8]) -> String {
+    hex::encode(digest(&SHA256, bytes))
 }
 
 fn expired(entry: &TrustedEntry, now_unix: u64) -> bool {

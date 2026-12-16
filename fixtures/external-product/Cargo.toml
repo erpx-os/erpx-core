@@ -1,0 +1,12 @@
+[package]
+name = "erpx-external-product-fixture"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+erpx-catalog = { path = "../../platform/catalog" }
+ring = "=0.17.14"
