@@ -473,8 +473,11 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
 ) {
     let result = {
         let mut inbox = state.write();
-        let _ = inbox.0.fetch_work_context();
-        inbox.0.refresh()
+        let result = inbox.0.refresh();
+        if inbox.0.probe().is_some_and(|probe| probe.allows_writes()) {
+            let _ = inbox.0.fetch_work_context();
+        }
+        result
     };
     match result {
         Ok(()) => {
@@ -947,7 +950,15 @@ fn resolve_config(
     host: Option<String>,
     origin: Option<String>,
 ) -> Result<ClientConfig, String> {
-    let base = inbox_base(env_base.or_else(|| file.as_ref().and_then(|item| item.base.clone())));
+    let base = inbox_base(
+        env_base
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                file.as_ref()
+                    .and_then(|item| item.base.clone())
+                    .filter(|value| !value.is_empty())
+            }),
+    );
     let preferred = env_slug.or_else(|| file.as_ref().and_then(|item| item.slug.clone()));
     let slug = slug_from(preferred.as_deref(), host.as_deref());
     let anchor = file
@@ -1297,8 +1308,10 @@ fn live_inbox() -> (
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
-    let _ = http.fetch_work_context();
     let error = http.refresh().err().map(|error| error.to_string());
+    if http.writes_allowed() {
+        let _ = http.fetch_work_context();
+    }
     let tiles_on = parse_query(&url_search()).tiles;
     let mut wrapped = erpx_client::Inbox::new(http);
     load_preference(&mut wrapped, tiles_on);
@@ -3484,6 +3497,47 @@ mod tests {
     }
 
     #[test]
+    fn resolve_config_rejects_hosts_without_a_web_slug() {
+        for host in [
+            "unknown.example.test",
+            "account-dev-erpx.jesadakorn.com",
+            "console-dev-erpx.jesadakorn.com",
+            "localhost",
+            "127.0.0.1",
+        ] {
+            assert!(
+                resolve_config(
+                    None,
+                    None,
+                    None,
+                    Some(host.to_owned()),
+                    Some("https://unknown.example.test".to_owned()),
+                )
+                .is_err(),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_config_treats_an_empty_file_base_as_unset() {
+        let config = resolve_config(
+            None,
+            None,
+            Some(file_with(
+                Some(""),
+                Some("acme"),
+                Some("http://127.0.0.1:3100"),
+            )),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(config.base, default_base());
+    }
+
+    #[test]
     fn resolve_config_rejects_missing_slug_and_file_fingerprint() {
         assert!(resolve_config(None, None, None, None, None).is_err());
         let mut file = file_with(None, Some("acme"), None);
@@ -3546,6 +3600,8 @@ mod tests {
             r#"{"version":1,"cookie":"session=test"}"#,
             r#"{"version":1,"database":{"url":"postgres://secret"}}"#,
             r#"{"version":1,"minApiVersion":1}"#,
+            r#"{"version":1,"maxApiVersion":1}"#,
+            r#"{"version":1,"transportKind":"native"}"#,
             r#"{"version":1,"baseUrl":3100}"#,
             r#"{"version":1,"holdingSlug":true}"#,
             r#"{"version":1,"holdingSlug":["acme"]}"#,

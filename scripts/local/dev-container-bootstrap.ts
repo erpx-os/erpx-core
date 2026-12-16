@@ -92,7 +92,7 @@ const authSecretPath = `${config}/bootstrap-auth-secret`;
 if (existing && !existsSync(authSecretPath)) throw new Error('EXISTING_AUTH_SECRET_REQUIRED');
 if (!existing) {
   const { provision } = await import('./provision');
-  await provision({ adminUrl: admin.href, dataDir: data, prefix: 'erpx_dev', beta: false });
+  await provision({ adminUrl: admin.href, dataDir: data, prefix: 'erpx_dev', beta: false, slots: ['h001', 'h002', 'h003'] });
   writeFileSync(authSecretPath, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
 }
 const authSecret = readFileSync(authSecretPath, 'utf8').trim();
