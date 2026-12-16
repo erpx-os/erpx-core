@@ -10,7 +10,7 @@ import { nativeApiPath } from '../../../scripts/local/native-api-proxy';
  * ops (refresh/configure/preview/submit/apply/cancel/retry) are native-owned:
  * exact axum literals in technology_http.rs, backend+mount in composition,
  * gateway pins in native-api-paths.json, register flip in routes[75]. The TS
- * catch-all route stays for technologyData/provisioning/organization/GPO and
+ * catch-all route stays for provisioning/GPO and
  * the directory/fields/{preview,sync} family, so the route file is NOT
  * deleted; instead its directory branch is narrowed to fields only and the
  * seven pinned ops fail loud (404) in Next if a pin is ever missing.
@@ -51,7 +51,6 @@ describe('technology directory: TS catch-all narrowed to fields (route stays)', 
     expect(route).toContain('directoryOperationsApi(');
     // Retained catch-all families are untouched by commit 3.
     for (const retained of [
-      'technologyData(',
       'previewProvisioning(',
       'applyProvisioning(',
       'retryProvisioning(',
@@ -172,13 +171,14 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
       expect(nativeApiPath(env, `${base}/position-gpo/retry`, hostname, 'POST')).toBe(true);
       expect(nativeApiPath(env, `${base}/provisioning/preview`, hostname, 'POST')).toBe(false);
       expect(nativeApiPath(env, `${base}/provisioning/apply`, hostname, 'POST')).toBe(false);
-      expect(nativeApiPath(env, base, hostname, 'GET')).toBe(false);
+      expect(nativeApiPath(env, base, hostname, 'GET')).toBe(true);
+      expect(nativeApiPath(env, base, hostname, 'POST')).toBe(false);
     }
   });
 });
 
 describe('technology directory: register flip (routes[75], still present)', () => {
-  it('records 13 rust entries + 23 gateway entries and four blockers', () => {
+  it('records 14 rust entries + 24 gateway entries and four blockers', () => {
 
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
@@ -188,7 +188,7 @@ describe('technology directory: register flip (routes[75], still present)', () =
     );
     expect(route).toBeDefined();
     const rust = route!['rust'] as Array<{ path: string; methods: string[]; executesSql: boolean; planOnly: boolean }>;
-    expect(rust).toHaveLength(13);
+    expect(rust).toHaveLength(14);
 
     expect(rust.slice(3, 10)).toEqual(
       OPS.map((op) => ({
@@ -212,6 +212,12 @@ describe('technology directory: register flip (routes[75], still present)', () =
     });
     expect(rust[12]).toEqual({
       path: '/api/v1/holdings/{holding_slug}/technology/organization',
+      methods: ['GET'],
+      executesSql: true,
+      planOnly: false,
+    });
+    expect(rust[13]).toEqual({
+      path: '/api/v1/holdings/{holding_slug}/technology',
       methods: ['GET'],
       executesSql: true,
       planOnly: false,
@@ -244,16 +250,17 @@ describe('technology directory: register flip (routes[75], still present)', () =
         return `acme.jesadakorn.com|${method}|${path}`;
       }),
       'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology/organization',
+      'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology',
     ]);
 
     const blockers = route!['blockers'] as string[];
     expect(blockers[0]).toBe(
-      'Catch-all still serves TS technologyData, provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths',
+      'Catch-all still serves TS provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths',
     );
 
     expect(blockers[1]).toBe('R3: TS executes SQL on the retained paths');
     expect(blockers[2]).toBe(
-      'Overview/provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented',
+      'Provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented',
     );
     expect(blockers[3]).toBe(
       'Provisioning evidence router unmounted in composition; files-prepare port unwired',

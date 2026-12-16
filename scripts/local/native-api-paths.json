@@ -2189,6 +2189,10 @@
     },
     {
       "method": "GET",
+      "path": "technology"
+    },
+    {
+      "method": "GET",
       "path": "attachment-sets"
     },
     {

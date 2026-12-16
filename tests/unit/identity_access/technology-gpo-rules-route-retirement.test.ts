@@ -55,10 +55,8 @@ describe('technology gpo-rules: TS branch gone, catch-all stays', () => {
     for (const fn of GPO_FNS) expect(route, fn).not.toContain(fn);
     // Retained families untouched by the gpo flip:
     for (const retained of [
-      'technologyData(',
       'bindProvisioningEvidence(',
       'directoryOperationsApi(',
-      'readAdminOrganization(',
       'nativePositionGpoOverview(',
       'nativePositionGpoCommand(',
       'previewProvisioning(',
@@ -126,7 +124,7 @@ describe('technology gpo-rules: gateway pins unchanged', () => {
     const technology = (cfg.holdingPaths ?? []).filter((entry) =>
       entry.path === 'technology' || entry.path.startsWith('technology/'),
     );
-    expect(technology).toHaveLength(22);
+    expect(technology).toHaveLength(24);
     const env = { ERPX_DEV_NATIVE_PATHS: expandNativeApiPaths(cfg, holdingHosts).paths };
     for (const { hostname, holdingSlug } of holdingHosts) {
       const base = `/api/v1/holdings/${holdingSlug}/technology/gpo-rules`;
@@ -142,7 +140,7 @@ describe('technology gpo-rules: gateway pins unchanged', () => {
 });
 
 describe('technology gpo-rules: register entry [75] still present', () => {
-  it('records routes[75] present with 12 rust / 22 gateway / 5 blockers', () => {
+  it('records routes[75] present with 14 rust / 24 gateway / 4 blockers', () => {
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
     };
@@ -153,9 +151,9 @@ describe('technology gpo-rules: register entry [75] still present', () => {
     expect(route!['status']).toBe('present');
     expect(route!['deleteReady']).toBe(false);
     expect(route!['catchAll']).toBe(true);
-    expect(route!['rust']).toHaveLength(12);
-    expect(route!['gatewayEntries']).toHaveLength(22);
-    expect(route!['blockers']).toHaveLength(5);
+    expect(route!['rust']).toHaveLength(14);
+    expect(route!['gatewayEntries']).toHaveLength(24);
+    expect(route!['blockers']).toHaveLength(4);
     const rust = route!['rust'] as Array<Record<string, unknown>>;
     expect(rust[10]).toEqual({
       path: '/api/v1/holdings/{holding_slug}/technology/gpo-rules',

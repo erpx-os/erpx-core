@@ -65776,6 +65776,32 @@
       ]
     },
     {
+      "id": "identity_access.technology-overview-route-retirement.unit",
+      "lane": "unit",
+      "owner": "identity-access",
+      "modules": [
+        "identity-access"
+      ],
+      "files": [
+        "tests/unit/identity_access/technology-overview-route-retirement.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Technology overview read is native-owned in Rust; the TS default arm must never return."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/identity-access-server"
+      ]
+    },
+    {
       "id": "identity_access.throttle.integration",
       "lane": "integration",
       "owner": "identity_access",

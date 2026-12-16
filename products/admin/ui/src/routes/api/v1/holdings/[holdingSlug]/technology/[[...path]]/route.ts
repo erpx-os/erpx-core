@@ -7,7 +7,6 @@ import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-orig
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import {
-  technologyData,
   previewProvisioning,
   applyProvisioning,
   retryProvisioning,
@@ -25,14 +24,13 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request, context: Context) {
   try {
     const { holdingSlug,path=[] } = await context.params,
-      actor = await requireWorkContext(holdingSlug),
-      { write } = await holdingResources(actor.holdingId);
+      actor = await requireWorkContext(holdingSlug);
+    await holdingResources(actor.holdingId);
+    if (path[0] !== "position-gpo")
+      throw new ApiError(404, "NOT_FOUND", "Technology operation not found.");
     return Response.json(
       canonicalDestinationLinks({
-        data: path[0]==="position-gpo" ? await nativePositionGpoOverview(request, holdingSlug) : await technologyData(
-          write as PostgresDatabase,
-          iamActorFromWork(actor),
-        ),
+        data: await nativePositionGpoOverview(request, holdingSlug),
       }),
       { headers: { "Cache-Control": "private, no-store" } },
     );

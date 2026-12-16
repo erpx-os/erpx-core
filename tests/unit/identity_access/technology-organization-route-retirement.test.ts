@@ -39,7 +39,6 @@ describe('technology organization: TS branch gone, catch-all stays', () => {
     expect(route).not.toContain('native-admin-organization');
     // Retained families untouched by the organization flip:
     for (const retained of [
-      'technologyData(',
       'bindProvisioningEvidence(',
       'directoryOperationsApi(',
       'nativePositionGpoOverview(',
@@ -100,7 +99,7 @@ describe('technology organization: gateway pin is exactly one GET', () => {
 });
 
 describe('technology organization: register entry [75] still present', () => {
-  it('records routes[75] present with 13 rust / 23 gateway / 4 blockers', () => {
+  it('records routes[75] present with 14 rust / 24 gateway / 4 blockers', () => {
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
     };
@@ -112,17 +111,26 @@ describe('technology organization: register entry [75] still present', () => {
     expect(route!['deleteReady']).toBe(false);
     expect(route!['catchAll']).toBe(true);
     const rust = route!['rust'] as Array<Record<string, unknown>>;
-    expect(rust).toHaveLength(13);
+    expect(rust).toHaveLength(14);
     expect(rust[12]).toEqual({
       path: '/api/v1/holdings/{holding_slug}/technology/organization',
       methods: ['GET'],
       executesSql: true,
       planOnly: false,
     });
+    expect(rust[13]).toEqual({
+      path: '/api/v1/holdings/{holding_slug}/technology',
+      methods: ['GET'],
+      executesSql: true,
+      planOnly: false,
+    });
     const gateway = route!['gatewayEntries'] as string[];
-    expect(gateway).toHaveLength(23);
+    expect(gateway).toHaveLength(24);
     expect(gateway[22]).toBe(
       'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology/organization',
+    );
+    expect(gateway[23]).toBe(
+      'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology',
     );
     const blockers = route!['blockers'] as string[];
     expect(blockers).toHaveLength(4);

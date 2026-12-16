@@ -13,6 +13,8 @@ use erpx_identity_access_server::public::technology_http::{
     TechnologyHttpBackend, TechnologyHttpCommand, TechnologyHttpFuture,
     TechnologyHttpRequest, TechnologyHttpResponse,
 };
+use erpx_identity_access_server::public::technology_overview::assemble_overview;
+use erpx_people_payroll_server::public::native_read_sql::read_statement;
 use erpx_identity_access_server::public::directory_field_mapping::{
     FieldDirection, FieldSyncActor, plan_field_sync, preview_field_sync, read_values_change,
     require_preview_token, write_directory_change,
@@ -86,7 +88,7 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
 };
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{Column, PgConnection, Row, TypeInfo};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -280,6 +282,144 @@ fn technology_route_access(command: &TechnologyHttpCommand) -> WorkAuthorization
         destination: "technology".into(), // D2-A; D2-B would be "iam"
         api: true,
     }
+}
+
+/// People-payroll owner read kinds for the technology overview facts,
+/// byte-identical to the literals the retained TS store binds
+/// (`techApplications` / `people_payroll_rd_tech_operations`); the kind
+/// consts are not re-exported publicly, `read_statement` is (precedent:
+/// native_work_reports EXPENSE_OPEN/LEAVE/PEOPLE literals).
+const OVERVIEW_APPLICATIONS: &str = "people_payroll_rd_tech_applications";
+const OVERVIEW_OPERATIONS: &str = "people_payroll_rd_tech_operations";
+
+/// Owner planner statements use `?` placeholders; renumber to `$n`
+/// (native_work_reports precedent).
+fn overview_renumbered(plan_sql: &str) -> String {
+    let mut out = String::with_capacity(plan_sql.len() + 8);
+    let mut index = 0usize;
+    for ch in plan_sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn overview_cell(row: &sqlx::postgres::PgRow, name: &str) -> Result<Value, BusinessError> {
+    let type_name = row
+        .columns()
+        .iter()
+        .find(|column| column.name() == name)
+        .map(|column| column.type_info().name().to_owned())
+        .unwrap_or_default();
+    let value = match type_name.as_str() {
+        "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" => row
+            .try_get::<Option<String>, _>(name)
+            .map(|value| value.map(Value::String).unwrap_or(Value::Null))
+            .map_err(|_| unavailable())?,
+        "INT8" => row
+            .try_get::<Option<i64>, _>(name)
+            .map(|value| value.map(Value::from).unwrap_or(Value::Null))
+            .map_err(|_| unavailable())?,
+        "INT4" => row
+            .try_get::<Option<i32>, _>(name)
+            .map(|value| {
+                value
+                    .map(|number| Value::from(i64::from(number)))
+                    .unwrap_or(Value::Null)
+            })
+            .map_err(|_| unavailable())?,
+        "INT2" => row
+            .try_get::<Option<i16>, _>(name)
+            .map(|value| {
+                value
+                    .map(|number| Value::from(i64::from(number)))
+                    .unwrap_or(Value::Null)
+            })
+            .map_err(|_| unavailable())?,
+        "FLOAT8" => row
+            .try_get::<Option<f64>, _>(name)
+            .map(|value| {
+                value
+                    .and_then(serde_json::Number::from_f64)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            })
+            .map_err(|_| unavailable())?,
+        "FLOAT4" => row
+            .try_get::<Option<f32>, _>(name)
+            .map(|value| {
+                value
+                    .and_then(|number| serde_json::Number::from_f64(f64::from(number)))
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            })
+            .map_err(|_| unavailable())?,
+        "NUMERIC" => row.try_get::<Option<String>, _>(name).map(|value| match value {
+            None => Value::Null,
+            Some(text) => text
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+        }).map_err(|_| unavailable())?,
+        "BOOL" => row
+            .try_get::<Option<bool>, _>(name)
+            .map(|value| value.map(Value::Bool).unwrap_or(Value::Null))
+            .map_err(|_| unavailable())?,
+        "JSON" | "JSONB" => row
+            .try_get::<Option<Value>, _>(name)
+            .map(|value| value.unwrap_or(Value::Null))
+            .map_err(|_| unavailable())?,
+        _ => row.try_get::<Value, _>(name).map_err(|_| unavailable())?,
+    };
+    Ok(value)
+}
+
+fn overview_row(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+    let mut object = serde_json::Map::new();
+    for column in row.columns() {
+        object.insert(
+            column.name().to_owned(),
+            overview_cell(row, column.name())?,
+        );
+    }
+    Ok(Value::Object(object))
+}
+
+/// Run one people-payroll owner-planned overview read on the unit
+/// connection and render every column as JSON. Persistence failure fails
+/// closed with the workspace unavailable error (native_work_reports
+/// precedent). Binds stay in TS order: applications `[now, companyId]`,
+/// operations `[companyId]`.
+async fn overview_read(
+    connection: &mut PgConnection,
+    kind: &str,
+    binds: &[Value],
+) -> Result<Vec<Value>, BusinessError> {
+    let statement = read_statement(kind).ok_or_else(unavailable)?;
+    let sql = overview_renumbered(statement.sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+    for bind in binds {
+        query = match bind {
+            Value::String(text) => query.bind(text.as_str()),
+            Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => query.bind(number.as_f64().unwrap_or_default()),
+            },
+            _ => query.bind(Option::<String>::None),
+        };
+    }
+    let rows = query
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    rows.iter().map(overview_row).collect()
 }
 
 fn management_route_access(command: &UserManagementHttpCommand) -> WorkAuthorizationRequest {
@@ -1179,7 +1319,41 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                     }
                                 }
                             }
-                            // Fail closed this pin: Overview, provisioning
+                            TechnologyHttpCommand::Overview => {
+                                // TS `scope(actor, "iam.read")`: holding
+                                // (company) workspace only (assertCompanyScope
+                                // on the selected workspace kind), then the
+                                // iam.read admission above; both fact reads
+                                // run on this unit in TS order.
+                                let workspace = current.selection().workspace();
+                                if workspace.department_id.is_some()
+                                    || workspace.branch_id.is_some()
+                                {
+                                    return Err(BusinessError::new(
+                                        FailureKind::Forbidden,
+                                        "COMPANY_SCOPE_REQUIRED",
+                                        "Choose an authorized company scope for this operation.",
+                                    )
+                                    .into());
+                                }
+                                let applications = overview_read(
+                                    connection,
+                                    OVERVIEW_APPLICATIONS,
+                                    &[
+                                        serde_json::json!(now),
+                                        serde_json::json!(actor.company_id.as_str()),
+                                    ],
+                                )
+                                .await?;
+                                let operations = overview_read(
+                                    connection,
+                                    OVERVIEW_OPERATIONS,
+                                    &[serde_json::json!(actor.company_id.as_str())],
+                                )
+                                .await?;
+                                assemble_overview(applications, operations)?
+                            }
+                            // Fail closed this pin: provisioning
                             // Preview|Apply|Retry (browser traffic for these
                             // is NOT pinned).
                             _ => return Err(PgTransactionError::Business(unavailable())),
