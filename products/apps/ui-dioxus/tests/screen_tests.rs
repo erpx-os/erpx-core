@@ -1,0 +1,471 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_apps_product_ui::port::{
+    AppsError, AppsPort, Fut, HttpAppsPort, Notice, NoticePage, Post, PostPage,
+};
+use erpx_apps_product_ui::screens::{
+    Pick, error_line, find_notice, find_post, notice_rows, pick_notice, pick_post, post_rows,
+    retryable,
+};
+use erpx_client::{Context, Transport, TransportResponse};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    posts: Vec<Post>,
+    notices: Vec<Notice>,
+    fail: Option<AppsError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            posts: vec![
+                Post {
+                    id: "post1".to_owned(),
+                    kind: "post".to_owned(),
+                    author_name: "Ada".to_owned(),
+                    body: "Hello holding".to_owned(),
+                    audience: "holding".to_owned(),
+                    comment_count: 3,
+                    created_at: 10,
+                },
+                Post {
+                    id: "post2".to_owned(),
+                    kind: "milestone".to_owned(),
+                    author_name: "Bo".to_owned(),
+                    body: "Shipped".to_owned(),
+                    audience: "branch".to_owned(),
+                    comment_count: 0,
+                    created_at: 20,
+                },
+            ],
+            notices: vec![Notice {
+                id: "notice1".to_owned(),
+                title: "Road closure".to_owned(),
+                body: "Gate B closed".to_owned(),
+                accepted: 12,
+                delivered: 12,
+                created_at: 30,
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl AppsPort for Mock {
+    fn list_posts<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, PostPage> {
+        let page = PostPage {
+            items: self.posts.clone(),
+            next_cursor: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_post<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Post>> {
+        let found = self.posts.iter().find(|post| post.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_notices<'a>(&'a self) -> Fut<'a, NoticePage> {
+        let page = NoticePage {
+            items: self.notices.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_notice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Notice>> {
+        let found = self.notices.iter().find(|notice| notice.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_post_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_posts(None)).expect("post page");
+    let rows = post_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Ada");
+    assert_eq!(rows[0].sub, "post · holding");
+    assert_eq!(rows[0].meta, "3 comments");
+    assert_eq!(pick_post(&page, "post2"), Pick::Show("post2".to_owned()));
+    assert_eq!(
+        pick_post(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let found = run(mock.get_post("post2")).expect("post read");
+    assert_eq!(found.map(|post| post.body), Some("Shipped".to_owned()));
+    let absent = run(mock.get_post("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_post(&page, "post1").is_some());
+}
+
+#[test]
+fn mock_notice_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_notices()).expect("notice page");
+    let rows = notice_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Road closure");
+    assert_eq!(rows[0].sub, "12 accepted");
+    assert_eq!(rows[0].meta, "12 delivered");
+    assert_eq!(
+        pick_notice(&page, "notice1"),
+        Pick::Show("notice1".to_owned())
+    );
+    assert_eq!(
+        pick_notice(&page, "nope"),
+        Pick::Missing("nope".to_owned())
+    );
+    assert!(find_notice(&page, "notice1").is_some());
+    let found = run(mock.get_notice("notice1")).expect("notice read");
+    assert_eq!(found.map(|notice| notice.body), Some("Gate B closed".to_owned()));
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let posts = PostPage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    let notices = NoticePage { items: Vec::new() };
+    assert!(post_rows(&posts).is_empty());
+    assert!(notice_rows(&notices).is_empty());
+    assert_eq!(pick_post(&posts, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(pick_notice(&notices, "x"), Pick::Missing("x".to_owned()));
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&AppsError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&AppsError::Unauthorized));
+    assert_eq!(
+        error_line(&AppsError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&AppsError::NotFound));
+    assert_eq!(
+        error_line(&AppsError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&AppsError::Unavailable("down".to_owned())));
+    assert!(!retryable(&AppsError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(AppsError::Unavailable("down".to_owned()));
+    let err = run(mock.list_posts(None)).expect_err("page must fail");
+    assert_eq!(err, AppsError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpAppsPort<Rec> {
+    HttpAppsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn http_list_posts_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_posts(Some("cur/1"))).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed?cursor=cur%2F1"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_posts_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"holding","commentCount":3,"createdAt":10}],"nextCursor":"cur2","hasMore":true},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_posts(None)).expect("page");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    assert_eq!(page.items.len(), 1);
+    let post = &page.items[0];
+    assert_eq!(post.id, "post1");
+    assert_eq!(post.kind, "post");
+    assert_eq!(post.author_name, "Ada");
+    assert_eq!(post.body, "Hello");
+    assert_eq!(post.audience, "holding");
+    assert_eq!(post.comment_count, 3);
+    assert_eq!(post.created_at, 10);
+}
+
+#[test]
+fn http_list_notices_parse_array() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"notice1","title":"Road closure","accepted_count":12,"created_at":30,"delivered_count":9}],"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_notices()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let notice = &page.items[0];
+    assert_eq!(notice.id, "notice1");
+    assert_eq!(notice.title, "Road closure");
+    assert_eq!(notice.accepted, 12);
+    assert_eq!(notice.delivered, 9);
+    assert_eq!(notice.created_at, 30);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notices"
+    );
+}
+
+#[test]
+fn http_get_post_parse_thread() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"posts":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"holding","commentCount":3,"createdAt":10}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_post("post1")).expect("post");
+    let post = got.expect("some post");
+    assert_eq!(post.author_name, "Ada");
+    assert_eq!(post.comment_count, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1"
+    );
+}
+
+#[test]
+fn http_get_notice_parse_detail() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"notice1","title":"Road closure","body":"Gate B closed","recipient_count":12,"created_at":30,"acceptedCount":12,"completedCount":12},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_notice("notice1")).expect("notice");
+    let notice = got.expect("some notice");
+    assert_eq!(notice.body, "Gate B closed");
+    assert_eq!(notice.accepted, 12);
+    assert_eq!(notice.delivered, 12);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notices/notice1"
+    );
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_posts(None)).expect_err("must be unauthorized");
+    assert_eq!(err, AppsError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    ));
+    let err = run(port.get_notice("notice1")).expect_err("must be unauthorized");
+    assert_eq!(err, AppsError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(run(port.get_post("post9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOTICE_NOT_FOUND","message":"Notice unavailable."}}"#,
+    ));
+    assert_eq!(run(port.get_notice("notice9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_notices()).expect_err("list 404 must fail");
+    assert_eq!(err, AppsError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_notices()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        AppsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"FEED_READ_UNAVAILABLE","message":"The feed is unavailable."}}"#,
+    ));
+    let err = run(port.list_posts(None)).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        AppsError::Unavailable("The feed is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpAppsPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_posts(None)).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        AppsError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_post("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        AppsError::Invalid("post id is required".to_owned())
+    );
+    let err = run(port.get_notice("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        AppsError::Invalid("notice id is required".to_owned())
+    );
+}
