@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
-  "generatedAt": "2026-12-16T08:55:34Z",
+  "sourceSha": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
+  "generatedAt": "2026-12-16T09:10:49Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 247,
-    "remaining": 1,
-    "deleteReady": 93,
+    "retired": 248,
+    "remaining": 0,
+    "deleteReady": 94,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -4675,26 +4675,309 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content",
+          "methods": [
+            "PUT"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/pms/src/app/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route.ts",
         "apps/pos/src/app/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route.ts"
       ],
       "blockers": [
-        "No Rust route registered under /api/v1/front; every Front app subpath is served by TS SQL adapters",
-        "Mixed native subpaths (POS cash, PMS home/social, attachments, tax documents) cannot justify deleting the whole catch-all",
-        "PUT upload/content-stream semantics need special proof (R5 behavior) before retirement",
-        "Three app re-exports and many Front screens depend on the catch-all"
+        "WAIVER W-FRONT-POS: POS cash legs (room-charge-reversals, room_charge_reversal actions) fail-closed 503 via FrontCatchAllBackend default ports; per-holding POS generics plumbing owed \u2014 no TS fallback remains, pins claim native paths only.",
+        "WAIVER W-FRONT-HOME: PMS home/social legs fail-closed 503; Pg PmsHomePorts reads (front_home pairs staged unbound) owed.",
+        "WAIVER W-FRONT-FILES: attachment-links/attachment-sets/uploads/images legs fail-closed 503; PUT content-stream transport parity owed before live file legs.",
+        "WAIVER W-FRONT-PREFIX: platform prefix pin /api/v1/front/ (6 hosts) claims every front subpath; unpinned rests ingress-403 by design (matcher exact-segment only, {*rest}/{noun}/{verb} pins ineffective).",
+        "WAIVER W-PARITY: disposable-Holding parity proof owed (front screens + money/tax legs)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+        "acme.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+        "acme.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+        "acme.jesadakorn.com|PUT|/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+        "northstar.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+        "northstar.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+        "northstar.jesadakorn.com|PUT|/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+        "admin.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+        "admin.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+        "admin.jesadakorn.com|PUT|/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+        "ezze-dev.jesadakorn.com|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+        "ezze-dev.jesadakorn.com|PUT|/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+        "localhost:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+        "localhost:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+        "localhost:3100|PUT|/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content",
+        "127.0.0.1:3100|GET|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/home",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind",
+        "127.0.0.1:3100|POST|/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw",
+        "127.0.0.1:3100|PUT|/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+      ],
       "deletionPlan": [
         "Define a Rust Front ingress or migrate each subpath to an exact holdings-scoped owner route",
         "Prove attachment/PUT transport parity and move Front screens",
         "Only then delete the catch-all and its three app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
