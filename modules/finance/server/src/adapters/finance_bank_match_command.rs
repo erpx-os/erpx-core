@@ -1168,9 +1168,6 @@ struct CommitParams<'a, T> {
     result: &'a T,
 }
 
-/// Commit one admitted owner write with its workflow receipt
-/// envelope on the caller's unit. `expected_rows` is the retained
-/// statement-row count of the kind for this shape.
 async fn commit<T>(params: CommitParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,

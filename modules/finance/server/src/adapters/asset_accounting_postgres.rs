@@ -19,7 +19,6 @@
 //! (`prepare_policy_disposal`) and the Workflow reviewed-decision effect
 //! (`commit_activate`/`commit_disposal`). The session authority and the
 //! posting-setup (configuration) prerequisite are likewise traits with
-//! fail-closed defaults in the backend adapter.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};

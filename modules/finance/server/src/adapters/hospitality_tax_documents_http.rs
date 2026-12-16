@@ -4,9 +4,6 @@
 //! Idempotency-Key shape, the 4096-byte body bound and error mapping — the
 //! exact TS route facts (`holdings/[holdingSlug]/hospitality-tax-documents`
 //! + `taxDocumentRequest`). Account session resolution (`requireWorkContext`),
-//!   the selected Company scope, rollout assertion and the serializable owner
-//!   unit are supplied by the composition backend through
-//!   `HospitalityTaxDocumentsHttpBackend`; the router never mints an actor.
 use crate::domain::hospitality_tax_documents::{
     TaxDocumentCommand, TaxDocumentResult, TaxDocumentView, invalid_command, invalid_id,
 };

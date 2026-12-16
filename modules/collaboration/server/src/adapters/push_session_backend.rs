@@ -466,7 +466,6 @@ impl PushFrontCompanyPort for UnavailablePushFrontCompanyPort {}
 /// - Front host: `frontCompanySlug` gate, brand resolution and company
 ///   match, then `frontPushLandingPath`; when the host is also a Holding
 ///   host the path additionally maps through `holdingFrontUiUrl`.
-///
 /// Composition supplies the exact host registrations from its origin
 /// profile; unregistered hosts always take the plain form.
 pub struct RoutePushLandingPort {

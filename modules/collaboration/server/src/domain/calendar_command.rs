@@ -266,8 +266,6 @@ pub struct AppointmentSaveInput {
     pub all_day: bool,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
-    /// Outer `None` is an absent member, inner `None` is the
-    /// retained JSON `null` (delete the series row).
     pub recurrence: Option<Option<AppointmentRecurrence>>,
     pub timezone: String,
     pub location: String,

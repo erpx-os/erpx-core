@@ -176,3 +176,59 @@ Observed: the active account is `fluke-jesadakorn`; `gh api user` returned `{"lo
 - Decide the repository-wide comment record (84 added lines in `f037456033`) against the five-crate gate that passes; fixes to those files are outside this task's single-file scope.
 - Platform matrix, release bundle size, and live real-service adapter swapping remain as recorded open in [p03.md](p03.md); no CI was run here.
 - GitHub Projects publication remains blocked on token project-write scope; see the probe above.
+
+## P03-QUALITY comment-policy limb — worker result, 2026-12-16
+
+- HEAD: `6d7fa66fd3fa6ba360e10c817563ddf168ee3a4b` (`git rev-parse HEAD`, clean tree at start).
+- Method: `git show f03745603399ec2f76c1393f3aa45926d1eb24df -- '*.rs'` enumerated per file; added lines whose first non-space token is `//` were removed from the working tree. This reproduces the table above exactly: 84 lines in 25 files (`///` 54, `//!` 16, `//` 14). No added `/*` block-comment lines exist in that commit, and no true trailing comments were added: the only 13 added non-line-start lines containing `//` are URLs inside string literals (`https://…`, `postgres://…`), left untouched.
+- Removed: 66 lines in 20 files (`///` 42, `//!` 16, `//` 8), all still present verbatim at HEAD before removal. Two bare `//!` lines were ambiguous (each file holds a second pre-existing bare `//!`); those were removed by their f037 hunk context (`web_push_codec.rs` after the UTF-16-units line; `finance_year_closing_command.rs` after the `(FIND-2 / W-YC-MONEY).` line), leaving the pre-existing bare `//!` in each file.
+
+Removed lines by tree:
+
+| Lines | Tree | Files |
+| --- | --- | --- |
+| 4 | `modules/collaboration/server` | `adapters/push_session_backend.rs` 1, `domain/calendar_command.rs` 2, `domain/web_push_codec.rs` 1 |
+| 2 | `modules/files/server` | `application/attachment_bind_assembly.rs` 1, `domain/current_attachment_actor.rs` 1 |
+| 25 | `modules/finance/server` | `adapters/asset_accounting_postgres.rs` 1, `adapters/finance_ai_loop.rs` 1, `adapters/finance_bank_match_command.rs` 3, `adapters/finance_payment_command.rs` 2, `adapters/finance_statement_package.rs` 2, `adapters/finance_year_closing_command.rs` 1, `adapters/hospitality_tax_documents_http.rs` 3, `adapters/native_r3_posting_prereq_pg.rs` 7, `application/finance_statement_package.rs` 5 |
+| 4 | `modules/inventory/server` | `public/landed_cost_attachment_purchase.rs` 4 |
+| 2 | `modules/procurement/server` | `adapters/mod.rs` 2 |
+| 1 | `modules/sales/server` | `adapters/native_lane_30/read_execute.rs` 1 |
+| 28 | `modules/work-projection/server` | `adapters/staff_presentation.rs` 1, `domain/front_catchall.rs` 1, `domain/native_r3_staff.rs` 26 |
+
+Skipped (remaining f037-added comment lines not removed here):
+
+| Lines | Path | Reason |
+| --- | --- | --- |
+| 6 | `platform/composition/src/files_object_store.rs` | `platform/` out of scope / do-not-touch |
+| 6 | `platform/composition/src/records.rs` | `platform/` out of scope / do-not-touch |
+| 4 | `platform/composition/src/procurement.rs` | `platform/` out of scope / do-not-touch |
+| 1 | `platform/composition/src/pms_import_http.rs` | `platform/` out of scope / do-not-touch |
+| 1 | `platform/composition/src/pos_images.rs` | `platform/` out of scope / do-not-touch |
+
+`modules/identity-access/**`, `tests/**`, and the `legal`, `maintenance`, `operations`, `pms`, and `talent` server trees each contributed 0 f037-added comment lines, so there was nothing to skip there; the identity tree remains another lane's exclusive scope regardless.
+
+Diff verification: `git diff` after editing shows 20 files changed, 66 deletions, 0 insertions; every deleted line is a line-start comment and every hunk sits in genuine comment context (no signature, SQL, string-literal, or attribute change). Several removals are single lines from the middle of older comment blocks; those pre-existing surrounding comment lines remain, per the exactly-the-f037-lines brief.
+
+Workspace check (`RUSTC_WRAPPER=""`, `PKG_CONFIG_PATH=/opt/homebrew/opt/libarchive/lib/pkgconfig`):
+
+```text
+cargo check --locked --workspace --all-targets --keep-going --message-format short
+EXIT:101
+```
+
+8 targets failed, none with a missing-docs error and none caused by the comment removals (all are unresolved-name or signature-mismatch errors in files outside this diff; the worktree also carried other lanes' uncommitted edits during the run):
+
+| Crate (target) | Errors | First error |
+| --- | --- | --- |
+| `erpx-legal-server` (lib test) | 1 | `native_r3_legal_portal/postgres.rs:2694` E0425 `PURCHASE_PREDICATE_OPEN` not found |
+| `erpx-collaboration-server` (lib test) | 2 | `tests/unit/collaboration/rust-support-notifications-oracle.rs:128` E0599 no `from_str` on `SupportNotificationEffect` |
+| `erpx-collaboration-server` (test `collaboration_pg_postgres`) | 1 | `rust-collaboration-pg-postgres.test.rs:524` E0061 method takes 1 argument, 7 supplied |
+| `erpx-collaboration-server` (test `social_source_postgres`) | 1 | `rust-social-source-postgres.test.rs:547` E0061 function takes 2 arguments, 9 supplied |
+| `erpx-operations-server` (test `guided_intake_postgres`) | 1 | `rust-guided-intake-postgres.test.rs:135` E0050 `complete` has 9 parameters, trait declares 2 |
+| `erpx-finance-server` (lib test) | 50 | `attachment_command_boundary.rs:680` E0425 `FinanceCapabilityPurpose` not found |
+| `erpx-inventory-server` (lib test) | 8 | `lot_attachment_purchase.rs:190` E0425 `InventoryPurchasedAccessCodes` not found |
+| `erpx-files-server` (lib test) | 3 | `generic_attachment_bind.rs:598` E0425 `target_type` not found |
+
+Attribution check: one of the 50 finance errors falls in a touched file (`hospitality_tax_documents_http.rs:476` E0433 `HeaderName` not found), but HEAD already uses `HeaderName` at line 479 with no import, so that failure pre-dates this change and is unchanged by it except for the 3-line shift. No error references any other touched file.
+
+Remaining: the 18 `platform/composition` lines above still stand against a repository-wide reading of the no-added-comments rule and need their own assignment if that reading is intended; the workspace check should be rerun on a settled tree once the concurrent lanes finish.

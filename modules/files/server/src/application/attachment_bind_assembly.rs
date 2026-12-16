@@ -1,5 +1,4 @@
 //! Files-side bind-path assembly: retained `bindRecordAttachmentSet`
-//! and `prepareAttachmentBinding` phase order over the landed
 //! dispatcher.
 //!
 //! Retained order (TypeScript `application/attachments/service.ts`):

@@ -44,9 +44,6 @@ pub fn canonical_staff_data(data: Value) -> Value {
     value
 }
 
-/// TS `staffPeople` binds (`application/staff-policy.ts`):
-/// `[company, now, now, dept, dept, level, level, level]`, filters as
-/// SQL nulls when absent (the unfiltered Pg port binds the same shape).
 pub fn staff_people_binds(
     company_id: &str,
     now: i64,
@@ -78,12 +75,8 @@ mod tests {
         BusinessError::invalid("VALIDATION_FAILED", message)
     }
 
-    /// Gateway rewrite pin forwarding the public settings-write shapes to
-    /// the mounted operations router (`native_staff_settings_http`):
-    /// `/staff/staff/levels` becomes `/staff-settings/levels`, and so on.
     pub const STAFF_SETTINGS_REWRITE: &str = "/staff/staff/=/staff-settings/";
 
-    /// One settings write intercepted by the retained `route.ts` wrapper.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum SettingsWrite {
         LevelCreate,
@@ -93,7 +86,6 @@ mod tests {
     }
 
     impl SettingsWrite {
-        /// Native operations command name (`route.ts` literals).
         pub fn operation(&self) -> &'static str {
             match self {
                 Self::LevelCreate => "staff.level.create",
@@ -112,7 +104,6 @@ mod tests {
             }
         }
 
-        /// Holding-relative native path on the operations router.
         pub fn native_path(&self) -> String {
             match self {
                 Self::LevelCreate => "staff-settings/levels".to_owned(),
@@ -123,17 +114,12 @@ mod tests {
         }
     }
 
-    /// Mirror of the `route.ts` POST intercept, in order. `path` is the
-    /// segment list after `/staff/`; the wrapper only fires when
-    /// `path[0] == "staff"` and otherwise falls through to the dispatch.
     pub fn classify_settings_write(path: &[String]) -> Option<SettingsWrite> {
         let segment = |index: usize| path.get(index).map(String::as_str);
         if segment(0) != Some("staff") {
             return None;
         }
         if segment(1) == Some("levels") && (2..=3).contains(&path.len()) {
-            // TS: `p[2] ? "staff.level.update" : "staff.level.create"` — an
-            // absent or empty third segment is a create.
             return Some(match segment(2).filter(|id| !id.is_empty()) {
                 Some(id) => SettingsWrite::LevelUpdate { id: id.to_owned() },
                 None => SettingsWrite::LevelCreate,
@@ -160,9 +146,6 @@ mod tests {
         None
     }
 
-    // ---------------------------------------------------------------------------
-    // settings body schemas (zod mirrors; unknown keys are stripped)
-    // ---------------------------------------------------------------------------
 
     fn body_object(body: &Value) -> Result<&Map<String, Value>, BusinessError> {
         body.as_object()
@@ -195,8 +178,6 @@ mod tests {
         message: &'static str,
     ) -> Result<i64, BusinessError> {
         let raw = body.get(field).ok_or_else(|| validation(message))?;
-        // zod `.int()` accepts integral floats (`1.0`); `as_i64` alone would
-        // reject them. Non-integral or out-of-range values stay invalid.
         let value = raw.as_i64().or_else(|| {
             let float = raw.as_f64()?;
             (float.is_finite() && float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_991.0)
@@ -219,8 +200,6 @@ mod tests {
             .ok_or_else(|| validation(message))
     }
 
-    /// Parsed `levelSchema`: code trimmed, 1..=30 chars of
-    /// `[A-Za-z0-9_-]`, uppercased; `active`/`expectedVersion` default.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct LevelInput {
         pub code: String,
@@ -272,7 +251,6 @@ mod tests {
             10000,
             "rank must be an integer between -10000 and 10000.",
         )?;
-        // zod `.optional()` omits only an absent key; explicit `null` fails.
         let level_number = match body.get("levelNumber") {
             None => None,
             Some(_) => Some(int_field(
@@ -308,7 +286,6 @@ mod tests {
         })
     }
 
-    /// Parsed `levelAssignmentSchema` (reason trimmed to 3..=1000).
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct LevelAssignment {
         pub level_id: String,
@@ -347,7 +324,6 @@ mod tests {
         })
     }
 
-    /// Parsed `headSchema` (reason trimmed to 3..=1000).
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct DepartmentHead {
         pub person_id: String,
@@ -386,8 +362,6 @@ mod tests {
         })
     }
 
-    /// Validate one intercepted write body with its own schema and return
-    /// the normalized wire body the native command re-parses.
     pub fn validate_settings_write(
         write: &SettingsWrite,
         body: &Value,

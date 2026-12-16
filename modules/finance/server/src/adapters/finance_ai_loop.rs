@@ -124,7 +124,6 @@ pub trait FinanceAiLoopPort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<AiCommandFacts, Error>> + Send + 'a>>;
     /// TS `currentAuthority` recheck (job authority + scope
     /// + IAM mutation guards); typed stale failures surface
-    ///   as `IAM_JOB_STALE` / `FINANCE_AI_SCOPE_REQUIRED`.
     fn current_authority<'a>(
         &'a self,
         connection: &'a mut PgConnection,

@@ -329,8 +329,6 @@ struct ReceiptCommit<'a, T> {
     result: &'a T,
 }
 
-/// Write the single workflow receipt for a multi-step commit through
-/// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(c: &mut PgConnection, p: &ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,

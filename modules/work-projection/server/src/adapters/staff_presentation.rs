@@ -74,7 +74,6 @@ fn encode_segment(segment: &str) -> String {
 }
 
 /// `workspaceBase(publicScope(actor))` for the scope kinds a work actor can
-/// carry. `None` is the fail-closed case: an empty required slug.
 pub fn workspace_base(scope: &StaffWorkspaceScope) -> Option<String> {
     fn segment(value: &str) -> Option<String> {
         if value.is_empty() {

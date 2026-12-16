@@ -8,7 +8,6 @@
 //! - UTF-8 encoding (`Buffer.from(s, "utf8")`, hash input, WHATWG URL byte
 //!   conversion) replaces each lone unit with U+FFFD;
 //! - JS string length counts UTF-16 units, a surrogate pair counting 2.
-//!
 //! This module is that codec for the web-push registration slice: parse raw
 //! JSON text into unit-preserving strings, stringify a string exactly as
 //! `JSON.stringify` does, and convert lossily only where Node would.

@@ -227,8 +227,6 @@ struct CommitParams<'a, T> {
     result: &'a T,
 }
 
-/// Commit one admitted owner write with its workflow receipt
-/// envelope on the caller's unit (TS `nativeFinanceCommit`).
 async fn commit<T>(params: CommitParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,

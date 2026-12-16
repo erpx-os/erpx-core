@@ -225,7 +225,6 @@ pub fn classify_put_upload(app_raw: &str, segments: &[String]) -> bool {
 
 /// Handover acknowledgement version (`x-erpx-handover-version`): absent
 /// header stays absent; a present one must match `^[1-9][0-9]{0,15}$` and
-/// be a safe integer. The outer `None` is the route's 422 case.
 pub fn parse_handover_version(header: Option<&str>) -> Option<Option<i64>> {
     let Some(value) = header else {
         return Some(None);

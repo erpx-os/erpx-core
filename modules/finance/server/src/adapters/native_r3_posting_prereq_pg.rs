@@ -1347,13 +1347,6 @@ struct CreateUnitParams<'a, F> {
     run: &'a F,
 }
 
-/// One create inside the Holding unit, in TS guard order: receipt
-/// probe (replay switches the purchase purpose to `history`), the
-/// purchase verdict, then — non-replay only — the family guard
-/// (supply chart/account history guard, then the `contextKey` image;
-/// sales has no history guard), then the `finance_setup` writer. A
-/// final authority re-resolve mismatch rolls the writer back, as TS
-/// does before commit.
 async fn create_unit<T, F>(
     connection: &mut PgConnection,
     params: CreateUnitParams<'_, F>,

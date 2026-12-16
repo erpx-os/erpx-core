@@ -5,10 +5,6 @@
 //! `landed_cost` target allows, on the same connection: receipt
 //! witness + current-assignment recheck (registered plans verbatim)
 //! + the three capability checks through the bound
-//!   [`InventoryPurchaseAccessPort`]. Source locks, the command
-//!   boundary over the returned witness, and the purchase-failure
-//!   mapping stay composition-side; see the adapter docs for the exact
-//!   retained contract.
 pub use crate::adapters::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryFlowActor, InventoryPurchaseAccessPort,
     InventoryPurchasedAccess,

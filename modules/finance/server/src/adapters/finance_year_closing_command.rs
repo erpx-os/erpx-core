@@ -36,7 +36,6 @@
 //!   statement and discards it (validation only); this owner runs
 //!   the same validation gate and writes no snapshot row
 //!   (FIND-2 / W-YC-MONEY).
-//!
 //! The post journal reuses the landed C5c posted-journal insert
 //! (`insert_posted_journal` in
 //! `finance_billing_correction_command`), inserted BEFORE the
