@@ -8,8 +8,8 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P00 | 4/4 | 0 | 0 | 0 | 0 | 0 |
 | P01 | 6/6 | 0 | 0 | 0 | 0 | 0 |
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
-| P03 | 0/5 | 0 | 2 | 1 | 2 | 0 |
-| P04 | 1/4 | 0 | 0 | 1 | 2 | 0 |
+| P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
+| P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
 | P05 | 18/95 | 0 | 0 | 0 | 1 | 76 |
 | P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
@@ -53,8 +53,8 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## P03
 
-- [ ] P03-CUT · in_progress · Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO
-- [ ] P03-DEV · [blocked](delivery/p03.md) · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
+- [x] P03-CUT · [done](delivery/p03.md) · Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO
+- [ ] P03-DEV · [in_progress](delivery/p03.md) · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
 - [ ] P03-RENDER · [review](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
 - [ ] P03-CAT · [review](delivery/p03.md) · Prove that a product outside the Core build set can be added
 - [ ] P03-QUALITY · [blocked](delivery/p03-quality.md) · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
@@ -62,7 +62,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 ## P04
 
 - [x] P04-LOGIN · [done](delivery/p04-login.md) · Set up the first machine administrator and test branch and organization accounts
-- [ ] P04-SHELL · in_progress · Open Tiles + Inbox as the role-based start page with direct links
+- [ ] P04-SHELL · [review](delivery/p04-shell-convergence.md) · Open Tiles + Inbox as the role-based start page with direct links
 - [ ] P04-LOCAL · [review](delivery/p04-local.md) · Test macOS Local, Server, and free LAN sharing modes
 - [ ] P04-READY · [review](delivery/p04-shell-convergence.md) · Certify the shared base for per-app teams
 

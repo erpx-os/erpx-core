@@ -150,19 +150,20 @@
     {
       "id": "P03-CUT",
       "title": "Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO",
-      "status": "in_progress",
-      "worker": "w-signin",
-      "resources": [
-        "scripts/local/native-account-cutover.ts",
-        "scripts/local/workspace-gateway-runtime.ts",
-        "apps/account/src/app/api"
-      ]
+      "status": "done",
+      "worker": "muse-lead",
+      "resources": [],
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-DEV",
       "title": "Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64",
-      "status": "blocked",
-      "evidence": "delivery/p03.md"
+      "status": "in_progress",
+      "evidence": "delivery/p03.md",
+      "worker": "muse-lead",
+      "resources": [
+        "db/erpx-dev-provision"
+      ]
     },
     {
       "id": "P03-RENDER",
@@ -191,12 +192,10 @@
     {
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
-      "status": "in_progress",
-      "worker": "w-startpage",
-      "resources": [
-        "platform/client",
-        "platform/ui/src/foundation.rs"
-      ]
+      "status": "review",
+      "worker": null,
+      "resources": [],
+      "evidence": "delivery/p04-shell-convergence.md"
     },
     {
       "id": "P04-LOCAL",
