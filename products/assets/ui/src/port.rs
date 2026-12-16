@@ -156,36 +156,71 @@ impl<T: Transport> HttpAssetsPort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, AssetsError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(AssetsError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(AssetsError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body)
+                .unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, AssetsError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, AssetsError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, AssetsError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(AssetsError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
     }
 }
 
-fn map_status(status: u16, body: &str) -> AssetsError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => AssetsError::Unauthorized,
-        404 => AssetsError::NotFound,
-        400 | 422 => AssetsError::Invalid(message),
-        _ => AssetsError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> AssetsError {
+        match self {
+            FetchError::Transport(message) => AssetsError::Unavailable(message),
+            FetchError::Invalid(message) => AssetsError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => AssetsError::Unauthorized,
+                404 => AssetsError::NotFound,
+                400 | 422 => AssetsError::Invalid(message),
+                _ => AssetsError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -193,6 +228,14 @@ fn error_message(body: &str) -> Option<String> {
     let root: Value = serde_json::from_str(body).ok()?;
     root.get("error")?
         .get("message")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?
+        .get("code")?
         .as_str()
         .map(str::to_owned)
 }
@@ -210,46 +253,75 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
+fn malformed(kind: &str) -> AssetsError {
+    AssetsError::Unavailable(format!("malformed {kind} row"))
+}
+
+fn req_text(row: &Value, key: &str, kind: &str) -> Result<String, AssetsError> {
+    row.get(key)
+        .and_then(Value::as_str)
         .map(str::to_owned)
-        .unwrap_or_default()
+        .ok_or_else(|| malformed(kind))
 }
 
-fn minor_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn opt_text(row: &Value, key: &str, kind: &str) -> Result<String, AssetsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(value)) => Ok(value.clone()),
+        _ => Err(malformed(kind)),
+    }
 }
 
-fn asset_of(row: &Value) -> Option<Asset> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    Some(Asset {
+fn req_minor(row: &Value, key: &str, kind: &str) -> Result<i64, AssetsError> {
+    row.get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| malformed(kind))
+}
+
+fn opt_minor(row: &Value, key: &str, kind: &str) -> Result<Option<i64>, AssetsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| malformed(kind)),
+        None => Err(malformed(kind)),
+    }
+}
+
+fn asset_of(row: &Value) -> Result<Asset, AssetsError> {
+    let id = req_text(row, "id", "asset")?;
+    if id.is_empty() {
+        return Err(malformed("asset"));
+    }
+    Ok(Asset {
         id,
-        code: text_of(row, &["code"]),
-        name: text_of(row, &["name"]),
-        category: text_of(row, &["category"]),
-        cost_minor: minor_of(row, &["cost_minor", "costMinor"]),
-        currency: text_of(row, &["currency"]),
-        condition: text_of(row, &["condition"]),
-        state: text_of(row, &["lifecycle_status", "lifecycleStatus", "status", "state"]),
-        placement: text_of(row, &["placement"]),
-        custodian: text_of(row, &["custodian_name", "custodianName", "custodian_id", "custodianId"]),
+        code: req_text(row, "code", "asset")?,
+        name: req_text(row, "name", "asset")?,
+        category: req_text(row, "category", "asset")?,
+        cost_minor: req_minor(row, "cost_minor", "asset")?,
+        currency: req_text(row, "currency", "asset")?,
+        condition: req_text(row, "condition", "asset")?,
+        state: req_text(row, "lifecycle_status", "asset")?,
+        placement: opt_text(row, "placement", "asset")?,
+        custodian: opt_text(row, "custodian_name", "asset")?,
     })
 }
 
-fn work_of(row: &Value) -> Option<Work> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    Some(Work {
+fn work_of(row: &Value) -> Result<Work, AssetsError> {
+    let id = req_text(row, "id", "work")?;
+    if id.is_empty() {
+        return Err(malformed("work"));
+    }
+    Ok(Work {
         id,
-        title: text_of(row, &["title"]),
-        asset_code: text_of(row, &["asset_code", "assetCode"]),
-        asset_name: text_of(row, &["asset_name", "assetName"]),
-        priority: text_of(row, &["priority"]),
-        state: text_of(row, &["status", "state"]),
-        owner: text_of(row, &["owner_name", "ownerName", "owner_id", "ownerId"]),
-        scheduled_at: row.get("scheduled_at").and_then(Value::as_i64),
+        title: req_text(row, "title", "work")?,
+        asset_code: req_text(row, "asset_code", "work")?,
+        asset_name: req_text(row, "asset_name", "work")?,
+        priority: req_text(row, "priority", "work")?,
+        state: req_text(row, "status", "work")?,
+        owner: opt_text(row, "owner_name", "work")?,
+        scheduled_at: opt_minor(row, "scheduled_at", "work")?,
     })
 }
 
@@ -261,8 +333,16 @@ fn data_of(body: &str) -> Result<Value, AssetsError> {
         .ok_or_else(|| AssetsError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
+fn rows_of<'a>(data: &'a Value, kind: &str) -> Result<&'a Vec<Value>, AssetsError> {
+    data.get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AssetsError::Unavailable(format!("missing {kind} list")))
+}
+
+fn row_of<'a>(data: &'a Value, key: &str, kind: &str) -> Result<&'a Value, AssetsError> {
+    data.get(key)
+        .filter(|value| value.is_object())
+        .ok_or_else(|| AssetsError::Unavailable(format!("missing {kind}")))
 }
 
 impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
@@ -270,11 +350,10 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         Box::pin(async move {
             let reply = self.get("/assets")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(asset_of).collect())
-                .unwrap_or_default();
+            let items = rows_of(&data, "asset")?
+                .iter()
+                .map(asset_of)
+                .collect::<Result<Vec<Asset>, AssetsError>>()?;
             Ok(AssetPage { items })
         })
     }
@@ -285,11 +364,15 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Err(AssetsError::Invalid("asset id is required".into()));
             }
             let suffix = format!("/assets?id={}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["ASSET_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(asset_of(nested(&data, "asset")))
+            let asset = asset_of(row_of(&data, "asset", "asset")?)?;
+            if asset.id != id {
+                return Err(AssetsError::Unavailable("asset id mismatch".into()));
+            }
+            Ok(Some(asset))
         })
     }
 
@@ -297,11 +380,10 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         Box::pin(async move {
             let reply = self.get("/maintenance")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(work_of).collect())
-                .unwrap_or_default();
+            let items = rows_of(&data, "work")?
+                .iter()
+                .map(work_of)
+                .collect::<Result<Vec<Work>, AssetsError>>()?;
             Ok(WorkPage { items })
         })
     }
@@ -312,11 +394,15 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Err(AssetsError::Invalid("work id is required".into()));
             }
             let suffix = format!("/maintenance?id={}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["MAINTENANCE_WORK_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(work_of(nested(&data, "work")))
+            let work = work_of(row_of(&data, "work", "work")?)?;
+            if work.id != id {
+                return Err(AssetsError::Unavailable("work id mismatch".into()));
+            }
+            Ok(Some(work))
         })
     }
 }

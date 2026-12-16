@@ -370,12 +370,12 @@ fn http_list_work_parse_page() {
 fn http_get_asset_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1"},"history":[]},"context":{}}"#,
+        r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":"Bangkok bay 1","custodian_id":"u1","custodian_name":null},"history":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_asset("ast1")).expect("asset");
     let ast = got.expect("some asset");
-    assert_eq!(ast.custodian, "u1");
+    assert_eq!(ast.custodian, "");
     assert_eq!(ast.cost_minor, 186_400);
     assert_eq!(ast.state, "in_service");
     let calls = rec.calls();
@@ -389,13 +389,13 @@ fn http_get_asset_parse_detail() {
 fn http_get_work_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"in_progress","owner_id":"u2"},"history":[]},"context":{}}"#,
+        r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"in_progress","owner_id":"u2","owner_name":null,"scheduled_at":null},"history":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_work("w1")).expect("work");
     let wrk = got.expect("some work");
     assert_eq!(wrk.state, "in_progress");
-    assert_eq!(wrk.owner, "u2");
+    assert_eq!(wrk.owner, "");
     assert_eq!(wrk.scheduled_at, None);
     let calls = rec.calls();
     assert_eq!(
@@ -424,12 +424,12 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Asset not found"}}"#,
+        r#"{"error":{"code":"ASSET_NOT_FOUND","message":"Asset not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_asset("ast9")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Work not found"}}"#,
+        r#"{"error":{"code":"MAINTENANCE_WORK_NOT_FOUND","message":"Maintenance work order not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_work("w9")).expect("read"), None);
     let port = http(Rec::new(
@@ -480,4 +480,163 @@ fn http_validation_errors_stay_local() {
         err,
         AssetsError::Invalid("work id is required".to_owned())
     );
+}
+
+#[test]
+fn http_generic_404_detail_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset("ast9")).expect_err("generic 404 must fail"),
+        AssetsError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_work("w9")).expect_err("generic 404 must fail"),
+        AssetsError::NotFound
+    );
+    let port = http(Rec::new(404, "{}"));
+    assert_eq!(
+        run(port.get_asset("ast9")).expect_err("codeless 404 must fail"),
+        AssetsError::NotFound
+    );
+}
+
+#[test]
+fn http_denied_lists_are_errors_not_empty_pages() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_assets()).expect_err("denied asset list must fail"),
+        AssetsError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_work()).expect_err("denied work list must fail"),
+        AssetsError::Unauthorized
+    );
+}
+
+#[test]
+fn http_missing_list_key_is_unavailable_not_empty() {
+    let port = http(Rec::new(200, r#"{"data":{"canCreate":false},"context":{}}"#));
+    assert_eq!(
+        run(port.list_assets()).expect_err("missing asset list must fail"),
+        AssetsError::Unavailable("missing asset list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"canCreate":false},"context":{}}"#));
+    assert_eq!(
+        run(port.list_work()).expect_err("missing work list must fail"),
+        AssetsError::Unavailable("missing work list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"items":{}},"context":{}}"#));
+    assert!(matches!(
+        run(port.list_assets()).expect_err("non-array items must fail"),
+        AssetsError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_malformed_asset_rows_are_unavailable_not_dropped_or_defaulted() {
+    let cases = [
+        r#"{"data":{"items":[{"code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":1,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_name":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","condition":"good","lifecycle_status":"in_service","placement":null,"custodian_name":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","costMinor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_name":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycleStatus":"in_service","placement":null,"custodian_name":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodianName":"Nok"}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null}]},"context":{}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        assert_eq!(
+            run(port.list_assets()).expect_err("malformed asset row must fail"),
+            AssetsError::Unavailable("malformed asset row".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_malformed_work_rows_are_unavailable_not_dropped_or_defaulted() {
+    let cases = [
+        r#"{"data":{"items":[{"title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_name":"Sam","scheduled_at":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"w1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_name":"Sam","scheduled_at":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"w1","title":"Fix pump","assetCode":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_name":"Sam","scheduled_at":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","state":"open","owner_name":"Sam","scheduled_at":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_id":"u2","scheduled_at":null}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_name":"Sam"}]},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_name":"Sam","scheduled_at":"soon"}]},"context":{}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        assert_eq!(
+            run(port.list_work()).expect_err("malformed work row must fail"),
+            AssetsError::Unavailable("malformed work row".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_malformed_detail_is_unavailable_not_none() {
+    let port = http(Rec::new(200, r#"{"data":{"items":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.get_asset("ast1")).expect_err("missing asset detail must fail"),
+        AssetsError::Unavailable("missing asset".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"items":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.get_work("w1")).expect_err("missing work detail must fail"),
+        AssetsError::Unavailable("missing work".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"asset":{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":1,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_name":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset("ast9")).expect_err("asset id mismatch must fail"),
+        AssetsError::Unavailable("asset id mismatch".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_name":null,"scheduled_at":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_work("w9")).expect_err("work id mismatch must fail"),
+        AssetsError::Unavailable("work id mismatch".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"asset":{"id":"ast1","name":"Pump","category":"machinery","currency":"THB","cost_minor":1,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_name":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_asset("ast1")).expect_err("malformed asset detail must fail"),
+        AssetsError::Unavailable("malformed asset row".to_owned())
+    );
+}
+
+#[test]
+fn http_null_optional_names_are_empty_not_identifier_fallbacks() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null}]},"context":{}}"#,
+    ));
+    let page = run(port.list_assets()).expect("asset page");
+    assert_eq!(page.items[0].placement, "");
+    assert_eq!(page.items[0].custodian, "");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"w1","title":"Fix pump","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_id":"u2","owner_name":null,"scheduled_at":null}]},"context":{}}"#,
+    ));
+    let page = run(port.list_work()).expect("work page");
+    assert_eq!(page.items[0].owner, "");
+    assert_eq!(page.items[0].scheduled_at, None);
 }
