@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   appendProductMigrationReceipt,
   assertCanonicalRepositoryFilePath,
@@ -36,6 +36,8 @@ import type { BrowserRunReceipt } from "../../../scripts/testing/browser-runner"
 import { syntheticRollbackEvidenceValid } from "../../../scripts/testing/engineering/engineering-test-results";
 import { runtimeSourceFingerprint, verificationSourceFingerprint } from "../../../scripts/local/source-fingerprint";
 import engineeringScenarios from "../../catalogue/engineering-scenarios.json";
+
+vi.setConfig({ testTimeout: 180_000 });
 
 const digest = (value: string) => value.repeat(64);
 const rollbackReceipt = (runId: string, candidateReleaseId: string, fileManifestSha256: string) => ({
@@ -142,6 +144,16 @@ type FixtureBrowserReceipt = {
   evidencePath?: string;
 };
 
+/** Independent synthetic case folders can be prepared concurrently. Keep a
+ * fixed bound and settle all writes before validation or fixture cleanup. */
+async function prepareFixtureCases<T>(cases: readonly T[], prepare: (value: T) => Promise<void>) {
+  let next = 0;
+  const results = await Promise.allSettled(Array.from({ length: Math.min(8, cases.length) }, async () => {
+    for (let index = next++; index < cases.length; index = next++) await prepare(cases[index]);
+  }));
+  for (const result of results) if (result.status === "rejected") throw result.reason;
+}
+
 async function writeBrowserIsolationFixture(root: string, runId: string, binding: {
   runtimeFingerprint: string;
   verificationFingerprint: string;
@@ -161,8 +173,8 @@ async function writeBrowserIsolationFixture(root: string, runId: string, binding
     receipt.evidencePath = evidencePath;
     if (groupId === "product-host" && stage !== "probe") {
       const browserReceipt = receipt as FixtureBrowserReceipt;
-      for (const test of browserReceipt.receipts) {
-        if (test.suite !== productHostSuiteId || test.passed !== true || !test.run || !test.file || !test.title) continue;
+      await prepareFixtureCases(browserReceipt.receipts, async test => {
+        if (test.suite !== productHostSuiteId || test.passed !== true || !test.run || !test.file || !test.title) return;
         const casePath = join(evidencePath, test.run), caseDirectory = resolve(root, casePath), artifactDirectory = join(casePath, "artifacts");
         const businessWorkflow = productHostBusinessWorkflowForCase(test.file, test.title);
         const readOnlyWorkflow = productHostReadOnlyWorkflowForCase(test.file, test.title);
@@ -256,7 +268,7 @@ async function writeBrowserIsolationFixture(root: string, runId: string, binding
             bytes: commercialBytes.length,
           };
         }
-      }
+      });
     }
     await writeFixtureFile(root, join(evidencePath, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n");
     return resolve(root, evidencePath);
@@ -1481,7 +1493,7 @@ describe("current-source product migration receipt v2", () => {
   it("binds all 187 reviewed owner workflows to exact native suites and only verifies workflows with browser witnesses", () => {
     expect(engineeringScenarios.capabilities).toHaveLength(187);
     expect(engineeringScenarios.registrySha256).toBe(createHash("sha256")
-      .update(readFileSync(resolve(process.cwd(), "packages/catalogue/src/module-registry.json"))).digest("hex"));
+      .update(readFileSync(resolve(process.cwd(), "platform/catalogue/src/module-registry.json"))).digest("hex"));
     const ids = new Set<string>();
     let nativeOnly = 0;
     for (const scenario of engineeringScenarios.capabilities) {

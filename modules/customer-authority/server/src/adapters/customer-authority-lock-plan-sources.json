@@ -1,0 +1,6 @@
+{
+  "customer_authority_lock_company_package_grants": "LOCK TABLE company_package_grants IN SHARE ROW EXCLUSIVE MODE",
+  "customer_authority_lock_portal_sources": "LOCK TABLE customer_access_bindings,customer_access_events,customer_access_identities,customer_access_reads IN SHARE ROW EXCLUSIVE MODE",
+  "customer_authority_lock_portal_support_sources": "LOCK TABLE customer_portal_support_responses,customer_portal_support_acknowledgements,customer_portal_support_closures IN SHARE ROW EXCLUSIVE MODE",
+  "customer_authority_lock_command_ledger": "LOCK TABLE command_receipts,audit_events,outbox_events IN SHARE MODE"
+}

@@ -1,0 +1,226 @@
+[package]
+name = "erpx-files-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["../../../fixtures/files/rust-media", "../../../scripts/testing/fixtures/generate-files-media-goldens.ts", "../../../fixtures/files/preview", "../../../scripts/testing/fixtures/generate-files-preview-goldens.ts", "../../../fixtures/files/scan-lifecycle", "../../../scripts/testing/fixtures/generate-files-scan-intents.mjs", "../../../tests/support/files/scan-facts.rs"]
+
+[features]
+contracts = []
+preview-provider = ["dep:libvips", "dep:pkg-config", "erpx-platform-runtime-server/owned-process"]
+
+[dependencies]
+futures-util.workspace = true
+time.workspace = true
+uuid.workspace = true
+libvips = { workspace = true, optional = true }
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-identity-access-server.workspace = true
+erpx-organization-server.workspace = true
+erpx-workflow-server.workspace = true
+erpx-records-server.workspace = true
+erpx-learning-server.workspace = true
+erpx-benefits-server.workspace = true
+erpx-projects-server.workspace = true
+erpx-collaboration-server.workspace = true
+erpx-commercial-server.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+url.workspace = true
+nix = { workspace = true, features = ["dir"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+erpx-finance-server.workspace = true
+
+[[test]]
+name = "canonical_original"
+path = "../../../tests/unit/files/rust-canonical-original.test.rs"
+
+[[test]]
+name = "canonical_original_postgres"
+path = "../../../tests/integration/files/rust-canonical-original-postgres.test.rs"
+
+[[test]]
+name = "media_validation"
+path = "../../../tests/unit/files/rust-media-validation.test.rs"
+
+[[test]]
+name = "malware_scanner"
+path = "../../../tests/unit/files/rust-malware-scanner.test.rs"
+
+[[test]]
+name = "clamav_provider"
+path = "../../../tests/provider/files/rust-clamav.test.rs"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+pkg-config = { workspace = true, optional = true }
+
+[[bin]]
+name = "erpx-render-preview"
+path = "src/adapters/preview_cli.rs"
+required-features = ["preview-provider"]
+
+[[test]]
+name = "preview"
+path = "../../../tests/unit/files/rust-preview.test.rs"
+
+[[test]]
+name = "preview_provider"
+path = "../../../tests/provider/files/rust-preview-provider.test.rs"
+required-features = ["preview-provider"]
+
+[[bin]]
+name = "erpx-preview-tool-fixture"
+path = "../../../tests/support/files/preview-tool-fixture.rs"
+required-features = ["preview-provider", "contracts"]
+
+[[test]]
+name = "preview_process"
+path = "../../../tests/provider/files/rust-preview-process.test.rs"
+required-features = ["preview-provider", "contracts"]
+
+[[test]]
+name = "attachment_scan_policy"
+path = "../../../tests/unit/files/rust-attachment-scan-policy.test.rs"
+
+[[test]]
+name = "sanitization_io"
+path = "../../../tests/unit/files/rust-sanitization-io.test.rs"
+
+[[test]]
+name = "attachment_scan_postgres"
+path = "../../../tests/integration/files/rust-attachment-scan-postgres.test.rs"
+
+[[test]]
+name = "count_submission_postgres"
+path = "../../../tests/integration/files/rust-count-submission-postgres.test.rs"
+
+[[test]]
+name = "count_submission"
+path = "../../../tests/unit/files/rust-count-submission.test.rs"
+
+[[test]]
+name = "field_visit_intake_policy"
+path = "../../../tests/unit/files/rust-field-visit-intake-policy.test.rs"
+
+[[test]]
+name = "field_visit_upload_policy"
+path = "../../../tests/unit/files/rust-field-visit-upload-policy.test.rs"
+
+[[test]]
+name = "files_wave1b_plan"
+path = "../../../tests/unit/files/rust-files-wave1b-plan.test.rs"
+
+[[test]]
+name = "attachment_read_policy"
+path = "../../../tests/unit/files/rust-attachment-read-policy.test.rs"
+
+[[test]]
+name = "asset_descriptor_binding"
+path = "../../../tests/unit/files/rust-asset-descriptor-binding.test.rs"
+
+[[test]]
+name = "attachment_read_http"
+path = "../../../tests/unit/files/rust-attachment-read-http.test.rs"
+
+[[test]]
+name = "attachment_read_postgres"
+path = "../../../tests/integration/files/rust-attachment-read-postgres.test.rs"
+
+[[test]]
+name = "attachment_command_postgres"
+path = "../../../tests/integration/files/rust-attachment-command-postgres.test.rs"
+
+[[test]]
+name = "portal_support_evidence_postgres"
+path = "../../../tests/integration/files/rust-portal-support-evidence-postgres.test.rs"
+
+[[test]]
+name = "business_evidence_postgres"
+path = "../../../tests/integration/files/rust-business-evidence-postgres.test.rs"
+
+[[test]]
+name = "learning_evidence_policy"
+path = "../../../tests/unit/files/rust-learning-evidence-policy.test.rs"
+
+[[test]]
+name = "benefit_evidence_policy"
+path = "../../../tests/unit/files/rust-benefit-evidence-policy.test.rs"
+
+[[test]]
+name = "project_attachment_files"
+path = "../../../tests/unit/files/rust-project-attachment-files.test.rs"
+
+[[test]]
+name = "messaging_files_policy"
+path = "../../../tests/unit/files/rust-messaging-files.test.rs"
+
+[[test]]
+name = "learning_evidence_postgres"
+path = "../../../tests/integration/files/rust-learning-evidence-postgres.test.rs"
+
+[[test]]
+name = "benefit_evidence_postgres"
+path = "../../../tests/integration/files/rust-benefit-evidence-postgres.test.rs"
+
+[[test]]
+name = "project_attachment_postgres"
+path = "../../../tests/integration/files/rust-project-attachment-postgres.test.rs"
+
+[[test]]
+name = "project_attachment_read_postgres"
+path = "../../../tests/integration/files/rust-project-attachment-read-postgres.test.rs"
+
+[[test]]
+name = "project_attachment_intake_postgres"
+path = "../../../tests/integration/files/rust-project-attachment-intake-postgres.test.rs"
+
+[[test]]
+name = "project_attachment_bind_postgres"
+path = "../../../tests/integration/projects/rust-project-attachment-postgres.test.rs"
+
+[[test]]
+name = "messaging_files_postgres"
+path = "../../../tests/integration/files/rust-messaging-files-postgres.test.rs"
+
+[[test]]
+name = "social_draft_uploads_postgres"
+path = "../../../tests/integration/files/rust-social-draft-uploads-postgres.test.rs"
+
+[[test]]
+name = "supplier_promise_binding_postgres"
+path = "../../../tests/integration/files/rust-supplier-promise-binding-postgres.test.rs"
+
+[[test]]
+name = "rfq_request_attachments_postgres"
+path = "../../../tests/integration/files/rust-rfq-request-attachments-postgres.test.rs"
+
+[[test]]
+name = "finance_attachment_command"
+path = "../../../tests/unit/files/rust-finance-attachment-command.test.rs"
+
+[[test]]
+name = "finance_attachment_command_postgres"
+path = "../../../tests/integration/files/rust-finance-attachment-command-postgres.test.rs"
+
+[[test]]
+name = "leave_evidence_postgres"
+path = "../../../tests/integration/files/rust-leave-evidence-postgres.test.rs"

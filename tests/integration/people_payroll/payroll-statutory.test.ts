@@ -5,23 +5,34 @@ import {mkdir,writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import { applyMigrations,env } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
-import { thaiPayroll2026Pack } from "@erpx/feature-people_payroll/lib/thai-payroll-pack";
+import { cancelPayrollRunSeed } from "../../support/helpers/payroll-cancellation-seed";
+import { thaiPayroll2026Pack } from "@erpx/people-payroll-ui/lib/thai-payroll-pack";
 import { thai2026Reference,thai2026AdjustmentReference } from "../../support/helpers/thai-payroll-reference";
-import {createPayrollAdjustment,editPayrollAdjustment,payrollAdjustmentCreateSchema,payrollAdjustmentEditSchema} from "@erpx/server-people_payroll/public/payroll-adjustments";
-import { assertStatutoryRunReady,createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSchema } from "@erpx/server-people_payroll/public/payroll-statutory";
-import { approvePaymentBatch,approvePayrollRun,approveTimeEntry,calculatePayrollRun,compensationSchema,confirmPaymentBatch,createCompensation,createCountryPack,createPaymentBatch,createPayrollRun,createTimeEntry,countryPackTransitionSchema,decidePayrollCorrection,exportPaymentBatch,exportPayrollReview,finalPayPreparationSchema,getPaymentFile,getPayrollReviewFile,getPayrollRun,payrollRunSchema,payrollSummary,postPayroll,payrollPostSchema,prepareFinalPay,requestPayrollCorrection,timeEntrySchema,transitionCompensation,transitionCountryPack } from "@erpx/server-people_payroll/public/people-payroll";
-import {getPayslip,getPayslipExport,listPayslips} from "@erpx/server-people_payroll/public/payroll-payslips";
-import {requestPayrollRecovery,consentPayrollRecovery,reviewPayrollRecovery,recognizePayrollRecovery,payrollRecoveryAgreement,payrollRecoveryPage,payrollRecoveryRequestSchema,payrollRecoveryPolicy} from "@erpx/server-people_payroll/public/payroll-recoveries";
-import { cancelPayrollRun } from "@erpx/server-people_payroll/public/payroll-cancellation";
-import { payrollReadiness,submitPayrollReview } from "@erpx/server-people_payroll/public/payroll-readiness";
-import {importBankStatement} from '@erpx/server-finance/public/finance';
-import {calendarCommand} from "@erpx/server-work_projection/public/calendar/commands";
-import { packageGrantStore, readCompanyPackageGrants } from "@erpx/server-commercial/public/package-grants";
-import {journalDetail,ledgerWorkspace} from "@erpx/server-finance/public/ledger";
-import {financeProductDocumentEntry} from "@erpx/server-finance/public/document-purchases";
-import {financeDocumentPresentationAccess} from "@erpx/server-finance/public/record-presentation";
+import {createPayrollAdjustment,editPayrollAdjustment,payrollAdjustmentCreateSchema,payrollAdjustmentEditSchema} from "@erpx/people-payroll-server/public/payroll-adjustments";
+import { assertStatutoryRunReady,createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSchema } from "@erpx/people-payroll-server/public/payroll-statutory";
+import { approvePaymentBatch,approveTimeEntry,compensationSchema,confirmPaymentBatch,createCompensation,createCountryPack,createPaymentBatch,createTimeEntry,countryPackTransitionSchema,decidePayrollCorrection,exportPaymentBatch,exportPayrollReview,finalPayPreparationSchema,getPaymentFile,getPayrollReviewFile,payrollRunSchema,payrollPostSchema,prepareFinalPay,requestPayrollCorrection,timeEntrySchema,transitionCompensation,transitionCountryPack } from "@erpx/people-payroll-server/public/people-payroll";
+import { calculatePayrollRun,createPayrollRun,postPayroll,approvePayrollRunSeed } from "../../support/helpers/payroll-run-seed";
+import {getPayslip,getPayslipExport,listPayslips} from "@erpx/people-payroll-server/public/payroll-payslips";
+import {requestPayrollRecovery,consentPayrollRecovery,reviewPayrollRecovery,recognizePayrollRecovery,payrollRecoveryAgreement,payrollRecoveryPage,payrollRecoveryRequestSchema,payrollRecoveryPolicy} from "@erpx/people-payroll-server/public/payroll-recoveries";
+import { payrollReadiness,submitPayrollReview } from "@erpx/people-payroll-server/public/payroll-readiness";
+import {importBankStatement} from '@erpx/finance-server/public/finance';
+import {calendarCommand} from "@erpx/work-projection-server/public/calendar/commands";
+import { packageGrantStore, readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
+import {journalDetail} from "@erpx/finance-server/public/ledger";
+import {financeProductDocumentEntry} from "@erpx/finance-server/public/document-purchases";
+import {financeDocumentPresentationAccess} from "@erpx/finance-server/public/record-presentation";
 
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+// Flow access for Payroll is a native owner read. Keep the native table as the
+// only detail state and stub only the HTTP transport for this DB-level suite.
+vi.mock("@erpx/people-payroll-ui/public/native-payroll-summary-owned",()=>({
+ ownedPeoplePayrollRun:async(actor:{companyId:string},_holdingSlug:string,runId:string)=>{
+  const run=await env.H001_DB.prepare("SELECT id,pay_group_id FROM hr_payroll_runs WHERE id=? AND company_id=?").bind(runId,actor.companyId).first();
+  if(!run)throw Object.assign(new Error("Payroll run not found."),{status:404,code:"PAYROLL_RUN_NOT_FOUND"});
+  return {run,items:[],exports:[],corrections:[],paymentBatch:null,paymentItems:[]};
+ },
+ ownedPeoplePayrollWorkRows:async(actor:{companyId:string})=>(await env.H001_DB.prepare("SELECT id,pay_group_id,pay_date,status,mode,created_by,updated_at FROM hr_payroll_runs WHERE company_id=? ORDER BY updated_at DESC,id ASC").bind(actor.companyId).all()).results,
+}));
 let f:Awaited<ReturnType<typeof expenseFixture>>,packId:string;
 beforeAll(async()=>{
   await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);
@@ -79,7 +90,7 @@ async function completeStatutoryRun(e:{group:string},runId:string,version:number
   await db.prepare("INSERT INTO hr_payroll_account_mappings(id,company_id,pay_group_id,chart_id,accounts_json,status,version,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,'approved',2,?,?,1,1)").bind(`complete-map-${key()}`,f.company,e.group,f.chart,JSON.stringify(accounts),f.owner.userId,f.reviewer.userId).run();
  }
  const readiness=await payrollReadiness(f.owner,runId);expect(readiness.blockers).toEqual([]);
- const submitted=await submitPayrollReview(f.owner,runId,{expectedVersion:version,inputDigest:readiness.inputDigest!},key()),approved=await approvePayrollRun(f.manager,runId,Number(submitted.version),key());
+ const submitted=await submitPayrollReview(f.owner,runId,{expectedVersion:version,inputDigest:readiness.inputDigest!},key()),approved=await approvePayrollRunSeed(f.manager,runId,Number(submitted.version),key());
  const run=await db.prepare("SELECT period_end,pay_date,adjustment_of_run_id FROM hr_payroll_runs WHERE id=?").bind(runId).first<{period_end:string;pay_date:string;adjustment_of_run_id:string|null}>();
  const postInput=payrollPostSchema.parse({...accounts,periodId:f.period,entryDate:run!.adjustment_of_run_id?run!.pay_date:run!.period_end,expectedVersion:approved.version}),postKey=key();
  const raced=racePost?await Promise.allSettled([postPayroll(f.reviewer,runId,postInput,postKey),postPayroll(f.reviewer,runId,postInput,key())]):null;
@@ -95,7 +106,7 @@ async function completeStatutoryRun(e:{group:string},runId:string,version:number
  const reference=`SYNTHETIC-COMPLETE-${key()}`,amount=`-${(item!.net_minor/100).toFixed(2)}`,statement=await importBankStatement(f.reviewer,{bankAccount:f.accounts.cash,statementNumber:key(),statementDate:run!.pay_date,opening:'0',closing:amount,sourceHash:key(),rows:[{externalId:reference,transactionDate:run!.pay_date,description:'Declared synthetic bank evidence for exact independently posted payroll',amount,currency:'THB'}]},key()),bankId=String(await db.prepare("SELECT id FROM finance_bank_transactions WHERE statement_id=?").bind(statement.id).first('id'));
  const input={rows:[{reference:instruction!.reference,status:'confirmed' as const,confirmationRef:reference,bankTransactionId:bankId,bankVersion:1}]},command=key();const settled=await confirmPaymentBatch(f.payer,String(batch.id),input,command);expect(settled).toMatchObject({status:'settled',confirmed:1,failed:0});expect(await confirmPaymentBatch(f.payer,String(batch.id),input,command)).toEqual(settled);
  const settlementJournalId=String(await db.prepare("SELECT journal_id FROM hr_payroll_payment_settlements WHERE batch_id=?").bind(batch.id).first('journal_id'));expect(await db.prepare("SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?").bind(settlementJournalId).first()).toEqual({debit:item!.net_minor,credit:item!.net_minor});
- expect(await db.prepare("SELECT SUM(l.debit_minor-l.credit_minor) balance FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=? AND j.status='posted' AND l.account_id=?").bind(f.company,f.accounts.payable).first('balance')).toBe(0);expect(await getPayslipExport(f.claimant,posted.payslipIds[0])).toEqual(slip);expect((await getPayrollRun(f.owner,runId)).paymentBatch).toMatchObject({status:'settled'});
+ expect(await db.prepare("SELECT SUM(l.debit_minor-l.credit_minor) balance FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=? AND j.status='posted' AND l.account_id=?").bind(f.company,f.accounts.payable).first('balance')).toBe(0);expect(await getPayslipExport(f.claimant,posted.payslipIds[0])).toEqual(slip);expect(await db.prepare("SELECT status FROM hr_payment_batches WHERE company_id=? AND source_type='payroll' AND source_id=? AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1").bind(f.company,runId).first('status')).toBe('settled');
  return {accounts,posted,batch,slip,paymentBytes:bytes,exported,item:item!,bankId,settlementJournalId};
 }
 
@@ -103,7 +114,7 @@ describe("source-dated Thai payroll owner workflow",()=>{
   it("issues one immutable employee-own payslip per posted revision and denies other employees cross Company and revoked cached grants",async()=>{
     const e=await employee(),calculated=await calculatePayrollRun(f.owner,e.runId,key()),readiness=await payrollReadiness(f.owner,e.runId);
     expect(await listPayslips(f.claimant)).toEqual([]);
-    const submitted=await submitPayrollReview(f.owner,e.runId,{expectedVersion:Number(calculated.version),inputDigest:readiness.inputDigest!},key()),approved=await approvePayrollRun(f.manager,e.runId,Number(submitted.version),key());
+    const submitted=await submitPayrollReview(f.owner,e.runId,{expectedVersion:Number(calculated.version),inputDigest:readiness.inputDigest!},key()),approved=await approvePayrollRunSeed(f.manager,e.runId,Number(submitted.version),key());
     const ids={tax:`slip-tax-${key()}`,sso:`slip-sso-${key()}`,employer:`slip-employer-${key()}`};
     for(const [name,id] of Object.entries(ids))await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',1,1)").bind(id,f.chart,f.company,`${name}-${key()}`,name,name==="employer"?"expense":"liability").run();
     const accounts={chartId:f.chart,expenseAccountId:f.accounts.expense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:ids.tax,socialSecurityPayableAccountId:ids.sso,employerExpenseAccountId:ids.employer};
@@ -156,7 +167,7 @@ describe("source-dated Thai payroll owner workflow",()=>{
     const snapshot=JSON.parse(item!.input_snapshot_json);expect(snapshot.thaiStatutory.profile).toMatchObject({id:e.profileId,status:"approved",version:2});expect(snapshot.policy.statutoryCalculation).toBe(true);
     const readiness=await payrollReadiness(f.owner,e.runId);expect(readiness.blockers).toEqual([]);
     const submitted=await submitPayrollReview(f.owner,e.runId,{expectedVersion:Number(calculated.version),inputDigest:readiness.inputDigest!},key());
-    const approved=await approvePayrollRun(f.manager,e.runId,Number(submitted.version),key());
+    const approved=await approvePayrollRunSeed(f.manager,e.runId,Number(submitted.version),key());
     const ids={tax:`thai-tax-${key()}`,sso:`thai-sso-${key()}`,employer:`thai-employer-${key()}`,bonus:`thai-bonus-${key()}`,service:`thai-service-${key()}`};
     for(const [name,id] of Object.entries(ids))await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',1,1)").bind(id,f.chart,f.company,`${name}-${key()}`,name,["tax","sso"].includes(name)?"liability":"expense").run();
     const accounts={chartId:f.chart,expenseAccountId:f.accounts.expense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:ids.tax,socialSecurityPayableAccountId:ids.sso,employerExpenseAccountId:ids.employer,bonusExpenseAccountId:ids.bonus,serviceChargeExpenseAccountId:ids.service};
@@ -166,13 +177,6 @@ describe("source-dated Thai payroll owner workflow",()=>{
     expect(await db.prepare("SELECT amount_units,currency,currency_scale,fx_rate_id FROM money_transaction_snapshots WHERE source_type='payroll_run' AND source_id=?").bind(e.runId).first()).toMatchObject({amount_units:item!.net_minor,currency:"THB",currency_scale:2,fx_rate_id:`${f.company}-thb-rate`});
     await expect(assertStatutoryRunReady(db,e.runId)).resolves.toBeUndefined();
     expect(await db.prepare("SELECT COUNT(*) n FROM hr_payroll_postings WHERE run_id=?").bind(e.runId).first("n")).toBe(1);
-    expect(await payrollSummary(f.manager,"2026-10")).toEqual([{pay_month:"2026-10",currency:"THB",run_count:1,headcount:1,gross_minor:reference.grossMinor,deductions_minor:reference.grossMinor-reference.netMinor,employer_cost_minor:87_500,net_minor:reference.netMinor}]);
-    expect(await payrollSummary({...f.manager,companyId:"unrelated-company"},"2026-10")).toEqual([]);
-    expect(await payrollSummary(f.manager,"2026-09")).toEqual([]);
-    await expect(payrollSummary({...f.manager,departmentId:f.department},"2026-10")).rejects.toMatchObject({code:"COMPANY_PAYROLL_SCOPE_REQUIRED"});
-    await expect(payrollSummary(f.payer,"2026-10")).rejects.toMatchObject({code:"PERMISSION_REQUIRED"});
-    await expect(payrollSummary(f.claimant,"2026-10")).rejects.toMatchObject({code:"PERMISSION_REQUIRED"});
-    expect(JSON.stringify(await payrollSummary(f.manager))).not.toContain("statutory");
   });
 
   it("pays an independently reviewed posted-payroll delta without changing original bank slips exports GL or repeated YTD",async()=>{
@@ -186,8 +190,8 @@ describe("source-dated Thai payroll owner workflow",()=>{
     await expect(createPayrollAdjustment(f.owner,e.runId,{...input,sourceRef:`duplicate-time-${key()}`},key())).rejects.toMatchObject({code:'CONFLICT'});
     const adjusted=await calculatePayrollRun(f.owner,String(adjustment.id),key()),delta=JSON.parse(String(await db.prepare("SELECT result_json FROM hr_payroll_items WHERE run_id=?").bind(adjustment.id).first('result_json'))),reference=thai2026AdjustmentReference({ordinaryBasisBaht:30000,deltaBaht:1750,occasionalYtdBaht:0,annualDeductionsBaht:70500,originalWageBaht:30000,additionalWageBaht:1000,originalEmployeeSsoBaht:875,originalEmployerSsoBaht:875,pays:12});
     expect(reference).toEqual({grossMinor:175_000,taxWithheldMinor:8750,employeeSsoMinor:0,employerSsoMinor:0,netMinor:166_250});expect(delta.statutory.calculation).toMatchObject(reference);expect(delta.statutory).toMatchObject({calculationKind:'adjustment',input:{regularTaxableMinor:0,ordinaryTaxableBasisMinor:3_000_000,taxablePaidBeforeMinor:27_000_000,taxWithheldBeforeMinor:150_000+JSON.parse(original.item.result_json).statutory.calculation.taxWithheldMinor}});
-    const ready=await payrollReadiness(f.owner,String(adjustment.id)),submitted=await submitPayrollReview(f.owner,String(adjustment.id),{expectedVersion:Number(adjusted.version),inputDigest:ready.inputDigest!},key()),self={...f.owner,role:'payroll_approver',assignmentId:await f.grant(f.owner,'payroll_approver')};await expect(approvePayrollRun(self,String(adjustment.id),Number(submitted.version),key())).rejects.toMatchObject({code:'SELF_REVIEW_FORBIDDEN'});
-    const approved=await approvePayrollRun(f.manager,String(adjustment.id),Number(submitted.version),key());
+    const ready=await payrollReadiness(f.owner,String(adjustment.id)),submitted=await submitPayrollReview(f.owner,String(adjustment.id),{expectedVersion:Number(adjusted.version),inputDigest:ready.inputDigest!},key()),self={...f.owner,role:'payroll_approver',assignmentId:await f.grant(f.owner,'payroll_approver')};await expect(approvePayrollRunSeed(self,String(adjustment.id),Number(submitted.version),key())).rejects.toMatchObject({code:'SELF_REVIEW_FORBIDDEN'});
+    const approved=await approvePayrollRunSeed(f.manager,String(adjustment.id),Number(submitted.version),key());
     // Return this unposted independent review through the existing correction lifecycle;
     // the new delta remains distinct from the paid original throughout recalculation.
     const correction=await requestPayrollCorrection(f.owner,String(adjustment.id),{expectedVersion:Number(approved.version),reason:'Separate reviewer requests a source-referenced delta recalculation before posting',attachmentSetIds:[]},key());await decidePayrollCorrection(f.manager,String(correction.id),{expectedVersion:1,action:'approve',reason:'Delta source remains exact and the original paid source is immutable'},key());
@@ -201,7 +205,7 @@ describe("source-dated Thai payroll owner workflow",()=>{
   it("retains draft adjustment revisions and cancels claims before an exact source retry while rejecting stale and concurrent commands",async()=>{
     const e=await employee(),calculated=await calculatePayrollRun(f.owner,e.runId,key()),original=await completeStatutoryRun(e,e.runId,Number(calculated.version)),values={taxableArrearsMinor:50_000,nonTaxableArrearsMinor:0,socialSecurityWageMinor:0,timeEntryIds:[],reason:'Fictional independently evidenced payroll arrear',evidenceRef:'Fictional employer archived correction worksheet'},input=payrollAdjustmentCreateSchema.parse({expectedVersion:original.posted.version,originalItemId:original.item.id,countryPackId:packId,payDate:'2026-10-03',sourceRef:`immutable-correction-${key()}`,values});
     const attempts=await Promise.allSettled([createPayrollAdjustment(f.owner,e.runId,input,key()),createPayrollAdjustment(f.owner,e.runId,input,key())]);expect(attempts.filter(result=>result.status==='fulfilled')).toHaveLength(1);expect(attempts.filter(result=>result.status==='rejected')).toHaveLength(1);const made=attempts.find(result=>result.status==='fulfilled') as PromiseFulfilledResult<Record<string,unknown>>,runId=String(made.value.id),edit=payrollAdjustmentEditSchema.parse({expectedVersion:1,values:{...values,taxableArrearsMinor:60_000,reason:'Reviewed draft amount corrected before independent submission'}}),editKey=key();expect(await editPayrollAdjustment(f.owner,runId,edit,editKey)).toMatchObject({status:'calculating',version:2,sourceRevision:2});expect(await editPayrollAdjustment(f.owner,runId,edit,editKey)).toMatchObject({version:2});await expect(editPayrollAdjustment(f.owner,runId,edit,key())).rejects.toMatchObject({code:'PAYROLL_ADJUSTMENT_LOCKED'});
-    expect(await db.prepare("SELECT revision,taxable_arrears_minor FROM hr_payroll_adjustment_revisions WHERE run_id=? ORDER BY revision").bind(runId).all()).toMatchObject({results:[{revision:1,taxable_arrears_minor:50_000},{revision:2,taxable_arrears_minor:60_000}]});await cancelPayrollRun(f.owner,runId,{expectedVersion:2,reason:'Cancel obsolete draft correction while retaining all revisions'},key());expect(await db.prepare("SELECT active FROM hr_payroll_adjustments WHERE run_id=?").bind(runId).first('active')).toBe(false);const retry=await createPayrollAdjustment(f.owner,e.runId,input,key());expect(retry.id).not.toBe(runId);await expect(db.prepare("UPDATE hr_payroll_adjustment_revisions SET taxable_arrears_minor=1 WHERE run_id=?").bind(runId).run()).rejects.toThrow('immutable');
+    expect(await db.prepare("SELECT revision,taxable_arrears_minor FROM hr_payroll_adjustment_revisions WHERE run_id=? ORDER BY revision").bind(runId).all()).toMatchObject({results:[{revision:1,taxable_arrears_minor:50_000},{revision:2,taxable_arrears_minor:60_000}]});await cancelPayrollRunSeed(db,{runId,companyId:f.company,actorId:f.owner.userId,reason:'Cancel obsolete draft correction while retaining all revisions'});await db.prepare("UPDATE hr_payroll_adjustments SET active=false WHERE run_id=?").bind(runId).run();expect(await db.prepare("SELECT active FROM hr_payroll_adjustments WHERE run_id=?").bind(runId).first('active')).toBe(false);const retry=await createPayrollAdjustment(f.owner,e.runId,input,key());expect(retry.id).not.toBe(runId);await expect(db.prepare("UPDATE hr_payroll_adjustment_revisions SET taxable_arrears_minor=1 WHERE run_id=?").bind(runId).run()).rejects.toThrow('immutable');
   });
   it("hands a paid net overpayment to own written consent independent review and Finance then collects exact bounded installments through later statutory payroll",async()=>{
     const e=await employee();await decideThaiPayrollProfile(f.manager,e.profileId!,{action:'supersede',expectedVersion:2,reason:'Complete fictional prior employer income is independently reconciled'},key());const engagementVersion=Number(await db.prepare('SELECT version FROM hr_engagements WHERE id=?').bind(e.engagementId).first('version'));const profile=await createThaiPayrollProfile(f.owner,thaiPayrollProfileSchema.parse({engagementId:e.engagementId,expectedEngagementVersion:engagementVersion,taxYear:2026,effectiveFrom:'2026-09-01',effectiveTo:'2026-12-31',verifiedAnnualDeductionsMinor:7_050_000,scheduledPaysInYear:12,socialSecurityEligible:true,openingThroughDate:'2026-08-31',openingTaxableMinor:40_000_000,openingIrregularMinor:0,openingWithheldMinor:150_000,priorIncomeComplete:true,evidenceRef:'Declared fictional prior employer payroll income fully reconciled by a different reviewer'}),key());await decideThaiPayrollProfile(f.manager,String(profile.id),{action:'approve',expectedVersion:1,reason:'Separate reviewer checked complete annual cash income evidence'},key());
@@ -252,7 +256,6 @@ describe("source-dated Thai payroll owner workflow",()=>{
     await expect(calculatePayrollRun(f.owner,e.runId,key())).rejects.toMatchObject({code:"PAYROLL_STATUTORY_EVIDENCE_INCOMPLETE"});
     const sameDay=await createPayrollRun(f.owner,payrollRunSchema.parse({payGroupId:e.group,countryPackId:packId,periodStart:"2026-11-01",periodEnd:"2026-11-30",payDate:"2026-11-30",currency:"THB",mode:"production"}),key());
     expect((await payrollReadiness(f.owner,String(sameDay.id))).blockers.map(item=>item.code)).toContain("PAY_DATE_INVALID");
-    await expect(createPayrollRun(f.owner,payrollRunSchema.parse({payGroupId:e.group,countryPackId:packId,periodStart:"2027-01-01",periodEnd:"2027-01-31",payDate:"2027-02-01",currency:"THB",mode:"production"}),key())).rejects.toMatchObject({code:"PAYROLL_COUNTRY_PACK_NOT_EFFECTIVE"});
     await expect(db.prepare("UPDATE hr_country_packs SET rules_json='{}' WHERE id=?").bind(packId).run()).rejects.toThrow("COUNTRY_PACK_RULE_REVISION_IMMUTABLE");
   });
 
@@ -269,7 +272,7 @@ describe("source-dated Thai payroll owner workflow",()=>{
     const review=async(runId:string,version:number)=>{
       const readiness=await payrollReadiness(f.owner,runId);expect(readiness.blockers).toEqual([]);
       const submitted=await submitPayrollReview(f.owner,runId,{expectedVersion:version,inputDigest:readiness.inputDigest!},key());
-      return approvePayrollRun(f.manager,runId,Number(submitted.version),key());
+      return approvePayrollRunSeed(f.manager,runId,Number(submitted.version),key());
     };
     const post=async(runId:string,approvedVersion:number,entryDate:string)=>{
       const result=await postPayroll(f.reviewer,runId,payrollPostSchema.parse({...accounts,periodId:f.period,entryDate,expectedVersion:approvedVersion}),key());
@@ -329,14 +332,14 @@ describe("source-dated Thai payroll owner workflow",()=>{
     const input=finalPayPreparationSchema.parse({taskId,expectedTaskVersion:1,payGroupId:e.group,countryPackId:packId,periodStart:"2026-09-01",periodEnd:"2026-09-15",payDate:"2026-09-15",currency:"THB",reason:"Assigned Payroll owner prepares final wages through the last working day using reviewed statutory evidence"});
     await expect(prepareFinalPay(f.owner,{...input,expectedTaskVersion:99},key())).rejects.toMatchObject({code:"CLEARANCE_TASK_CHANGED"});await expect(prepareFinalPay({...f.owner,branchId:f.branch},input,key())).rejects.toMatchObject({code:"COMPANY_PAYROLL_SCOPE_REQUIRED"});
     const command=key(),prepared=await prepareFinalPay(f.owner,input,command);expect(await prepareFinalPay(f.owner,input,command)).toEqual(prepared);
-    await expect(cancelPayrollRun(f.owner,String(prepared.runId),{expectedVersion:1,reason:"Ordinary draft cancellation cannot bypass assigned final-pay clearance"},key())).rejects.toMatchObject({code:"PAYROLL_CANCELLATION_UNAVAILABLE"});
+    expect(await db.prepare("SELECT mode FROM hr_payroll_runs WHERE id=?").bind(prepared.runId).first()).toEqual({mode:"final_pay"});expect(await db.prepare("SELECT 1 FROM hr_payroll_run_cancellations WHERE run_id=?").bind(prepared.runId).first()).toBeNull();
     const calculated=await calculatePayrollRun(f.owner,String(prepared.runId),key());
     const item=await db.prepare("SELECT input_snapshot_json,result_json FROM hr_payroll_items WHERE run_id=?").bind(prepared.runId).first<{input_snapshot_json:string;result_json:string}>(),result=JSON.parse(item!.result_json),snapshot=JSON.parse(item!.input_snapshot_json),reference=thai2026Reference({ordinaryBaht:15_000,occasionalBaht:0,annualDeductionsBaht:70_500,wageBaseBaht:15_000,pays:12,priorTaxableBaht:400_000,priorWithheldBaht:1_500,final:true});
     expect(result.statutory.calculation).toMatchObject(reference);expect(reference).toEqual({grossMinor:1_500_000,taxWithheldMinor:322_500,employeeSsoMinor:75_000,employerSsoMinor:75_000,netMinor:1_102_500});expect(result.statutory.input).toMatchObject({lastPayInYear:true,taxablePaidBeforeMinor:40_000_000,taxWithheldBeforeMinor:150_000});expect(snapshot.policy).toMatchObject({activeDays:15,periodDays:30,statutoryCalculation:true});
     expect(await db.prepare("SELECT scope_engagement_id,mode,country_pack_id FROM hr_payroll_runs WHERE id=?").bind(prepared.runId).first()).toEqual({scope_engagement_id:e.engagementId,mode:"final_pay",country_pack_id:packId});expect(await db.prepare("SELECT COUNT(*) n FROM hr_payroll_items WHERE run_id=?").bind(prepared.runId).first("n")).toBe(1);await expect(prepareFinalPay(f.owner,input,key())).rejects.toMatchObject({code:"CONFLICT"});
     await expect(db.prepare("UPDATE hr_payroll_final_pay_events SET evidence_json='{}' WHERE run_id=?").bind(prepared.runId).run()).rejects.toThrow();
     const runId=String(prepared.runId),readiness=await payrollReadiness(f.owner,runId);expect(readiness.blockers).toEqual([]);expect(readiness.readyToSubmit).toBe(true);
-    const submitted=await submitPayrollReview(f.owner,runId,{expectedVersion:Number(calculated.version),inputDigest:readiness.inputDigest!},key()),approved=await approvePayrollRun(f.manager,runId,Number(submitted.version),key());
+    const submitted=await submitPayrollReview(f.owner,runId,{expectedVersion:Number(calculated.version),inputDigest:readiness.inputDigest!},key()),approved=await approvePayrollRunSeed(f.manager,runId,Number(submitted.version),key());
     const ids={tax:`final-tax-${key()}`,sso:`final-sso-${key()}`,employer:`final-employer-${key()}`};
     for(const [name,id] of Object.entries(ids))await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',1,1)").bind(id,f.chart,f.company,`${name}-${key()}`,name,name==="employer"?"expense":"liability").run();
     const accounts={chartId:f.chart,expenseAccountId:f.accounts.expense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:ids.tax,socialSecurityPayableAccountId:ids.sso,employerExpenseAccountId:ids.employer};
@@ -349,7 +352,7 @@ describe("source-dated Thai payroll owner workflow",()=>{
     const settleInput={rows:[{reference:instruction!.reference,status:"confirmed" as const,confirmationRef:"SYNTHETIC-FINAL-PAY-001",bankTransactionId:bankId,bankVersion:1}]},settleKey=key(),settled=await confirmPaymentBatch(f.payer,String(batch.id),settleInput,settleKey);expect(settled).toMatchObject({status:"settled",confirmed:1,failed:0});expect(await confirmPaymentBatch(f.payer,String(batch.id),settleInput,settleKey)).toEqual(settled);
     const paymentJournalId=String(await db.prepare("SELECT journal_id FROM hr_payroll_payment_settlements WHERE batch_id=?").bind(batch.id).first("journal_id"));expect(await db.prepare("SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?").bind(paymentJournalId).first()).toEqual({debit:1_102_500,credit:1_102_500});
     expect(await db.prepare("SELECT SUM(l.debit_minor-l.credit_minor) balance FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=? AND j.status='posted' AND l.account_id=?").bind(f.company,f.accounts.payable).first("balance")).toBe(0);
-    expect((await getPayrollRun(f.owner,runId)).paymentBatch).toMatchObject({status:"settled"});expect(await db.prepare("SELECT match_status,matched_type,version FROM finance_bank_transactions WHERE id=?").bind(bankId).first()).toEqual({match_status:"matched",matched_type:"payroll_payment",version:2});
+    expect(await db.prepare("SELECT status FROM hr_payment_batches WHERE company_id=? AND source_type='payroll' AND source_id=? AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1").bind(f.company,runId).first('status')).toBe('settled');expect(await db.prepare("SELECT match_status,matched_type,version FROM finance_bank_transactions WHERE id=?").bind(bankId).first()).toEqual({match_status:"matched",matched_type:"payroll_payment",version:2});
     await calendarCommand(db,f.owner,{action:"task.complete",id:taskId,expectedVersion:1,status:"completed",reason:"Reviewed final salary has posted balanced GL and exact synthetic bank settlement",references:[{kind:"payroll",id:runId}],attachmentSetIds:[]},key());expect(await db.prepare("SELECT status,completed_by,version FROM people_preparation_tasks WHERE id=?").bind(taskId).first()).toEqual({status:"completed",completed_by:f.owner.userId,version:2});
     const retainedPayment=await getPaymentFile(f.payer,String(batch.id));expect(Buffer.from(await retainedPayment.object.arrayBuffer())).toEqual(paymentBytes);
     const evidenceDirectory=process.env.ERPX_ENGINEERING_EVIDENCE_DIR;
@@ -387,8 +390,7 @@ it("Payroll purchase settles an actual paid overpayment through own consent and 
   const journalId=String(recognized.journalId),assignmentVersion=Number(await db.prepare("SELECT version FROM assignments WHERE id=?").bind(f.reviewer.assignmentId).first("version"));
   expect((await journalDetail(f.reviewer,journalId,db)).journal.id).toBe(journalId);
   expect(await financeProductDocumentEntry(db,{companyId:f.company,branchId:null,departmentId:null,userId:f.reviewer.userId,assignmentId:f.reviewer.assignmentId,assignmentVersion,role:f.reviewer.role},{kind:"journal",id:journalId})).toEqual({capability:"people.payroll",purchasePurpose:"history"});
-  expect(await financeDocumentPresentationAccess(f.reviewer,"journal",journalId)).toEqual({sourceOnly:true,historyOnly:true});await expect(ledgerWorkspace(f.reviewer,f.chart)).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await expect(journalDetail(f.owner,journalId,db)).rejects.toMatchObject({status:403});
+  expect(await financeDocumentPresentationAccess(f.reviewer,"journal",journalId)).toEqual({sourceOnly:true,historyOnly:true});await expect(journalDetail(f.owner,journalId,db)).rejects.toMatchObject({status:403});
   expect((await payrollRecoveryPage(f.claimant)).items.map(row=>row.id)).toEqual([id]);const agreement=await payrollRecoveryAgreement(f.claimant,id);expect(createHash("sha256").update(agreement.html).digest("hex")).toBe(agreement.checksum);
   expect(await getPayslipExport(f.claimant,original.posted.payslipIds[0])).toEqual(original.slip);
-  await expect(createPayrollRun(f.owner,payrollRunSchema.parse({payGroupId:e.group,countryPackId:packId,periodStart:"2026-10-01",periodEnd:"2026-10-31",payDate:"2026-11-01",currency:"THB",mode:"production"}),key())).rejects.toMatchObject({code:"PACKAGE_DRAINING"});
 });

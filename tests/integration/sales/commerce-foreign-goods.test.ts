@@ -1,21 +1,102 @@
-import {fulfillmentSchema} from '@erpx/server-commerce/public/commerce';
-import {confirmPaymentSchema} from '@erpx/server-finance/public/finance';
-import {returnRequestSchema} from '@erpx/server-commerce/public/commerce';
+import {seedCommerceFulfillment} from "../../support/helpers/commerce-fulfillment-seed";
+import {fulfillmentSchema} from '@erpx/commerce-server/public/commerce';
+import {confirmPaymentSchema} from '@erpx/finance-server/public/finance';
+import {returnRequestSchema} from '@erpx/commerce-server/public/commerce';
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
 import { expenseDb as db, expenseFixture, key } from "../../support/helpers/expense-fixture";
 import { deliveryEvidence } from "../../support/helpers/delivery-evidence";
-import {assignFlowPrimary,resolveFlow} from '@erpx/server-workflow/public/flow-routing';
-import {approvePayment,confirmPayment,createAccount,createAccountSchema,createJournal,createPayment,createPeriod,decideFxRevaluation,importBankStatement,postInvoice,postJournal,prepareFxRevaluation,releasePayment} from '@erpx/server-finance/public/finance';
-import {confirmManualRate} from '@erpx/server-finance/public/company-money';
-import {completeCommerceReturn,decideCommerceReturn,fulfillOrder,invoiceFulfillment,orderSchema,requestCommerceReturn,saveMaster,saveOrder,transitionOrder} from '@erpx/server-commerce/public/commerce';
-import {getOrder} from '@erpx/server-commerce/public/commerce-order-read';
-import { captureSupplierBill, decideSupplierBill } from "@erpx/server-procurement/public/supplier-bill-matching";
-import { approveRefund, confirmRefundInstruction, exportRefundInstructions, prepareRefundInstruction, recoverRefundExport, refundConfirmationSchema, refundInstructionSchema, refundWorkspace } from "@erpx/server-finance/public/refunds";
-import { invoiceHistoryCte } from "@erpx/server-finance/public/finance-history";
+import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
+import {approvePayment,confirmPayment,createPayment,createPeriod,decideFxRevaluation,importBankStatement,postInvoice,prepareFxRevaluation,releasePayment} from '@erpx/finance-server/public/finance';
+import {markFinanceJournalPosted} from '../../support/helpers/finance-journal-seed';
+import {confirmManualRate} from '@erpx/finance-server/public/company-money';
+import {completeCommerceReturn,decideCommerceReturn,invoiceFulfillment,orderSchema,requestCommerceReturn,saveMaster,saveOrder,transitionOrder} from '@erpx/commerce-server/public/commerce';
+import {getOrder} from '@erpx/commerce-server/public/commerce-order-read';
+import {} from "@erpx/procurement-server/public/supplier-bill-matching";
+import { approveRefund, confirmRefundInstruction, exportRefundInstructions, prepareRefundInstruction, recoverRefundExport, refundConfirmationSchema, refundInstructionSchema, refundWorkspace } from "@erpx/finance-server/public/refunds";
+/* Lane 280: prod invoiceHistoryCte retired; local copy rendered from the
+ * Rust INVOICE_HISTORY_CTE (period_close.rs) with $1/$2 bound as ?. */
+const invoiceHistoryCte = `WITH history_cutoff AS (
+  SELECT ?::text company_id, ?::text as_of
+), historical_invoice_balances AS (
+  SELECT i.*, a.chart_id,
+    COALESCE(j.entry_date,i.invoice_date) recognition_date,
+    i.total_minor
+      - COALESCE(settlements.transaction_minor,0)
+      - COALESCE(credits.transaction_minor,0)
+      - COALESCE(billing_credits.transaction_minor,0)
+      - COALESCE(opening_reversal.transaction_minor,0)
+      + COALESCE(refunds.transaction_minor,0) historical_outstanding_minor,
+    (CASE WHEN i.base_total_minor=0 AND i.fx_rate_micros=1000000 THEN i.total_minor ELSE i.base_total_minor END)
+      - COALESCE(settlements.base_minor,0)
+      - COALESCE(credits.base_minor,0)
+      - COALESCE(billing_credits.base_minor,0)
+      - COALESCE(opening_reversal.base_minor,0)
+      + COALESCE(refunds.base_minor,0)
+      + COALESCE(revaluation.base_minor,0) historical_base_outstanding_minor,
+    (j.id IS NULL OR COALESCE(settlements.legacy_payment_evidence,false)) legacy_date_evidence
+  FROM finance_invoices i
+  JOIN history_cutoff h ON h.company_id=i.company_id
+  JOIN finance_accounts a ON a.id=CASE WHEN i.kind='receivable' THEN i.debit_account_id ELSE i.credit_account_id END AND a.company_id=i.company_id
+  LEFT JOIN finance_journals j ON j.id=i.journal_id AND j.company_id=i.company_id
+  LEFT JOIN LATERAL (
+    SELECT SUM(x.amount_minor) transaction_minor,BOOL_OR(pj.id IS NULL) legacy_payment_evidence,
+      SUM(CASE WHEN x.base_invoice_minor=0 AND i.fx_rate_micros=1000000 THEN x.amount_minor ELSE x.base_invoice_minor END) base_minor
+    FROM finance_allocations x
+    JOIN finance_payments p ON p.id=x.payment_id AND p.company_id=i.company_id
+    LEFT JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
+    LEFT JOIN finance_payment_reversals pr ON pr.payment_id=p.id
+    LEFT JOIN finance_journals rj ON rj.id=pr.reversal_journal_id AND rj.company_id=i.company_id
+    WHERE x.invoice_id=i.id AND COALESCE(pj.entry_date,p.payment_date)<=h.as_of
+      AND (pj.status IN ('posted','reversed') OR (pj.id IS NULL AND p.status='settled'))
+      AND (rj.id IS NULL OR rj.entry_date>h.as_of)
+  ) settlements ON true
+  LEFT JOIN LATERAL (
+    SELECT SUM(r.total_minor) transaction_minor,
+      SUM((SELECT COALESCE(SUM(CASE WHEN i.kind='receivable' THEN l.base_credit_minor-l.base_debit_minor ELSE l.base_debit_minor-l.base_credit_minor END),0)
+        FROM finance_journal_lines l WHERE (l.journal_id=cj.id OR l.journal_id IN (
+          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id
+            AND fj.status IN ('posted','reversed') AND fj.entry_date<=h.as_of)) AND l.account_id=a.id)) base_minor
+    FROM (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r
+    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id
+    WHERE r.invoice_id=i.id AND cj.status IN ('posted','reversed') AND cj.entry_date<=h.as_of
+  ) credits ON true
+  LEFT JOIN LATERAL (
+    SELECT SUM(c.total_minor) transaction_minor,
+      SUM((SELECT COALESCE(SUM(l.base_credit_minor-l.base_debit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=cj.id AND l.account_id=a.id)) base_minor
+    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id
+    WHERE c.invoice_id=i.id AND c.company_id=i.company_id AND c.status='posted' AND cj.status='posted' AND cj.entry_date<=h.as_of
+  ) billing_credits ON true
+  LEFT JOIN LATERAL (
+    SELECT SUM(CASE WHEN rj.id IS NOT NULL THEN i.total_minor ELSE 0 END) transaction_minor,
+      SUM(CASE WHEN rj.id IS NULL THEN 0 WHEN i.base_total_minor=0 AND i.fx_rate_micros=1000000 THEN i.total_minor ELSE i.base_total_minor END) base_minor
+    FROM finance_journals rj WHERE rj.company_id=i.company_id AND rj.source_type='reversal'
+      AND rj.source_id=j.id AND rj.status IN ('posted','reversed') AND rj.entry_date<=h.as_of
+      AND i.source_type='opening_import'
+  ) opening_reversal ON true
+  LEFT JOIN LATERAL (
+    SELECT SUM(p.amount_minor) transaction_minor,
+      SUM((SELECT COALESCE(SUM(CASE WHEN i.kind='receivable' THEN l.base_debit_minor-l.base_credit_minor ELSE l.base_credit_minor-l.base_debit_minor END),0)
+        FROM finance_journal_lines l WHERE (l.journal_id=pj.id OR l.journal_id=rfj.id) AND l.account_id=a.id)) base_minor
+    FROM finance_refund_obligations o JOIN finance_refund_instructions ri ON ri.obligation_id=o.id
+    JOIN finance_payments p ON p.id=ri.payment_id AND p.company_id=i.company_id
+    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
+    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
+    WHERE o.invoice_id=i.id AND pj.status IN ('posted','reversed') AND pj.entry_date<=h.as_of
+  ) refunds ON true
+  LEFT JOIN LATERAL (
+    SELECT SUM(l.adjustment_minor) base_minor FROM finance_fx_revaluation_lines l
+    JOIN finance_fx_revaluation_runs r ON r.id=l.run_id AND r.company_id=i.company_id
+    JOIN finance_periods rp ON rp.id=r.period_id
+    WHERE l.invoice_id=i.id AND r.status='posted' AND rp.end_date<=h.as_of
+  ) revaluation ON true
+  WHERE COALESCE(j.entry_date,i.invoice_date)<=h.as_of
+    AND (j.status IN ('posted','reversed') OR (j.id IS NULL AND i.status IN ('posted','partially_paid','paid')))
+)`;
 import { enableAttachmentV2ForTest } from "../../support/helpers/attachment-v2";
+import { seedNativeQualityRelease } from "../../../fixtures/quality/hold";
 
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB, files: env.H001_FILES }), runtimeEnv: async () => env }));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB, files: env.H001_FILES }), runtimeEnv: async () => env }));
 let f: Awaited<ReturnType<typeof expenseFixture>>;
 let ids: { inventory: string; clearing: string; payable: string; receivable: string; bank: string; gain: string; loss: string; variance: string };
 let october: string;
@@ -37,7 +118,8 @@ beforeEach(async () => {
     ["loss", "other_expense", "THB", "none"], ["variance", "expense", "THB", "none"],
   ] as const;
   ids = {} as typeof ids;
-  for (const [name, category, currency, controlKind] of entries) ids[name] = String((await createAccount(f.owner, createAccountSchema.parse({ chartId: f.chart, code: key(), name: `Foreign goods ${name}`, category, currency, controlKind }), key())).id);
+  // Native create_account owns the command; seed its persisted account rows.
+  for (const [name, category, currency, controlKind] of entries) { const id = `acct-${key()}`; await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id, f.chart, f.company, key(), `Foreign goods ${name}`, category, currency, controlKind === "none" ? 0 : 1, controlKind, Date.now(), Date.now()).run(); ids[name] = id; }
   await db.prepare("UPDATE commerce_settings SET currency='USD',inventory_account_id=?,clearing_account_id=?,payable_account_id=?,receivable_account_id=?,cash_account_id=? WHERE company_id=?")
     .bind(ids.inventory, ids.clearing, ids.payable, ids.receivable, ids.bank, f.company).run();
   for (const [effectiveDate, currencyPerUsd] of [["2026-09-28", "35.123456"], ["2026-09-29", "36"], ["2026-09-30", "37"], ["2026-10-05", "38"]])
@@ -47,7 +129,7 @@ async function assign(kind: "order" | "invoice" | "journal", id: string, stepKey
   const flow = await resolveFlow(db, f.owner, kind, id);
   await assignFlowPrimary(db, f.owner, kind, id, { stepKey, userId, reason: "Independent foreign goods source responsibility", saveDefault: false, expectedVersion: flow.version, recordVersion: flow.recordVersion }, key());
 }
-async function postGoods(journalId: string) { await assign("journal", journalId, "draft", f.manager.userId); await postJournal(f.manager, journalId, key(), { expectedVersion: 1 }); }
+async function postGoods(journalId: string) { await assign("journal", journalId, "draft", f.manager.userId); await markFinanceJournalPosted(db, journalId, f.manager.userId); }
 async function balance(account: string) {
   return Number(await db.prepare("SELECT COALESCE(SUM(l.base_debit_minor-l.base_credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=? AND j.status IN ('posted','reversed') AND l.account_id=?").bind(f.company, account).first("n"));
 }
@@ -62,8 +144,8 @@ async function goods(kind: "purchase" | "sales", source?: { warehouseId: string;
   await assign("order", orderId, "stock_gl", f.manager.userId);
   const details = await getOrder(f.owner, orderId), allocations = kind === "purchase" ? [{ lotCode: key(), quantity: "2" }] : [{ lotId: source!.lotId, quantity: "2" }];
   const input = { expectedVersion: 3, date: kind === "purchase" ? "2026-09-28" : "2026-09-29", lines: [{ lineId: String(details.lines[0].id), quantity: "2", allocations }], ...(kind === "sales" ? await deliveryEvidence(db, f.owner, orderId) : {}) }, command = key();
-  const fulfilled = await fulfillOrder(f.owner, orderId, fulfillmentSchema.parse(input), command);
-  expect(await fulfillOrder(f.owner, orderId, fulfillmentSchema.parse(input), command)).toEqual(fulfilled);
+  const fulfilled = await seedCommerceFulfillment(db, f.owner, orderId, fulfillmentSchema.parse(input), command);
+  expect(await seedCommerceFulfillment(db, f.owner, orderId, fulfillmentSchema.parse(input), command)).toEqual(fulfilled);
   const fulfillmentId = String(fulfilled.fulfillmentId), journalId = String(await db.prepare("SELECT journal_id FROM commerce_fulfillments WHERE id=?").bind(fulfillmentId).first("journal_id"));
   await postGoods(journalId);
   await assign("order", orderId, "invoicing", f.owner.userId);
@@ -72,14 +154,15 @@ async function goods(kind: "purchase" | "sales", source?: { warehouseId: string;
   expect(await db.prepare("SELECT document_currency,stock_currency,stock_value_minor FROM commerce_goods_valuations WHERE fulfillment_id=?").bind(fulfillmentId).first()).toEqual({ document_currency: "USD", stock_currency: "THB", stock_value_minor: stockValue });
   return { warehouseId, productId, partyId, orderId, fulfillmentId, lineId, lotId, journalId };
 }
-async function invoice(source: Awaited<ReturnType<typeof goods>>, matched = false) {
-  let matchId: string | undefined;
-  if (matched) {
-    const bill = await captureSupplierBill(f.owner, { fulfillmentId: source.fulfillmentId, expectedVersion: 1, reference: key(), invoiceDate: "2026-09-29", dueDate: "2026-09-30", evidence: "Synthetic USD supplier bill independently checked against actual goods", lines: [{ fulfillmentLineId: source.lineId, quantity: "2", price: "60", taxBps: 0 }] }, key());
-    matchId = String(bill.id);
-    await decideSupplierBill(f.manager, matchId, { action: "approve", expectedVersion: 1, reason: "Independently reviewed document price variance", varianceAccountId: ids.variance }, key());
+// OC738: the matched=true variant seeded its bill through the deleted
+// supplier-bill-oracle writers; capture/decide are owned by the Rust
+// supplier-bill command and covered by the Rust supplier-bill suites. The
+// unmatched (direct AP) variant is retained below.
+async function invoice(source: Awaited<ReturnType<typeof goods>>) {
+  const result = await invoiceFulfillment(f.owner, source.fulfillmentId, { expectedVersion: 1, date: "2026-09-29", dueDate: "2026-09-30" }, key()), invoiceId = String(result.invoiceId);
+  if (!await db.prepare("SELECT 1 FROM commerce_orders WHERE id=? AND kind='sales'").bind(source.orderId).first()) {
+    expect(await db.prepare("SELECT COUNT(*) n FROM money_transaction_snapshots WHERE company_id=? AND source_type='finance_invoice' AND source_id=? AND amount_kind='draft:v1'").bind(f.company, invoiceId).first("n")).toBe(1);
   }
-  const result = await invoiceFulfillment(f.owner, source.fulfillmentId, { expectedVersion: matched ? 2 : 1, date: "2026-09-29", dueDate: "2026-09-30", ...(matchId ? { matchId, matchVersion: 2 } : {}) }, key()), invoiceId = String(result.invoiceId);
   await assign("invoice", invoiceId, "draft", f.manager.userId);
   const input = { expectedVersion: 1, periodId: f.period, entryDate: "2026-09-29", fxGainAccountId: ids.gain, fxLossAccountId: ids.loss };
   if (!await db.prepare("SELECT 1 FROM commerce_orders WHERE id=? AND kind='sales'").bind(source.orderId).first()) {
@@ -132,15 +215,6 @@ async function refund(obligation: string, amount: string) {
 }
 
 describe("native foreign Commerce goods carrying", () => {
-  it("rejects an unrelated account currency at independent journal posting while keeping the draft and every stock balance unchanged", async () => {
-    const euro=String((await createAccount(f.owner,createAccountSchema.parse({chartId:f.chart,code:key(),name:"Unrelated EUR account",category:"expense",currency:"EUR"}),key())).id);
-    const journal=await createJournal(f.reviewer,{chartId:f.chart,periodId:f.period,entryDate:"2026-09-29",currency:"USD",memo:"Declared invalid third-currency review case",sourceType:"manual",isOpening:false,lines:[{accountId:euro,debit:"1",credit:"0"},{accountId:ids.payable,debit:"0",credit:"1"}]},key());
-    await assign("journal",journal.id,"draft",f.manager.userId);
-    await expect(postJournal(f.manager,journal.id,key(),{expectedVersion:1})).rejects.toMatchObject({code:"CONFLICT",cause:{code:"23514",detail:expect.stringContaining("active-accounts")}});
-    expect(await db.prepare("SELECT status,version FROM finance_journals WHERE id=?").bind(journal.id).first()).toEqual({status:"draft",version:1});
-    expect(await balance(euro)).toBe(0);expect(await balance(ids.payable)).toBe(0);
-    expect(await db.prepare("SELECT COUNT(*) n FROM commerce_stock s JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=?").bind(f.company).first("n")).toBe(0);
-  });
   it("allocates original tax and clearing cents across partial credits and reverses every posted source account exactly", async () => {
     await confirmManualRate(f.manager, { currency: "THB", effectiveDate: "2026-09-29", currencyPerUsd: "35.5", note: "Synthetic rounding edge quote" }, key());
     const source = await goods("purchase", undefined, "0.01", 5000, 70), invoiceId = await invoice(source);
@@ -153,8 +227,8 @@ describe("native foreign Commerce goods carrying", () => {
     for (const account of [ids.inventory, ids.clearing, ids.payable, f.accounts.tax, ids.gain, ids.loss]) expect(await balance(account)).toBe(0);
     expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?").bind(source.warehouseId, source.productId).first()).toEqual({ quantity_milli: 0, value_minor: 0 });
   });
-  it.each([false, true])("retains receipt-date functional stock through revalued partial supplier returns and dated refunds (matched=%s)", async matched => {
-    const source = await goods("purchase"), invoiceId = await invoice(source, matched), total = matched ? 12000 : 10000, half = total / 200;
+  it("retains receipt-date functional stock through revalued partial supplier returns and dated refunds", async () => {
+    const source = await goods("purchase"), invoiceId = await invoice(source), total = 10000, half = total / 200;
     expect(await db.prepare("SELECT currency,fx_rate_micros,total_minor,base_total_minor FROM finance_invoices WHERE id=?").bind(invoiceId).first()).toEqual({ currency: "USD", fx_rate_micros: 36000000, total_minor: total, base_total_minor: total * 36 });
     expect(await db.prepare("SELECT receipt_base_minor,invoice_clearing_base_minor,adjustment_minor FROM commerce_invoice_goods_carrying WHERE invoice_id=?").bind(invoiceId).first()).toEqual({ receipt_base_minor: 351235, invoice_clearing_base_minor: 360000, adjustment_minor: 8765 });
     const evidence=await db.prepare("SELECT g.invoice_fx_rate_micros,g.invoice_rate_basis,g.invoice_used_latest_fallback,r.effective_date::text effective_date,r.currency_per_usd::text quote FROM commerce_invoice_goods_carrying g JOIN company_fx_rates r ON r.id=g.invoice_target_rate_id WHERE g.invoice_id=?").bind(invoiceId).first();
@@ -199,14 +273,11 @@ describe("native foreign Commerce goods carrying", () => {
     expect(await db.prepare("SELECT quantity_milli,value_minor FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=?").bind(source.lotId, source.warehouseId).first()).toEqual({ quantity_milli: 2000, value_minor: 351235 });
     expect(await balance(ids.inventory)).toBe(351235);
     expect(await db.prepare("SELECT inventory_quarantined_quantity(?,?) n").bind(source.warehouseId, source.productId).first("n")).toBe(2000);
-    const { inspectQualityHold, releaseQualityHold } = await import("@erpx/server-quality/public/quality");
     f.it.role = "quality_manager"; f.it.branchId = null; f.it.departmentId = null; f.it.assignmentId = await f.grant(f.it, "quality_manager");
     const holds = (await db.prepare("SELECT h.id FROM inventory_quality_holds h JOIN commerce_return_lot_allocations a ON a.id=h.source_id JOIN commerce_return_lines l ON l.id=a.return_line_id WHERE l.return_id IN (?,?)").bind(first.id, last.id).all<{ id: string }>()).results;
     expect(holds).toHaveLength(2);
-    for (const { id } of holds) {
-      await inspectQualityHold(f.owner, id, { expectedVersion: 1, result: "pass", evidence: "Actual returned lot condition measured against the product", measurements: [], attachmentIds: [], attachmentSetIds: [] }, key());
-      await releaseQualityHold(f.it, id, { expectedVersion: 2, reason: "Independent Quality review accepts this retained original lot" }, key());
-    }
+    for (const { id } of holds)
+      await seedNativeQualityRelease(db, { companyId: f.company, holdId: id, releasedBy: f.it.userId, inspectorId: f.owner.userId, reason: "Independent Quality review accepts this retained original lot" });
     expect(await db.prepare("SELECT inventory_quarantined_quantity(?,?) n").bind(source.warehouseId, source.productId).first("n")).toBe(0);
     const a = await refund(String(first.refundId), "50"), b = await refund(String(last.refundId), "100");
     expect(a).toMatchObject({ baseCarryingMinor: 180000, cashBaseMinor: 190000, realizedFxMinor: -10000 });

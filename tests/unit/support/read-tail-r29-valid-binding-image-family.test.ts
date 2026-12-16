@@ -1,0 +1,122 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
+
+const { fragments } = vi.hoisted(() => ({ fragments: { valid: '' } }));
+
+vi.mock('server-only', () => ({}));
+
+import { packageClockSql, purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
+
+const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
+const src = (f: string) => readFileSync(resolve(srcRoot, f), 'utf8');
+const registry = src('adapters/native_support_read_sql.rs');
+
+const identitySql = (alias: string) =>
+    `jsonb_build_object('companyId',${alias}.company_id,'branchId',${alias}.branch_id,'departmentId',${alias}.department_id,'sourceKind',${alias}.source_kind,'orderId',${alias}.order_id,'customerId',${alias}.customer_id,'sourceRecord',${alias}.source_record_json)`;
+/** Exact pre-r29 valid-binding subquery from HEAD. */
+const validBefore = `SELECT binding.* FROM support_ticket_portal_bindings binding JOIN support_tickets ticket ON ticket.id=binding.ticket_id AND ticket.company_id=binding.company_id AND ticket.source_kind<>'field_service' AND binding.source_identity=${identitySql('ticket')} JOIN command_receipts birth ON birth.command_id=binding.prepare_command_id AND birth.operation='support.ticket-portal.prepare' AND birth.record_id=binding.id AND birth.actor_id=binding.prepared_by AND birth.authority_json::jsonb->>'companyId'=binding.company_id AND birth.result_json::jsonb->>'id'=binding.id AND birth.result_json::jsonb->>'status'='draft' AND birth.result_json::jsonb->>'version'='1'`;
+/** Exact pre-r19/r20 unambiguous outer read + image oracles from HEAD. */
+const staffBefore = `SELECT * FROM (${validBefore}) binding WHERE binding.id=?`;
+const prefixBefore = `SELECT binding.* FROM (${validBefore}) binding`;
+const purchased = ['support.tickets', 'support.portal']
+    .map(capability => purchasedCapabilityPredicate('binding.company_id', capability, 'history', 'support_portal_clock.now_ms'))
+    .join(' AND ');
+const purchaseBefore = `EXISTS(WITH support_portal_clock AS MATERIALIZED(SELECT ${packageClockSql} now_ms) SELECT 1 FROM support_portal_clock WHERE ${purchased})`;
+
+
+function rustFragment(name: string): string {
+    const constMatch = registry.match(new RegExp(`const SQL_${name}: &str =\\s*("(?:[^"\\\\]|\\\\.)*");`));
+    if (constMatch) return JSON.parse(constMatch[1]!) as string;
+    const macroMatch = registry.match(new RegExp(`macro_rules! sql_${name.toLowerCase()}\\s*\\{\\s*\\(\\)\\s*=>\\s*\\{\\s*("(?:[^"\\\\]|\\\\.)*")`));
+    if (!macroMatch) throw new Error(`missing SQL_${name}`);
+    return JSON.parse(macroMatch[1]!) as string;
+}
+
+/** Resolve a const built with concat! over the valid-binding macro and literals. */
+function rustConcat(name: string): string {
+    const match = registry.match(new RegExp(`const SQL_${name}: &str = concat!\\(([\\s\\S]*?)\\n\\);`));
+    if (!match) throw new Error(`missing concat SQL_${name}`);
+    return [...match[1]!.matchAll(/(sql_ticket_portal_customer_purchase!\(\))|(sql_ticket_portal_valid_bindings!\(\))|("((?:[^"\\\\]|\\\\.)*)")/g)]
+        .map(part => part[1] !== undefined ? purchaseBefore : part[2] !== undefined ? validBefore : JSON.parse(`"${part[4]!}"`) as string)
+        .join('');
+}
+
+beforeAll(() => {
+    fragments.valid = rustFragment('TICKET_PORTAL_VALID_BINDINGS');
+});
+
+describe('Support read-tail r29 valid-binding + image family', () => {
+    test('plans the native valid-binding head inside the fixed-arity 1/4/9 kinds', () => {
+        expect(fragments.valid).toBe(validBefore);
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
+        expect(registry).not.toContain('tail_bind_counts: &[1, 4, 9]');
+        expect(registry).not.toContain('const FRAGMENTS: &[NativeSupportReadFragment] = &[');
+        expect(registry).not.toContain('NativeSupportReadFragment');
+    });
+
+    test('the static customer purchase scope is byte-identical in the native fragment', () => {
+        expect(rustFragment('TICKET_PORTAL_CUSTOMER_PURCHASE')).toBe(purchaseBefore);
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = "support_rd_ticket_portal_customer_purchase";');
+    });
+
+    test('the dead TS head renderer is gone and the staff tail is the native binding kind', () => {
+        expect(existsSync(resolve(srcRoot, 'adapters/read-tail-r43-sql.ts'))).toBe(false);
+        expect(rustConcat('TICKET_PORTAL_BINDING')).toBe(staffBefore);
+    });
+
+    test('the staff and customer tails are native reads', () => {
+        expect(existsSync(resolve(srcRoot, 'adapters/ticket-portal.ts'))).toBe(false);
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_BINDING: &str = "support_rd_ticket_portal_binding";');
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_WORKSPACE: &str = "support_rd_ticket_portal_workspace";');
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
+        expect(registry).not.toContain('portalValidBindingRead');
+        expect(registry).not.toContain('portalValidBindingSelect');
+    });
+
+    test('the staff binding and workspace tails are byte-identical native reads', () => {
+        const bindingBefore = `SELECT * FROM (${validBefore}) binding WHERE binding.id=?`;
+        const workspaceBefore = `SELECT binding.* FROM (${validBefore}) binding JOIN support_tickets ticket ON ticket.id=binding.ticket_id WHERE binding.company_id=? AND (?::text IS NULL OR ticket.branch_id=?) AND (?::text IS NULL OR ticket.department_id=?) AND (?::text IS NULL OR binding.ticket_id=?) AND (?::text IS NULL OR binding.id=?) ORDER BY binding.updated_at DESC,binding.id LIMIT 100`;
+        expect(rustConcat('TICKET_PORTAL_BINDING')).toBe(bindingBefore);
+        expect(rustConcat('TICKET_PORTAL_WORKSPACE')).toBe(workspaceBefore);
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_BINDING: &str = "support_rd_ticket_portal_binding";');
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_WORKSPACE: &str = "support_rd_ticket_portal_workspace";');
+    });
+
+    test('the customer binding tails render byte-identically over the native head and purchase scope', () => {
+        const tail = ` JOIN support_ticket_portal_identities identity ON identity.binding_id=binding.id AND identity.user_id=? AND identity.email=binding.email WHERE binding.id=? AND binding.email=? AND binding.status='approved' AND binding.expires_at>? AND (${purchaseBefore} AND `;
+        expect(rustConcat('TICKET_PORTAL_CUSTOMER_BINDING')).toBe(`${prefixBefore}${tail}TRUE)`);
+        expect(rustConcat('TICKET_PORTAL_CUSTOMER_BINDING_PROD')).toBe(`${prefixBefore}${tail}FALSE)`);
+        expect(rustConcat('TICKET_PORTAL_CUSTOMER_BINDING_ENG')).toBe(`${prefixBefore}${tail}__ENG_SCHEDULED__)`);
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_PROD: &str =');
+        expect(registry).toContain('pub fn customer_binding_eng_statement(scheduled: &str) -> Option<String>');
+    });
+
+    test('the native registry owns the complete image read kind', () => {
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_IMAGE_FULL: &str = "support_rd_ticket_portal_image_full";');
+        expect(registry).toContain('WITH selected AS(SELECT * FROM support_ticket_portal_bindings WHERE id IN (SELECT jsonb_array_elements_text(?::jsonb)))');
+    });
+
+    test('locks, purchase gates and prior helpers stay native', () => {
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
+    });
+
+    test('retirement:ts-statements drops from the r11 AFTER=24 to 18', () => {
+        let total = 0;
+        const walk = (dir: string) => {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const path = resolve(dir, entry.name);
+                if (entry.isDirectory()) walk(path);
+                else if (entry.name.endsWith('.ts')) total += (readFileSync(path, 'utf8').match(/SELECT /g) ?? []).length;
+            }
+        };
+        walk(srcRoot);
+        // R8W471 retired the bridge doc-comment token; none remain.
+        expect(total).toBe(0);
+        expect(total).toBeLessThan(24);
+    });
+});

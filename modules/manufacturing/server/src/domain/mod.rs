@@ -1,0 +1,15 @@
+pub mod accounting_profile_wave3;
+pub mod bom;
+pub mod lots;
+pub mod manufacturing_work;
+pub mod native_r3_posting_prereq;
+pub mod native_r3_posting_setup;
+pub mod order_events;
+pub mod owner_write_wave3;
+pub mod planning;
+pub mod posting_setup_family;
+pub mod production_order_command;
+pub mod production_profiles;
+pub mod production_root;
+pub mod production_subtrees;
+pub mod specification;

@@ -1,0 +1,557 @@
+//! Native Legal signing commands.
+//!
+//! Faithful port of the retained application
+//! (`modules/legal/server/src/application/signing.ts`). This release accepts
+//! externally signed originals under independent review, so `signing.send`,
+//! `signing.sign` and `signing.decline` refuse with the retained
+//! `LEGAL_SIGNING_DISABLED` conflict after their retained access checks;
+//! only `signing.view` (recording that the assigned signer viewed the
+//! envelope) writes, through the same serializable receipt/audit/outbox
+//! unit as the other Legal command families.
+use crate::domain::auxiliary::LegalAuxiliaryActor;
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, IdentifierSource,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::future::Future;
+use std::pin::Pin;
+
+pub type SigningError = PgTransactionError<BusinessError>;
+pub type SigningFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SigningError>> + Send + 'a>>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SigningKind {
+    Send,
+    View,
+    Sign,
+    Decline,
+}
+
+#[derive(Clone, Debug)]
+pub struct SigningCommand {
+    pub kind: SigningKind,
+    pub id: String,
+    pub expected_version: i64,
+    pub envelope_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SigningItemRow {
+    pub state: String,
+    pub version: i64,
+}
+
+/// Retained `legal_rd_signing_envelope` projection fields the view rules read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SigningEnvelopeRow {
+    pub id: String,
+    pub state: String,
+    pub signer_state: String,
+    pub document_hash: String,
+    pub expires_at: i64,
+}
+
+/// One serializable Legal signing unit. Every method borrows the caller's
+/// connection; none opens an independent transaction.
+#[allow(clippy::too_many_arguments)]
+pub trait LegalSigningPorts {
+    fn replay<'a>(
+        &'a mut self,
+        key: &'a CommandKey,
+        request_hash: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
+        raw: &'a Value,
+    ) -> SigningFuture<'a, Option<Value>>;
+    fn item<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        id: &'a str,
+    ) -> SigningFuture<'a, Option<SigningItemRow>>;
+    /// `legal_rd_settings_enabled` fact for the retained `legal.sign`
+    /// access check on the send path.
+    fn company_enabled<'a>(&'a mut self, actor: &'a LegalAuxiliaryActor)
+    -> SigningFuture<'a, bool>;
+    fn envelope<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        item_id: &'a str,
+        user_id: &'a str,
+    ) -> SigningFuture<'a, Option<SigningEnvelopeRow>>;
+    /// Retained item guards for the view commit: advisory locks, no
+    /// executing/completed destruction, settings enabled, visible item
+    /// still at the expected version.
+    fn guard_changes<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+        expected_version: i64,
+    ) -> SigningFuture<'a, ()>;
+    /// Retained `legal_guard_signing_envelope`: the envelope is still sent
+    /// and unexpired at `now`.
+    fn envelope_guard<'a>(&'a mut self, envelope_id: &'a str, now: i64) -> SigningFuture<'a, ()>;
+    fn signer_view<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        viewed_at: i64,
+    ) -> SigningFuture<'a, ()>;
+    /// Writes receipt, audit, outbox, the item version advance
+    /// (compare-and-swap on the expected version) and the
+    /// `signing.view` event (note: the envelope document hash) in the
+    /// caller's transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn commit<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        key: &'a CommandKey,
+        request_hash: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
+        version: i64,
+        expected_version: i64,
+        event_id: &'a str,
+        note: &'a str,
+        result: Value,
+        now: i64,
+    ) -> SigningFuture<'a, Value>;
+}
+
+fn invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("LEGAL_REQUEST_INVALID", message)
+}
+
+fn conflict(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Conflict, code, message)
+}
+
+fn refused() -> BusinessError {
+    conflict(
+        "LEGAL_SIGNING_DISABLED",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+    )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SigningWire {
+    action: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    expected_version: Option<i64>,
+    #[serde(default)]
+    expires_at: Option<i64>,
+    #[serde(default)]
+    consent: Option<String>,
+    #[serde(default)]
+    envelope_id: Option<String>,
+}
+
+/// Parse one signing command body against the retained zod schemas
+/// (`legalEnvelopeInput` for send, `legalSigningActionInput` otherwise).
+pub fn parse_signing_command(raw: &Value) -> Result<SigningCommand, BusinessError> {
+    let wire: SigningWire = serde_json::from_value(raw.clone())
+        .map_err(|_| invalid("Use a current Legal signing action."))?;
+    let kind = match wire.action.as_str() {
+        "signing.send" => SigningKind::Send,
+        "signing.view" => SigningKind::View,
+        "signing.sign" => SigningKind::Sign,
+        "signing.decline" => SigningKind::Decline,
+        _ => return Err(invalid("Use a current Legal signing action.")),
+    };
+    let id = wire
+        .id
+        .clone()
+        .ok_or_else(|| invalid("Supply every required Legal signing field."))?;
+    let expected_version = wire
+        .expected_version
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("Use a current Legal record version."))?;
+    if kind == SigningKind::Send {
+        if wire.expires_at.is_none() {
+            return Err(invalid("Supply every required Legal signing field."));
+        }
+        let consent = wire.consent.as_deref().unwrap_or_default().trim();
+        if !(20..=10000).contains(&consent.chars().count()) {
+            return Err(invalid("Record signer consent in 20 to 10,000 characters."));
+        }
+        return Ok(SigningCommand {
+            kind,
+            id,
+            expected_version,
+            envelope_id: None,
+        });
+    }
+    let envelope_id = wire
+        .envelope_id
+        .clone()
+        .ok_or_else(|| invalid("Supply every required Legal signing field."))?;
+    Ok(SigningCommand {
+        kind,
+        id,
+        expected_version,
+        envelope_id: Some(envelope_id),
+    })
+}
+
+fn not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "LEGAL_NOT_FOUND",
+        "Legal record is unavailable in your current scope.",
+    )
+}
+
+fn forbidden(message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Forbidden, "PERMISSION_REQUIRED", message)
+}
+
+/// Execute one signing command. `request_hash` is the exact body hash used
+/// by the retained receipt, so a lost view response replays the result.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_signing_command<P: LegalSigningPorts>(
+    ports: &mut P,
+    actor: &LegalAuxiliaryActor,
+    key: &CommandKey,
+    request_hash: &str,
+    raw: &Value,
+    identifiers: &mut impl IdentifierSource,
+    now: i64,
+) -> Result<Value, SigningError> {
+    let command = parse_signing_command(raw)?;
+    match command.kind {
+        SigningKind::Send => {
+            // Retained order: `legal.sign` access (visible + enabled) runs
+            // before the release refusal; no receipt is ever written.
+            if !actor.can("legal.sign") {
+                return Err(forbidden("Your selected role cannot sign Legal records.").into());
+            }
+            if ports.item(actor, &command.id).await?.is_none() {
+                return Err(not_found().into());
+            }
+            if !ports.company_enabled(actor).await? {
+                return Err(conflict(
+                    "LEGAL_DISABLED",
+                    "Legal is read-only until enabled for this Company.",
+                )
+                .into());
+            }
+            Err(refused().into())
+        }
+        SigningKind::Sign | SigningKind::Decline => Err(refused().into()),
+        SigningKind::View => {
+            if !actor.can("legal.read") {
+                return Err(forbidden("Your selected role cannot read Legal records.").into());
+            }
+            let item_id = command.id.clone();
+            let Some(item) = ports.item(actor, &item_id).await? else {
+                return Err(not_found().into());
+            };
+            let envelope_id = command.envelope_id.as_deref().unwrap_or_default();
+            let Some(envelope) = ports
+                .envelope(envelope_id, &item_id, actor.user_id.as_str())
+                .await?
+            else {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "LEGAL_SIGNER",
+                    "This envelope is not assigned to you.",
+                )
+                .into());
+            };
+            if let Some(prior) = ports
+                .replay(key, request_hash, "legal.signing.view", &item_id, raw)
+                .await?
+            {
+                return Ok(prior);
+            }
+            if item.version != command.expected_version
+                || envelope.state != "sent"
+                || envelope.expires_at <= now
+                || envelope.signer_state != "pending"
+            {
+                return Err(conflict(
+                    "LEGAL_ENVELOPE_STATE",
+                    "This envelope is no longer actionable.",
+                )
+                .into());
+            }
+            ports
+                .guard_changes(actor, &item_id, command.expected_version)
+                .await?;
+            ports.envelope_guard(&envelope.id, now).await?;
+            ports
+                .signer_view(&envelope.id, actor.user_id.as_str(), now)
+                .await?;
+            let version = item.version + 1;
+            let result = json!({"id": item_id, "version": version, "state": item.state});
+            let event_id = identifiers.next().as_str().to_owned();
+            ports
+                .commit(
+                    actor,
+                    key,
+                    request_hash,
+                    "legal.signing.view",
+                    &item_id,
+                    version,
+                    command.expected_version,
+                    &event_id,
+                    &envelope.document_hash,
+                    result,
+                    now,
+                )
+                .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CompanyId, HoldingId, RecordId, UserId,
+    };
+    use std::collections::VecDeque;
+
+    fn actor(permissions: &[&str]) -> LegalAuxiliaryActor {
+        LegalAuxiliaryActor {
+            user_id: UserId::new("user-one").unwrap(),
+            assignment_id: AssignmentId::new("assignment-one").unwrap(),
+            holding_id: HoldingId::new("holding-one").unwrap(),
+            company_id: CompanyId::new("company-one").unwrap(),
+            branch_id: None,
+            department_id: None,
+            role: "legal_manager".into(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+        }
+    }
+
+    struct Ids(VecDeque<&'static str>);
+    impl IdentifierSource for Ids {
+        fn next(&mut self) -> RecordId {
+            RecordId::new(self.0.pop_front().unwrap_or("event-fallback")).unwrap()
+        }
+    }
+
+    macro_rules! ok {
+        ($value:expr) => {
+            Box::pin(async move { Ok($value) })
+        };
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        replay: Option<Value>,
+        item: Option<SigningItemRow>,
+        enabled: bool,
+        envelope: Option<SigningEnvelopeRow>,
+        viewed: bool,
+        committed: Option<Value>,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    impl LegalSigningPorts for Fake {
+        fn replay<'a>(
+            &'a mut self,
+            _k: &'a CommandKey,
+            _h: &'a str,
+            _o: &'a str,
+            _a: &'a str,
+            _r: &'a Value,
+        ) -> SigningFuture<'a, Option<Value>> {
+            ok!(self.replay.clone())
+        }
+        fn item<'a>(
+            &'a mut self,
+            _a: &'a LegalAuxiliaryActor,
+            _i: &'a str,
+        ) -> SigningFuture<'a, Option<SigningItemRow>> {
+            ok!(self.item.clone())
+        }
+        fn company_enabled<'a>(
+            &'a mut self,
+            _a: &'a LegalAuxiliaryActor,
+        ) -> SigningFuture<'a, bool> {
+            ok!(self.enabled)
+        }
+        fn envelope<'a>(
+            &'a mut self,
+            _e: &'a str,
+            _i: &'a str,
+            _u: &'a str,
+        ) -> SigningFuture<'a, Option<SigningEnvelopeRow>> {
+            ok!(self.envelope.clone())
+        }
+        fn guard_changes<'a>(
+            &'a mut self,
+            _a: &'a LegalAuxiliaryActor,
+            _i: &'a str,
+            _v: i64,
+        ) -> SigningFuture<'a, ()> {
+            ok!(())
+        }
+        fn envelope_guard<'a>(&'a mut self, _e: &'a str, _n: i64) -> SigningFuture<'a, ()> {
+            ok!(())
+        }
+        fn signer_view<'a>(
+            &'a mut self,
+            _e: &'a str,
+            _u: &'a str,
+            _v: i64,
+        ) -> SigningFuture<'a, ()> {
+            self.viewed = true;
+            ok!(())
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn commit<'a>(
+            &'a mut self,
+            _a: &'a LegalAuxiliaryActor,
+            _k: &'a CommandKey,
+            _h: &'a str,
+            _o: &'a str,
+            _ag: &'a str,
+            _v: i64,
+            _e: i64,
+            _ev: &'a str,
+            _n: &'a str,
+            result: Value,
+            _now: i64,
+        ) -> SigningFuture<'a, Value> {
+            self.committed = Some(result.clone());
+            ok!(result)
+        }
+    }
+
+    fn run(
+        fake: &mut Fake,
+        actor: &LegalAuxiliaryActor,
+        raw: Value,
+    ) -> Result<Value, BusinessError> {
+        let key = CommandKey::new("command-key-one").unwrap();
+        let mut ids = Ids(VecDeque::from(["event-one"]));
+        let result = futures_block_on(execute_signing_command(
+            fake,
+            actor,
+            &key,
+            "hash",
+            &raw,
+            &mut ids,
+            1_767_225_600_000,
+        ));
+        match result {
+            Ok(value) => Ok(value),
+            Err(PgTransactionError::Business(error)) => Err(error),
+            Err(PgTransactionError::Persistence(error)) => {
+                panic!("unexpected persistence error: {error:?}")
+            }
+        }
+    }
+
+    fn futures_block_on<F: std::future::Future>(future: F) -> F::Output {
+        use std::sync::Arc;
+        use std::task::{Context, Poll, Wake};
+        struct Nop;
+        impl Wake for Nop {
+            fn wake(self: Arc<Self>) {}
+        }
+        let waker = Arc::new(Nop).into();
+        let mut cx = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn sent_item() -> SigningItemRow {
+        SigningItemRow {
+            state: "pending_signature".into(),
+            version: 2,
+        }
+    }
+
+    fn sent_envelope() -> SigningEnvelopeRow {
+        SigningEnvelopeRow {
+            id: "envelope-one".into(),
+            state: "sent".into(),
+            signer_state: "pending".into(),
+            document_hash: "doc-hash".into(),
+            expires_at: 1_767_225_600_000 + 86_400_000,
+        }
+    }
+
+    #[test]
+    fn view_records_and_commits() {
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            envelope: Some(sent_envelope()),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"signing.view","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one"
+        });
+        let out = run(&mut fake, &actor(&["legal.read"]), raw).unwrap();
+        assert!(fake.viewed);
+        assert_eq!(out["version"], 3);
+        assert_eq!(out["state"], "pending_signature");
+    }
+
+    #[test]
+    fn sign_and_decline_refuse_before_access() {
+        let mut fake = Fake::default();
+        for action in ["signing.sign", "signing.decline"] {
+            let raw = json!({
+                "action":action,"id":"item-one","expectedVersion":2,
+                "envelopeId":"envelope-one"
+            });
+            let error = run(&mut fake, &actor(&[]), raw).unwrap_err();
+            assert_eq!(error.code, "LEGAL_SIGNING_DISABLED", "{action}");
+        }
+    }
+
+    #[test]
+    fn send_checks_sign_access_then_refuses() {
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            enabled: true,
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"signing.send","id":"item-one","expectedVersion":2,
+            "expiresAt":1768000000000_i64,"consent":"I agree to sign this Legal document."
+        });
+        let error = run(&mut fake, &actor(&["legal.sign"]), raw.clone()).unwrap_err();
+        assert_eq!(error.code, "LEGAL_SIGNING_DISABLED");
+        let error = run(&mut fake, &actor(&["legal.read"]), raw).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn view_rejects_unassigned_and_expired_envelopes() {
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"signing.view","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one"
+        });
+        let error = run(&mut fake, &actor(&["legal.read"]), raw.clone()).unwrap_err();
+        assert_eq!(error.code, "LEGAL_SIGNER");
+        fake.envelope = Some(SigningEnvelopeRow {
+            expires_at: 1_767_225_600_000,
+            ..sent_envelope()
+        });
+        let error = run(&mut fake, &actor(&["legal.read"]), raw).unwrap_err();
+        assert_eq!(error.code, "LEGAL_ENVELOPE_STATE");
+    }
+}

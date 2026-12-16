@@ -1,0 +1,1 @@
+export {lockMarketingPackageObligationSources,assertMarketingPackageObligationSources,marketingPackageObligations} from '@erpx/marketing-server/adapters/package-obligations';

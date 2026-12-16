@@ -1,12 +1,12 @@
 /** Real PMS/POS setup inside the disposable browser simulation databases only. */
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { PostgresDatabase } from "@erpx/server-runtime/adapters/runtime/postgres";
-import type { SqlDatabase } from "@erpx/server-runtime/adapters/runtime/types";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import { businessRoles } from "@erpx/feature-identity_access/lib/business-roles";
-import { accountKeys } from "@erpx/server-pos/public/rules/pos";
-import { pmsAccountKeys, plusDays, record, records, type Config } from "@erpx/server-pms/public/rules/pms";
+import { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
+import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { businessRoles } from "@erpx/identity-access-ui/lib/business-roles";
+import { accountKeys } from "@erpx/pos-server/public/rules/pos";
+import { pmsAccountKeys, plusDays, record, records, type Config } from "@erpx/pms-server/public/rules/pms";
 
 type Fixture = {
   name:string;legalEntity:string;property:{rooms:{number:string;type:string;state:string}[];roomTypes:{code:string;name:string;capacity:number;rateMinor:number}[];taxAndService:{vatBpsExampleOnly:number;serviceBpsExampleOnly:number;taxInclusiveExampleOnly:boolean}};
@@ -20,11 +20,10 @@ export async function seedHospitalityBrowserDemo(input:{db:SqlDatabase;control:S
   const db=input.db;
   const fixture=JSON.parse(await readFile(resolve(import.meta.dir,"../../hospitality/pilot-example.json"),"utf8")) as Fixture;
   const {seedExpenseCompany}=await import("../../expenses/company");
-  const {pmsCommand,loadPms}=await import("../../../packages/server-pms/src/public/pms");
-  const {posCommand}=await import("@erpx/server-pos/public/pos-core");
-  const {saveMaster}=await import("@erpx/server-commerce/public/commerce");
-  const {saveServiceTeam,serviceTeamSchema}=await import("@erpx/server-support/public/service-teams");
-  const {saveSupplierInvoicePolicy}=await import("@erpx/server-procurement/public/supplier-bill-matching");
+  const {pmsCommand,loadPms}=await import("../../../modules/pms/server/src/public/pms");
+  const {posCommand}=await import("@erpx/pos-server/public/pos-core");
+  const {saveMaster}=await import("@erpx/commerce-server/public/commerce");
+  const {seedRequiredSupplierBillPolicy}=await import("../../procurement/supplier-bill-policy");
   const f=await seedExpenseCompany(input.db,input.files);
   await input.db.prepare("UPDATE organization_nodes SET display_name=? WHERE id=?").bind(fixture.legalEntity,f.company).run();
   await input.db.prepare("UPDATE organization_nodes SET display_name=? WHERE id=?").bind("Riverside Lantern Bangkok",f.branch).run();
@@ -77,29 +76,37 @@ export async function seedHospitalityBrowserDemo(input:{db:SqlDatabase;control:S
   // Give the isolated hotel company explicit independent department and HR
   // authority so request, overtime, and leave scenarios exercise a usable
   // review route instead of the real setup-blocker path.
-  const {changeAppointment}=await import("@erpx/server-organization/public/department-authority");
+  const {changeAppointment}=await import("@erpx/organization-server/public/department-authority");
   const appointmentVersion=async(kind:"head"|"hr",scopeId:string)=>Number((await db.prepare("SELECT version FROM authority_seats WHERE company_id=? AND kind=? AND scope_id=?")
     .bind(f.company,kind,scopeId).first<{version:number}>())?.version??0);
   await changeAppointment(db,admin,{kind:"head",departmentId:f.department,positionId:null,personId:managerPersonId,expectedVersion:await appointmentVersion("head",f.department),reason:"Synthetic department approval route for H002 browser acceptance."},crypto.randomUUID());
   await changeAppointment(db,admin,{kind:"hr",departmentId:null,positionId:null,personId:`person-${actors.hrAdmin.userId}`,expectedVersion:await appointmentVersion("hr",f.company),reason:"Synthetic independent HR route for H002 browser acceptance."},crypto.randomUUID());
-  await saveServiceTeam(db,admin,null,serviceTeamSchema.parse({
-    name:"Riverside purchasing team",
+  const serviceTeamId=crypto.randomUUID(),serviceTeamNow=Date.now(),serviceTeamConfig=JSON.stringify({
+    name:"Riverside purchasing team",active:true,expectedVersion:1,
     members:[
       {userId:actors.purchasingOperator.userId,responsibility:"lead"},
       {userId:actors.purchasingManager.userId,responsibility:"member"},
       {userId:actors.purchasingReviewer.userId,responsibility:"member"},
     ],
     coverage:[{category:"purchasing",scopeKind:"holding",scopeNodeId:f.company}],
-  }),crypto.randomUUID());
-  await saveSupplierInvoicePolicy(admin,{matchingMode:"required",expectedVersion:0,reason:"Fictional Riverside scenario requires independent matching of supplier invoices to receipts."},crypto.randomUUID());
+  });
+  await db.batch([
+    db.prepare("INSERT INTO service_teams(id,company_id,name,active,version,configuration_json,created_by,created_at,updated_at) VALUES(?,?,?,1,1,?,?,?,?)").bind(serviceTeamId,f.company,"Riverside purchasing team",serviceTeamConfig,admin.userId,serviceTeamNow,serviceTeamNow),
+    db.prepare("INSERT INTO service_team_revisions(company_id,team_id,version,configuration_json,actor_id,created_at) VALUES(?,?,1,?,?,?)").bind(f.company,serviceTeamId,serviceTeamConfig,admin.userId,serviceTeamNow),
+    db.prepare("INSERT INTO service_team_members(company_id,team_id,user_id,responsibility) VALUES(?,?,?,?)").bind(f.company,serviceTeamId,actors.purchasingOperator.userId,"lead"),
+    db.prepare("INSERT INTO service_team_members(company_id,team_id,user_id,responsibility) VALUES(?,?,?,?)").bind(f.company,serviceTeamId,actors.purchasingManager.userId,"member"),
+    db.prepare("INSERT INTO service_team_members(company_id,team_id,user_id,responsibility) VALUES(?,?,?,?)").bind(f.company,serviceTeamId,actors.purchasingReviewer.userId,"member"),
+    db.prepare("INSERT INTO service_team_coverage(company_id,team_id,category,scope_kind,scope_node_id) VALUES(?,?,?,?,?)").bind(f.company,serviceTeamId,"purchasing","holding",f.company),
+  ]);
+  await seedRequiredSupplierBillPolicy(db,{
+    companyId:f.company,actorId:admin.userId,key:crypto.randomUUID(),now:Date.now(),
+    reason:"Fictional Riverside scenario requires independent matching of supplier invoices to receipts.",
+  });
   const supplierOne=await saveMaster(admin,"parties",null,{kind:"supplier",code:"RIVERSIDE-FOOD-01",name:"Fictional Riverside Food Supply",paymentTermsDays:30},crypto.randomUUID());
   const supplierTwo=await saveMaster(admin,"parties",null,{kind:"supplier",code:"RIVERSIDE-FOOD-02",name:"Fictional Lantern Produce Co",paymentTermsDays:30},crypto.randomUUID());
-  const {saveEmployeeRequest,employeeRequestSchema}=await import("@erpx/server-records/public/employee-requests");
-  const purchaseRequest=await saveEmployeeRequest(db,actors.employee,null,employeeRequestSchema.parse({
-    kind:"purchase",title:"Riverside kitchen rice restock",description:"Fictional dry stock for the restaurant kitchen.",
-    location:"Riverside Lantern kitchen",impact:"normal",branchId:f.branch,departmentId:f.department,
-    neededDate:"2026-10-15",currency:"THB",items:[{description:"Rice for restaurant service",quantity:"10",unit:"kg",estimatedCost:"12.50"}],
-  }),crypto.randomUUID());
+  const requestKey=crypto.randomUUID(),purchaseRequest={id:`request-${requestKey}`},seedNow=Date.now();
+  await db.prepare("INSERT INTO employee_requests(id,company_id,branch_id,department_id,category,title,description,location,impact,needed_date,items_json,currency,kind,requester_user_id,created_by,version,evidence_version,created_at,updated_at) VALUES(?,?,?,?,'purchasing',?,?,?,?,'2026-10-15',?,'THB','purchase',?,?,1,1,?,?)")
+    .bind(purchaseRequest.id,f.company,f.branch,f.department,"Riverside kitchen rice restock","Fictional dry stock for the restaurant kitchen.","Riverside Lantern kitchen","normal",JSON.stringify([{description:"Rice for restaurant service",quantity:"10",unit:"kg",estimatedCost:"12.50"}]),actors.employee.userId,actors.employee.userId,seedNow,seedNow).run();
   const payrollGroupId=`${f.company}-riverside-mock-monthly`;
   await db.prepare("INSERT INTO hr_pay_groups(id,company_id,name,country_code,currency,frequency,timezone,overtime_multiplier_bps,proration_method,created_by,created_at,updated_at) VALUES(?,?,?,'TH','THB','monthly','Asia/Bangkok',15000,'calendar_days',?,?,?)")
     .bind(payrollGroupId,f.company,"Riverside mock monthly · THB",admin.userId,now,now).run();
@@ -248,12 +255,8 @@ export async function seedHospitalityBrowserDemo(input:{db:SqlDatabase;control:S
   const openingEquityId=`${f.company}-hospitality-opening-equity`;
   await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,created_at,updated_at) VALUES(?,?,?,'HOTEL-OPEN','Demo opening inventory equity','equity','THB',?,?)").bind(openingEquityId,f.chart,f.company,now,now).run();
   const openingValue=fixture.restaurant.openingStock.reduce((sum,item)=>sum+item.valueMinor,0);
-  const {createJournal,createJournalSchema,postJournal}=await import("@erpx/server-finance/public/finance");
-  const {resolveFlow,assignFlowPrimary}=await import("@erpx/server-workflow/public/flow-routing");
-  const opening=await createJournal(admin,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:date,currency:"THB",memo:"Fictional Riverside kitchen opening inventory",sourceType:"manual",isOpening:true,lines:[{accountId:pmsAccounts.inventory,debit:String(openingValue/100),credit:"0"},{accountId:openingEquityId,debit:"0",credit:String(openingValue/100)}]}),crypto.randomUUID());
-  const flow=await resolveFlow(db,admin,"journal",String(opening.id));
-  await assignFlowPrimary(db,admin,"journal",String(opening.id),{stepKey:"draft",userId:finance.userId,expectedVersion:flow.version,recordVersion:1,reason:"Independent review of fictional opening kitchen inventory",saveDefault:false},crypto.randomUUID());
-  await postJournal(finance,String(opening.id),crypto.randomUUID(),{expectedVersion:1});
+  const {seedFinanceJournal}=await import("../../../tests/support/helpers/finance-journal-seed");
+  const opening=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:date,currency:"THB",memo:"Fictional Riverside kitchen opening inventory",key:crypto.randomUUID(),createdBy:admin.userId,status:"posted",isOpening:true,lines:[{accountId:pmsAccounts.inventory,debit:String(openingValue/100),credit:"0"},{accountId:openingEquityId,debit:"0",credit:String(openingValue/100)}]});
   const pos=async(operation:string,details:unknown)=>posCommand(db,admin,operation,details,crypto.randomUUID());
   await pos("settings.save",{enabled:true,currency:"THB",timezone:"Asia/Bangkok",cashierDiscountBps:0,accounts:{chartId:f.chart,...posAccounts},expectedVersion:0});
   await posCommand(db,finance,"accounting.approve",{expectedVersion:1},crypto.randomUUID());
@@ -261,7 +264,7 @@ export async function seedHospitalityBrowserDemo(input:{db:SqlDatabase;control:S
   for(const table of fixture.restaurant.tables)await pos("table.create",{registerId,name:table,seats:4});
   for(const item of fixture.restaurant.menu)await pos("catalog.save",{productId:products[item.sku],barcode:"",category:"Restaurant",kind:item.recipe?"recipe":"stock",station:item.sku==="TEA"||item.sku==="COFFEE"?"Bar":"Kitchen",recipe:item.recipe?.map(part=>({productId:products[part.sku],quantityMilli:part.quantityMilli}))??[],modifiers:[],taxInclusive:false,expectedVersion:0});
   if(input.menuImages) {
-    const {savePosProductImage}=await import("@erpx/server-pos/public/pos-images");
+    const {savePosProductImage}=await import("@erpx/pos-server/public/pos-images");
     const images:Record<string,string>={"RICE-CHICKEN":"menu-basil-chicken","RICE-VEG":"menu-fried-rice",NOODLES:"menu-noodles",TEA:"menu-thai-tea",COFFEE:"menu-latte",WATER:"menu-water"};
     for(const item of fixture.restaurant.menu) {
       const image=images[item.sku];

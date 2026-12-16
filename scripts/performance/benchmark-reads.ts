@@ -2,17 +2,16 @@
 // not an HTTP/authentication or compiler benchmark. Never use a staging manifest.
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { holdingResources } from "../../packages/server-runtime/src/adapters/runtime";
-import { closeRuntime } from "@erpx/server-runtime/adapters/runtime/env";
-import { closeRedisCache } from "@erpx/server-runtime/adapters/runtime/redis-cache";
-import { measureReads, type ReadMeasurement } from "@erpx/server-runtime/adapters/runtime/read-metrics";
-import { loadIamAuthority } from "@erpx/server-identity_access/public/iam-store";
-import { modulesForRole } from "@erpx/feature-identity_access/lib/business-roles";
-import { getWorkPage } from "@erpx/server-work_projection/public/work-summary";
-import { holdingPeopleDirectory } from "@erpx/server-organization/public/holding-people-directory";
-import { pmsWorkspace } from "../../packages/server-pms/src/public/pms";
-import { pmsDashboardRecordsSql } from "@erpx/server-pms/public/pms/read-repository";
-import type { WorkAssignment, WorkContext } from "@erpx/server-identity_access/public/authorization";
+import { holdingResources } from "../../platform/runtime/server/src/adapters/runtime";
+import { closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
+import { closeRedisCache } from "@erpx/platform-runtime-server/adapters/runtime/redis-cache";
+import { measureReads, type ReadMeasurement } from "@erpx/platform-runtime-server/adapters/runtime/read-metrics";
+import { loadIamAuthority } from "@erpx/identity-access-server/public/iam-store";
+import { modulesForRole } from "@erpx/identity-access-ui/lib/business-roles";
+import { getWorkPage } from "@erpx/work-projection-server/public/work-summary";
+import { holdingDirectorySelection } from "@erpx/organization-server/public/holding-people-directory";
+import { pmsWorkspace } from "../../modules/pms/server/src/public/pms";
+import type { WorkAssignment, WorkContext } from "@erpx/identity-access-server/public/authorization";
 
 if (process.env.NODE_ENV !== "development" || !["local", "development"].includes(process.env.ERPX_ENVIRONMENT ?? ""))
   throw new Error("DEVELOPMENT_BENCHMARK_ONLY");
@@ -47,7 +46,11 @@ try {
     workspaces: [], beta: false };
   const samples: Array<{ service: string; round: number; bytes?: number; metrics?: ReadMeasurement; failed: boolean }> = [];
   const loaders: Array<[string, () => Promise<unknown>]> = [
-    ["work", () => getWorkPage(actor, { view: "actions", queue: "all", type: "all", q: "", responsibility: "all" })], ["people", () => holdingPeopleDirectory(actor)],
+    ["work", () => getWorkPage(actor, { view: "actions", queue: "all", type: "all", q: "", responsibility: "all" })], ["people_selection", async () => {
+      const selection = await holdingDirectorySelection(actor, { kind: "company", id: companyId });
+      if (selection?.companyId !== companyId) throw new Error("PEOPLE_SELECTION_MISMATCH");
+      return selection;
+    }],
     ["pms", () => pmsWorkspace(actor, undefined, false, true)],
     ["pms_dashboard", () => pmsWorkspace(actor, undefined, false, true, { view: "dashboard" })],
   ];
@@ -63,20 +66,7 @@ try {
       }
     }
   }
-  const pms = await db.prepare("SELECT id,business_date FROM pms_properties WHERE company_id=? ORDER BY name LIMIT 1")
-    .bind(companyId).first<{ id: string; business_date: string }>();
-  let dashboardPlan: unknown;
-  if (pms) {
-    const row = await db.prepare(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${pmsDashboardRecordsSql}`)
-      .bind(pms.id, pms.business_date, pms.business_date, pms.id, pms.business_date, pms.business_date)
-      .first<{ "QUERY PLAN": string }>();
-    const raw = row ? JSON.parse(row["QUERY PLAN"])[0] : undefined;
-    function summarize(plan: Record<string, unknown>): unknown {
-      return Object.fromEntries(Object.entries(plan).filter(([key]) => ["Node Type", "Index Name", "Actual Rows", "Actual Loops", "Actual Total Time", "Plan Rows", "Shared Hit Blocks", "Shared Read Blocks", "Rows Removed by Filter", "Plans"].includes(key))
-        .map(([key, value]) => [key, key === "Plans" ? (value as Record<string, unknown>[]).map(summarize) : value]));
-    }
-    if (raw) dashboardPlan = { planningMs: raw["Planning Time"], executionMs: raw["Execution Time"], plan: summarize(raw.Plan) };
-  }
+  const dashboardPlan: unknown = null;
   const output = resolve(process.env.ERPX_PERF_OUTPUT ?? ".scratch/dev/backend-reads.json");
   if (!output.startsWith(resolve(".scratch/dev") + "/")) throw new Error("PRIVATE_BENCHMARK_OUTPUT_REQUIRED");
   await mkdir(resolve(".scratch/dev"), { recursive: true });

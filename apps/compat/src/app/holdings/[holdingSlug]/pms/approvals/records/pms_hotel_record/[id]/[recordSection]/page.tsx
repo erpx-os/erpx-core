@@ -1,3 +1,0 @@
-// App-owned entry; shared payloads do not import another application.
-export { default } from "@erpx/feature-pms/routes/holdings/[holdingSlug]/pms/approvals/records/pms_hotel_record/[id]/[recordSection]/page";
-

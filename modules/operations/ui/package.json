@@ -1,0 +1,38 @@
+{
+  "name": "@erpx/operations-ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./public/native-operations": "./src/public/native-operations.ts",
+    "./adapters/server/native-operations": "./src/adapters/server/native-operations.ts",
+    "./adapters/server/native-handover-ack": "./src/adapters/server/native-handover-ack.ts",
+    "./adapters/server/native-staff-settings": "./src/adapters/server/native-staff-settings.ts",
+    "./components/routine-editor": "./src/components/routine-editor.tsx",
+    "./components/routine-schedule-controls": "./src/components/routine-schedule-controls.tsx",
+    "./components/operations-console": "./src/components/operations-console.tsx",
+    "./components/routine-command-feedback": "./src/components/routine-command-feedback.tsx",
+    "./components/routine-template-editor": "./src/components/routine-template-editor.tsx",
+    "./components/use-routine-command": "./src/components/use-routine-command.ts",
+    "./lib/routine-purchase-controls": "./src/lib/routine-purchase-controls.ts",
+    "./lib/routine-command": "./src/lib/routine-command.ts",
+    "./lib/operations-work-model": "./src/lib/operations-work-model.ts",
+    "./public/native-routines-read": "./src/public/native-routines-read.ts",
+    "./public/native/native-handover-ack": "./src/public/native/native-handover-ack.ts",
+    "./public/native/native-staff-settings": "./src/public/native/native-staff-settings.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/people-payroll-ui": "workspace:*",
+    "@erpx/procurement-ui": "workspace:*",
+    "@erpx/records-ui": "workspace:*",
+    "@erpx/platform-shared-ui": "workspace:*",
+    "@erpx/work-projection-ui": "workspace:*",
+    "@erpx/operations-server": "workspace:*",
+    "@erpx/platform-ui": "workspace:*",
+    "react": "19.3.1"
+  }
+}

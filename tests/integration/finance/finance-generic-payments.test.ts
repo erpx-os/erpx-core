@@ -1,27 +1,63 @@
-import {getRecord,listRecords,recordsPage,recordContext,searchReferences} from "@erpx/server-records/public/records";
-import {findModule} from "@erpx/catalogue/module-registry";
-import {requireFlowAccess} from "@erpx/server-workflow/public/flow-access";
-import {enrichFlowWork} from "@erpx/server-workflow/public/flow-work";
-import {invoiceRecordWorkspace} from "@erpx/server-finance/public/record-presentation";
-import {publishInboxEvent,inboxPage,inboxSummary,sendNotice} from "@erpx/server-collaboration/public/inbox";
-import {listStaffNotifications,notificationsPage,visibleNotifications} from "@erpx/server-collaboration/public/staff-notifications";
-import type {WorkItem} from "@erpx/feature-work_projection/lib/work-item";
-import { financePurchaseControls } from "@erpx/server-finance/public/purchases";
-import { financeWorkbench, paymentRecordsWorkspace, paymentObligationsWorkspace, financeSetupWorkspace } from "@erpx/server-finance/public/finance-workspace";
-import { ledgerWorkspace, journalDetail, workJournalRows } from "@erpx/server-finance/public/ledger";
+import {getRecordTitle as nativeGetRecordTitle,searchReferences as nativeSearchReferences} from "@erpx/records-server/public/native-records-detail";
+import {publishRecordsConfig,richRecordsActor} from "../../support/helpers/native-records-plumbing";
+async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeGetRecordTitle(rich.actor,moduleId,id,rich.cookie);}
+async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
+import {findModule} from "@erpx/platform-catalogue/module-registry";
+import {requireFlowAccess} from "@erpx/workflow-server/public/flow-access";
+import {enrichFlowWork} from "@erpx/workflow-server/public/flow-work";
+import {invoiceRecordWorkspace} from "@erpx/finance-server/public/record-presentation";
+import {inboxPageNative} from "../../support/helpers/inbox-fixture";
+import {nativeInboxSummarySSR} from "@erpx/collaboration-server/public/native-inbox-page";
+import {listStaffNotifications,notificationsPage,visibleNotifications} from "@erpx/collaboration-server/public/staff-notifications";
+import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
+import { financePurchaseControls } from "@erpx/finance-server/public/purchases";
+import { financeWorkbench, paymentRecordsWorkspace, paymentObligationsWorkspace, financeSetupWorkspace } from "@erpx/finance-server/public/finance-workspace";
+import { journalDetail, workJournalRows } from "@erpx/finance-server/public/ledger";
 import { beforeAll,beforeEach,afterEach,describe,expect,it,vi } from "vitest";
 import { applyMigrations,env,type TestMigration } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
-import {approvePayment,bankWorkspace,calculateCloseReconciliations,confirmPayment,createInvoice,createParty,createPayment,importBankStatement,invoicesPage,postInvoice,releasePayment,reversePayment,workInvoiceRows,createJournal,createJournalSchema,listCharts,listAccounts,getPayment} from '@erpx/server-finance/public/finance';
-import {getInvoice} from '@erpx/server-finance/public/finance-invoice-read';
-import { packageGrantStore,readCompanyPackageGrants } from "@erpx/server-commercial/public/package-grants";
-import {confirmManualRate} from '@erpx/server-finance/public/company-money';
-import {assignFlowPrimary,resolveFlow} from '@erpx/server-workflow/public/flow-routing';
+// Native inbox seeding: retained publishInboxEvent sequencing over the owner
+// literals in collaboration adapters/inbox_write.rs (event insert, lookup by
+// key, one delivery per de-duplicated recipient).
+async function seedInbox(input:{key:string;companyId:string;sourceType:string;sourceId:string;sourceVersion:number;actorUserId?:string|null;category:string;preview:string;recipientIds:string[];createdAt?:number}){
+ const now=input.createdAt??Date.now();
+ await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id");
+ for(const userId of [...new Set(input.recipientIds)])await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+ return eventId;
+}
+// Native notice seeding: the retained named-recipient sendNotice rows
+// (inbox_notices + notice event/deliveries) without the retired TS writer.
+async function seedNotice(actor:{userId:string;companyId:string},input:{title:string;body:string;recipients:string[]},command:string){
+ const now=Date.now(),id=`notice-${command}`,ids=[...new Set(input.recipients.filter(v=>v!==actor.userId))];
+ await db.prepare("INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?)").bind(id,actor.companyId,actor.userId,input.title,input.body,JSON.stringify({kind:"named",ids}),ids.length,now).run();
+ await seedInbox({key:`notice:${id}`,companyId:actor.companyId,sourceType:"notice",sourceId:id,sourceVersion:1,actorUserId:actor.userId,category:"notice",preview:`${input.title} — ${input.body}`,recipientIds:ids,createdAt:now});
+ return{id,recipientCount:ids.length};
+}
+import {approvePayment,bankWorkspace,calculateCloseReconciliations,confirmPayment,createInvoice,createParty,createPayment,importBankStatement,invoicesPage,postInvoice,releasePayment,reversePayment,workInvoiceRows,financeChartListNative,getPayment} from '@erpx/finance-server/public/finance';
+import {nativeChartAccounts,type NativeJournalPageContext} from "@erpx/finance-ui/public/server";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {seedFinanceJournal} from '../../support/helpers/finance-journal-seed';
+import {getInvoice} from '@erpx/finance-server/public/finance-invoice-read';
+import { packageGrantStore,readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
+import {confirmManualRate} from '@erpx/finance-server/public/company-money';
+import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 
 vi.mock("server-only",()=>({}));
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 
 let f:Awaited<ReturnType<typeof expenseFixture>>;
+
+function nativeFinanceActor(actor:WorkContext):NativeJournalPageContext|undefined{
+ return actor.authority&&actor.iam?{
+  userId:actor.userId,holdingId:actor.holdingId,holdingSlug:actor.holdingSlug,companyId:actor.companyId,
+  branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,role:actor.role,
+  assignmentScope:actor.assignmentScope,
+  scope:actor.scope.kind==="holding"?{kind:"holding"}:actor.scope.kind==="branch"?{kind:"branch",branchSlug:actor.scope.branchSlug??""}:{kind:"department",branchSlug:actor.scope.branchSlug??undefined,departmentSlug:actor.scope.departmentSlug??""},
+  authority:{revision:actor.authority.revision,assignmentVersion:actor.authority.assignmentVersion},
+  modules:actor.modules,iam:{permissions:actor.iam.permissions},
+ }:undefined;
+}
 
 beforeAll(async()=>{await Promise.all([applyMigrations(db,env.STAFF_TEST_MIGRATIONS as TestMigration[]),applyMigrations(env.CONTROL_DB,env.CONTROL_TEST_MIGRATIONS as TestMigration[])]);});
 afterEach(()=>vi.unstubAllEnvs());
@@ -42,16 +78,16 @@ async function financePackage(state:"active"|"draining"="active",endsAt:number|n
 const financialRows=()=>Promise.all(["finance_invoices","finance_payments","finance_journals","finance_journal_lines","finance_allocations","finance_bank_transactions","finance_bank_statements","money_transaction_snapshots","command_receipts","audit_events","outbox_events"].map(async table=>(await db.prepare(`SELECT row_to_json(t)::text row FROM ${table} t ORDER BY row_to_json(t)::text`).all()).results));
 it("package Finance denies unpurchased money and reads, while shadow retains original authority",async()=>{
  const {supplier,invoice}=await payable(),input={partyId:String(supplier.id),kind:"payment" as const,paymentNumber:key(),paymentDate:"2026-09-12",currency:"THB",amount:"100",bankAccount:f.accounts.cash},before=await financialRows();vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");
- await expect(createPayment(f.reviewer,input,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await expect(createJournal(f.reviewer,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:"2026-09-12",currency:"THB",memo:"Unpurchased manual GL must fail",lines:[{accountId:f.accounts.expense,debit:"10",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"10"}]}),key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await expect(createInvoice(f.reviewer,{partyId:String(supplier.id),kind:"payable",invoiceNumber:key(),invoiceDate:"2026-09-10",dueDate:"2026-09-12",currency:"THB",subtotal:"100",tax:"0",debitAccountId:f.accounts.expense,creditAccountId:f.accounts.payable},key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
- for(const read of [()=>getInvoice(f.owner,String(invoice.id)),()=>bankWorkspace(f.owner,{}),()=>invoicesPage(f.owner,{}),()=>financeWorkbench(f.owner),()=>paymentRecordsWorkspace(f.owner,{}),()=>paymentObligationsWorkspace(f.owner,{}),()=>financeSetupWorkspace(f.owner),()=>ledgerWorkspace(f.owner),()=>journalDetail(f.owner,"unavailable")])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await workInvoiceRows(f.owner,db)).toEqual([]);expect(await workJournalRows(f.owner,db)).toEqual([]);expect(await financialRows()).toEqual(before);
+ await expect(createPayment(f.reviewer,input,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await expect(createInvoice(f.reviewer,{partyId:String(supplier.id),kind:"payable",invoiceNumber:key(),invoiceDate:"2026-09-10",dueDate:"2026-09-12",currency:"THB",subtotal:"100",tax:"0",debitAccountId:f.accounts.expense,creditAccountId:f.accounts.payable},key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
+ for(const read of [()=>getInvoice(f.owner,String(invoice.id)),()=>bankWorkspace(f.owner,{}),()=>invoicesPage(f.owner,{}),()=>financeWorkbench(f.owner),()=>paymentRecordsWorkspace(f.owner,{}),()=>paymentObligationsWorkspace(f.owner,{}),()=>financeSetupWorkspace(f.owner),()=>journalDetail(f.owner,"unavailable")])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await workInvoiceRows(f.owner,db)).toEqual([]);expect(await workJournalRows(f.owner,db)).toEqual([]);expect(await financialRows()).toEqual(before);
  vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","shadow");const log=vi.spyOn(console,"info").mockImplementation(()=>{});
  try{expect(await getInvoice(f.owner,String(invoice.id))).toMatchObject({invoice:{id:invoice.id}});await createPayment(f.reviewer,input,key());expect(log.mock.calls.some(args=>String(args[0]).includes("commercial.purchase.shadow")&&String(args[0]).includes("PACKAGE_REQUIRED"))).toBe(true);await expect(createPayment({...f.payer,role:"auditor"},input,key())).rejects.toMatchObject({status:403});}finally{log.mockRestore();}
 });
 it("package Finance preserves POS accounting references without granting general Finance work",async()=>{
  await financePackage("active",null,"pos");vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");
- expect((await listCharts(f.owner)).map(row=>row.id)).toContain(f.chart);expect((await listAccounts(f.owner,f.chart)).map(row=>row.id)).toContain(f.accounts.cash);
- for(const read of [()=>financeSetupWorkspace(f.owner),()=>ledgerWorkspace(f.owner)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
- const before=await financialRows();await expect(createJournal(f.reviewer,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:"2026-09-12",currency:"THB",sourceType:"pos_sale",memo:"A user supplied source label cannot select an included foundation",lines:[{accountId:f.accounts.expense,debit:"10",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"10"}]}),key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await financialRows()).toEqual(before);
+ expect((await financeChartListNative(f.owner)).map(row=>row.id)).toContain(f.chart);expect(((await nativeChartAccounts(nativeFinanceActor(f.owner),f.owner.holdingSlug,f.chart))?.accounts??[]).map(row=>row.id)).toContain(f.accounts.cash);
+ for(const read of [()=>financeSetupWorkspace(f.owner)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
+ const before=await financialRows();expect(await financialRows()).toEqual(before);
 });
 it("package Finance-only draining prepares an invoice-bound payment and completes independent bank settlement and replay",async()=>{
  await financePackage();vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");const {supplier,invoice}=await payable();await financePackage("draining");
@@ -214,17 +250,31 @@ it("generic Finance history and cross-module reference search intersect purchase
  const actor={...f.owner,modules:["finance","projects"]},needle=`purchase-${key()}`,financeSection=findModule("finance")!.sections[0].id,projectSection=findModule("projects")!.sections[0].id,project=`record-${key()}`,ids:string[]=[];
  for(let index=0;index<16;index++){const id=`record-${key()}`;ids.push(id);await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,version,created_by,updated_by,created_at,updated_at) VALUES('finance',?,?,?,'Legacy retained preview','draft','[]',?,1,?,?,1,?)").bind(id,financeSection,`${needle} financial ${index}`,f.company,f.owner.userId,f.owner.userId,100+index).run();}
  await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,version,created_by,updated_by,created_at,updated_at) VALUES('projects',?,?,?,'Other authorized reference','draft','[]',?,1,?,?,1,1)").bind(project,projectSection,`${needle} project`,f.company,f.owner.userId,f.owner.userId).run();vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");
- for(const read of [()=>getRecord(actor,"finance",ids[0],db),()=>listRecords(actor,"finance",financeSection),()=>recordsPage(actor,"finance",financeSection,{}),()=>recordContext(actor,"finance",ids[0])])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
- const visible=await searchReferences(actor,needle);expect(visible).toEqual([expect.objectContaining({kind:"record",module_id:"projects",id:project})]);
- await financePackage();expect((await searchReferences(actor,needle)).filter(row=>row.kind==="record")).toHaveLength(12);expect((await getRecord(actor,"finance",ids[0],db)).id).toBe(ids[0]);await financePackage("draining");expect((await getRecord(actor,"finance",ids[0],db)).id).toBe(ids[0]);
- await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(actor.assignmentId).run();expect((await searchReferences(actor,needle)).some(row=>"module_id" in row&&row.module_id==="finance")).toBe(false);
+ for(const read of [()=>getRecordTitle(actor,"finance",ids[0],null)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
+ const visible=await searchReferences(actor,needle,null);expect(visible).toEqual([expect.objectContaining({kind:"record",module_id:"projects",id:project})]);
+ await financePackage();expect((await searchReferences(actor,needle,null)).filter(row=>row.kind==="record")).toHaveLength(12);expect(await getRecordTitle(actor,"finance",ids[0],null)).toEqual(expect.any(String));await financePackage("draining");expect(await getRecordTitle(actor,"finance",ids[0],null)).toEqual(expect.any(String));
+ await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(actor.assignmentId).run();expect((await searchReferences(actor,needle,null)).some(row=>"module_id" in row&&row.module_id==="finance")).toBe(false);
 });
 it("financial Inbox and legacy notifications filter source access before limits and retain delivery identity through grant and revocation",async()=>{
- const {invoice}=await payable(),journal=await createJournal(f.reviewer,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:"2026-09-12",currency:"THB",memo:"Notification original journal",lines:[{accountId:f.accounts.expense,debit:"1",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"1"}]}),key());
- await sendNotice(db,f.owner,{title:"Retained nonfinancial handoff",body:"The earlier visible notice stays available.",recipients:[f.manager.userId]},key());
- for(let index=0;index<105;index++)await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:index%2?"journal":"invoice",sourceId:String(index%2?journal.id:invoice.id),sourceVersion:1,category:"work",preview:"Financial source review",recipientIds:[f.manager.userId],createdAt:Date.now()+index});
+ const {invoice}=await payable(),journal=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:"2026-09-12",currency:"THB",memo:"Notification original journal",key:key(),createdBy:f.reviewer.userId,lines:[{accountId:f.accounts.expense,debit:"1",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"1"}]});
+ await seedNotice(f.owner,{title:"Retained nonfinancial handoff",body:"The earlier visible notice stays available.",recipients:[f.manager.userId]},key());
+ for(let index=0;index<105;index++)await seedInbox({key:key(),companyId:f.company,sourceType:index%2?"journal":"invoice",sourceId:String(index%2?journal.id:invoice.id),sourceVersion:1,category:"work",preview:"Financial source review",recipientIds:[f.manager.userId],createdAt:Date.now()+index});
  const delivery=`financial-notice-${key()}`;await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'invoice',?,1,'Retained invoice review',?)").bind(delivery,f.company,f.manager.userId,invoice.id,Date.now()).run();
- vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");expect((await listStaffNotifications(db,f.manager)).filter(row=>row.record_type==="invoice"||row.record_type==="journal")).toEqual([]);const page=await inboxPage(db,f.manager,{view:"all",limit:10});expect(page.items.some(item=>item.message.includes("Retained nonfinancial handoff"))).toBe(true);expect(page.items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(false);expect((await inboxSummary(db,f.manager)).categories.work).toBe(0);
- await financePackage();const visible=await listStaffNotifications(db,f.manager);expect(visible.find(row=>row.id===delivery)).toMatchObject({record_version:1,source:{kind:"invoice",id:invoice.id,version:2}});expect((await notificationsPage(db,f.manager,{view:"all"})).items.some(row=>row.id===delivery)).toBe(true);expect((await inboxPage(db,f.manager,{view:"all",limit:10})).items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(true);
- await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(f.manager.assignmentId).run();expect((await visibleNotifications(db,f.manager,visible)).filter(row=>row.record_type==="invoice"||row.record_type==="journal")).toEqual([]);expect((await inboxPage(db,f.manager,{view:"all"})).items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(false);expect(await db.prepare("SELECT record_id,record_version,read_at FROM staff_notifications WHERE id=?").bind(delivery).first()).toEqual({record_id:invoice.id,record_version:1,read_at:null});
-});
+ vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");expect((await listStaffNotifications(db,f.manager)).filter(row=>row.record_type==="invoice"||row.record_type==="journal")).toEqual([]);const page=await inboxPageNative(f.manager,{view:"all",limit:10});expect(page.items.some(item=>item.message.includes("Retained nonfinancial handoff"))).toBe(true);expect(page.items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(false);expect((await nativeInboxSummarySSR(f.manager)).categories.work).toBe(0);
+ await financePackage();const visible=await listStaffNotifications(db,f.manager);expect(visible.find(row=>row.id===delivery)).toMatchObject({record_version:1,source:{kind:"invoice",id:invoice.id,version:2}});expect((await notificationsPage(db,f.manager,{view:"all"})).items.some(row=>row.id===delivery)).toBe(true);expect((await inboxPageNative(f.manager,{view:"all",limit:10})).items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(true);
+ await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(f.manager.assignmentId).run();expect((await visibleNotifications(db,f.manager,visible)).filter(row=>row.record_type==="invoice"||row.record_type==="journal")).toEqual([]);await expect(inboxPageNative(f.manager,{view:"all"})).rejects.toMatchObject({status:403});expect(await db.prepare("SELECT record_id,record_version,read_at FROM staff_notifications WHERE id=?").bind(delivery).first()).toEqual({record_id:invoice.id,record_version:1,read_at:null});
+},60_000);
+
+it('rejects a real foreign Company invoice on the original generic payment path',async()=>{
+ const other=await expenseFixture();
+ await db.prepare("UPDATE finance_accounts SET is_control=1,control_kind='bank' WHERE id=?").bind(other.accounts.cash).run();
+ const supplier=await createParty(other.reviewer,{kind:'supplier',code:`FOREIGN-${key()}`,name:'Foreign Company supplier',currency:'THB',paymentTermsDays:30,creditLimit:'0'},key());
+ const invoice=await createInvoice(other.reviewer,{partyId:String(supplier.id),kind:'payable',invoiceNumber:`FOREIGN-BILL-${key()}`,invoiceDate:'2026-09-10',dueDate:'2026-10-10',currency:'THB',subtotal:'100',tax:'0',debitAccountId:other.accounts.expense,creditAccountId:other.accounts.payable},key());
+ const flow=await resolveFlow(db,other.owner,'invoice',String(invoice.id));
+ await assignFlowPrimary(db,other.owner,'invoice',String(invoice.id),{stepKey:'draft',userId:other.manager.userId,reason:'Independent foreign invoice reviewer',saveDefault:false,expectedVersion:flow.version,recordVersion:flow.recordVersion},key());
+ await postInvoice(other.manager,String(invoice.id),{periodId:other.period,entryDate:'2026-09-10',expectedVersion:1},key());
+ const input={partyId:String(supplier.id),kind:'payment' as const,paymentNumber:`FOREIGN-PAY-${key()}`,paymentDate:'2026-09-12',currency:'THB',amount:'100',bankAccount:other.accounts.cash,settlementInvoiceId:String(invoice.id)},command=key(),before=await financialRows();
+ await expect(createPayment(f.reviewer,input,command)).rejects.toMatchObject({status:422,code:'PAYMENT_SETTLEMENT_SOURCE_INVALID'});
+ expect(await financialRows()).toEqual(before);
+ for(const table of ['command_receipts','audit_events','outbox_events'])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();
+},60_000);

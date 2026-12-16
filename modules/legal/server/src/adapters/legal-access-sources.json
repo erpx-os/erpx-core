@@ -1,0 +1,3 @@
+{
+  "visibilityMemberGuard": "EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id={alias}.id AND lm.user_id=?)"
+}

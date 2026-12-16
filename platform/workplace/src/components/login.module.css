@@ -1,0 +1,234 @@
+.page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: "story panel";
+  background: var(--ui-card);
+  color: var(--ui-ink-strong);
+  font-family: var(--ui-font-sans);
+}
+.story {
+  grid-area: story;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  padding: clamp(32px, 5vw, 80px);
+  background: linear-gradient(145deg, #183e91, #102b63);
+  color: #fff;
+  overflow: hidden;
+  position: relative;
+}
+.story:after {
+  content: "";
+  position: absolute;
+  right: -100px;
+  bottom: -180px;
+  width: 400px;
+  height: 400px;
+  border: 1px solid #ffffff55;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 80px #ffffff08,
+    0 0 0 160px #ffffff05;
+  pointer-events: none;
+}
+.brand {
+  display: block;
+  width: 116px;
+}
+.brand svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.storyMiddle {
+  align-self: center;
+  position: relative;
+  z-index: 1;
+  padding: 32px 0;
+}
+.story h2 {
+  color: #fff;
+  font-size: clamp(44px, 4.65vw, 72px);
+  line-height: 1.06;
+  letter-spacing: -0.065em;
+  margin: 0 0 20px;
+  font-weight: 620;
+}
+.story h2 em {
+  font-style: normal;
+  color: #c7d8ff;
+}
+.storyMiddle > p {
+  font-size: 17px;
+  line-height: 1.65;
+  color: #e1eaff;
+  max-width: 430px;
+  margin: 0;
+}
+.panel {
+  grid-area: panel;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px clamp(28px, 5vw, 72px);
+}
+.formPanel {
+  width: min(100%, 420px);
+}
+.panelTop {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 38px;
+  margin-bottom: 24px;
+}
+.mobileBrand {
+  display: none;
+}
+.eyebrow {
+  color: light-dark(#1e4fca, #a7c5ff);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.formPanel h1 {
+  font-size: clamp(34px, 3vw, 44px);
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+  margin: 12px 0;
+  color: inherit;
+}
+.lead {
+  color: var(--ui-muted);
+  line-height: 1.65;
+  font-size: var(--ui-type-body);
+  margin: 0 0 24px;
+}
+.notice {
+  padding: 13px 15px;
+  border: 1px solid light-dark(#7e90ad, #7085a6);
+  border-radius: 8px;
+  background: light-dark(#eef3ff, #1c3153);
+  color: light-dark(#214a9b, #d9e6ff);
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 11px 20px;
+  margin: 21px 0 0;
+  font-size: 13px;
+}
+.recoveryNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px;
+  margin-bottom: 24px;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-card-2);
+}
+.recoveryIcon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: light-dark(#fff2d5, #46351c);
+  color: light-dark(#8a5700, #f6cc7b);
+}
+.recoveryNotice strong {
+  display: block;
+  margin: 1px 0 6px;
+  font-size: 14px;
+}
+.recoveryNotice p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.recoveryActions {
+  display: grid;
+  gap: 12px;
+}
+.recoveryActions a {
+  min-height: 46px;
+  white-space: normal;
+  text-align: center;
+}
+.links a,
+.siteLink {
+  color: light-dark(#1e4fca, #a7c5ff);
+  font-weight: 650;
+  text-decoration: none;
+}
+.links a:hover,
+.siteLink:hover {
+  text-decoration: underline;
+}
+.formPanel > small {
+  display: block;
+  margin-top: 26px;
+  color: light-dark(#4c5e7d, #b8c7df);
+  line-height: 1.5;
+  font-size: 12px;
+}
+.siteLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 35px;
+  font-size: 12px;
+}
+.formPanel :global(.form),
+.formPanel :global(.beta-form) {
+  display: grid;
+  gap: 17px;
+}
+.formPanel :global(.beta-form) {
+  margin: 0;
+}
+.formPanel :global(.form) button,
+.formPanel :global(.beta-form) button {
+  min-height: 46px;
+}
+.formPanel :global(.beta-form) a {
+  font-size: 13px;
+  color: light-dark(#1e4fca, #a7c5ff);
+  font-weight: 650;
+  text-decoration: none;
+}
+.formPanel :global(.beta-form) a:hover {
+  text-decoration: underline;
+}
+@media (max-width: 850px) {
+  .page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "panel";
+  }
+  .story {
+    display: none;
+  }
+  .panel {
+    padding: 32px 24px;
+  }
+  .panelTop {
+    justify-content: space-between;
+    margin-bottom: 32px;
+  }
+  .mobileBrand {
+    display: block;
+  }
+  .mobileBrand .brand {
+    width: 105px;
+  }
+  .formPanel {
+    max-width: 440px;
+  }
+}

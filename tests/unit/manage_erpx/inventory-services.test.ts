@@ -1,19 +1,15 @@
-import {createQualityScrapCountPreparation} from "@erpx/server-inventory/application/quality-scrap-preparation";
+import {createQualityScrapCountPreparation} from "../../support/inventory-oracle/application-quality-scrap-preparation";
 import {describe,expect,test} from 'vitest';
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-import {createInventoryConsumptionApplication,type InventoryConsumptionPorts,type InventoryConsumptionRepository} from "@erpx/server-inventory/application/consumption";
-import {createInventoryReorderApplication,type InventoryReorderPorts,type InventoryReorderRepository} from "@erpx/server-inventory/application/reorder-policies";
-import {createInventoryCountApplication,type InventoryCountPorts,type InventoryCountRepository} from "@erpx/server-inventory/application/counts";
-import {createInventoryTransferApplication,type InventoryTransferPorts,type InventoryTransferRepository} from "@erpx/server-inventory/application/transfers";
-import {createInventoryTransitApplication,type InventoryTransitPorts,type InventoryTransitRepository} from "@erpx/server-inventory/application/transit";
-import {createInventoryReservationAlertsApplication} from "@erpx/server-inventory/application/reservation-alerts";
-import {createInventoryLandedCostApplication,type InventoryLandedCostPorts,type InventoryLandedCostRepository} from "@erpx/server-inventory/application/landed-costs";
-import {allocateLandedCost} from "@erpx/server-inventory/domain/landed-costs";
-import {dateAfterDispatch,quantityAndValue} from "@erpx/server-inventory/domain/transit";
-import {canEditCount,canReviewCount,type CountRow} from "@erpx/server-inventory/domain/counts";
-import {transferSchema,type TransferRow} from "@erpx/server-inventory/domain/transfers";
-import type {InventoryReorderPolicyRow} from "@erpx/server-inventory/domain/reorder-policies";
-import type {ConsumptionInput} from "@erpx/server-inventory/domain/consumption-input";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {createInventoryConsumptionApplication,type InventoryConsumptionPorts,type InventoryConsumptionRepository} from "../../support/inventory-oracle/application-consumption";
+import {createInventoryReorderApplication,type InventoryReorderPorts,type InventoryReorderRepository} from "../../support/inventory-oracle/application-reorder-policies";
+import {createInventoryTransitApplication,type InventoryTransitPorts,type InventoryTransitRepository} from "../../support/inventory-oracle/application-transit";
+import {createInventoryReservationAlertsApplication} from "../../support/inventory-oracle/application-reservation-alerts";
+import {dateAfterDispatch,quantityAndValue} from "../../support/inventory-oracle/domain-transit";
+import {canEditCount,canReviewCount,type CountRow} from "@erpx/inventory-server/domain/counts";
+import {transferSchema,type TransferRow} from "@erpx/inventory-server/domain/transfers";
+import type {InventoryReorderPolicyRow} from "@erpx/inventory-server/domain/reorder-policies";
+import type {ConsumptionInput} from "../../support/inventory-oracle/domain-consumption-input";
 const actor:WorkContext={userId:'reviewer',name:'Reviewer',email:'reviewer@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['inventory','finance'],assignments:[],workspaces:[]};
 function repository<Repository extends object>(facts:Partial<Repository>,calls:string[]):Repository{return new Proxy(facts,{get(target,name){if(name==='then')return undefined;if(name in target)return target[name as keyof Repository];if(typeof name==='string'&&/^(prepare|guard|clear|lock)/.test(name))return ()=>{calls.push(name);return name;};return ()=>{throw new Error('Unexpected operation: '+String(name));};}})as Repository;}
 function commands(calls:string[]){return {async replay<Result=Record<string,unknown>>():Promise<Result|null>{calls.push('replay');return null;},async commit<Result>(_actor:WorkContext,_key:string,operation:string,_input:unknown,_id:string,_version:number,result:Result,effects:string[]){calls.push(operation+':'+effects.join(','));return result;}};}
@@ -22,13 +18,10 @@ function consumption(facts:Partial<InventoryConsumptionRepository<string>>={}){c
 const policy:InventoryReorderPolicyRow={id:'policy',company_id:'company',warehouse_id:'warehouse',warehouse_name:'Warehouse',branch_id:'branch',product_id:'product',sku:'SKU',product_name:'Product',unit:'each',current_reorder_point_milli:null,proposed_reorder_point_milli:'3000',requested_by:'preparer',approved_by:null,approved_at:null,retired_at:null,last_decision:null,last_reviewed_by:null,last_review_reason:null,last_reviewed_at:null,version:1,created_at:1,updated_at:1};
 function reorder(facts:Partial<InventoryReorderRepository<string>>={}){const calls:string[]=[],r=repository<InventoryReorderRepository<string>>({async activeWarehouse(){calls.push('warehouse');return {id:'warehouse',branch_id:'branch',version:2};},async activeProduct(){calls.push('product');return {id:'product',version:3};},async policy(){return null;},async scopedPolicy(){return policy;},...facts},calls);const ports:InventoryReorderPorts<string>={repository:r,commands:commands(calls),clock:{now:()=>42},async hash(){return 'digest';}};return {calls,r,ports,app:createInventoryReorderApplication(ports)};}
 const countInput={warehouseId:'warehouse',countDate:'2026-09-02',reason:'Independent physical count',lines:[{productId:'product',countedQuantity:'1',allocations:[]}]};
-function count(facts:Partial<InventoryCountRepository<string>>={}){const calls:string[]=[],r=repository<InventoryCountRepository<string>>({async activeWarehouse(){return {id:'warehouse',branch_id:'branch',version:1};},async activeProduct(){return {id:'product',name:'Product',unit:'each',version:1,tracking_mode:'none'};},async currentStock(){return {quantity_milli:1000,value_minor:100,version:1};},async scopedCount(){return {id:'count',company_id:'company',warehouse_id:'warehouse',status:'submitted',created_by:'preparer',prepared_by:'preparer',count_date:'2026-09-02'};},async countLines(){return {results:[]};},async countLotLines(){return {results:[]};},async countHistory(){return {results:[]};},async countDecisions(){return {results:[]};},...facts},calls);const ports:InventoryCountPorts<string>={repository:r,commands:commands(calls),clock:{now:()=>42},identifiers:{next:()=> 'id'},async hash(){return 'digest';},requirePermission(a){calls.push('permission');return a;},async prepareJournal(){calls.push('journal');return {result:{id:'journal'},steps:['journal']};},async prepareEvidence(){calls.push('evidence');return {guards:['file-guard'],steps:['file-binding']};}};return {calls,r,ports,app:createInventoryCountApplication(ports)};}
 const transferInput=transferSchema.parse({sourceWarehouseId:'source',targetWarehouseId:'target',transferDate:'2026-09-02',reason:'Verified warehouse route',lines:[{productId:'product',quantity:'1'}]});
 const transferRow:TransferRow={id:'transfer',company_id:'company',status:'submitted',created_by:'preparer',prepared_by:'preparer',source_branch_id:'source-branch',target_branch_id:'target-branch',source_warehouse_id:'source',target_warehouse_id:'target',delivery_mode:'direct'};
-function transfer(facts:Partial<InventoryTransferRepository<string>>={}){const calls:string[]=[],r=repository<InventoryTransferRepository<string>>({async routeWarehouses(){return {results:[{id:'source',branch_id:'source-branch',version:1},{id:'target',branch_id:'target-branch',version:2}]};},async sourceStock(){return {quantity_milli:3000,value_minor:1000,version:1,reserved_milli:0,quarantined_milli:0,product_version:1,name:'Product',unit:'each',tracking_mode:'none'};},async scopedTransfer(){return transferRow;},async transferLines(){return {results:[]};},async transferLots(){return {results:[]};},async transferDecisions(){return {results:[]};},async transferHistory(){return {results:[]};},...facts},calls);const ports:InventoryTransferPorts<string>={repository:r,commands:commands(calls),clock:{now:()=>42},identifiers:{next:()=> 'id'},async hash(){return 'digest';},requirePermission(a){calls.push('permission');return a;},requireBusinessRole(a){calls.push('role');return a;},async prepareAttachment(){calls.push('file');return {guards:['file-guard'],steps:['file']};},async prepareTransit(){calls.push('transit');return ['transit'];}};return {calls,r,ports,app:createInventoryTransferApplication(ports)};}
 const transitRow:TransferRow={id:'transit',company_id:'company',status:'in_transit',version:2,dispatch_date:'2026-09-02',dispatched_by:'dispatcher',created_by:'preparer',source_branch_id:'source-branch',target_branch_id:'target-branch',target_warehouse_id:'target',receivable_count:1,pending_loss_authors:'[]'},transitLine:TransferRow={id:'line',product_id:'product',quantity_milli:3000,value_minor:1000,received_milli:0,lost_milli:0,pending_loss_milli:0,settled_value_minor:0,tracking_mode:'none'};
 function transit(facts:Partial<InventoryTransitRepository<string>>={}){const calls:string[]=[],r=repository<InventoryTransitRepository<string>>({async scopedTransit(){return transitRow;},async transitLines(){return {results:[transitLine]};},async transitLots(){return {results:[]};},async transitEvents(){return {results:[]};},async postingPeriods(){return {results:[]};},async lossAccounts(){return {results:[]};},async selectableTransitLots(){return {results:[]};},async targetStock(){return null;},...facts},calls);const ports:InventoryTransitPorts<string>={repository:r,commands:commands(calls),clock:{now:()=>42},requirePermission(a){calls.push('permission');return a;},async prepareJournal(){calls.push('journal');return {result:{id:'journal'},steps:['journal']};},async prepareEvidence(){calls.push('file');return {guards:['file-guard'],steps:['file']};}};return {calls,r,ports,app:createInventoryTransitApplication(ports)};}
-function landed(facts:Partial<InventoryLandedCostRepository<string>>={}){const calls:string[]=[],r=repository<InventoryLandedCostRepository<string>>({async scopedCost(){return {id:'cost',status:'submitted',created_by:'preparer',branch_id:'branch'};},async costLines(){return {results:[]};},async costLots(){return {results:[]};},async costEvents(){return {results:[]};},...facts},calls);const ports:InventoryLandedCostPorts<string>={repository:r,commands:commands(calls),clock:{now:()=>42},async hash(){return 'digest';},requirePermission(a){calls.push('permission');return a;},async prepareJournal(){calls.push('journal');return {result:{id:'journal'},steps:['journal']};}};return {calls,r,ports,app:createInventoryLandedCostApplication(ports)};}
 
 describe('Inventory owner consumption and same-command accounting',()=>{
  test('uses deterministic proportional cost and preserves source-before-lot journal ordering',async()=>{const f=consumption(),result=await f.app.prepareInventoryConsumption(actor,consumptionInput);expect(result.valueMinor).toBe(333);expect(result.journalId).toBe('journal');expect(f.calls).toContain('journal:key:parts:draft:3.33');expect(result.steps.slice(0,8)).toEqual(['lockStock','guardStockVersion','guardAvailableStock','guardMovementDate','guardFinanceMapping','release-reservation','journal','prepareConsumption']);expect(result.steps.at(-2)).toBe('money');expect(result.steps.at(-1)).toBe('prepareStockConsumption');});
@@ -48,23 +41,11 @@ describe('Inventory reorder review and replay',()=>{
  test('stale review version is checked before any persistence stage',async()=>{const f=reorder();await expect(f.app.transitionInventoryReorderPolicy(actor,'policy',{action:'approve',expectedVersion:2,reason:'Reviewed target'},'key')).rejects.toMatchObject({code:'REORDER_POLICY_CHANGED'});expect(f.calls).toEqual(['replay']);});
  test('approved policy and immutable decision are staged in one fenced command',async()=>{const f=reorder();expect(await f.app.transitionInventoryReorderPolicy(actor,'policy',{action:'approve',expectedVersion:1,reason:'Reviewed target'},'key')).toEqual({id:'policy',status:'approved',version:2});expect(f.calls.at(-1)).toBe('inventory.reorder.approve:guardPolicyVersion,preparePolicyApproval,prepareDecisionEvent');});
 });
+// Count save/transition and transfer save/receipt plans are asserted natively in
+// modules/inventory/server/src/domain/{counts,transfers}.rs (the stock_register
+// Rust test covers the transfer plans). The TypeScript oracles are retired.
 describe('Inventory count ownership and valuation',()=>{
  test('current preparer and independent reviewer use different count permissions',()=>{const row:CountRow={status:'submitted',created_by:actor.userId,prepared_by:actor.userId};expect(canReviewCount(actor,row)).toBe(false);expect(canEditCount(actor,{...row,status:'draft'})).toBe(true);expect(canReviewCount({...actor,userId:'other'},row)).toBe(true);});
- test('duplicate products are rejected before reading stock',async()=>{const f=count();await expect(f.app.saveCount(actor,null,{...countInput,lines:[...countInput.lines,...countInput.lines]},'key')).rejects.toMatchObject({code:'DUPLICATE_PRODUCT'});expect(f.calls).toEqual(['permission','replay']);});
- test('found stock requires a verified positive unit cost',async()=>{const f=count({async currentStock(){return null;}});await expect(f.app.saveCount(actor,null,countInput,'key')).rejects.toMatchObject({code:'VALUATION_REQUIRED'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('positive quantity cannot hide zero valuation',async()=>{const f=count({async currentStock(){return {quantity_milli:1000,value_minor:0,version:1};}});await expect(f.app.saveCount(actor,null,countInput,'key')).rejects.toMatchObject({code:'ZERO_VALUATION'});});
- test('count lines follow their owner record inside one command',async()=>{const f=count();expect(await f.app.saveCount(actor,null,countInput,'key')).toMatchObject({status:'draft',version:1});const command=f.calls.at(-1)!;expect(command.indexOf('prepareCount,')).toBeLessThan(command.indexOf('prepareCountLine'));});
- test('returned evidence cannot be supplied on an independent approval action',async()=>{const f=count();await expect(f.app.transitionCount(actor,'count','approve',{expectedVersion:2,attachmentSetIds:['file'],reason:'Reviewed sheets'},'key')).rejects.toMatchObject({code:'ATTACHMENT_ACTION_INVALID'});expect(f.calls).not.toContain('evidence');});
- test('self review remains forbidden even with Company approver permission',async()=>{const f=count({async scopedCount(){return {id:'count',status:'submitted',created_by:actor.userId,prepared_by:actor.userId,warehouse_id:'warehouse'};}});await expect(f.app.transitionCount(actor,'count','approve',{expectedVersion:2,attachmentSetIds:[],reason:'Self review'},'key')).rejects.toMatchObject({code:'COUNT_ACTION_FORBIDDEN'});});
-});
-describe('Inventory transfer source and independent receipt',()=>{
- test('the route requires distinct warehouses before loading any stock',async()=>{const f=transfer();await expect(f.app.saveTransfer(actor,null,{...transferInput,targetWarehouseId:'source'},'key')).rejects.toMatchObject({code:'SAME_WAREHOUSE'});expect(f.calls).toEqual(['permission','replay']);});
- test('reservations and quarantine reduce the transferable source quantity',async()=>{const f=transfer({async sourceStock(){return {quantity_milli:3000,value_minor:1000,version:1,reserved_milli:2500,quarantined_milli:1000,product_version:1,tracking_mode:'none'};}});await expect(f.app.saveTransfer(actor,null,transferInput,'key')).rejects.toMatchObject({code:'INSUFFICIENT_STOCK'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('a Branch preparer cannot originate stock from another Branch',async()=>{const f=transfer();await expect(f.app.saveTransfer({...actor,branchId:'other'},null,transferInput,'key')).rejects.toMatchObject({code:'WAREHOUSE_INVALID'});});
- test('untracked stock rejects invented lot allocations',async()=>{const f=transfer();await expect(f.app.saveTransfer(actor,null,{...transferInput,lines:[{...transferInput.lines[0],allocations:[{lotId:'lot',quantity:'1'}]}]},'key')).rejects.toMatchObject({code:'LOT_ALLOCATION_UNEXPECTED'});});
- test('lost command response returns the receipt without reading mutable route facts',async()=>{const f=transfer();f.ports.commands.replay=async<Result>()=>({id:'receipt'}as Result);expect(await f.app.saveTransfer(actor,null,transferInput,'key')).toEqual({id:'receipt'});expect(f.calls).toEqual(['permission']);});
- test('direct receipt file contexts cannot be bound on submission',async()=>{const f=transfer({async scopedTransfer(){return {...transferRow,status:'draft',created_by:actor.userId,prepared_by:actor.userId};}});await expect(f.app.transitionTransfer(actor,'transfer','submit',{expectedVersion:1,attachmentSetIds:['file']},'key')).rejects.toMatchObject({code:'TRANSFER_ATTACHMENT_ACTION'});expect(f.calls).not.toContain('file');});
- test('receiving review cannot be performed by the source preparer',async()=>{const f=transfer({async scopedTransfer(){return {...transferRow,created_by:actor.userId,prepared_by:actor.userId};}});await expect(f.app.transitionTransfer(actor,'transfer','post',{expectedVersion:2,reason:'Self receipt',attachmentSetIds:[]},'key')).rejects.toMatchObject({code:'TRANSFER_ACTION_FORBIDDEN'});});
 });
 describe('Inventory custody, discrepancy and final rounding',()=>{
  test('remaining quantity receives the final rounding unit without changing total value',()=>{expect(quantityAndValue(transitLine,1000)).toBe(333);expect(quantityAndValue({...transitLine,received_milli:1000,settled_value_minor:333},2000)).toBe(667);expect(()=>quantityAndValue({...transitLine,pending_loss_milli:2000},2000)).toThrow('unreceived');});
@@ -74,10 +55,10 @@ describe('Inventory custody, discrepancy and final rounding',()=>{
  test('a partial receipt stages stock, line outcome and transport event together',async()=>{const f=transit();expect(await f.app.receiveTransit(actor,'transit',{expectedVersion:2,date:'2026-09-03',evidence:'Physical receiving evidence',attachmentSetIds:[],lines:[{lineId:'line',quantity:'1',allocations:[]}]},'key')).toEqual({id:'transit',version:3});expect(f.calls.at(-1)).toContain('prepareReceiveStock,prepareReceiveLine,prepareTransitEvent,prepareSettlementSummary,prepareTransitNotice');expect(f.calls).not.toContain('journal');});
  test('lost response replay does not read newer custody facts',async()=>{const f=transit();f.ports.commands.replay=async<Result>()=>({id:'receipt'}as Result);expect(await f.app.receiveTransit(actor,'transit',{expectedVersion:2,date:'2026-09-03',evidence:'Physical receiving evidence',attachmentSetIds:[],lines:[{lineId:'line',quantity:'1',allocations:[]}]},'key')).toEqual({id:'receipt'});expect(f.calls).toEqual(['permission']);});
 });
+// Landed-cost create/transition plans are asserted natively in
+// modules/inventory/server/src/domain/landed_costs.rs and the stock_register
+// Rust test; the TypeScript oracle has been retired.
 describe('Inventory landed valuation and reservation alerts',()=>{
- test('allocation retains all cost including final rounding and refuses a zero basis',()=>{expect(allocateLandedCost(1000,[1,1,1])).toEqual([333,334,333]);expect(()=>allocateLandedCost(100,[0,0])).toThrow('no positive');});
- test('landed cost creator cannot independently approve it',async()=>{const f=landed({async scopedCost(){return {id:'cost',status:'submitted',created_by:actor.userId};}});await expect(f.app.transitionLandedCost(actor,'cost','approve',{expectedVersion:1,reason:'Self approval'},'key')).rejects.toMatchObject({code:'INDEPENDENT_FINANCE_REQUIRED'});expect(f.calls).not.toContain('journal');});
- test('a submitted landed cost cannot be posted before approval',async()=>{const f=landed();await expect(f.app.transitionLandedCost(actor,'cost','post',{expectedVersion:1,reason:'Premature post'},'key')).rejects.toMatchObject({code:'LANDED_COST_STATUS_INVALID'});});
  test('reservation warning and expiry phases use the injected clock and ordered horizons',async()=>{const calls:Array<[string,number,number,string]>=[],app=createInventoryReservationAlertsApplication({clock:{now:()=>42},async raise(...args){calls.push(args);return args[0]==='expiring'?2:3;}});expect(await app.escalate(undefined,10)).toEqual({expiring:2,expired:3});expect(calls.map(c=>c.slice(0,3))).toEqual([['expiring',42,52],['expired',42,42]]);expect(calls[0][3]).toContain('within 24 hours');expect(calls[1][3]).toContain('no longer protects');});
  test('a failed warning batch does not continue into expiry writes',async()=>{const calls:string[]=[],app=createInventoryReservationAlertsApplication({clock:{now:()=>42},async raise(phase){calls.push(phase);throw new Error('notification batch failed');}});await expect(app.escalate()).rejects.toThrow('notification batch failed');expect(calls).toEqual(['expiring']);});
 });
@@ -95,16 +76,16 @@ describe('Inventory quality scrap count preparation',()=>{
 });
 
 import {afterEach,vi} from "vitest";
-import {workFetch} from '@erpx/feature-work_projection/lib/work-fetch';
-import {setContextSwitching} from '@erpx/feature-work_projection/lib/context-switch';
+import {workFetch} from '@erpx/work-projection-ui/lib/work-fetch';
+import {setContextSwitching} from '@erpx/work-projection-ui/lib/context-switch';
 import {createElement,type ComponentType} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
-import {countCommandAllowed,countCommandPurpose,type CountPurchaseControls} from "@erpx/feature-inventory/lib/count-purchase-controls";
-import {countEditorDraft,acknowledgedCountDraft,currentCountDraft} from "@erpx/feature-inventory/lib/count-editor-draft";
-import {createCountCommandAttempt,type CountCommandAttempt} from "@erpx/feature-inventory/lib/count-command-attempt";
-import {createCountCommandFetch,countFormUnchanged,validCountAcknowledgement} from "@erpx/feature-inventory/lib/count-command-fetch";
-import {CountPurchaseProvider} from "@erpx/feature-inventory/components/count-purchase-context";
-import {CountEditor,CountActions} from "@erpx/feature-inventory/components/stock-count-controls";
+import {countCommandAllowed,countCommandPurpose,type CountPurchaseControls} from "@erpx/inventory-ui/lib/count-purchase-controls";
+import {countEditorDraft,acknowledgedCountDraft,currentCountDraft} from "@erpx/inventory-ui/lib/count-editor-draft";
+import {createCountCommandAttempt,type CountCommandAttempt} from "@erpx/inventory-ui/lib/count-command-attempt";
+import {createCountCommandFetch,countFormUnchanged,validCountAcknowledgement} from "@erpx/inventory-ui/lib/count-command-fetch";
+import {CountPurchaseProvider} from "@erpx/inventory-ui/components/count-purchase-context";
+import {CountEditor,CountActions} from "@erpx/inventory-ui/components/stock-count-controls";
 vi.mock("next/navigation",()=>({useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}),usePathname:()=>"/holdings/acme/stock-counts",useSearchParams:()=>new URLSearchParams()}));
 afterEach(()=>vi.unstubAllGlobals());
 const activeCount:CountPurchaseControls={newWork:true,settleExisting:true,history:true,revision:"opaque"};
@@ -143,14 +124,14 @@ test("Count history suppresses mutation drawers while original independent/stale
 });
 
 
-import {transferCommandAllowed,type TransferPurchaseControls} from "@erpx/feature-inventory/lib/transfer-purchase-controls";
-import {transferEditorDraft,acknowledgedTransferDraft,currentTransferDraft} from "@erpx/feature-inventory/lib/transfer-editor-draft";
-import {createTransferCommandAttempt,type TransferCommandAttempt} from "@erpx/feature-inventory/lib/transfer-command-attempt";
-import {createTransferCommandFetch,transferFormUnchanged,validTransferAcknowledgement} from "@erpx/feature-inventory/lib/transfer-command-fetch";
-import {TransferPurchaseProvider} from "@erpx/feature-inventory/components/transfer-purchase-context";
-import {TransferEditor,TransferActions} from "@erpx/feature-inventory/components/stock-transfer-controls";
-import {TransitConsole} from "@erpx/feature-inventory/components/transit-console";
-import {transitWorkItem} from "@erpx/server-inventory/domain/transit";
+import {transferCommandAllowed,type TransferPurchaseControls} from "@erpx/inventory-ui/lib/transfer-purchase-controls";
+import {transferEditorDraft,acknowledgedTransferDraft,currentTransferDraft} from "@erpx/inventory-ui/lib/transfer-editor-draft";
+import {createTransferCommandAttempt,type TransferCommandAttempt} from "@erpx/inventory-ui/lib/transfer-command-attempt";
+import {createTransferCommandFetch,transferFormUnchanged,validTransferAcknowledgement} from "@erpx/inventory-ui/lib/transfer-command-fetch";
+import {TransferPurchaseProvider} from "@erpx/inventory-ui/components/transfer-purchase-context";
+import {TransferEditor,TransferActions} from "@erpx/inventory-ui/components/stock-transfer-controls";
+import {TransitConsole} from "@erpx/inventory-ui/components/transit-console";
+import {transitWorkItem} from "@erpx/inventory-server/domain/transit";
 const activeTransfer:TransferPurchaseControls={newWork:true,settleExisting:true,lossSettleExisting:true,history:true,revision:"opaque"},drainingTransfer={...activeTransfer,newWork:false},historyTransfer={...drainingTransfer,settleExisting:false,lossSettleExisting:false};
 const transferEditorOptions={warehouses:[{id:"source",name:"Source"},{id:"target",name:"Target"}],sources:[{id:"source",name:"Source"}],stock:[],lots:[]};
 function renderTransfer<Props extends object>(Component:ComponentType<Props>,props:Props,purchase?:TransferPurchaseControls){return renderToStaticMarkup(createElement(TransferPurchaseProvider,{purchase},createElement(Component,props)));}
@@ -192,10 +173,10 @@ test("Transit long receiving editor is disclosed and retained history does not e
  const data={userId:actor.userId,transit:transitRow,lines:[transitLine],lots:[],events:[],periods:[],accounts:[],canDispatch:false,canReceive:true,canReviewLoss:false};const props={base:"/holdings/acme",data};const html=renderTransfer(TransitConsole,props,drainingTransfer);expect(html).toContain("Record actual receiving outcome");expect(html).not.toContain('name="quantity"');expect(renderTransfer(TransitConsole,props,historyTransfer)).not.toContain("Record actual receiving outcome");
 });
 
-import {landedCostCommandAllowed,type LandedCostPurchaseControls} from "@erpx/feature-inventory/lib/landed-cost-purchase-controls";
-import {createLandedCostCommandAttempt,type LandedCostCommandAttempt} from "@erpx/feature-inventory/lib/landed-cost-command-attempt";
-import {createLandedCostCommandFetch,landedCostFormUnchanged,validLandedCostAcknowledgement} from "@erpx/feature-inventory/lib/landed-cost-command-fetch";
-import {LandedCostCreateForm,LandedCostActions} from "@erpx/feature-commerce/components/landed-cost-controls";
+import {landedCostCommandAllowed,type LandedCostPurchaseControls} from "@erpx/inventory-ui/lib/landed-cost-purchase-controls";
+import {createLandedCostCommandAttempt,type LandedCostCommandAttempt} from "@erpx/inventory-ui/lib/landed-cost-command-attempt";
+import {createLandedCostCommandFetch,landedCostFormUnchanged,validLandedCostAcknowledgement} from "@erpx/inventory-ui/lib/landed-cost-command-fetch";
+import {LandedCostCreateForm,LandedCostActions} from "@erpx/commerce-ui/components/landed-cost-controls";
 const activeLanded:LandedCostPurchaseControls={newWork:true,settleExisting:true,history:true,revision:'opaque'},drainingLanded={...activeLanded,newWork:false},historyLanded={...drainingLanded,settleExisting:false};
 test('Landed allocation requires active purchase while retained approve/reject/cancel/post keep their original purpose',()=>{
  expect(landedCostCommandAllowed(drainingLanded,'')).toBe(false);for(const action of ['approve','reject','cancel','post']){expect(landedCostCommandAllowed(drainingLanded,`/cost/${action}`)).toBe(true);expect(landedCostCommandAllowed(historyLanded,`/cost/${action}`)).toBe(false);}expect(landedCostCommandAllowed(undefined,'')).toBe(true);expect(landedCostCommandAllowed(activeLanded,'/cost/foreign-action')).toBe(false);
@@ -247,23 +228,23 @@ for(const [label,create,path] of [['Count',createCountCommandFetch,'stock-counts
  });
 }
 
-import {captureCountForm,countCommandContext} from '@erpx/feature-inventory/lib/count-command-fetch';
-import {captureTransferForm,transferCommandContext} from '@erpx/feature-inventory/lib/transfer-command-fetch';
-import {captureLandedCostForm,landedCostCommandContext} from '@erpx/feature-inventory/lib/landed-cost-command-fetch';
-import {captureWorkCommandContext} from '@erpx/feature-work_projection/lib/command-context';
-import {canonicalUiHref} from '@erpx/feature-work_projection/lib/destination-registry';
-import {countSchema} from '@erpx/server-inventory/domain/counts';
-import {landedCostCreateSchema} from '@erpx/server-inventory/domain/landed-costs';
+import {captureCountForm,countCommandContext} from '@erpx/inventory-ui/lib/count-command-fetch';
+import {captureTransferForm,transferCommandContext} from '@erpx/inventory-ui/lib/transfer-command-fetch';
+import {captureLandedCostForm,landedCostCommandContext} from '@erpx/inventory-ui/lib/landed-cost-command-fetch';
+import {captureWorkCommandContext} from '@erpx/work-projection-ui/lib/command-context';
+import {canonicalUiHref} from '@erpx/work-projection-ui/lib/destination-registry';
+import {countSchema} from '@erpx/inventory-server/domain/counts';
+import {landedCostCreateSchema} from '@erpx/inventory-server/domain/landed-costs';
 const stockCallerOwners=[
- {label:'Count',prefix:'count',capital:'Count',source:'packages/feature-inventory/src/components/use-count-command.ts',path:'',url:'/api/v1/holdings/acme/stock-counts',input:countSchema.parse(countInput),create:createCountCommandFetch,attempts:createCountCommandAttempt,context:countCommandContext,capture:captureCountForm,valid:validCountAcknowledgement,unchanged:countFormUnchanged,allowed:countCommandAllowed},
- {label:'Transfer',prefix:'transfer',capital:'Transfer',source:'packages/feature-inventory/src/components/use-transfer-command.ts',path:'/stock-transfers',url:'/api/v1/holdings/acme/stock-transfers',input:transferInput,create:createTransferCommandFetch,attempts:createTransferCommandAttempt,context:transferCommandContext,capture:captureTransferForm,valid:validTransferAcknowledgement,unchanged:transferFormUnchanged,allowed:transferCommandAllowed},
- {label:'Landed',prefix:'landedCost',capital:'LandedCost',source:'packages/feature-commerce/src/components/use-landed-cost-command.ts',path:'',url:'/api/v1/holdings/acme/landed-costs',input:landedCostCreateSchema.parse({fulfillmentId:'receipt',costDate:'2026-10-16',description:'Original captured freight',allocationMethod:'quantity',amount:'10.00',creditAccountId:'freight'}),create:createLandedCostCommandFetch,attempts:createLandedCostCommandAttempt,context:landedCostCommandContext,capture:captureLandedCostForm,valid:validLandedCostAcknowledgement,unchanged:landedCostFormUnchanged,allowed:landedCostCommandAllowed},
+ {label:'Count',prefix:'count',capital:'Count',source:'modules/inventory/ui/src/components/use-count-command.ts',path:'',url:'/api/v1/holdings/acme/stock-counts',input:countSchema.parse(countInput),create:createCountCommandFetch,attempts:createCountCommandAttempt,context:countCommandContext,capture:captureCountForm,valid:validCountAcknowledgement,unchanged:countFormUnchanged,allowed:countCommandAllowed},
+ {label:'Transfer',prefix:'transfer',capital:'Transfer',source:'modules/inventory/ui/src/components/use-transfer-command.ts',path:'/stock-transfers',url:'/api/v1/holdings/acme/stock-transfers',input:transferInput,create:createTransferCommandFetch,attempts:createTransferCommandAttempt,context:transferCommandContext,capture:captureTransferForm,valid:validTransferAcknowledgement,unchanged:transferFormUnchanged,allowed:transferCommandAllowed},
+ {label:'Landed',prefix:'landedCost',capital:'LandedCost',source:'modules/commerce/ui/src/components/use-landed-cost-command.ts',path:'',url:'/api/v1/holdings/acme/landed-costs',input:landedCostCreateSchema.parse({fulfillmentId:'receipt',costDate:'2026-10-16',description:'Original captured freight',allocationMethod:'quantity',amount:'10.00',creditAccountId:'freight'}),create:createLandedCostCommandFetch,attempts:createLandedCostCommandAttempt,context:landedCostCommandContext,capture:captureLandedCostForm,valid:validLandedCostAcknowledgement,unchanged:landedCostFormUnchanged,allowed:landedCostCommandAllowed},
 ] as const;
 type StockCallerOwner=typeof stockCallerOwners[number];
 async function actualStockCaller(owner:StockCallerOwner,request:ReturnType<typeof createCountCommandFetch>) {
  const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL(`../../../${owner.source}`,import.meta.url),'utf8'),file=ts.createSourceFile('actual-stock-owner.ts',source,ts.ScriptTarget.Latest,true),functions:import('typescript').FunctionDeclaration[]=[];
  const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='execute')functions.push(node);ts.forEachChild(node,visit);};visit(file);if(functions.length!==1)throw Error('Expected the actual Stock execute handler.');
- const emitted=ts.transpileModule(functions[0].getText(file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const emitted=ts.transpileModule(functions[0].getText(file),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const names=['pendingRef','commands',`${owner.prefix}CommandContext`,'base',`${owner.prefix}CommandAllowed`,'purchase',`${owner.prefix}CommandFetch`,'setError','setPending','setNotice',`capture${owner.capital}Form`,'setUncertain',`valid${owner.capital}Acknowledgement`,`${owner.prefix}FormUnchanged`,'router','canonicalUiHref','captureWorkCommandContext','attempt','retry'],run=new Function(...names,`${emitted}\nreturn execute(attempt,retry);`) as (...ports:unknown[])=>Promise<boolean>;
  const commands={current:owner.attempts()},resolved=vi.spyOn(commands.current,'resolved'),unresolved=vi.spyOn(commands.current,'unresolved'),router={push:vi.fn(),refresh:vi.fn()},state:Record<string,unknown[]>={},pendingRef={current:false},setter=(key:string)=>(value:unknown)=>{(state[key]??=[]).push(value);};
  const execute=(attempt:CountCommandAttempt,retry=false)=>run(pendingRef,commands,owner.context,'/holdings/acme',owner.allowed,undefined,request,setter('error'),setter('pending'),setter('notice'),owner.capture,setter('uncertain'),owner.valid,owner.unchanged,router,canonicalUiHref,captureWorkCommandContext,attempt,retry);

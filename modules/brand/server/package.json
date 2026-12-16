@@ -1,0 +1,47 @@
+{
+  "name": "@erpx/brand-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
+    "./adapters/native-brand-management": "./src/adapters/native-brand-management.ts",
+    "./adapters/native-brand-read-ports": "./src/adapters/native-brand-read-ports.ts",
+    "./adapters/native-lane-39/client": "./src/adapters/native-lane-39/client.ts",
+    "./adapters/native-lane-39/evidence-client": "./src/adapters/native-lane-39/evidence-client.ts",
+    "./adapters/workspace-choice-brand": "./src/adapters/workspace-choice-brand.ts",
+    "./public/workspace-choice-brand": "./src/public/workspace-choice-brand.ts",
+    "./domain/branding": "./src/domain/branding.ts",
+    "./public/native-brand-management": "./src/public/native-brand-management.ts",
+    "./public/native-brand-read-ports": "./src/public/native-brand-read-ports.ts",
+    "./public/native-lane-39/evidence-client": "./src/public/native-lane-39/evidence-client.ts",
+    "./public/branding": "./src/public/branding.ts",
+    "./public/executive-metric-projections": "./src/public/executive-metric-projections.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/platform-catalogue": "workspace:*",
+    "@erpx/identity-access-ui": "workspace:*",
+    "@erpx/platform-shared-ui": "workspace:*",
+    "@erpx/work-projection-ui": "workspace:*",
+    "@erpx/commerce-server": "workspace:*",
+    "@erpx/commercial-server": "workspace:*",
+    "@erpx/files-server": "workspace:*",
+    "@erpx/finance-server": "workspace:*",
+    "@erpx/identity-access-server": "workspace:*",
+    "@erpx/inventory-server": "workspace:*",
+    "@erpx/operations-server": "workspace:*",
+    "@erpx/organization-server": "workspace:*",
+    "@erpx/people-payroll-server": "workspace:*",
+    "@erpx/pms-server": "workspace:*",
+    "@erpx/platform-runtime-server": "workspace:*",
+    "@erpx/platform-shared-server": "workspace:*",
+    "@erpx/workflow-server": "workspace:*",
+    "server-only": "0.0.1",
+    "sharp": "0.35.5",
+    "zod": "4.6.7"
+  }
+}

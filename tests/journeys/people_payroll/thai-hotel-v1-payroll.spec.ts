@@ -266,7 +266,7 @@ test("H002 synthetic payroll covers approved time, correction, review, GL and sa
     expect(postingResult).toMatchObject({ status: "posted", journalId: expect.any(String) });
     const postHeaders = await postRequest.allHeaders();
     const financeContextHeaders = Object.fromEntries(Object.entries(postHeaders).filter(([name]) => name === "origin" || name.startsWith("x-erpx-context-")));
-    const journals = (await (await finance.request.get("/api/v1/holdings/riverside-lantern/finance/journals")).json()).data as Record<string, unknown>[];
+    const journals = (await (await finance.request.get("/api/v1/holdings/riverside-lantern/finance/journals")).json()).data.journals as Record<string, unknown>[];
     const payrollJournals = journals.filter((journal) => journal.source_type === "payroll" && journal.source_id === runId);
     expect(payrollJournals).toHaveLength(1);
     expect(payrollJournals[0]).toMatchObject({ id: postingResult.journalId, status: "posted" });
@@ -277,7 +277,7 @@ test("H002 synthetic payroll covers approved time, correction, review, GL and sa
     });
     expect(replayPost.status()).toBe(409);
     expect((await replayPost.json()).error.code).toBe("PAYROLL_NOT_APPROVED");
-    expect((await (await finance.request.get("/api/v1/holdings/riverside-lantern/finance/journals")).json()).data.filter((journal: Record<string, unknown>) => journal.source_type === "payroll" && journal.source_id === runId)).toHaveLength(1);
+    expect((await (await finance.request.get("/api/v1/holdings/riverside-lantern/finance/journals")).json()).data.journals.filter((journal: Record<string, unknown>) => journal.source_type === "payroll" && journal.source_id === runId)).toHaveLength(1);
 
     const treasuryPage = await treasury.newPage();
     await signIn(treasury, treasuryPage, credentials, "treasury");

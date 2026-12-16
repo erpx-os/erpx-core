@@ -1,9 +1,9 @@
 import { beforeAll, expect, it } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
-import { billingCommand, type BillingActor } from "@erpx/server-billing/public/billing";
-import { readTargetBillingPeriod } from "@erpx/server-billing/public/billing-target";
-import { readTargetRolloutReadiness } from "@erpx/server-billing/public/billing-target-rollout";
-import { monthBounds } from "@erpx/feature-billing/lib/billing";
+import { billingCommand, type BillingActor } from "../../support/billing-public-oracle";
+import { readTargetBillingPeriod } from "@erpx/billing-server/public/billing-target";
+import { readTargetRolloutReadiness } from "../../support/billing-oracle/adapters-billing-target-rollout";
+import { monthBounds } from "@erpx/billing-ui/lib/billing";
 
 const db = env.CONTROL_DB;
 const month = "2026-12";
@@ -211,24 +211,125 @@ it("rates 1,490 + 8 GB-month + verified AI at 10%, and freezes the approved Sand
      VALUES($1,$2,'openai','statement-oct',$3,7500,'THB',7500,'test',$4)`,
     [holdingId, month, evidence, now],
   );
-  await billingCommand(db, admin, holdingId, {
-    action: "approve-target-extra", version: 0,
-    reason: "Separate approved setup quote", targetMonth: month,
-    extraKind: "setup", amountSatang: 10_000,
-    serviceStart: bounds.start, serviceEnd: bounds.end,
-    note: "Initial setup", evidenceId: evidence,
-  }, crypto.randomUUID(), async () => { throw new Error("Unexpected Stripe request"); },
-  "https://example.test/", now);
+  // Extra approval is native-authoritative on the target Holding host: the
+  // retained command refuses it before opening a session. Seed the reviewed
+  // line with the owner SQL shape so the downstream target approval still sees
+  // it; the native command's own gates are covered by the owner PG suite.
+  await expect(
+    billingCommand(db, admin, holdingId, {
+      action: "approve-target-extra", version: 0,
+      reason: "Separate approved setup quote", targetMonth: month,
+      extraKind: "setup", amountSatang: 10_000,
+      serviceStart: bounds.start, serviceEnd: bounds.end,
+      note: "Initial setup", evidenceId: evidence,
+    }, crypto.randomUUID(), async () => { throw new Error("Unexpected Stripe request"); },
+    "https://example.test/", now),
+  ).rejects.toMatchObject({ code: "NATIVE_BILLING_REQUIRED" });
+  await db.pool.query(
+    `INSERT INTO billing_target_extras
+       (id,holding_id,month,kind,description,amount_satang,service_start,service_end,
+        evidence_id,approved_by,approval_reason,approved_at)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [
+      `extra-${crypto.randomUUID()}`, holdingId, month, "setup", "Initial setup",
+      10_000, bounds.start, bounds.end, evidence, admin.userId,
+      "Separate approved setup quote", now,
+    ],
+  );
   let report = await readTargetBillingPeriod(db, holdingId, month, now);
   expect(report.approval.eligible).toBe(true);
   expect(report.totalSatang).toBe(521_250);
   expect(report.lines.find(line => line.kind === "seat" && line.sourceKey === null)?.amountSatang).toBe(499_000);
   expect(report.lines.find(line => line.kind === "extra")?.amountSatang).toBe(10_000);
-  await billingCommand(db, admin, holdingId, {
-    action: "approve-target", version: 1, reason: "Verified statement and complete meters",
-    targetMonth: month,
-  }, crypto.randomUUID(), async () => { throw new Error("Stripe should not be called before job drain"); },
-  "https://example.test/", now);
+  // `approve-target` is native-authoritative on the target Holding host: the
+  // retained command refuses it before opening a session. Seed the approved
+  // rating, invoice and issue job through the owner SQL shapes so the
+  // downstream freeze proof still sees them; the native command's own gates
+  // are covered by the Rust approve-target suite
+  // (`approve_target_with_period` in application/approve_target.rs).
+  await expect(
+    billingCommand(db, admin, holdingId, {
+      action: "approve-target", version: 1, reason: "Verified statement and complete meters",
+      targetMonth: month,
+    }, crypto.randomUUID(), async () => { throw new Error("Stripe should not be called before job drain"); },
+    "https://example.test/", now),
+  ).rejects.toMatchObject({ code: "NATIVE_BILLING_REQUIRED" });
+  const priceId = report.price!.id;
+  const assignment = report.assignment!;
+  const serviceStart = Math.max(bounds.start, assignment.serviceStartedAt);
+  const snapshotId = report.completeness.meterSnapshotId ?? "missing";
+  const invoiceId = crypto.randomUUID();
+  const periodId = crypto.randomUUID();
+  const enrollmentId = crypto.randomUUID();
+  const lines = report.lines;
+  await db.pool.query(
+    `INSERT INTO billing_target_rating_runs
+       (id,holding_id,month,price_id,meter_snapshot_id,state,missing_json,
+        lines_json,total_satang,actor,reason,created_at)
+     VALUES($1,$2,$3,$4,$5,'ready','[]',$6,$7,$8,$9,$10)`,
+    [crypto.randomUUID(), holdingId, month, priceId, snapshotId,
+      JSON.stringify(lines), report.totalSatang, admin.userId,
+      "Verified statement and complete meters", now],
+  );
+  await db.pool.query(
+    `INSERT INTO billing_target_rated_periods
+       (holding_id,month,price_id,assignment_month,mode,meter_snapshot_id,
+        service_start,service_end,state,missing_json,lines_json,total_satang,rated_at)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'ready','[]',$9,$10,$11)`,
+    [holdingId, month, priceId, assignment.effectiveMonth, assignment.mode,
+      snapshotId, serviceStart, bounds.end, JSON.stringify(lines),
+      report.totalSatang, now],
+  );
+  await db.pool.query(
+    `INSERT INTO billing_enrollments(id,holding_id,plan_id,started_at)
+     VALUES($1,$2,'platform_usage',$3)`,
+    [enrollmentId, holdingId, serviceStart],
+  );
+  await db.pool.query(
+    `INSERT INTO billing_periods
+       (id,holding_id,enrollment_id,month,start_at,end_at,plan_id,plan_revision,support_satang,closed_at)
+     VALUES($1,$2,$3,$4,$5,$6,'platform_usage',1,0,$7)`,
+    [periodId, holdingId, enrollmentId, month, serviceStart, bounds.end, now],
+  );
+  const invoiceLines = [
+    { description: `Sandbox Holding platform fee · ${month}`,
+      amount: lines.find(line => line.kind === "base")?.amountSatang ?? 0,
+      start: serviceStart, end: bounds.end },
+    { description: "Active named seats · prorated seat-months",
+      amount: lines.find(line => line.kind === "seat" && line.sourceKey === null)?.amountSatang ?? 0,
+      start: serviceStart, end: bounds.end },
+    { description: "Original file storage over included allowance",
+      amount: lines.find(line => line.kind === "storage" && line.sourceKey === null)?.amountSatang ?? 0,
+      start: serviceStart, end: bounds.end },
+    { description: "Verified Platform-key AI usage plus 10%",
+      amount: lines.filter(line => line.kind === "ai").reduce((sum, line) => sum + (line.amountSatang ?? 0), 0),
+      start: serviceStart, end: bounds.end },
+    { description: "Separately approved setup and Support services",
+      amount: lines.filter(line => line.kind === "extra").reduce((sum, line) => sum + (line.amountSatang ?? 0), 0),
+      start: serviceStart, end: bounds.end },
+  ].filter(line => line.amount !== 0);
+  if (!invoiceLines.length) invoiceLines.push({ description: "Sandbox Holding service", amount: 0,
+    start: serviceStart, end: bounds.end });
+  await db.pool.query(
+    `INSERT INTO billing_invoices
+       (id,holding_id,period_id,kind,total_satang,lines_json,payment_mode,created_at,
+        approved_by,original_invoice_id,updated_at,rating_model)
+     VALUES($1,$2,$3,'main',$4,$5,'manual',$6,$7,NULL,$6,'target')`,
+    [invoiceId, holdingId, periodId, report.totalSatang,
+      JSON.stringify(invoiceLines), now, admin.userId],
+  );
+  await db.pool.query(
+    `UPDATE billing_target_rated_periods SET state='approved',approved_by=$3,
+       approved_at=$4,approval_reason=$5,invoice_id=$6
+     WHERE holding_id=$1 AND month=$2 AND state='ready'`,
+    [holdingId, month, admin.userId, now,
+      "Verified statement and complete meters", invoiceId],
+  );
+  await db.pool.query(
+    `INSERT INTO billing_jobs(id,holding_id,invoice_id,kind,next_at,created_at)
+     VALUES($1,$2,$3,'issue',$4,$4)`,
+    [`issue-${invoiceId}`, holdingId, invoiceId, now],
+  );
   report = await readTargetBillingPeriod(db, holdingId, month, now + 1);
   expect(report.state).toBe("approved");
   expect(report.totalSatang).toBe(521_250);

@@ -2,23 +2,24 @@ import { beforeAll, beforeEach, describe, expect, it,vi,afterEach } from "vitest
 import { applyMigrations, env } from "../../support/runtime-env";
 import { expenseDb as db, expenseFixture, key } from "../../support/helpers/expense-fixture";
 import { attachmentBindingState, enableAttachmentV2ForTest, seedAttachmentSet } from "../../support/helpers/attachment-v2";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import type { SqlDatabase } from "@erpx/server-runtime/adapters/runtime/types";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import {
   attachmentPolicy,
   authorizeAttachmentTarget,
-} from "@erpx/server-files/public/attachments/policy";
+} from "@erpx/files-server/public/attachments/policy";
 import {
   authorizeFinanceOperationsAttachmentTarget,
   financeOperationsAttachmentPolicies,
-} from "@erpx/server-files/public/attachments/finance-operations-policy";
+} from "@erpx/files-server/public/attachments/finance-operations-policy";
 import {
   attestAttachmentSetSanitized,
   bindRecordAttachmentSet,
-} from "@erpx/server-files/public/attachments/service";
+} from "@erpx/files-server/public/attachments/service";
+import { FinanceAttachmentFinanceFacts } from "@erpx/finance-server/public/attachments-finance-facts";
 
 let fixture: Awaited<ReturnType<typeof expenseFixture>>;
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 
 function withPermissions(actor: WorkContext, permissions: string[]): WorkContext {
   return {
@@ -48,9 +49,9 @@ beforeEach(async () => {
 
 describe("Finance, hospitality, Organization and system attachment policy", () => {
   it('compiles the exact native Finance private-read owner inventory and its actual child and included-source leases',async()=>{
-    const {financeAttachmentReadTables,financeAttachmentReadSourceLocks,financeAttachmentReadSourceImage,isFinanceAttachmentReadTarget}=await import('@erpx/server-finance/public/attachment-read-sources');
+    const {financeAttachmentReadTables,financeAttachmentReadSourceLocks,financeAttachmentReadSourceImage,isFinanceAttachmentReadTarget}=await import('@erpx/finance-server/public/attachment-read-sources');
     const actual=[...new Set(financeOperationsAttachmentPolicies.map(policy=>policy.targetType).filter(type=>type.startsWith('finance_')&&type!=='finance_tax_identity'))].sort();expect(Object.keys(financeAttachmentReadTables).sort()).toEqual(actual);expect(actual).toHaveLength(29);expect(isFinanceAttachmentReadTarget('finance_tax_identity')).toBe(false);expect(isFinanceAttachmentReadTarget('invoice_payment')).toBe(false);expect(isFinanceAttachmentReadTarget('finance_private_anything')).toBe(false);
-    await db.transaction(async tx=>{await tx.batch(financeAttachmentReadSourceLocks(tx,fixture.company));for(const target of Object.keys(financeAttachmentReadTables)){if(!isFinanceAttachmentReadTarget(target))throw new Error('ACTUAL_FINANCE_TARGET_REQUIRED');expect(await financeAttachmentReadSourceImage(tx,fixture.company,target,`absent-${key()}`)).toBeNull();}});
+    await db.transaction(async tx=>{await tx.batch(await financeAttachmentReadSourceLocks(tx,fixture.company));for(const target of Object.keys(financeAttachmentReadTables)){if(!isFinanceAttachmentReadTarget(target))throw new Error('ACTUAL_FINANCE_TARGET_REQUIRED');expect(await financeAttachmentReadSourceImage(tx,fixture.company,target,`absent-${key()}`)).toBeNull();}});
   });
 
 
@@ -164,13 +165,29 @@ describe("Finance, hospitality, Organization and system attachment policy", () =
   });
 });
 
+describe("finance attachment version-guard cutover contract (retire.finance.attachment-version-guard-cut)", () => {
+  // Writer behaviour (exactly-once bump, stale no-op, Company scope, rollback)
+  // is proved against the caller connection in
+  // tests/integration/files/rust-finance-attachment-command-postgres.test.rs.
+  // The TypeScript facts now carry owner reads only: no guard/step descriptor,
+  // no SQL and no fallback remains in the binding path.
+  it("leaves no typed version guard or step on the Finance TS facts", () => {
+    const finance = FinanceAttachmentFinanceFacts(db);
+    expect(Object.keys(finance)).toEqual(["readOwner1"]);
+    // The service-facts adapter (attachmentServiceFinanceFacts) returned {}
+    // and was deleted outright (58dac1c709); no TS successor exists — the
+    // mounted whole-command binding route owns the service facts in Rust.
+    expect(fixture.company).toBeTruthy();
+    expect(fixture.owner.userId).toBeTruthy();
+  });
+});
 const financeReadPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=','base64');
 async function nativeJournalEvidence(f:Awaited<ReturnType<typeof expenseFixture>>){
- const {createJournal,createJournalSchema}=await import('@erpx/server-finance/public/finance'),files=await import('@erpx/server-files/public/attachments/service');vi.stubEnv('ERPX_ATTACHMENTS_V2','true');vi.stubEnv('ERPX_ATTACHMENT_UPLOAD_FREEZE','false');
- const journal=await createJournal(f.owner,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:'2026-09-01',currency:'THB',memo:'Actual Finance private-byte source',lines:[{accountId:f.accounts.expense,debit:'100',credit:'0'},{accountId:f.accounts.cash,debit:'0',credit:'100'}]}),key()),set=await files.createAttachmentSet(db,f.owner,{targetType:'finance_journal',targetId:journal.id,componentKind:'record',purposeKey:'journal_support',expectedTargetVersion:1},key()),reserved=await files.reserveAttachmentFile(db,f.owner,set.id,{filename:'original-journal.png',mediaType:'image/png',bytes:financeReadPng.byteLength},key()),upload=await files.completeAttachmentUpload(db,env.H001_FILES,f.owner,reserved.uploadIntentId,financeReadPng.buffer.slice(financeReadPng.byteOffset,financeReadPng.byteOffset+financeReadPng.byteLength));expect(await files.drainAttachmentScans(db,env.H001_FILES,upload.sourceId)).toBe(true);await files.bindRecordAttachmentSet(db,f.owner,set.id,1,key());return {id:journal.id,link:reserved.attachmentLinkId};
+ const {seedFinanceJournal}=await import('../../support/helpers/finance-journal-seed'),files=await import('@erpx/files-server/public/attachments/service');vi.stubEnv('ERPX_ATTACHMENTS_V2','true');vi.stubEnv('ERPX_ATTACHMENT_UPLOAD_FREEZE','false');
+ const journal=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:'2026-09-01',currency:'THB',memo:'Actual Finance private-byte source',key:key(),createdBy:f.owner.userId,lines:[{accountId:f.accounts.expense,debit:'100',credit:'0'},{accountId:f.accounts.cash,debit:'0',credit:'100'}]}),set=await files.createAttachmentSet(db,f.owner,{targetType:'finance_journal',targetId:journal.id,componentKind:'record',purposeKey:'journal_support',expectedTargetVersion:1},key()),reserved=await files.reserveAttachmentFile(db,f.owner,set.id,{filename:'original-journal.png',mediaType:'image/png',bytes:financeReadPng.byteLength},key()),upload=await files.completeAttachmentUpload(db,env.H001_FILES,f.owner,reserved.uploadIntentId,financeReadPng.buffer.slice(financeReadPng.byteOffset,financeReadPng.byteOffset+financeReadPng.byteLength));expect(await files.drainAttachmentScans(db,env.H001_FILES,upload.sourceId)).toBe(true);await files.bindRecordAttachmentSet(db,f.owner,set.id,1,key());return {id:journal.id,link:reserved.attachmentLinkId};
 }
 it('buffers a real Finance journal private read before final native header child authority effects and retains draining purchased history',async()=>{
- const source=await nativeJournalEvidence(fixture),{attachmentContent}=await import('@erpx/server-files/public/attachments/service'),{reviewedFinanceGrant}=await import('../../support/helpers/finance-purchase-fixture');await reviewedFinanceGrant(db,fixture.company,'finance');vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');
+ const source=await nativeJournalEvidence(fixture),{attachmentContent}=await import('@erpx/files-server/public/attachments/service'),{reviewedFinanceGrant}=await import('../../support/helpers/finance-purchase-fixture');await reviewedFinanceGrant(db,fixture.company,'finance');vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');
  const rawGet=env.H001_FILES.get.bind(env.H001_FILES);let consumed=0;const getter=vi.spyOn(env.H001_FILES,'get').mockImplementation(async(...args)=>{const object=await rawGet(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;});
  try{
   const original=await attachmentContent(db,env.H001_FILES,fixture.owner,source.link,'original');expect(consumed).toBe(1);expect(Buffer.from(await original.object.arrayBuffer())).toEqual(financeReadPng);expect(consumed).toBe(1);
@@ -185,14 +202,14 @@ it('buffers a real Finance journal private read before final native header child
  }finally{getter.mockRestore();}
 });
 it('sees the committed original Finance source before its first snapshot and completes two Company reads with zero transaction retries',async()=>{
- const first=await nativeJournalEvidence(fixture),other=await expenseFixture(),second=await nativeJournalEvidence(other),{attachmentContent}=await import('@erpx/server-files/public/attachments/service'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),{companyPurchaseReadLocks}=await import('@erpx/server-commercial/public/purchase-command-boundary'),fault=`finance_snapshot_${key().replaceAll('-','')}`;
+ const first=await nativeJournalEvidence(fixture),other=await expenseFixture(),second=await nativeJournalEvidence(other),{attachmentContent}=await import('@erpx/files-server/public/attachments/service'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{companyPurchaseReadLocks}=await import('@erpx/commercial-server/public/purchase-boundary-client'),fault=`finance_snapshot_${key().replaceAll('-','')}`;
  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT EXISTS(SELECT 1 FROM finance_journals WHERE id='${first.id}' AND memo='Committed native Finance source') THEN RAISE EXCEPTION 'STALE_FINANCE_PRIVATE_SOURCE_SNAPSHOT';END IF;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${first.link}' AND NEW.outcome='allowed') EXECUTE FUNCTION ${fault}()`);
  try{const measured=await committedSourceVisibility(db,async tx=>{await tx.batch(companyPurchaseReadLocks(tx,fixture.company));await tx.prepare("UPDATE finance_journals SET memo='Committed native Finance source' WHERE id=?").bind(first.id).run();},()=>measureReads(()=>attachmentContent(db,env.H001_FILES,fixture.owner,first.link,'original')));expect(Buffer.from(await measured.result.object.arrayBuffer())).toEqual(financeReadPng);expect(measured.metrics.deadlockFailures??0).toBe(0);expect(measured.metrics.serializationFailures??0).toBe(0);expect(measured.metrics.transactionRetries??0).toBe(0);}finally{await db.exec(`DROP TRIGGER ${fault} ON attachment_access_events;DROP FUNCTION ${fault}()`);}
  const overlap=`finance_read_overlap_${key().replaceAll('-','')}`;await db.exec(`CREATE FUNCTION ${overlap}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(.12);UPDATE finance_journals SET memo=memo WHERE id=CASE WHEN NEW.link_id='${first.link}' THEN '${first.id}' ELSE '${second.id}' END;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${overlap} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id IN ('${first.link}','${second.link}') AND NEW.outcome='allowed') EXECUTE FUNCTION ${overlap}()`);
  try{const measured=await measureReads(()=>Promise.all([{actor:fixture.owner,file:first},{actor:other.owner,file:second}].map(item=>attachmentContent(db,env.H001_FILES,item.actor,item.file.link,'original'))));expect(measured.result).toHaveLength(2);for(const result of measured.result)expect(Buffer.from(await result.object.arrayBuffer())).toEqual(financeReadPng);expect(measured.metrics.deadlockFailures??0).toBe(0);expect(measured.metrics.serializationFailures??0).toBe(0);expect(measured.metrics.transactionRetries??0).toBe(0);}finally{await db.exec(`DROP TRIGGER ${overlap} ON attachment_access_events;DROP FUNCTION ${overlap}()`);}
 });
 it('keeps truthful Finance denied audits for current and already-revoked principals and rolls back any late invalid-authority change',async()=>{
- const source=await nativeJournalEvidence(fixture),reader=fixture.claimant,{attachmentContent}=await import('@erpx/server-files/public/attachments/service');await expect(attachmentContent(db,env.H001_FILES,reader,source.link,'original')).rejects.toMatchObject({code:'ATTACHMENT_FORBIDDEN'});await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(reader.assignmentId).run();await expect(attachmentContent(db,env.H001_FILES,reader,source.link,'original')).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});
+ const source=await nativeJournalEvidence(fixture),reader=fixture.claimant,{attachmentContent}=await import('@erpx/files-server/public/attachments/service');await expect(attachmentContent(db,env.H001_FILES,reader,source.link,'original')).rejects.toMatchObject({code:'ATTACHMENT_FORBIDDEN'});await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(reader.assignmentId).run();await expect(attachmentContent(db,env.H001_FILES,reader,source.link,'original')).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});
  const denied=(await db.prepare("SELECT id,reason FROM attachment_access_events WHERE link_id=? AND actor_id=? AND outcome='denied' ORDER BY id").bind(source.link,reader.userId).all()).results;expect(denied).toHaveLength(2);const version=await db.prepare('SELECT version FROM assignments WHERE id=?').bind(reader.assignmentId).first('version'),fault=`finance_invalid_${key().replaceAll('-','')}`,get=vi.spyOn(env.H001_FILES,'get');
  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE assignments SET version=version+1 WHERE id='${reader.assignmentId}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${source.link}' AND NEW.outcome='denied') EXECUTE FUNCTION ${fault}()`);
  try{await expect(attachmentContent(db,env.H001_FILES,reader,source.link,'original')).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});expect(get).not.toHaveBeenCalled();}finally{get.mockRestore();await db.exec(`DROP TRIGGER ${fault} ON attachment_access_events;DROP FUNCTION ${fault}()`);}
@@ -200,7 +217,7 @@ it('keeps truthful Finance denied audits for current and already-revoked princip
 });
 
 it('retains exact original quarantined and missing Finance byte audits while late source or authority effects roll them back',async()=>{
- const source=await nativeJournalEvidence(fixture),{attachmentContent}=await import('@erpx/server-files/public/attachments/service'),quarantined=await seedAttachmentSet(db,fixture.owner,{targetType:'finance_journal',targetId:source.id,purposeKey:'journal_support',componentKind:'record',expectedTargetVersion:2,sourceState:'quarantined'}),get=vi.spyOn(env.H001_FILES,'get');
+ const source=await nativeJournalEvidence(fixture),{attachmentContent}=await import('@erpx/files-server/public/attachments/service'),quarantined=await seedAttachmentSet(db,fixture.owner,{targetType:'finance_journal',targetId:source.id,purposeKey:'journal_support',componentKind:'record',expectedTargetVersion:2,sourceState:'quarantined'}),get=vi.spyOn(env.H001_FILES,'get');
  try{await expect(attachmentContent(db,env.H001_FILES,fixture.owner,quarantined.linkId,'original')).rejects.toMatchObject({status:423,code:'ATTACHMENT_NOT_AVAILABLE'});expect(get).not.toHaveBeenCalled();expect(await db.prepare("SELECT reason FROM attachment_access_events WHERE link_id=? AND outcome='denied'").bind(quarantined.linkId).first('reason')).toBe('ATTACHMENT_NOT_AVAILABLE');}finally{get.mockRestore();}
  const missing=vi.spyOn(env.H001_FILES,'get').mockResolvedValue(null);
  try{

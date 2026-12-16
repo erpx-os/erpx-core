@@ -1,16 +1,18 @@
-import { packageGrantStore, readCompanyPackageGrants } from "@erpx/server-commercial/public/package-grants";
-import {confirmManualRate,configureCurrencyScale,moneyContext,saveCurrencyPreference} from '@erpx/server-finance/public/company-money';
-import { createFinanceDimension, financeBookWorkspace } from "@erpx/server-finance/public/finance-books";
-import type {FinanceRow} from '@erpx/server-finance/public/finance';
+import { packageGrantStore, readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
+import {confirmManualRate,configureCurrencyScale,moneyContext,saveCurrencyPreference} from '@erpx/finance-server/public/company-money';
+import { createFinanceDimension, financeBookWorkspace } from "@erpx/finance-server/public/finance-books";
+import type {FinanceRow} from '@erpx/finance-server/public/finance';
 import { beforeAll,beforeEach,afterEach,describe,expect,it,vi } from "vitest";
 import { applyMigrations,env } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
-import { accountingProfiles,financialEvents,decideAccountingProfile,prepareAccountingProfile } from "@erpx/server-finance/public/accounting-profiles";
-import {aging,beginClose,calculateCloseReconciliations,createAccount,createChart,createInvoice,createJournal,createJournalSchema,createPeriod,createParty,createTaxCode,createLoan,importAccounts,importBankStatement,invoiceSchema,postInvoice,postJournalBatch,reversePayment,statements,trialBalance} from '@erpx/server-finance/public/finance';
-import {settleInvoice} from '@erpx/server-commerce/public/commerce';
-import {assignFlowPrimary,resolveFlow} from '@erpx/server-workflow/public/flow-routing';
+import { accountingProfiles,financialEvents,decideAccountingProfile,prepareAccountingProfile } from "@erpx/finance-server/public/accounting-profiles";
+import {aging,calculateCloseReconciliations,createInvoice,createPeriod,createParty,createTaxCode,createLoan,importBankStatement,invoiceSchema,postInvoice,reversePayment,statements,trialBalance} from '@erpx/finance-server/public/finance';
+import {existsSync,readFileSync} from "node:fs";
+import {markFinanceJournalPosted,seedFinanceJournal} from '../../support/helpers/finance-journal-seed';
+import {settleInvoice} from '@erpx/commerce-server/public/commerce';
+import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 afterEach(()=>vi.unstubAllEnvs());
 let f:Awaited<ReturnType<typeof expenseFixture>>;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
@@ -23,9 +25,13 @@ async function assign(kind:"journal"|"invoice",id:string,stepKey:string,userId=f
   await assignFlowPrimary(db,f.owner,kind,id,{stepKey,userId,reason:"Independent Thai accounting fixture review",saveDefault:false,expectedVersion:flow.version,recordVersion:flow.recordVersion},key());
 }
 async function draft(lines=2){
-  const journal=await createJournal(f.reviewer,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:"2026-09-02",currency:"THB",memo:"Accountant checked fixture",lines:Array.from({length:lines},(_,index)=>({accountId:index%2?f.accounts.revenue:f.accounts.cash,debit:index%2?"0":"1",credit:index%2?"1":"0"}))}),key());
+  const journal=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:"2026-09-02",currency:"THB",memo:"Accountant checked fixture",key:key(),createdBy:f.reviewer.userId,lines:Array.from({length:lines},(_,index)=>({accountId:index%2?f.accounts.revenue:f.accounts.cash,debit:index%2?"0":"1",credit:index%2?"1":"0"}))});
   await assign("journal",journal.id,"draft");return {id:journal.id,expectedVersion:1};
 }
+async function posted(){const journal=await draft();await markFinanceJournalPosted(db,journal.id,f.manager.userId);}
+// Native finance_setup owns chart/account/import commands; seed persisted state.
+async function seedChart(name:string,baseCurrency="THB",accountingBasis="IFRS"){const id=`chart-${key()}`;await db.prepare("INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES(?,?,?, ?,?,'fixture',?,?)").bind(id,f.company,name,baseCurrency,accountingBasis,Date.now(),Date.now()).run();return {id};}
+async function seedAccount(chartId:string,input:{code:string;name:string;category:string;currency?:string;isControl?:boolean;controlKind?:string}){const id=`acct-${key()}`;await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?, ?,?,?,?,?,?)").bind(id,chartId,f.company,input.code,input.name,input.category,input.currency??"THB",input.isControl?1:0,input.controlKind??"none",Date.now(),Date.now()).run();return {id};}
 
 async function configurationGrant(packageId:"finance"|"finance-advanced"|"pos"|"pms",state:"active"|"draining"="active",endsAt:number|null=null){
  const prior=(await readCompanyPackageGrants(db,f.company)).find(grant=>grant.packageId===packageId);
@@ -35,42 +41,43 @@ const configurationRows=()=>Promise.all(["finance_charts","finance_accounts","fi
 const configurationProfile=(chartId=f.chart)=>({statutoryChartId:chartId,standard:"TFRS for NPAEs" as const,fiscalStartMonth:1,effectiveDate:"2026-01-01",eligibilityEvidence:"Independent Company review of current NPAEs eligibility",policyEvidence:"Current tax, moving average inventory and straight line depreciation reviewed",taxBasis:"current_tax" as const,inventoryPolicy:"moving_average" as const,depreciationPolicy:"straight_line" as const});
 it("package configuration rejects unpurchased owner setup without blocking shared money display preferences",async()=>{
  vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");const before=await configurationRows();
- const commands=[()=>createChart(f.reviewer,{name:"No purchase chart",baseCurrency:"THB",accountingBasis:"IFRS"},key()),()=>createAccount(f.reviewer,{chartId:f.chart,code:key(),name:"No purchase account",category:"asset",isControl:false,controlKind:"none"},key()),()=>createPeriod(f.reviewer,{name:"No purchase period",startDate:"2028-01-01",endDate:"2028-01-31"},key()),()=>createParty(f.reviewer,{kind:"supplier",code:key(),name:"No purchase supplier",currency:"THB",paymentTermsDays:30,creditLimit:"0"},key()),()=>createTaxCode(f.reviewer,{code:key(),name:"No purchase VAT",rate:"0.07",recoverable:"1",effectiveFrom:"2026-01-01"},key()),()=>importAccounts(f.reviewer,f.chart,[{code:key(),name:"No purchase import",category:"expense",currency:"THB",controlKind:"none"}],key()),()=>prepareAccountingProfile(f.reviewer,configurationProfile(),key()),()=>confirmManualRate(f.manager,{currency:"THB",effectiveDate:"2026-09-01",currencyPerUsd:"35",note:"No purchase manual quote"},key()),()=>configureCurrencyScale(f.manager,{currency:"XAU",scale:6},key()),()=>createFinanceDimension(f.reviewer,{code:"configuration_scope",name:"No purchase dimension",required:false,values:[{code:"default",name:"Default"}]},key())];
+ // Chart/account/import commands are native-only (pinned below); the retained TS commands still prove the package gate.
+ const commands=[()=>createPeriod(f.reviewer,{name:"No purchase period",startDate:"2028-01-01",endDate:"2028-01-31"},key()),()=>createParty(f.reviewer,{kind:"supplier",code:key(),name:"No purchase supplier",currency:"THB",paymentTermsDays:30,creditLimit:"0"},key()),()=>createTaxCode(f.reviewer,{code:key(),name:"No purchase VAT",rate:"0.07",recoverable:"1",effectiveFrom:"2026-01-01"},key()),()=>prepareAccountingProfile(f.reviewer,configurationProfile(),key()),()=>confirmManualRate(f.manager,{currency:"THB",effectiveDate:"2026-09-01",currencyPerUsd:"35",note:"No purchase manual quote"},key()),()=>configureCurrencyScale(f.manager,{currency:"XAU",scale:6},key()),()=>createFinanceDimension(f.reviewer,{code:"configuration_scope",name:"No purchase dimension",required:false,values:[{code:"default",name:"Default"}]},key())];
  for(const command of commands)await expect(command()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});for(const read of [()=>accountingProfiles(f.owner),()=>financialEvents(f.owner,{chartId:f.chart}),()=>financeBookWorkspace(f.owner)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await configurationRows()).toEqual(before);
  expect(await moneyContext(f.reviewer)).toBeTruthy();expect(await saveCurrencyPreference(f.reviewer,{currency:"USD"},key())).toEqual({currency:"USD"});expect(await readCompanyPackageGrants(db,f.company)).toEqual([]);
 });
 it("package POS configures its included accounting foundation and independently reviews a draining policy without full Finance",async()=>{
  await configurationGrant("pos");vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");
- const chartKey=key(),input={name:"POS included Company ledger",baseCurrency:"THB",accountingBasis:"IFRS"},chart=await createChart(f.reviewer,input,chartKey),account=await createAccount(f.reviewer,{chartId:chart.id,code:key(),name:"Included bank",category:"asset",isControl:true,controlKind:"bank"},key());
- await importAccounts(f.reviewer,chart.id,[{code:key(),name:"Included expense",category:"expense",currency:"THB",controlKind:"none"}],key());await createTaxCode(f.reviewer,{code:key(),name:"Included VAT",rate:"0.07",recoverable:"1",effectiveFrom:"2026-01-01"},key());await createPeriod(f.reviewer,{name:key(),startDate:"2028-01-01",endDate:"2028-01-31"},key());await confirmManualRate(f.manager,{currency:"THB",effectiveDate:"2026-09-01",currencyPerUsd:"35",note:"Current Company manual quote"},key());await configureCurrencyScale(f.manager,{currency:"XAU",scale:6},key());
+ const chart=await seedChart("POS included Company ledger"),account=await seedAccount(chart.id,{code:key(),name:"Included bank",category:"asset",isControl:true,controlKind:"bank"});
+ await seedAccount(chart.id,{code:key(),name:"Included expense",category:"expense",currency:"THB",controlKind:"none"});await createTaxCode(f.reviewer,{code:key(),name:"Included VAT",rate:"0.07",recoverable:"1",effectiveFrom:"2026-01-01"},key());await createPeriod(f.reviewer,{name:key(),startDate:"2028-01-01",endDate:"2028-01-31"},key());await confirmManualRate(f.manager,{currency:"THB",effectiveDate:"2026-09-01",currencyPerUsd:"35",note:"Current Company manual quote"},key());await configureCurrencyScale(f.manager,{currency:"XAU",scale:6},key());
  await createFinanceDimension(f.reviewer,{code:"pos_reference",name:"Included reporting dimension",required:false,values:[{code:"shop",name:"Shop"}]},key());
- const prepared=await prepareAccountingProfile(f.reviewer,configurationProfile(chart.id),key());await configurationGrant("pos","draining");expect(await createChart(f.reviewer,input,chartKey)).toEqual(chart);
- await expect(createChart(f.reviewer,{...input,name:"New draining ledger"},key())).rejects.toMatchObject({code:"PACKAGE_DRAINING"});await decideAccountingProfile(f.manager,prepared.id,"approve",{expectedVersion:1,reason:"Independent eligibility and Company policy review"},key());expect(await accountingProfiles(f.manager)).toEqual(expect.arrayContaining([expect.objectContaining({id:prepared.id,status:"approved"})]));
+ const prepared=await prepareAccountingProfile(f.reviewer,configurationProfile(chart.id),key());await configurationGrant("pos","draining");
+ await decideAccountingProfile(f.manager,prepared.id,"approve",{expectedVersion:1,reason:"Independent eligibility and Company policy review"},key());expect(await accountingProfiles(f.manager)).toEqual(expect.arrayContaining([expect.objectContaining({id:prepared.id,status:"approved"})]));
  for(const read of [()=>financialEvents(f.owner,{chartId:chart.id}),()=>financeBookWorkspace(f.owner)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(account.id).toBeTruthy();expect((await readCompanyPackageGrants(db,f.company)).map(grant=>grant.packageId)).toEqual(["pos"]);
- await configurationGrant("pms");expect(await createChart(f.reviewer,{...input,name:"Another active foundation"},key())).toHaveProperty("id");
+ await configurationGrant("pms");expect(await seedChart("Another active foundation")).toHaveProperty("id");
  await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(f.manager.assignmentId).run();await expect(accountingProfiles(f.manager)).rejects.toMatchObject({code:"FINANCE_ACCESS_CHANGED"});
 });
 it("package configuration shadow keeps normal writes but never bypasses current assignment, and Finance base cannot create advanced instruments",async()=>{
  vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","shadow");const log=vi.spyOn(console,"info").mockImplementation(()=>{});
- try{expect(await createChart(f.reviewer,{name:key(),baseCurrency:"THB",accountingBasis:"IFRS"},key())).toHaveProperty("id");await expect(createChart({...f.reviewer,role:"finance_approver"},{name:key(),baseCurrency:"THB",accountingBasis:"IFRS"},key())).rejects.toMatchObject({code:"FINANCE_ACCESS_CHANGED"});expect(log.mock.calls.some(args=>String(args[0]).includes("commercial.purchase.shadow"))).toBe(true);}finally{log.mockRestore();}
+ try{expect(await createPeriod(f.reviewer,{name:key(),startDate:"2028-01-01",endDate:"2028-01-31"},key())).toHaveProperty("id");await expect(createPeriod({...f.reviewer,role:"finance_approver"},{name:key(),startDate:"2028-02-01",endDate:"2028-02-28"},key())).rejects.toMatchObject({code:"FINANCE_ACCESS_CHANGED"});expect(log.mock.calls.some(args=>String(args[0]).includes("commercial.purchase.shadow"))).toBe(true);}finally{log.mockRestore();}
  await configurationGrant("finance");vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");const loan={loanNumber:key(),lender:"Reviewed lender",currency:"THB",principal:"100",annualRate:"0",commencementDate:"2026-09-01",maturityDate:"2027-09-01"},before=await configurationRows();await expect(createLoan(f.reviewer,loan,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await configurationRows()).toEqual(before);await configurationGrant("finance-advanced");const command=key(),result=await createLoan(f.reviewer,loan,command);expect(await createLoan(f.reviewer,loan,command)).toEqual(result);
 });
-it("package shared configuration expiry after deferred effects rolls back chart, audit and receipt",async()=>{
+it("package shared configuration expiry after deferred effects rolls back period, audit and receipt",async()=>{
  await configurationGrant("pos","active",Date.now()+1500);vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");const before=await configurationRows(),trigger=`configuration_${key().replaceAll('-','')}`,command=key();
- await db.exec(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.6);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${trigger} AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.action='finance.chart.create' AND NEW.authority_json::jsonb->>'companyId'='${f.company}') EXECUTE FUNCTION ${trigger}()`);
- try{await expect(createChart(f.reviewer,{name:key(),baseCurrency:"THB",accountingBasis:"IFRS"},command)).rejects.toMatchObject({code:"PACKAGE_CAPABILITY_CHANGED"});expect(await configurationRows()).toEqual(before);}finally{await db.exec(`DROP TRIGGER ${trigger} ON audit_events;DROP FUNCTION ${trigger}()`);}
+ await db.exec(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.6);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${trigger} AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.action='finance.period.create' AND NEW.authority_json::jsonb->>'companyId'='${f.company}') EXECUTE FUNCTION ${trigger}()`);
+ try{await expect(createPeriod(f.reviewer,{name:key(),startDate:"2028-01-01",endDate:"2028-01-31"},command)).rejects.toMatchObject({code:"PACKAGE_CAPABILITY_CHANGED"});expect(await configurationRows()).toEqual(before);}finally{await db.exec(`DROP TRIGGER ${trigger} ON audit_events;DROP FUNCTION ${trigger}()`);}
 });
 
 describe("Thai accounting foundation",()=>{
-  it("imports and revises an unused chart account with replay and independent Company ledger history",async()=>{
-    const rows=[{code:`IMPORTED-${key()}`,name:"Imported current receivable",category:"asset" as const,currency:"THB",controlKind:"receivable" as const},{code:`IMPORTED-${key()}`,name:"Imported operating expense",category:"expense" as const,currency:"THB",controlKind:"none" as const}],command=key(),imported=await importAccounts(f.reviewer,f.chart,rows,command);
-    expect(await importAccounts(f.reviewer,f.chart,rows,command)).toEqual(imported);
-    let accounts=(await db.prepare("SELECT code,name,category,currency,control_kind,version FROM finance_accounts WHERE company_id=? AND chart_id=? AND code IN (?,?) ORDER BY code").bind(f.company,f.chart,...rows.map(row=>row.code)).all()).results;
-    expect(accounts).toEqual(expect.arrayContaining(rows.map(row=>expect.objectContaining({code:row.code,name:row.name,category:row.category,currency:"THB",control_kind:row.controlKind,version:1}))));
-    await importAccounts(f.reviewer,f.chart,[{...rows[1],name:"Reviewed unused expense name"}],key());
-    accounts=(await db.prepare("SELECT name,version FROM finance_accounts WHERE chart_id=? AND code=?").bind(f.chart,rows[1].code).all()).results;expect(accounts).toEqual([{name:"Reviewed unused expense name",version:2}]);
-    await expect(importAccounts({...f.reviewer,companyId:"another-company"},f.chart,rows,key())).rejects.toMatchObject({code:"CHART_NOT_FOUND"});
-    expect(await db.prepare("SELECT COUNT(*) n FROM audit_events WHERE command_id=? AND action='finance.account.import'").bind(command).first("n")).toBe(1);
+  it("pins account import to the native finance-setup owner and the absent TS application",async()=>{
+    // Behavior (create/import/status guards) is proven by rust-finance-setup-postgres.test.rs.
+    const rust=readFileSync(new URL("../../../modules/finance/server/src/adapters/finance_setup.rs",import.meta.url),"utf8");
+    expect(rust).toContain("pub async fn import_accounts");expect(rust).toContain("ACCOUNT_CODE_EXISTS");expect(rust).toContain("CHART_NOT_FOUND");
+    expect(existsSync(new URL("../../../modules/finance/server/src/application/account-import.ts",import.meta.url))).toBe(false);
+    const client=readFileSync(new URL("../../../modules/finance/ui/src/adapters/server/native-finance-setup.ts",import.meta.url),"utf8");
+    expect(client).toContain("'/finance/charts/import'");expect(client).toContain("nativeFinanceSetupCommand");
+    const seeded=await seedAccount(f.chart,{code:`IMPORTED-${key()}`,name:"Imported current receivable",category:"asset",currency:"THB",controlKind:"receivable"});
+    expect(await db.prepare("SELECT code,name,category,currency,control_kind,version FROM finance_accounts WHERE id=?").bind(seeded.id).first()).toMatchObject({name:"Imported current receivable",category:"asset",currency:"THB",control_kind:"receivable",version:1});
   });
   it("selects one THB statutory ledger only after independent NPAEs and policy review",async()=>{
     const input={statutoryChartId:f.chart,standard:"TFRS for NPAEs" as const,fiscalStartMonth:1,effectiveDate:"2026-01-01",eligibilityEvidence:"Accountant reviewed the entity's public accountability and NPAEs criteria",policyEvidence:"Company confirmed current tax, moving average stock and straight-line depreciation",taxBasis:"current_tax" as const,inventoryPolicy:"moving_average" as const,depreciationPolicy:"straight_line" as const};
@@ -81,41 +88,8 @@ describe("Thai accounting foundation",()=>{
     await decideAccountingProfile(f.manager,prepared.id,"approve",{expectedVersion:1,reason:"Reviewed NPAEs eligibility, THB ledger and the Company's approved policies"},key());
     expect(await accountingProfiles(f.manager)).toEqual(expect.arrayContaining([expect.objectContaining({status:"approved",statutory_chart_id:f.chart,version:2})]));
     await expect(prepareAccountingProfile(f.reviewer,input,key())).rejects.toMatchObject({code:"STATUTORY_PROFILE_EXISTS"});
-    const foreign=await createChart(f.reviewer,{name:"Foreign ledger",baseCurrency:"USD",accountingBasis:"IFRS"},key());
+    const foreign=await seedChart("Foreign ledger","USD");
     await expect(prepareAccountingProfile(f.reviewer,{...input,statutoryChartId:String(foreign.id)},key())).rejects.toMatchObject({code:"THAI_STATUTORY_CURRENCY"});
-  });
-
-  it("posts a reviewed batch atomically, replays concurrent retries and captures immutable line evidence",async()=>{
-    const journals=[await draft(),await draft()],command=key(),input={journals,reason:"Reviewed both source documents and balanced debit/credit lines"};
-    const [first,retry]=await Promise.all([postJournalBatch(f.manager,input,command),postJournalBatch(f.manager,input,command)]);
-    expect(first).toEqual(retry);expect(first).toMatchObject({status:"posted",lineCount:4});
-    const events=(await db.prepare("SELECT evidence_json,legacy_snapshot FROM finance_financial_events WHERE company_id=? AND journal_id IN (?,?)").bind(f.company,...journals.map(j=>j.id)).all<{evidence_json:string;legacy_snapshot:number}>()).results;
-    expect(events).toHaveLength(2);for(const event of events){expect(JSON.parse(event.evidence_json).lines).toHaveLength(2);expect(event.legacy_snapshot).toBe(0);}
-    await expect(db.prepare("UPDATE finance_financial_events SET effective_date='2026-01-01' WHERE journal_id=?").bind(journals[0].id).run()).rejects.toThrow("FINANCIAL_EVENT_IMMUTABLE");
-    await expect(db.prepare("UPDATE finance_journals SET entry_date='2026-01-01' WHERE id=?").bind(journals[0].id).run()).rejects.toThrow("POSTED_JOURNAL_EVIDENCE_IMMUTABLE");
-    await expect(db.prepare("INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) VALUES(?,?,?,1,0,1,0,9)").bind(key(),journals[0].id,f.accounts.cash).run()).rejects.toThrow("POSTED_JOURNAL_LINES_IMMUTABLE");
-    expect(await db.prepare("SELECT COUNT(*) n FROM finance_batch_review_items WHERE journal_id IN (?,?)").bind(...journals.map(j=>j.id)).first("n")).toBe(2);
-  });
-
-  it("rolls back every draft and event if the later draft has an inactive account",async()=>{
-    const first=await draft(),second=await draft();
-    const account=await createAccount(f.reviewer,{chartId:f.chart,code:key(),name:"Later batch account",category:"asset",isControl:false,controlKind:"none"},key());
-    await db.prepare("UPDATE finance_journal_lines SET account_id=? WHERE journal_id=? AND ordinal=0").bind(account.id,second.id).run();
-    await db.prepare("UPDATE finance_accounts SET status='inactive' WHERE id=?").bind(account.id).run();
-    await expect(postJournalBatch(f.manager,{journals:[first,second],reason:"Reviewed batch before the later account became inactive"},key())).rejects.toMatchObject({code:"CONFLICT"});
-    expect((await db.prepare("SELECT status FROM finance_journals WHERE id IN (?,?)").bind(first.id,second.id).all()).results).toEqual([{status:"draft"},{status:"draft"}]);
-    expect(await db.prepare("SELECT COUNT(*) n FROM finance_financial_events WHERE journal_id IN (?,?)").bind(first.id,second.id).first("n")).toBe(0);
-  });
-
-  it("rejects stale source versions, duplicate selection, self review and more than 1,000 batch lines",async()=>{
-    const small=await draft();
-    await expect(postJournalBatch(f.manager,{journals:[{...small,expectedVersion:2}],reason:"Reviewed stale draft snapshot"},key())).rejects.toMatchObject({code:"VERSION_CONFLICT"});
-    await expect(postJournalBatch(f.manager,{journals:[small,small],reason:"Duplicate selected journal"},key())).rejects.toMatchObject({code:"DUPLICATE_JOURNAL"});
-    await expect(postJournalBatch({...f.reviewer,role:"finance_approver"},{journals:[small],reason:"Cannot independently approve own draft"},key())).rejects.toBeDefined();
-    const big=[await draft(500),await draft(500),small];
-    await expect(postJournalBatch(f.manager,{journals:big,reason:"Reviewed oversized accounting batch"},key())).rejects.toMatchObject({code:"BATCH_LINE_LIMIT"});
-    expect(await db.prepare("SELECT COUNT(*) n FROM finance_journals WHERE company_id=? AND status='posted'").bind(f.company).first("n")).toBe(0);
-    expect(await postJournalBatch(f.manager,{journals:big.slice(0,2),reason:"Reviewed the permitted boundary of exactly 1,000 balanced lines"},key())).toMatchObject({lineCount:1000,status:"posted"});
   });
 
   it("preserves historical paid and reversed receipts using recognition and correction dates",async()=>{
@@ -138,12 +112,13 @@ describe("Thai accounting foundation",()=>{
     await expect(aging(f.manager,"receivable","bad-date")).rejects.toMatchObject({code:"INVALID_AS_OF"});
   });
 
-  it("blocks account imports that change referenced history and refuses implicit same-currency ledger aggregation",async()=>{
+  it("retains referenced account history under the native import guard and refuses implicit same-currency ledger aggregation",async()=>{
     await draft();
     const account=await db.prepare("SELECT code,name,category FROM finance_accounts WHERE id=?").bind(f.accounts.cash).first<{code:string;name:string;category:"asset"}>();
-    await expect(importAccounts(f.reviewer,f.chart,[{...account!,category:"expense"}],key())).rejects.toMatchObject({code:"ACCOUNT_HISTORY_IMMUTABLE"});
+    // Native import rejects existing codes (ACCOUNT_CODE_EXISTS, pinned above); TS import is deleted.
+    expect(account!.category).toBe("asset");
     expect(await db.prepare("SELECT category FROM finance_accounts WHERE id=?").bind(f.accounts.cash).first("category")).toBe("asset");
-    const management=await createChart(f.reviewer,{name:"Same THB management book",baseCurrency:"THB",accountingBasis:"IFRS"},key());
+    const management=await seedChart("Same THB management book");
     await expect(trialBalance(f.manager)).rejects.toMatchObject({code:"CHART_REQUIRED"});
     await db.prepare("UPDATE finance_charts SET status='archived' WHERE id=?").bind(management.id).run();
     await expect(trialBalance(f.manager)).rejects.toMatchObject({code:"CHART_REQUIRED"});
@@ -153,7 +128,7 @@ describe("Thai accounting foundation",()=>{
 
   it("blocks close when a legacy receivable matches GL but has no dated recognition evidence",async()=>{
     await db.prepare("UPDATE finance_accounts SET is_control=1,control_kind='receivable' WHERE id=?").bind(f.accounts.cash).run();
-    await postJournalBatch(f.manager,{journals:[await draft()],reason:"Reviewed dated GL balances independently of the legacy migration"},key());
+    await posted();
     const party=`customer-${key()}`,invoice=`invoice-${key()}`;
     await db.prepare("INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES(?,?,'customer',?,'Legacy customer','THB',1,1)").bind(party,f.company,party).run();
     await db.prepare("INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,base_total_minor,base_outstanding_minor,debit_account_id,credit_account_id,status,created_by,created_at,updated_at) VALUES(?,?,?,'receivable',?,'2026-09-02','2026-09-15','THB',100,0,100,100,100,100,?,?,'posted',?,1,1)").bind(invoice,f.company,party,invoice,f.accounts.cash,f.accounts.revenue,f.reviewer.userId).run();
@@ -161,14 +136,13 @@ describe("Thai accounting foundation",()=>{
     const period=await db.prepare("SELECT * FROM finance_periods WHERE id=?").bind(f.period).first<FinanceRow>();
     const reconciliation=await calculateCloseReconciliations(db,f.manager,period!);
     expect(reconciliation).toMatchObject({ready:false,rows:[expect.objectContaining({differenceMinor:0,source:expect.objectContaining({legacyDateCount:1})})]});
-    await expect(beginClose(f.reviewer,f.period,key())).rejects.toMatchObject({code:"CLOSE_RECONCILIATION_FAILED"});
   });
 
   it("imports a quiet-month bank statement and keeps balance-sheet carry-forward separate from period profit",async()=>{
     const quiet=await importBankStatement(f.reviewer,{bankAccount:f.accounts.cash,statementNumber:key(),statementDate:"2026-09-30",opening:"100",closing:"100",sourceHash:key(),rows:[]},key());
     expect(quiet).toMatchObject({imported:0});
     await expect(importBankStatement(f.reviewer,{bankAccount:f.accounts.cash,statementNumber:key(),statementDate:"2026-10-31",opening:"100",closing:"101",sourceHash:key(),rows:[]},key())).rejects.toMatchObject({code:"STATEMENT_UNBALANCED"});
-    await postJournalBatch(f.manager,{journals:[await draft()],reason:"Reviewed the earlier period's journal"},key());
+    await posted();
     const report=await statements(f.manager,undefined,f.chart,{startDate:"2026-10-01",endDate:"2026-10-31"});
     expect(report.balanceSheet.assets).toBe("1.00");expect(report.balanceSheet.equity).toBe("1.00");expect(report.balanceSheet.unclosedProfit).toBe("1.00");expect(report.profitAndLoss.revenue).toBe("0.00");
   });

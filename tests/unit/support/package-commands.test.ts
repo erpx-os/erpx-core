@@ -1,20 +1,21 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, it } from "vitest";
-import { supportCommandPurchase } from "@erpx/server-support/domain/package-commands";
-import { supportChangeSchema } from "@erpx/server-support/domain/support";
-import { incidentChangeSchema } from "@erpx/server-support/domain/support-incidents";
-import { supportSessionActionSchema } from "@erpx/server-support/domain/support-sessions";
-import { supportPolicyChangeSchema } from "@erpx/server-support/domain/support-sla";
+import { supportCommandPurchase } from "@erpx/support-server/domain/package-commands";
+
+const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
+const ticketRust = readFileSync(resolve(srcRoot, 'domain/ticket.rs'), 'utf8');
+const incidentRust = readFileSync(resolve(srcRoot, 'domain/incident.rs'), 'utf8');
+
+const supportActions = ["start", "wait-customer", "resume", "resolve", "reject-resolution", "reopen", "cancel", "reassign", "triage", "confirm-general", "confirm", "edit-report", "withdraw-report", "add-information"];
+const incidentActions = ["start", "update", "reject", "close", "reopen", "cancel", "mitigate", "reassign", "unlink", "link"];
 
 it("requires an explicit package classification for every current owner command schema", () => {
-  const commands = ["support.create", "support.incident.create", "support.session.request", "support.sla.create", "support.sla.attach", "support.sla.acknowledge", "support.evidence.bind", "support.evidence.revoke"];
-  for (const [prefix, schemas] of [["support", supportChangeSchema.options], ["support.incident", incidentChangeSchema.options], ["support.session", supportSessionActionSchema.options]] as const) {
-    for (const schema of schemas) {
-      const action = schema.shape.action;
-      const actions = "options" in action ? action.options : [action.value];
-      for (const value of actions) commands.push(`${prefix}.${value}`);
-    }
-  }
-  commands.push(...supportPolicyChangeSchema.shape.action.options.map(action => `support.sla.${action}`));
+  for (const action of supportActions) expect(ticketRust).toContain(`"${action}"`);
+  for (const action of incidentActions) expect(incidentRust).toContain(`"${action}"`);
+  const commands = ["support.create", "support.incident.create", "support.session.request", "support.session.approve", "support.session.reject", "support.session.revoke", "support.session.issue-capability", "support.session.revoke-capability", "support.sla.create", "support.sla.approve", "support.sla.retire", "support.sla.attach", "support.sla.acknowledge", "support.evidence.bind", "support.evidence.revoke"];
+  for (const value of supportActions) commands.push(`support.${value}`);
+  for (const value of incidentActions) commands.push(`support.incident.${value}`);
   for (const operation of commands) expect(() => supportCommandPurchase(operation)).not.toThrow();
   expect(() => supportCommandPurchase("support.future-command")).toThrow("SUPPORT_PACKAGE_COMMAND_REQUIRED");
 });

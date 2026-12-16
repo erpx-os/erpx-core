@@ -1,3 +1,0 @@
-// App-owned entry; shared payloads do not import another application.
-export { generateMetadata, default } from "@erpx/workplace/routes/front/[holdingSlug]/[companySlug]/[app]/holding/reservations/page";
-

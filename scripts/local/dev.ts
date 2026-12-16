@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, openSync, closeSync, readFileSync, unlinkSync, w
 import { resolve, dirname } from "node:path";
 import { connect } from "node:net";
 import { execFileSync } from "node:child_process";
-import { appDefinition } from "@erpx/contracts/apps";
-import {holdingRoutingEnabled,holdingHosts} from '@erpx/contracts/holding-hosts';
+import { appDefinition } from "@erpx/platform-contracts/apps";
+import {holdingRoutingEnabled,activeHoldingHosts,accountDevelopmentOrigin} from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { prepareNextDevelopment } from "./prepare-next-development";
+import { expandNativeApiPaths, loadNativeApiPaths } from "./native-api-paths";
+import { nativeApiBase } from "./native-api-proxy";
 import { pinnedNode } from "./app-task";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -33,7 +35,7 @@ if (occupied) {
     if (!existsSync(previewFile)) throw new Error("EXISTING_DEVELOPMENT_GATEWAY_REQUIRED_FOR_APP_PREWARM");
     const token = JSON.parse(readFileSync(previewFile,"utf8")).token;
     execFileSync(pinnedNode(),[resolve(root,'scripts/local/prewarm-apps.mjs')],{cwd:root,
-      input:JSON.stringify({version:1,port:3100,token,apps:[...new Set(selected)].map(id=>holdingRoutingEnabled(process.env)&&id!=='account'?{id,host:holdingHosts[0].hostname,path:`/__erpx/${id}/api/health`}:{id,host:new URL(appDefinition(id).origin).host})}),stdio:['pipe','pipe','inherit']});
+      input:JSON.stringify({version:1,port:3100,token,apps:[...new Set(selected)].map(id=>holdingRoutingEnabled(process.env)&&id!=='account'?{id,host:activeHoldingHosts()[0].hostname,path:`/__erpx/${id}/api/health`}:{id,host:new URL(id==='account'&&holdingRoutingEnabled(process.env)?accountDevelopmentOrigin():appDefinition(id).origin).host})}),stdio:['pipe','pipe','inherit']});
   }
   console.log("Reusing the existing ERPX development server on 3100."); process.exit(0);
 }
@@ -49,6 +51,33 @@ const descriptor = openSync(lock, "wx", 0o600); writeFileSync(descriptor, String
 let styleWatcher:ReturnType<typeof import('./workspace-style-watcher').watchWorkspaceStyleSources>|undefined;
 try {
   prepareNextDevelopment(root);
+  if (!process.env.ERPX_DEV_NATIVE_PATHS) {
+    const file = resolve(root, "scripts/local/native-api-paths.json");
+    if (existsSync(file)) {
+      const expanded = expandNativeApiPaths(loadNativeApiPaths(file), activeHoldingHosts());
+      if (expanded.paths) process.env.ERPX_DEV_NATIVE_PATHS = expanded.paths;
+      if (expanded.rewrites && !process.env.ERPX_DEV_NATIVE_REWRITES) process.env.ERPX_DEV_NATIVE_REWRITES = expanded.rewrites;
+    }
+  }
+  const portalBase = nativeApiBase(process.env);
+  if (portalBase && portalBase.hostname === "127.0.0.1" && portalBase.port && !portalBase.username && !portalBase.password) {
+    const portalHoldings = activeHoldingHosts().filter(holding => holding.holdingId === "h001")
+      .map(({ hostname, holdingSlug, holdingId }) => ({ origin: `https://${hostname}`, holdingSlug, holdingId }));
+    if (!process.env.ERPX_NATIVE_LEGAL_PORTAL_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_LEGAL_PORTAL_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, portalHoldingSlug: portalHoldings[0].holdingSlug, holdings: portalHoldings.map(h => ({ ...h, companyId: 'acme-co' })) });
+    if (!process.env.ERPX_NATIVE_MARKETING_LEAD_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_MARKETING_LEAD_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_HOME_METRICS_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_HOME_METRICS_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+  }
   const styles=await import('../assets/workspace-styles');
   styleWatcher=(await import('./workspace-style-watcher')).watchWorkspaceStyleSources(root,styles.refreshWorkspaceStyles().files);
   const bundled = await Bun.build({ entrypoints: [resolve(root, "scripts/local/dev-gateway.ts")], outdir: directory,

@@ -1,29 +1,136 @@
 import {describe,expect,test,vi} from 'vitest';
-import {createPayrollCancellationApplication,type PayrollCancellationPorts} from "@erpx/server-people_payroll/application/payroll-cancellation";
-import {createPayrollDeductionApplication,type PayrollDeductionItem} from "@erpx/server-people_payroll/application/payroll-deductions";
-import {createSpendingTemplateApplication,type SpendingTemplatePorts} from "@erpx/server-people_payroll/application/spending-templates";
-import {createPeopleWorkspaceApplication,type PeopleWorkspacePorts} from "@erpx/server-people_payroll/application/people-workspace";
-import {createPeopleHrApplication,type PeopleHrPorts,type PeopleHrRepository} from "@erpx/server-people_payroll/application/people-hr-settings";
-import type {CancellationRun} from "@erpx/server-people_payroll/domain/payroll-cancellation";
-import type {SpendingTemplateInput} from "@erpx/server-people_payroll/domain/spending-templates";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-import type {FlowView} from "@erpx/feature-shared/lib/flow";
-import {BusinessRuleError} from "@erpx/server-shared/index";
+import {createServer, type IncomingMessage} from "node:http";
+import {existsSync,readFileSync} from 'node:fs';
+import {createPayrollDeductionApplication,type PayrollDeductionItem} from "@erpx/people-payroll-server/application/payroll-deductions";
+import {createSpendingTemplateApplication,type SpendingTemplatePorts} from "@erpx/people-payroll-server/application/spending-templates";
+import {createPeopleWorkspaceApplication,type PeopleWorkspacePorts} from "@erpx/people-payroll-server/application/people-workspace";
+import {createPeopleMoveApplication,type PeopleMovePorts} from "@erpx/people-payroll-server/application/people-move";
+import {createPeopleHrApplication,type PeopleHrPorts,type PeopleHrRepository} from "@erpx/people-payroll-server/application/people-hr-settings";
+import type {SpendingTemplateInput} from "@erpx/people-payroll-server/domain/spending-templates";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {BusinessRuleError} from "@erpx/platform-shared-server/index";
+import {nativeHoldingDirectory} from "../../../modules/people-payroll/server/src/adapters/native-holding-directory-read";
 
 const actor:WorkContext={userId:'owner',name:'Owner',email:'owner@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['people_payroll'],assignments:[],workspaces:[],authority:{sessionId:'session',revision:1,assignmentVersion:1}};
 /** Unknown operations fail immediately, so fixtures cannot hide an unexpected side effect. */
 function strictPorts<Ports extends object>(facts:Partial<Ports>):Ports{return new Proxy(facts,{get(target,name){if(name in target)return target[name as keyof Ports];return ()=>{throw new Error('Unexpected port: '+String(name));};}}) as Ports;}
-const run=(patch:Partial<CancellationRun>={}):CancellationRun=>({id:'run',company_id:'company',status:'draft',mode:'ordinary',version:1,revision:1,created_by:'owner',submitted_by:null,approved_by:null,posted_by:null,source_snapshot:'{}',...patch});
-const flow=(primary:string|null=null):FlowView=>({kind:'payroll',recordId:'run',recordVersion:1,version:1,defaultsRevision:1,state:'draft',steps:primary?[{key:'calculate',action:'calculate',role:'payroll_preparer',teamName:'Payroll',primary:{userId:primary,name:'Preparer',teamId:null,teamName:'Payroll'},candidates:[],status:'current',blocker:null}]:[],current:null,next:null,canAct:true,canManage:true,blocker:null,history:[]});
-function cancellation(overrides:Partial<PayrollCancellationPorts>={}){const calls:string[]=[],ports:PayrollCancellationPorts={clock:{now:()=>42},authorize:a=>a,prepare:async()=>{calls.push('prepare');},currentGrant:async()=>{calls.push('grant');return true;},replay:async()=>{calls.push('replay');return null;},run:async()=>run(),flow:async()=>flow(),commit:async(mutation,result)=>{calls.push('commit:'+mutation.now);return result;},...overrides};return {calls,ports,app:createPayrollCancellationApplication(ports)};}
-const cancelInput={expectedVersion:1,reason:'Reviewed unnecessary draft'};
-describe('Payroll cancellation authority and immutable source state',()=>{
- test('a scoped assignment fails before initialization or replay',async()=>{const f=cancellation();await expect(f.app.cancelPayrollRun({...actor,branchId:'branch'},'run',cancelInput,'key')).rejects.toMatchObject({code:'COMPANY_PAYROLL_SCOPE_REQUIRED'});expect(f.calls).toEqual([]);});
- test('revoked live authority rejects even a previously committed receipt',async()=>{const f=cancellation({currentGrant:async()=>false,replay:async()=>({id:'prior'})});await expect(f.app.cancelPayrollRun(actor,'run',cancelInput,'key')).rejects.toMatchObject({code:'PAYROLL_CANCELLATION_FORBIDDEN'});expect(f.calls).toEqual(['prepare']);});
- test('authorized lost-response replay performs no source or workflow read',async()=>{const f=cancellation({replay:async()=>({id:'prior'}),run:async()=>{throw Error('unexpected source');},flow:async()=>{throw Error('unexpected workflow');}});expect(await f.app.cancelPayrollRun(actor,'run',cancelInput,'key')).toEqual({id:'prior'});expect(f.calls).toEqual(['prepare','grant']);});
- test('stale version and any submitted, approved or posted evidence prevent cancellation',async()=>{for(const patch of [{version:2},{submitted_by:'person'},{approved_by:'person'},{posted_by:'person'},{mode:'final_pay'},{status:'posted'}]){const f=cancellation({run:async()=>run(patch)});await expect(f.app.cancelPayrollRun(actor,'run',cancelInput,'key')).rejects.toBeInstanceOf(BusinessRuleError);expect(f.calls.some(c=>c.startsWith('commit'))).toBe(false);}});
- test('only the creator or named preparer may cancel a fresh ordinary run',async()=>{const denied=cancellation({run:async()=>run({created_by:'other'})});await expect(denied.app.cancelPayrollRun(actor,'run',cancelInput,'key')).rejects.toMatchObject({code:'PAYROLL_CANCELLATION_OWNER_REQUIRED'});const allowed=cancellation({run:async()=>run({created_by:'other'}),flow:async()=>flow('owner')});expect(await allowed.app.cancelPayrollRun(actor,'run',cancelInput,'key')).toMatchObject({status:'cancelled',version:2,cancellationId:'payroll-cancellation-key'});expect(allowed.calls.at(-1)).toBe('commit:42');});
- test('a late atomic commit failure propagates without a successful command result',async()=>{const f=cancellation({commit:async()=>{throw Error('receipt failure');}});await expect(f.app.cancelPayrollRun(actor,'run',cancelInput,'key')).rejects.toThrow('receipt failure');});
+
+describe("native Holding directory SSR", () => {
+  const person = {
+    id: "engagement-b", personId: "person-b", userId: null, engagementId: "engagement-b", companyId: "other-company",
+    branchId: null, departmentId: null, positionId: null, legalName: "Colleague", jobTitle: "Engineer",
+    workEmail: "person-b@example.test", workPhone: null,
+  };
+  const directory = {
+    companies: [{ id: "other-company", slug: "other", name: "Other Company" }],
+    nodes: [], levels: [], positions: [], people: [person],
+  };
+  const incoming = new Headers({
+    host: "holding.example.test", cookie: "__Host-erpx-product=fixture; erpx_company_holding=company",
+    "x-erpx-context-company": "forged", "x-erpx-workspace-department": "forged",
+  });
+
+  async function withNativeReply(
+    handle: (request: IncomingMessage) => { status: number; body: unknown },
+    verify: () => Promise<void>,
+  ) {
+    const server = createServer((request, response) => {
+      const { status, body } = handle(request);
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(body));
+    });
+    const previous = process.env.ERPX_NATIVE_PEOPLE_DIRECTORY_API;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a loopback test address");
+      process.env.ERPX_NATIVE_PEOPLE_DIRECTORY_API = `http://127.0.0.1:${address.port}`;
+      await verify();
+    } finally {
+      if (previous === undefined) delete process.env.ERPX_NATIVE_PEOPLE_DIRECTORY_API;
+      else process.env.ERPX_NATIVE_PEOPLE_DIRECTORY_API = previous;
+      if (server.listening) await new Promise<void>((resolve, reject) =>
+        server.close(error => error ? reject(error) : resolve()));
+    }
+  }
+
+  test("forwards the original cookie and server-resolved scope, including a second Company in the response", async () => {
+    const scoped: WorkContext = {
+      ...actor, branchId: "branch", departmentId: "department",
+      scope: {
+        ...actor.scope, kind: "department", branchId: "branch", branchSlug: "north",
+        departmentId: "department", departmentSlug: "engineering", departmentName: "Engineering",
+      },
+    };
+    const handle = vi.fn((request: IncomingMessage) => {
+      const { url, method, headers } = request;
+      recorded = { url, method, headers };
+      return { status: 200, body: { data: directory } };
+    });
+    let recorded: Pick<IncomingMessage, "url" | "method" | "headers"> | undefined;
+    await withNativeReply(handle, async () =>
+      expect(await nativeHoldingDirectory(scoped, incoming)).toEqual(directory));
+    expect(handle).toHaveBeenCalledOnce();
+    expect(recorded).toMatchObject({
+      method: "GET", url: "/api/v1/holdings/holding/people-public-directory",
+      headers: {
+        host: "holding.example.test", cookie: incoming.get("cookie"),
+        "x-erpx-context-company": "company", "x-erpx-context-assignment": "assignment",
+        "x-erpx-context-revision": "1", "x-erpx-context-assignment-version": "1",
+        "x-erpx-workspace-branch": "north", "x-erpx-workspace-department": "engineering",
+      },
+    });
+  });
+
+  test("rejects unexpected private fields and preserves a native stale-role failure", async () => {
+    const replies = vi.fn()
+      .mockReturnValueOnce({ status: 200, body: { data: { ...directory, people: [{ ...person, privateEmail: "private@example.test" }] } } })
+      .mockReturnValueOnce({ status: 409, body: { error: { code: "WORK_CONTEXT_CHANGED", message: "Reload the workspace." } } });
+    await withNativeReply(replies, async () => {
+      await expect(nativeHoldingDirectory(actor, incoming)).rejects.toMatchObject({
+        status: 503, code: "PEOPLE_PAYROLL_HOLDING_DIRECTORY_UNAVAILABLE",
+      });
+      await expect(nativeHoldingDirectory(actor, incoming)).rejects.toMatchObject({
+        status: 409, code: "WORK_CONTEXT_CHANGED",
+      });
+    });
+  });
+
+  test("reads the complete directory beyond the Leave Calendar response ceiling", async () => {
+    const people = Array.from({ length: 10000 }, (_, i) => ({
+      ...person, id: `engagement-${i}`, engagementId: `engagement-${i}`, personId: `person-${i}`,
+    }));
+    const body = { data: { ...directory, people } };
+    expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(2 * 1024 * 1024);
+    await withNativeReply(() => ({ status: 200, body }), async () => {
+      const result = await nativeHoldingDirectory(actor, incoming);
+      expect(result.people).toHaveLength(people.length);
+      expect(result.people.at(-1)).toEqual(people.at(-1));
+    });
+  });
+
+  test("does not permit a move for an item in a different Company in the native directory", async () => {
+    const authorize = vi.fn();
+    const arrangement = vi.fn();
+    const app = createPeopleMoveApplication(strictPorts<PeopleMovePorts>({
+      authorize, directory: async () => directory, arrangement,
+    }));
+    await expect(app.loadPeopleMove(actor, "person", person.id)).rejects.toMatchObject({ code: "MOVE_SOURCE_NOT_FOUND" });
+    expect(authorize).toHaveBeenNthCalledWith(1, actor, "people.manage");
+    expect(authorize).toHaveBeenNthCalledWith(2, actor, "organization.manage");
+    expect(arrangement).not.toHaveBeenCalled();
+  });
+});
+describe('Payroll cancellation authority (retired TypeScript application)',()=>{
+ test('the TS application is absent and the Rust payroll-run domain owns cancellation',()=>{
+  expect(existsSync(new URL('../../../modules/people-payroll/server/src/application/payroll-cancellation.ts',import.meta.url))).toBe(false);
+  const rs=readFileSync(new URL('../../../modules/people-payroll/server/src/domain/payroll_run.rs',import.meta.url),'utf8');
+  expect(rs).toContain('pub const CANCEL_OPERATION');
+  expect(rs).toContain('pub fn cancellable');
+ });
 });
 const spendingInput:SpendingTemplateInput={expectedVersion:1,reason:'Reviewed approval routing',exceptions:[{positionId:'position',requestKind:null,action:'skip_supervisor',supervisorUserId:null,reason:'Independent accounting approval'}]};
 function spending(overrides:Partial<SpendingTemplatePorts>={}){const commits:unknown[]=[],ports:SpendingTemplatePorts={clock:{now:()=>42},authorize:a=>a,read:async()=>null,activePosition:async()=>true,commit:async(mutation,result)=>{commits.push(mutation);return result;},...overrides};return {commits,app:createSpendingTemplateApplication(ports)};}
@@ -33,7 +140,7 @@ describe('Spending routing exceptions',()=>{
  test('an unavailable position or unnamed independent supervisor fails before commit',async()=>{await expect(spending({activePosition:async()=>false}).app.saveSpendingTemplate(actor,spendingInput,'key')).rejects.toMatchObject({code:'POSITION_INVALID'});await expect(spending().app.saveSpendingTemplate(actor,{...spendingInput,exceptions:[{...spendingInput.exceptions[0],action:'named_supervisor'}]},'key')).rejects.toMatchObject({code:'SUPERVISOR_REQUIRED'});});
  test('accepted routing preserves expected version and one injected decision time',async()=>{const f=spending();expect(await f.app.saveSpendingTemplate(actor,spendingInput,'key')).toEqual({id:'company',version:2});expect(f.commits).toEqual([{actor,input:spendingInput,key:'key',version:2,now:42}]);});
 });
-function deduction(repayments:Array<{id:string;version:number;amount_minor:number}>,components:Array<{code:string;kind:string;amountMinor:number}>){const items:PayrollDeductionItem[]=[{id:'item',engagement_id:'engagement',input_snapshot_json:JSON.stringify({advanceRepayments:repayments}),result_json:JSON.stringify({explanation:{components}})}],stage=vi.fn(()=>({guards:['guard'],steps:['consume']}));return {stage,app:createPayrollDeductionApplication({clock:{now:()=>42},items:async()=>items,stage})};}
+function deduction(repayments:Array<{id:string;version:number;amount_minor:number}>,components:Array<{code:string;kind:string;amountMinor:number}>){const items:PayrollDeductionItem[]=[{id:'item',engagement_id:'engagement',input_snapshot_json:JSON.stringify({advanceRepayments:repayments}),result_json:JSON.stringify({explanation:{components}})}],stage=vi.fn(async()=>({guards:['guard'],steps:['consume']}));return {stage,app:createPayrollDeductionApplication({clock:{now:()=>42},items:async()=>items,stage})};}
 const repayment={id:'installment',version:2,amount_minor:100},component={code:'payroll-advance:installment',kind:'deduction',amountMinor:100};
 describe('Payroll deductions retain independently approved installment provenance',()=>{
  test('each source must match exactly one positive integer deduction component',async()=>{for(const components of [[],[component,component],[{...component,amountMinor:99}]]){const f=deduction([repayment],components);await expect(f.app.preparePayrollDeductionConsumption(actor,'run','journal','receivable','key')).rejects.toMatchObject({code:'PAYROLL_DEDUCTION_SOURCE_CHANGED'});expect(f.stage).not.toHaveBeenCalled();}});
@@ -68,12 +175,12 @@ describe('People workspace public graph and private arrangements',()=>{
  test('a public reader never loads archived or administrative arrangement details',async()=>{const prepare=vi.fn(async()=>{}),ports=strictPorts<PeopleWorkspacePorts>({directory:async()=>({companies:[],nodes:[],levels:[],positions:[],people:[]}),prepare});const result=await createPeopleWorkspaceApplication(ports).peopleWorkspaceData({...actor,iam:{permissions:[],grantablePermissions:[],roleRevision:1,identityVersion:1,principalId:'owner',personId:null,freshUntil:9999999999999}},{status:'archived'});expect(result.canManageStructure).toBe(false);expect(result.archivedPeople).toEqual([]);expect(result.accessOrganization).toBeNull();expect(prepare).toHaveBeenCalledOnce();});
 });
 
-import {createPeopleTemplateApplication,type PeopleTemplatePorts,type PeopleTemplateRepository} from "@erpx/server-people_payroll/application/people-templates";
-import type {TemplateDefinition,TemplateRow,AttributeRow} from "@erpx/server-people_payroll/domain/people-templates";
-import type {IamActor} from "@erpx/server-identity_access/public/iam-context";
-import {createLeaveEvidenceApplication,type LeaveEvidencePorts,type LeaveEvidenceRepository} from "@erpx/server-people_payroll/application/leave-evidence";
-import {peopleExplorerTabs as serverTabs} from "@erpx/server-people_payroll/domain/people-explorer-detail";
-import {peopleExplorerTabs as uiTabs} from "@erpx/feature-people_payroll/lib/people-explorer";
+import {createPeopleTemplateApplication,type PeopleTemplatePorts,type PeopleTemplateRepository} from "@erpx/people-payroll-server/application/people-templates";
+import type {TemplateDefinition,TemplateRow,AttributeRow} from "@erpx/people-payroll-server/domain/people-templates";
+import type {IamActor} from "@erpx/identity-access-server/public/iam-context";
+import {createLeaveEvidenceApplication,type LeaveEvidencePorts,type LeaveEvidenceRepository} from "@erpx/people-payroll-server/application/leave-evidence";
+import {peopleExplorerTabs as serverTabs} from "@erpx/people-payroll-server/domain/people-explorer-detail";
+import {peopleExplorerTabs as uiTabs} from "@erpx/people-payroll-ui/lib/people-explorer";
 const iamActor:IamActor={role:'holding_owner',userId:'owner',assignmentId:'assignment',companyId:'company',sessionId:'session',holdingId:'holding',scopeKind:'holding',scopeNodeId:null,branchId:null,departmentId:null,platform:false};
 const definition:TemplateDefinition={onboardingTasks:['Confirm identity'],offboardingTasks:['Return equipment'],attributes:[]};
 const template=(patch:Partial<TemplateRow>={}):TemplateRow=>({id:'template',name:'Standard',version:1,definition,...patch});
@@ -96,28 +203,28 @@ describe('Leave restricted evidence and retained source identities',()=>{
 });
 test('server section authority preserves every existing UI tab across all object kinds',()=>{for(const kind of ['company','branch','department','team','position','person','level','unassigned'] as const)for(const manage of [true,false])for(const pay of [true,false])expect(serverTabs(kind,manage,pay)).toEqual(uiTabs(kind,manage,pay));});
 
-import {createPeoplePayrollApplication,type PeoplePayrollPorts} from "@erpx/server-people_payroll/application/people-payroll";
-import {createPeopleEvaluationApplication,type PeopleEvaluationPorts,type PeopleEvaluationRepository} from "@erpx/server-people_payroll/application/people-evaluation";
-import {createEvaluationQuerySchema} from "@erpx/server-people_payroll/domain/people-evaluation";
-import {validateEvaluationAiResult,type EvaluationAiFacts} from "@erpx/server-people_payroll/domain/people-evaluation-ai";
-import {createPeopleLifecycleApplication,type PeopleLifecyclePorts,type PeopleLifecycleRepository} from "@erpx/server-people_payroll/application/people-lifecycle";
-import {packageInput} from "@erpx/feature-people_payroll/lib/people-lifecycle";
-import {createLeaveSelfServiceApplication,type LeaveSelfServicePorts} from "@erpx/server-people_payroll/application/leave-self-service";
-import {createPeopleRosterApplication,type PeopleRosterPorts} from "@erpx/server-people_payroll/application/people-roster";
-import {createDirectoryProjectionApplication,type DirectoryProjectionRepository} from "@erpx/server-people_payroll/application/directory-projection";
+import {createPeoplePayrollApplication,type PeoplePayrollPorts} from "@erpx/people-payroll-server/application/people-payroll";
+import {createPeopleEvaluationApplication,type PeopleEvaluationPorts,type PeopleEvaluationRepository} from "@erpx/people-payroll-server/application/people-evaluation";
+import {createEvaluationQuerySchema} from "@erpx/people-payroll-server/domain/people-evaluation";
+import {validateEvaluationAiResult,type EvaluationAiFacts} from "@erpx/people-payroll-server/domain/people-evaluation-ai";
+import {createPeopleLifecycleApplication,type PeopleLifecyclePorts,type PeopleLifecycleRepository} from "@erpx/people-payroll-server/application/people-lifecycle";
+import {packageInput} from "@erpx/people-payroll-ui/lib/people-lifecycle";
+import {createLeaveSelfServiceApplication,type LeaveSelfServicePorts} from "@erpx/people-payroll-server/application/leave-self-service";
+import {createPeopleRosterApplication,type PeopleRosterPorts} from "@erpx/people-payroll-server/application/people-roster";
+import {createDirectoryProjectionApplication,type DirectoryProjectionRepository} from "@erpx/people-payroll-server/application/directory-projection";
 
 function payroll(overrides:Partial<PeoplePayrollPorts<string>>={}){return createPeoplePayrollApplication(strictPorts<PeoplePayrollPorts<string>>({authorize:a=>a,...overrides}));}
 describe('Whole Payroll query authority is independent of database preparation',()=>{
- test('scoped payroll summary and pagination fail before any resource or query port',async()=>{for(const scoped of [{...actor,branchId:'branch'},{...actor,departmentId:'department'}]){await expect(payroll().payrollSummary(scoped)).rejects.toMatchObject({code:'COMPANY_PAYROLL_SCOPE_REQUIRED'});await expect(payroll().payrollRunsPage(scoped)).rejects.toMatchObject({code:'COMPANY_PAYROLL_SCOPE_REQUIRED'});}});
+ test('scoped payroll pagination fails before any resource or query port',async()=>{for(const scoped of [{...actor,branchId:'branch'},{...actor,departmentId:'department'}]){await expect(payroll().payrollRunsPage(scoped)).rejects.toMatchObject({code:'COMPANY_PAYROLL_SCOPE_REQUIRED'});}});
  test('paging cannot substitute a request company for the authorized company',async()=>{const pagedRuns=vi.fn(async()=>({items:[],nextCursor:null,previousCursor:null,hasMore:false})),prepare=vi.fn(async()=>{});await payroll({pagedRuns,prepare}).payrollRunsPage(actor,'cursor');expect(prepare).toHaveBeenCalledWith('holding');expect(pagedRuns).toHaveBeenCalledWith('company','cursor');});
  test('revoked authorization fails before resource initialization even for a read query',async()=>{const prepare=vi.fn(async()=>{});await expect(payroll({authorize:()=>{throw new BusinessRuleError(403,'PERMISSION_REQUIRED','Revoked');},prepare}).payrollRunsPage(actor)).rejects.toMatchObject({code:'PERMISSION_REQUIRED'});expect(prepare).not.toHaveBeenCalled();});
 });
-function evaluation(repository:Partial<PeopleEvaluationRepository<string>>={},overrides:Partial<PeopleEvaluationPorts<string>>={}){const batch=vi.fn(async()=>[]),capture=vi.fn(async(a:WorkContext)=>a),ports=strictPorts<PeopleEvaluationPorts<string>>({repository:strictPorts<PeopleEvaluationRepository<string>>({stageEvaluationAuthorityEffect:id=>'cleanup:'+id,...repository}),clock:{now:()=>42},ids:{newId:()=> 'authority-key'},authorize:a=>a,purchasedHistory:async()=>{},captureAuthority:capture,authorityGuards:()=>['grant-guard'],batch,querySchema:createEvaluationQuerySchema(2026),...overrides});return {batch,capture,app:createPeopleEvaluationApplication(ports)};}
+function evaluation(repository:Partial<PeopleEvaluationRepository<string>>={},overrides:Partial<PeopleEvaluationPorts<string>>={}){const batch=vi.fn(async()=>[]),capture=vi.fn(async(a:WorkContext)=>a),ports=strictPorts<PeopleEvaluationPorts<string>>({repository:strictPorts<PeopleEvaluationRepository<string>>({stageEvaluationAuthorityEffect:async id=>'cleanup:'+id,...repository}),clock:{now:()=>42},ids:{newId:()=> 'authority-key'},authorize:a=>a,purchasedHistory:async()=>{},captureAuthority:capture,authorityGuards:()=>['grant-guard'],batch,querySchema:createEvaluationQuerySchema(2026),...overrides});return {batch,capture,app:createPeopleEvaluationApplication(ports)};}
 describe('Evaluation revalidates authority and retains scope',()=>{
  test('supporting owners receive the same captured selected actor and employee/source scope rather than a reconstructed role',async()=>{const tasks=vi.fn(async()=>({results:[{id:'task',title:'Authorized source'}]})),projects=vi.fn(async()=>({results:[]})),learning=vi.fn(async()=>({results:[]})),f=evaluation({readEvaluationEvidenceSourcesTasksprojectslearning:tasks,readEvaluationEvidenceSourcesTasksprojectslearning2:projects,readEvaluationEvidenceSourcesTasksprojectslearning3:learning}),employee={id:'engagement',personId:'person',name:'Employee',userId:'employee',positionId:null,levelId:null,jobTitle:'Employee',branchId:'branch',departmentId:'department',department:'Department',currency:'THB',startDate:'2026-01-01',endDate:null,version:1};expect(await f.app.evaluationEvidenceSources(actor,employee,'source')).toEqual([{type:'task',id:'task',title:'Authorized source'}]);for(const source of [tasks,projects,learning])expect(source).toHaveBeenCalledWith(actor.companyId,'employee','source','source',actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor);});
  test('an unavailable Performance capability fails before selected authority or private Evaluation sources',async()=>{const f=evaluation({}, {purchasedHistory:async()=>{throw new BusinessRuleError(403,'PACKAGE_REQUIRED','Actual Performance required');}});await expect(f.app.evaluationAuthority(actor)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});expect(f.capture).not.toHaveBeenCalled();expect(f.batch).not.toHaveBeenCalled();});
  test('authority changes during the batch become an explicit access-change error',async()=>{const f=evaluation({}, {batch:async()=>{throw Error('revoked during guard');}});await expect(f.app.evaluationAuthority(actor)).rejects.toMatchObject({status:403,code:'EVALUATION_ACCESS_CHANGED'});});
- test('permission checks receive the freshly captured actor and atomic authority cleanup',async()=>{const captured={...actor,assignmentId:'new-assignment'},authorize=vi.fn((a:WorkContext)=>a),f=evaluation({}, {captureAuthority:async()=>captured,authorize});expect(await f.app.evaluationAuthority(actor,'people.manage')).toBe(captured);expect(authorize).toHaveBeenCalledWith(captured,'people.manage');expect(f.batch).toHaveBeenCalledWith(['grant-guard','cleanup:authority-key']);});
+ test('permission checks receive the freshly captured actor and atomic authority cleanup',async()=>{const captured={...actor,assignmentId:'new-assignment'},authorize=vi.fn((a:WorkContext)=>a),f=evaluation({}, {captureAuthority:async()=>captured,authorize});expect(await f.app.evaluationAuthority(actor,'people.manage')).toBe(captured);expect(authorize).toHaveBeenCalledWith(captured,'people.manage');expect(f.batch).toHaveBeenCalledWith(['grant-guard','cleanup:authority-key'],{companyId:'company',key:'authority-key'});});
  test('employee resolution never expands the owner-supplied visible team facts',async()=>{const f=evaluation({readEvaluationEmployeesRows:async()=>({results:[]})});await expect(f.app.evaluationEmployee(actor,'foreign-engagement')).rejects.toMatchObject({code:'EVALUATION_EMPLOYEE_NOT_FOUND'});});
  test('missing criteria do not manufacture a default evaluation definition',async()=>{const f=evaluation({readEvaluationDefinitionRow:async()=>null});await expect(f.app.evaluationDefinition(actor,'missing','role')).rejects.toMatchObject({code:'EVALUATION_DEFINITION_NOT_FOUND'});});
  test('the evaluation year default is supplied explicitly, including leap years',()=>{expect(createEvaluationQuerySchema(2028).parse({})).toEqual({year:2028});expect(createEvaluationQuerySchema(2026).parse({})).toEqual({year:2026});});
@@ -150,11 +257,11 @@ test('self-service create and edit prepare their outer resource before opening a
  expect(await app.createSelfServiceLeave(actor,input,'key')).toBe(receipt);expect(await app.editSelfServiceLeave(actor,'leave-key',{...input,expectedVersion:1},'key')).toBe(receipt);expect(calls).toEqual(['prepare','transaction','replay','prepare','transaction','replay']);
 });
 
-import {createFinalPayCancellationApplication,type FinalPayCancellationPorts} from '@erpx/server-people_payroll/application/final-pay-cancellation';
-import {finalPayCancellationSchema,type FinalPayCancellationSource,type FinalPayCancellationResult} from '@erpx/server-people_payroll/domain/final-pay-cancellation';
+import {createFinalPayCancellationApplication,type FinalPayCancellationPorts} from '@erpx/people-payroll-server/application/final-pay-cancellation';
+import {finalPayCancellationSchema,type FinalPayCancellationSource,type FinalPayCancellationResult} from '@erpx/people-payroll-server/domain/final-pay-cancellation';
 function finalPaySource(patch:Partial<FinalPayCancellationSource>={}):FinalPayCancellationSource{return {id:'preparation',companyId:'company',runId:'run',taskId:'task',caseId:'case',engagementId:'engagement',version:2,runVersion:3,taskVersion:2,caseVersion:2,status:'prepared',runStatus:'preview',mode:'final_pay',preparedBy:'owner',assigneeId:'owner',taskStatus:'cancelled',caseStatus:'cancelled',clearanceType:'payroll',reviewed:false,originalPreparation:true,originalParentCancellation:true,noMoneyEffects:true,preparationImage:'{}',runImage:'{}',taskImage:'{}',caseImage:'{}',engagementImage:'{}',childrenImage:'{}',eventsImage:'[]',image:'captured-private-owner-image',...patch};}
 const finalPayCancelInput={expectedVersion:2,expectedRunVersion:3,expectedTaskVersion:2,expectedCaseVersion:2,reason:'Close the original preparation after normal HR cancellation'};
-function finalPayCancellation(overrides:Partial<FinalPayCancellationPorts>={}){const mutations:import("@erpx/server-people_payroll/application/final-pay-cancellation").FinalPayCancellationMutation[]=[],calls:string[]=[],ports:FinalPayCancellationPorts={clock:{now:()=>42},authorize:(a,permission)=>{calls.push(permission);return a;},currentAuthority:async()=>{calls.push('current');},schemaAvailable:async()=>true,source:async()=>finalPaySource(),replay:async()=>null,commit:async m=>{mutations.push(m);return m.result;},...overrides};return {calls,mutations,app:createFinalPayCancellationApplication(ports)};}
+function finalPayCancellation(overrides:Partial<FinalPayCancellationPorts>={}){const mutations:import("@erpx/people-payroll-server/application/final-pay-cancellation").FinalPayCancellationMutation[]=[],calls:string[]=[],ports:FinalPayCancellationPorts={clock:{now:()=>42},authorize:(a,permission)=>{calls.push(permission);return a;},currentAuthority:async()=>{calls.push('current');},schemaAvailable:async()=>true,source:async()=>finalPaySource(),replay:async()=>null,commit:async m=>{mutations.push(m);return m.result;},...overrides};return {calls,mutations,app:createFinalPayCancellationApplication(ports)};}
 describe('separate final-pay closure after original parent cancellation',()=>{
  test('preserves all source identities and independent review boundaries in a distinct immutable owner result',async()=>{const f=finalPayCancellation(),result=await f.app.cancelFinalPayPreparation(actor,'run',finalPayCancelInput,'actual-key');expect(result).toEqual({id:'preparation',runId:'run',taskId:'task',caseId:'case',status:'cancelled',version:3,runVersion:4,taskVersion:2,caseVersion:2,cancellationId:'final-pay-cancel-event-actual-key'});expect(f.mutations).toEqual([{actor,source:finalPaySource(),input:finalPayCancelInput,key:'actual-key',now:42,result}]);expect(f.calls).toEqual(['payroll.prepare','current']);});
  test('does not discharge an active clearance, normal paid final pay or an unsupported native source',async()=>{for(const patch of [{caseStatus:'scheduled'},{taskStatus:'pending'},{originalParentCancellation:false},{originalPreparation:false},{mode:'production'},{runStatus:'in_review'},{runStatus:'approved'},{runStatus:'posted'},{reviewed:true},{noMoneyEffects:false},{clearanceType:'finance'},{status:'cancelled'}]){const f=finalPayCancellation({source:async()=>finalPaySource(patch)});await expect(f.app.cancelFinalPayPreparation(actor,'run',finalPayCancelInput,'actual-key')).rejects.toMatchObject({code:'FINAL_PAY_CANCELLATION_UNAVAILABLE'});expect(f.mutations).toEqual([]);}});

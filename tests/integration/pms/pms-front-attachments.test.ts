@@ -1,16 +1,20 @@
-import {afterAll,afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest';
-import {packageGrantStore,readCompanyPackageGrants} from '@erpx/server-commercial/public/package-grants';
+import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
+import {createFrontPmsAttachments} from "@erpx/pms-server/application/front-attachments";
+import {createNativeAttachmentCommandClient,nativeAttachmentCommandFailure} from "@erpx/files-server/public/native-attachments";
+
+import {packageGrantStore,readCompanyPackageGrants} from '@erpx/commercial-server/public/package-grants';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {seedExpenseCompany} from "../../../fixtures/expenses/company";
-import {pmsCommand} from "../../../packages/server-pms/src/public/pms";
-import {frontPmsAttachmentRequest} from "@erpx/server-pms/public/pms/front-attachments";
-import {attachmentContent,scanAttachmentNow} from "@erpx/server-files/public/attachments/service";
+import {pmsCommand} from "../../../modules/pms/server/src/public/pms";
+import {frontPmsAttachmentRequest} from "@erpx/pms-server/public/pms/front-attachments";
+import {attachmentContent,scanAttachmentNow} from "@erpx/files-server/public/attachments/service";
 import {seedAttachmentSet} from '../../support/helpers/attachment-v2';
-import type {FileStore} from '@erpx/server-runtime/public/runtime/types';
-import {attachmentApiBase} from "@erpx/feature-files/lib/attachment-client";
-vi.mock("@erpx/server-runtime/adapters/runtime",async()=>{const {env}=await import("../../support/runtime-env");return {holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env};});
+import type {FileStore} from '@erpx/platform-runtime-server/public/runtime/types';
+import {attachmentApiBase} from "@erpx/files-ui/lib/attachment-client";
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",async()=>{const {env}=await import("../../support/runtime-env");return {holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env};});
 // This adapter/security test uses a scanner double; real ClamAV has separate acceptance.
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'Scanner double',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'Scanner double',definitionUpdatedAt:Date.now()})}));
+vi.mock("@erpx/files-server/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'Scanner double',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'Scanner double',definitionUpdatedAt:Date.now()})}));
+describe("PostgreSQL PMS Front attachments", () => {
 const db=env.H001_DB;
 let fixture:Awaited<ReturnType<typeof seedExpenseCompany>>,propertyId:string,taskId:string;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);process.env.ERPX_ATTACHMENTS_V2='true';});
@@ -110,7 +114,7 @@ it.each(['disabled','enforced'] as const)('preserves original Hotel quarantine a
 });
 
 it('waits for an actual fenced Hotel source writer before its first snapshot and reads two Companies without hidden transaction retries',async()=>{
- const {measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{companyPurchaseReadLocks}=await import('@erpx/server-commercial/public/purchase-command-boundary');
+ const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{companyPurchaseReadLocks}=await import('@erpx/commercial-server/public/purchase-boundary-client');
  const other=await seedExpenseCompany(db,env.H001_FILES),second=await hotelRows(other);await purchase('active');await purchase('active',other.company);vi.stubEnv('ERPX_PMS_PACKAGE_ENFORCEMENT','enforced');
  const sources=[{actor:fixture.owner,propertyId,taskId},{actor:other.owner,...second}],files:{actor:typeof fixture.owner;propertyId:string;taskId:string;linkId:string}[]=[];
  for(const source of sources){const evidence=await seedAttachmentSet(db,source.actor,{targetType:'pms_task',targetId:source.taskId,componentKind:'action',purposeKey:'room_photo',expectedTargetVersion:1,mediaType:'image/png'}),objectKey=await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(evidence.sourceId).first<string>('object_key');if(!objectKey)throw Error('ACTUAL_HOTEL_FILE_REQUIRED');await env.H001_FILES.put(objectKey,'Retained private room evidence');files.push({...source,linkId:evidence.linkId});}
@@ -120,4 +124,80 @@ it('waits for an actual fenced Hotel source writer before its first snapshot and
  const parallel=`hotel_parallel_${crypto.randomUUID().replaceAll('-','')}`;
  await db.exec(`CREATE FUNCTION ${parallel}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.1);UPDATE pms_records SET version=version WHERE id=CASE WHEN NEW.link_id='${files[0].linkId}' THEN '${taskId}' ELSE '${second.taskId}' END;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${parallel} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id IN ('${files[0].linkId}','${files[1].linkId}') AND NEW.outcome='allowed') EXECUTE FUNCTION ${parallel}()`);
  try{const observed=await measureReads(()=>Promise.all(files.map(file=>attachmentContent(db,env.H001_FILES,file.actor,file.linkId,'original'))));expect(observed.result).toHaveLength(2);for(const result of observed.result)expect(await result.object.text()).toBe('Retained private room evidence');expect(observed.metrics.transactionRetries??0).toBe(0);expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.serializationFailures??0).toBe(0);}finally{await db.exec(`DROP TRIGGER ${parallel} ON attachment_access_events;DROP FUNCTION ${parallel}()`);}
+});
+
+});
+
+it('preflights the Front set before forwarding a signed bind and keeps Rust refusals', async () => {
+ const setId = 'front-record%set';
+ const actor = {
+  userId: 'staff', name: 'Staff', email: 'staff@example.test', assignmentId: 'assignment',
+  role: 'holding_owner', companyId: 'hotel', branchId: null, departmentId: null,
+  holdingId: 'h001' as const, holdingSlug: 'acme', holdingName: 'Acme',
+  scope: {kind: 'holding' as const, holdingId: 'h001' as const, holdingSlug: 'acme', holdingName: 'Acme', companyId: 'hotel'},
+  assignmentScope: 'holding' as const, inherited: false, modules: ['pms'],
+  assignments: [], workspaces: [],
+  authority: {sessionId: 'session', revision: 7, assignmentVersion: 2},
+  iam: {roleRevision: 1, identityVersion: 1, permissions: ['pms.read'], grantablePermissions: [], principalId: 'principal', personId: null, freshUntil: null},
+ };
+ const transport = vi.fn(async (_url: URL, _headers: Headers, _body: string) => new Response());
+ const config = {privateBaseUrl: 'http://127.0.0.1:3177', holdings: [
+  {origin: 'https://acme.example.test', holdingSlug: 'acme', holdingId: 'h001'},
+ ], timeoutMs: 1000};
+ const data = {setId, version: 2, manifest: [{
+  linkId: 'link', sourceId: 'source', purposeKey: 'hotel_photo',
+  checksumSha256: 'a'.repeat(64), mediaType: 'image/png', bytes: 24,
+ }]};
+ const context = {
+  userId: actor.userId, holdingId: actor.holdingId, companyId: actor.companyId,
+  branchId: null, departmentId: null, branchSlug: null, departmentSlug: null,
+  assignmentId: actor.assignmentId, assignmentVersion: 2, revision: 7,
+  role: actor.role, scopeKind: actor.assignmentScope, modules: actor.modules,
+  permissions: actor.iam.permissions, expiresAt: Date.now() + 10_000,
+ };
+ transport.mockResolvedValueOnce(Response.json({data, context}));
+ const setTarget = vi.fn().mockResolvedValue({target_type: 'pms_reservation'});
+ const {frontPmsAttachmentRequest: bind} = createFrontPmsAttachments({
+  repository: async () => ({
+   setTarget, linkSet: vi.fn(), upload: vi.fn(), attachmentContent: vi.fn(),
+   attachmentLinkStatus: vi.fn(), completeAttachmentUpload: vi.fn(),
+   createAttachmentSet: vi.fn(), listAttachmentSets: vi.fn(), reserveAttachmentFile: vi.fn(),
+  }),
+  require: vi.fn(),
+  error: (status, code, message) => Object.assign(new Error(message), {status, code}),
+  origin: () => 'https://acme.example.test',
+  readBody: vi.fn(),
+  reply: (data, status) => ({data, status}),
+  content: vi.fn(),
+  attachmentCommand: {
+   raw: JSON.stringify(config),
+   create: () => createNativeAttachmentCommandClient(config, transport),
+   failure: error => nativeAttachmentCommandFailure(error) ?? null,
+  },
+ });
+ const path = ['attachment-sets', setId, 'bind'];
+ const requestForBind = (body: string) => new Request('https://acme.example.test/api/v1/front/acme/hotel/pms/attachment-sets/set/bind', {
+  method: 'POST',
+  headers: {host: 'acme.example.test', origin: 'https://acme.example.test', cookie: 'product=opaque', 'Idempotency-Key': 'pms-bind-test'},
+  body,
+ });
+ await expect(bind(requestForBind('{"expectedTargetVersion":1}'), actor, path))
+  .resolves.toEqual({status: 200, data});
+ const [url, headers, body] = transport.mock.calls[0];
+ expect(url.pathname).toBe('/api/v1/holdings/acme/pms/front/attachment-sets/front-record%25set/bind');
+ expect(headers.get('cookie')).toBe('product=opaque');
+ expect(headers.get('idempotency-key')).toBe('pms-bind-test');
+ expect(headers.get('x-erpx-context-company')).toBe(actor.companyId);
+ expect(headers.get('x-erpx-context-revision')).toBe('7');
+ expect(JSON.parse(body)).toEqual({expectedTargetVersion: 1});
+
+ setTarget.mockResolvedValueOnce({target_type: 'journal'});
+ await expect(bind(requestForBind('malformed'), actor, path)).rejects.toMatchObject({status: 404, code: 'NOT_FOUND'});
+ expect(transport).toHaveBeenCalledTimes(1);
+
+ transport.mockResolvedValueOnce(Response.json({
+  error: {code: 'ATTACHMENT_UPLOAD_FREEZE', message: 'File binding is briefly paused for storage reconciliation.'},
+ }, {status: 503}));
+ await expect(bind(requestForBind('{"expectedTargetVersion":1}'), actor, path))
+  .rejects.toMatchObject({status: 503, code: 'ATTACHMENT_UPLOAD_FREEZE'});
 });

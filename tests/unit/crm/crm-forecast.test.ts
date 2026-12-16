@@ -1,59 +1,20 @@
-import {it,expect} from 'vitest';
-import {crmForecast,crmForecastDecimal} from "@erpx/server-crm/public/rules/crm-forecast";
-it('retains exact totals beyond safe Number aggregation and rounds each weighted opportunity half up',()=>{
- const rows=[{opportunity_id:'a',stage:'discovery',currency:'THB',expected_minor:'9007199254740991'},{opportunity_id:'b',stage:'negotiation',currency:'THB',expected_minor:'9007199254740991'},{opportunity_id:'c',stage:'proposal',currency:'USD',expected_minor:'1'},{opportunity_id:'d',stage:'lost',currency:'USD',expected_minor:'9000'},{opportunity_id:'e',stage:'won',currency:'USD',expected_minor:'123'}];
- const result=crmForecast(rows);
- expect(result.THB).toEqual({unweightedMinor:'18014398509481982',weightedMinor:'9007199254740991',wonMinor:'0'});
- expect(result.USD).toEqual({unweightedMinor:'1',weightedMinor:'1',wonMinor:'123'});
- expect(crmForecastDecimal(result.THB.unweightedMinor)).toBe('180143985094819.82');
-});
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, test } from 'vitest';
 
-import {afterEach,vi} from 'vitest';
-import {createElement} from 'react';
-import {renderToStaticMarkup} from 'react-dom/server';
-import {crmCommandAllowed,marketingCommandAllowed,type CRMPurchaseControls} from '@erpx/feature-crm/lib/purchase-controls';
-import {createCRMCommandAttempt,type CRMCommandAttempt} from '@erpx/feature-crm/lib/command-attempt';
-import {createCRMCommandFetch,crmFormUnchanged,validCRMAcknowledgement} from '@erpx/feature-crm/lib/command-fetch';
-import {CRMConsole} from '@erpx/feature-crm/components/crm-console';
-import {CRMActivityConsole} from '@erpx/feature-crm/components/crm-activity-console';
-import {MarketingConsole} from '@erpx/feature-marketing/components/marketing-console';
-vi.mock('next/navigation',()=>({useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}),usePathname:()=>'/holdings/acme/crm',useSearchParams:()=>new URLSearchParams()}));
-afterEach(()=>vi.unstubAllGlobals());
-const activeCRM:CRMPurchaseControls={newWork:true,settleExisting:true,history:true,revision:'opaque-customer'},drainingCRM={...activeCRM,newWork:false},historyCRM={...drainingCRM,settleExisting:false};
-it('separates new CRM qualification and identities from retained actual customer and activity settlement without requiring Marketing for staff attribution',()=>{
- for(const input of [{},{action:'qualify'},{action:'reopen'},{domain:'identity',action:'create-account'},{domain:'identity',action:'create-contact'}])expect(crmCommandAllowed(drainingCRM,input)).toBe(false);
- for(const input of ['disqualify','reassign','link-quote','negotiate','win','lose','complete','cancel'].map(action=>({action}))){expect(crmCommandAllowed(drainingCRM,input)).toBe(true);expect(crmCommandAllowed(historyCRM,input)).toBe(false);}
- const references={marketing:historyCRM,hotel:historyCRM};expect(crmCommandAllowed(activeCRM,{sourceKind:'staff'},references)).toBe(true);expect(crmCommandAllowed(activeCRM,{campaignId:'campaign'},references)).toBe(false);expect(crmCommandAllowed(activeCRM,{domain:'identity',action:'link-guest'},references)).toBe(false);expect(crmCommandAllowed(activeCRM,{action:'win-pms'},references)).toBe(false);expect(crmCommandAllowed(drainingCRM,{domain:'identity',action:'guest-sharing',state:'revoked'},{marketing:historyCRM,hotel:drainingCRM})).toBe(true);
- expect(marketingCommandAllowed(drainingCRM,{entity:'asset'})).toBe(false);expect(marketingCommandAllowed(drainingCRM,{entity:'asset',action:'activate'})).toBe(false);for(const action of ['reject','retire','record-engagement','link-cost'])expect(marketingCommandAllowed(drainingCRM,{action})).toBe(true);expect(marketingCommandAllowed(drainingCRM,{action:'handoff'},historyCRM)).toBe(false);expect(marketingCommandAllowed(drainingCRM,{action:'handoff'},drainingCRM)).toBe(true);
-});
-it('retains the exact CRM key through a lost response truncated JSON and incomplete successful acknowledgement',async()=>{
- const keys:string[]=[],request=createCRMCommandFetch(async(_url,init)=>{keys.push(new Headers(init?.headers).get('Idempotency-Key')!);if(keys.length===1)throw Error('Lost original customer response');if(keys.length===2)return new Response('truncated');if(keys.length===3)return Response.json({data:{id:'lead'}});if(keys.length===4)return Response.json({data:{id:'lead',version:0}});return Response.json({data:{id:'lead',version:2}});}),input={method:'POST',body:'{"id":"lead","action":"disqualify","expectedVersion":1}'};
- await expect(request('/crm',input)).rejects.toThrow('Lost original customer response');for(let i=0;i<3;i++)await request('/crm',input);expect(request.hasAttempt('/crm',input.body)).toBe(true);await request('/crm',input);expect(request.hasAttempt('/crm',input.body)).toBe(false);await request('/crm',input);expect(new Set(keys.slice(0,5)).size).toBe(1);expect(keys[5]).not.toBe(keys[0]);
-});
-it('holds original Company role payload and submitted form revision until an uncertain customer command is resolved',()=>{
- const attempts=createCRMCommandAttempt(),completion={form:{} as HTMLFormElement,formEditVersion:'submitted'},original:CRMCommandAttempt={path:'/crm',body:'original customer decision',context:'Company:Sales:1',completion};attempts.unresolved(original);expect(()=>attempts.select({...original,body:'newer decision'},original.context)).toThrow('Retry the submitted customer change first');expect(()=>attempts.select(original,'different Company role')).toThrow('workspace changed');expect(attempts.select({...original,completion:{...completion,formEditVersion:'later'}},original.context)).toBe(original);expect(attempts.retry()?.completion?.formEditVersion).toBe('submitted');attempts.resolved(original);expect(attempts.select({...original,body:'newer decision'},original.context).body).toBe('newer decision');
-});
-it('only positive parsed customer acknowledgements clear the captured revision and preserve later local edits',async()=>{
- const form={isConnected:true,getAttribute:()=>'newer-customer-edit'} as unknown as HTMLFormElement,completion={form,formEditVersion:'submitted'},events:Event[]=[];vi.stubGlobal('window',{dispatchEvent:(event:Event)=>{events.push(event);return true;}});const request=createCRMCommandFetch(async()=>Response.json({data:{id:'lead',version:2}}));await request('/crm',{body:'submitted'},completion);const saved=events.find(event=>event.type==='erpx:record-command-saved') as CustomEvent;expect(saved.detail.crmAcknowledged).toBe(true);expect(saved.detail.formEditVersion).toBe('submitted');expect(crmFormUnchanged(saved.detail)).toBe(false);for(const value of [null,{},[],{id:''},{id:'lead'},{id:'lead',version:0},{id:'lead',version:1.5}])expect(validCRMAcknowledgement(value)).toBe(false);
-});
-it('releases definite failed customer keys while retaining keys whose work context response is uncertain',async()=>{
- const keys:string[]=[],request=createCRMCommandFetch(async(_url,init)=>{keys.push(new Headers(init?.headers).get('Idempotency-Key')!);return Response.json({error:{code:keys.length<3?'PACKAGE_DRAINING':'WORK_CONTEXT_CHANGED'}},{status:409});}),input={body:'original submission'};await request('/crm',input);expect(request.hasAttempt('/crm',input.body)).toBe(false);await request('/crm',input);expect(keys[1]).not.toBe(keys[0]);await request('/crm',input);await request('/crm',input);expect(keys[3]).toBe(keys[2]);expect(request.hasAttempt('/crm',input.body)).toBe(true);
-});
-function triggerDisabled(html:string,label:string){const escaped=label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),match=html.match(new RegExp(`<button([^>]*)>${escaped}</button>`));expect(match,`Expected server trigger ${label}`).not.toBeNull();return /\sdisabled(?:=|\s|$)/.test(match![1]);}
-it('renders CRM drawer triggers from server purchase flags while preserving retained decisions and withholding private source snapshots',()=>{
- const references={marketing:historyCRM,hotel:historyCRM},data={items:[],branches:[],campaigns:[],forecast:{},canCreate:true,purchase:drainingCRM,referencePurchases:references},landing=renderToStaticMarkup(createElement(CRMConsole,{base:'/holdings/acme',data}));expect(triggerDisabled(landing,'Create lead assigned to me')).toBe(true);expect(landing).not.toContain('name="contactDetail"');
- const detail={row:{id:'lead',version:1,status:'open'},companyCurrency:'THB',recipients:[],customers:[],quotes:[],sales:[],reservations:[],guestCandidates:[],sourceOrders:[],sourceSupport:[],sourceFollowups:[],history:[],canAct:true,canManage:false,purchase:drainingCRM,referencePurchases:references},current=renderToStaticMarkup(createElement(CRMConsole,{base:'/holdings/acme',detail}));expect(triggerDisabled(current,'Qualify and create opportunity')).toBe(true);expect(triggerDisabled(current,'Disqualify lead')).toBe(false);expect(current).not.toContain('name="reason"');
- const activities={lead:{id:'lead',title:'Retained prospect',status:'open',stage:null,version:1},items:[],history:[],recipients:[],canCreate:true,canManage:false,purchase:drainingCRM},activity=renderToStaticMarkup(createElement(CRMActivityConsole,{base:'/holdings/acme',data:activities}));expect(triggerDisabled(activity,'Schedule lead activity')).toBe(true);for(const secret of ['company_package_grants','authority_json','assignment_permissions','consent_evidence','source_witness'])expect(landing+current+activity).not.toContain(secret);
-});
-it('keeps Marketing retirement review and existing handoff separate from new addon work in initial server content',()=>{
- const data={assets:[{id:'asset',name:'Reviewed content',kind:'content',status:'active',version:2},{id:'draft',name:'Draft content',kind:'content',status:'draft',version:1}],candidates:[],branches:[],campaignSummary:[],campaigns:[],canLinkCost:false,costSources:[],formReadiness:[],contentPublications:[],canWrite:true,costHistory:false,purchase:drainingCRM},html=renderToStaticMarkup(createElement(MarketingConsole,{base:'/holdings/acme',data}));expect(triggerDisabled(html,'Create campaign')).toBe(true);expect(triggerDisabled(html,'Draft marketing asset')).toBe(true);expect(triggerDisabled(html,'Capture consented lead')).toBe(true);expect(triggerDisabled(html,'Retire marketing asset · Reviewed content')).toBe(false);expect(triggerDisabled(html,'Review marketing asset · Draft content')).toBe(false);expect(html).not.toContain('name="consentEvidence"');
- const detail={candidate:{id:'candidate',status:'pending',version:1},history:[],canWrite:true,canHandoff:true,purchase:drainingCRM,handoffPurchase:historyCRM},blocked=renderToStaticMarkup(createElement(MarketingConsole,{base:'/holdings/acme',detail}));expect(triggerDisabled(blocked,'Create CRM lead')).toBe(true);expect(triggerDisabled(blocked,'Record')).toBe(false);
-});
+const owner = resolve(__dirname, '../../../modules/crm/server/src');
 
-import {createCRMAnalyticsApplication,type CRMAnalyticsRepository} from '@erpx/server-crm/application/analytics';
-import {AnalyticsReport} from '@erpx/feature-runtime/components/executive/analytics-report';
-it('keeps native Marketing submissions and handoffs visible while unavailable CRM and Finance report sources are never read or fabricated as zero',async()=>{
- const denied=async()=>{throw Error('UNAVAILABLE_REPORT_SOURCE_WAS_READ');},repository:CRMAnalyticsRepository={options:denied,baseRows:denied,revenue:denied,events:denied,overdue:denied,touches:denied,qualificationEvents:denied,costs:denied,async candidates(){return [{id:'owned-candidate',crm_lead_id:'private-crm-lead',status:'handed_off',created_at:1,attribution_json:'{}'},{id:'pending-candidate',crm_lead_id:null,status:'pending',created_at:2,attribution_json:'{}'}];}},access={crm:false,marketing:true,hotel:false,costs:false,salesRevenue:false,hotelRevenue:false,revision:'opaque-report'},app=createCRMAnalyticsApplication({actor:{branchId:null},access,clock:{now:()=>42},authorize(){},repository}),report=await app.marketingAnalytics({from:'2026-09-01',to:'2026-09-30'});
- expect(report.metrics.map(row=>[row.id,row.value])).toEqual([['received',2],['pending',1],['handed_off',1],['qualified',null],['won',null]]);expect(report.firstTouch).toEqual([]);expect(report.lastTouch).toEqual([]);expect(report.unattributed).toBeNull();expect(JSON.stringify(report)).not.toContain('private-crm-lead');
- const html=renderToStaticMarkup(createElement(AnalyticsReport,{kind:'marketing',base:'/holdings/acme',report:{...report,access},options:{branches:[],properties:[{id:'private-hotel',name:'Private Hotel'}],campaigns:[],owners:[{id:'private-sales-owner',name:'Private Sales'}],access}}));expect(html).not.toContain('private-hotel');expect(html).not.toContain('private-sales-owner');expect(html).toContain('No data');expect(html).toContain('CRM outcome and attribution details are unavailable');expect(html).toContain('Finance cost history is unavailable');
+/** wave16 lane273: TS crmForecast retired with zero prod consumers; the Rust
+ * successor in domain/workspace_detail.rs owns per-opportunity half-up
+ * weighting (see its forecast_weights_half_up_skips_lost_and_never_mixes_currencies
+ * test for the exact totals). Pin TS absence and the Rust successor here. */
+describe('crm forecast retired to Rust', () => {
+  test('TS forecast modules are absent; Rust successor owns the weighting', () => {
+    expect(existsSync(resolve(owner, 'domain/crm-forecast.ts'))).toBe(false);
+    expect(existsSync(resolve(owner, 'public/rules/crm-forecast.ts'))).toBe(false);
+    const rust = readFileSync(resolve(owner, 'domain/workspace_detail.rs'), 'utf8');
+    expect(rust).toContain('Exact successor of the retained TypeScript `crmForecast`');
+    expect(rust).toContain('forecast_weights_half_up_skips_lost_and_never_mixes_currencies');
+    expect(rust).toContain('weighted_minor');
+  });
 });

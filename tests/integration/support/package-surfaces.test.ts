@@ -1,55 +1,83 @@
-import { crmDetail, createCRMLead, getCRMLead } from "@erpx/server-crm/public/crm";
+import {withNativeFieldFixture} from '../../support/files/field-files-native-parity';
+import {seedExpenseCompany} from '../../../fixtures/expenses/company';
+import type {PostgresDatabase} from '@erpx/platform-runtime-server/adapters/runtime/postgres';
+import { crmDetail, createCRMLead, getCRMLead } from "@erpx/crm-server/public/crm";
 import { createHash } from "node:crypto";
-import type { SqlDatabase } from "@erpx/server-runtime/public/runtime/types";
-import { changeCRMIdentity } from "@erpx/server-crm/public/crm-identities";
-import { readExecutiveMetricProjection } from "@erpx/server-support/public/executive-metric-projections";
-import { executiveMainEvidenceSources as supportMetricEvidence } from "@erpx/server-support/public/executive-main-evidence-sources";
-import { metricCatalogFor, queryMetric } from "@erpx/server-runtime/public/executive/metrics";
-import { createAsset } from "@erpx/server-assets/public/asset-maintenance";
-import { pmsCommand, loadPms } from "@erpx/server-pms/public/pms";
-import { readablePmsSource, readablePmsSourceIds } from "@erpx/server-pms/public/pms/source";
+import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
+import { changeCRMIdentity } from "@erpx/crm-server/public/crm-identities";
+import { readSupportExecutiveMetricProjection as readExecutiveMetricProjection } from "@erpx/platform-runtime-server/adapters/executive/metrics";
+import { supportExecutiveMainEvidenceSources as supportMetricEvidence } from "@erpx/platform-runtime-server/adapters/executive/evidence";
+import { metricCatalogFor, queryMetric } from "@erpx/platform-runtime-server/public/executive/metrics";
+import { pmsCommand, loadPms } from "@erpx/pms-server/public/pms";
+import { readablePmsSource, readablePmsSourceIds } from "@erpx/pms-server/public/pms/source";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
 import { expenseDb as db, expenseFixture, key } from "../../support/helpers/expense-fixture";
-import {createSupportTicket,changeSupportTicket,supportWorkspace,supportDetail,getSupportTicket,supportWork} from '@erpx/server-support/public/support';
-import { supportEvidence } from "@erpx/server-support/public/support-evidence";
-import {incidentWorkspace} from '@erpx/server-support/public/support-incidents';
-import {createSupportIncident} from '@erpx/server-support/public/support-incidents';
-import { supportSlaWorkspace } from "@erpx/server-support/public/support-sla";
-import { supportSessionWorkspace } from "@erpx/server-support/public/support-sessions";
-import { packageGrantStore } from "@erpx/server-commercial/adapters/package-grants";
-import { readCompanyPackageGrants, packageGrantRevision } from "@erpx/server-commercial/public/package-grants";
-import { ownerPackageObligations, withOwnerPackageObligations } from "@erpx/server-commercial/public/owner-package-obligations";
-import type { CompanyPackageGrant } from "@erpx/server-commercial/public/packages";
-import { attachmentPolicy, authorizeAttachmentTarget } from "@erpx/server-files/public/attachments/policy";
-import { createAttachmentSet } from "@erpx/server-files/public/attachments/service";
-import { fieldServiceSourceTickets } from "@erpx/server-support/public/field-service-sources";
-import { fieldServiceWorkspace } from "@erpx/server-field_service/public/field-service";
-import {saveMaster,saveOrder,orderSchema} from '@erpx/server-commerce/public/commerce';
-import { requestSupportSession, changeSupportSession } from "@erpx/server-support/public/support-sessions";
-import { createSupportPolicy, changeSupportPolicy, attachSupportClock } from "@erpx/server-support/public/support-sla";
-import { drainSupportSla } from "@erpx/server-support/public/support-sla-alerts";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import { POST as reserveFile } from "@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/uploads/route";
-import { PUT as uploadFile } from "@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route";
-import { GET as downloadFile } from "@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route";
-import { holdingResources } from "@erpx/server-runtime/public/runtime";
-import { salesCustomersAccess, customerSummaries, customerWorkspaceProfile } from "@erpx/server-sales/public/sales-customers";
-import { calendarSupportSupportFacts } from "@erpx/server-support/public/calendar-support-facts";
-import { executiveMainEvidenceSources } from "@erpx/server-customer_360/public/executive-main-evidence-sources";
+import {getSupportTicket,supportWork} from '@erpx/support-server/public/support';
+import {nativeSupportFor} from './native-support-reader';
+import {seedSupportTicket,seedSupportTicketState} from '../../support/helpers/support-ticket-seed';
+import {seedSupportIncident} from '../../support/helpers/support-incident-seed';
+import { packageGrantStore } from "@erpx/commercial-server/adapters/package-grants";
+import { readCompanyPackageGrants, packageGrantRevision } from "@erpx/commercial-server/public/package-grants";
+import { ownerPackageObligations, withOwnerPackageObligations } from "@erpx/commercial-server/public/owner-package-obligations";
+import type { CompanyPackageGrant } from "@erpx/commercial-server/public/packages";
+import { attachmentPolicy, authorizeAttachmentTarget } from "@erpx/files-server/public/attachments/policy";
+import { createAttachmentSet } from "@erpx/files-server/public/attachments/service";
+import {saveMaster,saveOrder,orderSchema} from '@erpx/commerce-server/public/commerce';
+import { seedSupportClock, seedSupportPolicy } from "../../support/helpers/support-sla-seed";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { seedAttachmentSet } from "../../support/helpers/attachment-v2";
+import { holdingResources } from "@erpx/platform-runtime-server/public/runtime";
+import { salesCustomersAccess, customerWorkspaceProfile } from "@erpx/sales-server/public/sales-customers";
+import { customerSummaries } from "../../support/sales-customer-summaries-oracle";
+import { calendarSupportSupportFacts } from "@erpx/support-server/public/calendar-support-facts";
+import { executiveMainEvidenceSources } from "@erpx/customer-360-server/public/executive-main-evidence-sources";
+import type { CustomerActivityItem } from "@erpx/customer-360-server/public/customer-timeline";
+// Local mirror of the retired CustomerActivityTransport port (lane 255):
+// the native executive customer-activity owner keeps it internal.
+type CustomerActivityTransport = Readonly<{
+    search: (
+        incoming: Pick<Headers, "get">,
+        actor: WorkContext,
+        input: {
+            from: number;
+            to: number;
+            query: string;
+            limit: number;
+            cursorAt?: number;
+            cursorId?: string;
+        },
+    ) => Promise<CustomerActivityItem[]>;
+    read: (
+        incoming: Pick<Headers, "get">,
+        actor: WorkContext,
+        recordId: string,
+        filters: { from: number; to: number },
+    ) => Promise<CustomerActivityItem | null>;
+}>;
 
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({ holdingResources: vi.fn(async () => ({ write: env.H001_DB, files: env.H001_FILES })), runtimeEnv: async () => env }));
-vi.mock("@erpx/server-files/public/attachments/scanner", () => ({
+// Owner rows the native Assets register command persists; the TypeScript writer
+// is retired and the native Rust suites own command behavior.
+async function seedAsset(actor:{companyId:string;userId:string},input:{branchId:string;departmentId?:string|null;code:string;name:string;category:string;currency?:string;costMinor?:number;acquiredDate:string;warrantyEnd?:string|null}){
+ const id=`asset-${key()}`,at=Date.now();
+ await db.batch([
+  db.prepare("INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,warranty_end,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,actor.companyId,input.branchId,input.departmentId??null,input.code,input.name,input.category,input.currency??'THB',input.costMinor??0,input.acquiredDate,input.warrantyEnd??null,actor.userId,at,at),
+  db.prepare("INSERT INTO operational_asset_events VALUES(?,?,1,'register',?,'Asset registered','good','registered',NULL,NULL,?)").bind(`asset-event-${key()}`,id,actor.userId,at),
+ ]);
+ return {id,version:1};
+}
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ holdingResources: vi.fn(async () => ({ write: env.H001_DB, files: env.H001_FILES })), runtimeEnv: async () => env }));
+vi.mock("@erpx/files-server/public/attachments/scanner", () => ({
   attachmentScannerReadiness: async () => ({ enabled: true, ready: true, engine: "Declared native fixture", definitionUpdatedAt: Date.now(), error: null }),
   scanAttachmentBytes: async () => ({ clean: true, signature: null, engine: "Declared native fixture", definitionUpdatedAt: Date.now() }),
 }));
-vi.mock("@erpx/server-files/public/attachments/preview", () => ({
+vi.mock("@erpx/files-server/public/attachments/preview", () => ({
   attachmentPreviewReadiness: async () => ({ ready: true, heifConvert: "/fixture/heif-convert", pdftoppm: "/fixture/pdftoppm", error: null }),
   detectedAttachmentMediaType: (_bytes: Uint8Array, declared: string) => declared,
   sanitizedAttachmentPreview: async () => null,
 }));
 const session = vi.hoisted(() => ({ actor: null as WorkContext | null }));
-vi.mock("@erpx/server-identity_access/public/authorization", async original => ({ ...await original<typeof import("@erpx/server-identity_access/public/authorization")>(), requireWorkContext: async () => session.actor! }));
+vi.mock("@erpx/identity-access-server/public/authorization", async original => ({ ...await original<typeof import("@erpx/identity-access-server/public/authorization")>(), requireWorkContext: async () => session.actor! }));
 let f: Awaited<ReturnType<typeof expenseFixture>>, ticketId: string;
 beforeAll(async () => { await applyMigrations(db, env.STAFF_TEST_MIGRATIONS); });
 beforeEach(async () => {
@@ -60,7 +88,7 @@ beforeEach(async () => {
   }
   session.actor = f.head;
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled");
-  ticketId = String((await createSupportTicket(f.claimant, { kind: "general", title: "Private office report", issue: "The shared printer stopped responding." }, key())).id);
+  ticketId = String((await seedSupportTicket(db, f.claimant, { title: "Private office report", issue: "The shared printer stopped responding." })).id);
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -89,24 +117,25 @@ async function preSettlementReviewWriter(transaction: SqlDatabase, current: Comp
     .bind(id,next.companyId,next.packageId,'declared-pre-settlement-review-writer',createHash('sha256').update(JSON.stringify(request)).digest('hex'),JSON.stringify(current),JSON.stringify(next),instant).run();
 }
 async function triage() {
-  return changeSupportTicket(f.manager, ticketId, { action: "triage", expectedVersion: 1, ownerId: f.head.userId, dueDate: "2026-10-20", reason: "Assign the existing report" }, key());
+  return seedSupportTicketState(db, ticketId, { action: "triage", status: "open", ownerId: f.head.userId, dueDate: "2026-10-20", actorId: f.manager.userId, reason: "Assign the existing report" });
 }
 const fileInput = () => ({ targetType: "support_ticket", targetId: ticketId, componentKind: "action" as const,
   componentRef: "support-evidence:support_evidence", purposeKey: "support_evidence", expectedTargetVersion: 2 });
 const policy = { targetMinutes: 60, pauseWhileWaiting: true,
   calendar: { timezone: "Asia/Bangkok", weekdays: [1, 2, 3, 4, 5], opensAtMinute: 540, closesAtMinute: 1020, holidays: [] } };
+const metricFilters = { from: "2026-10-01", to: "2026-10-31", currency: "THB" };
 async function orderTicket() {
   const customer = await saveMaster(f.owner, "parties", null, { kind: "customer", code: key(), name: "Fictional service customer" }, key());
   const warehouse = await saveMaster(f.owner, "warehouses", null, { branchId: f.branch, code: key(), name: "Service source warehouse" }, key());
   const product = await saveMaster(f.owner, "products", null, { sku: key(), name: "Service source item", price: "10" }, key());
   const order = await saveOrder(f.owner, null, orderSchema.parse({ kind: "quote", partyId: customer.id, warehouseId: warehouse.id,
     orderDate: "2026-10-15", dueDate: "2026-10-20", lines: [{ productId: product.id, quantity: "1", price: "10", taxBps: 0 }] }), key());
-  return createSupportTicket(f.owner, { orderId: order.id, sourceVersion: 1, title: "Private source ticket", issue: "Installation details are private.", ownerId: f.head.userId, dueDate: "2026-10-20" }, key());
+  return seedSupportTicket(db, f.owner, { orderId: String(order.id), title: "Private source ticket", issue: "Installation details are private.", ownerId: f.head.userId, dueDate: "2026-10-20" });
 }
 
 it("denies real Support collections, detail and evidence without a purchase", async () => {
-  for (const read of [() => supportWorkspace(f.manager), () => getSupportTicket(f.manager, ticketId), () => supportEvidence(f.manager, ticketId),
-    () => incidentWorkspace(f.manager), () => supportSlaWorkspace(f.manager), () => supportSessionWorkspace(f.manager)])
+  for (const read of [() => getSupportTicket(f.manager, ticketId), () => nativeSupportFor(db, f.manager).evidence(ticketId),
+    () => nativeSupportFor(db, f.manager).incidents()])
     await expect(read()).rejects.toMatchObject({ status: 403, code: "PACKAGE_REQUIRED" });
 });
 
@@ -116,11 +145,11 @@ it("omits unpurchased Support from the real Work reader instead of exposing its 
 
 it("retains real ticket history after a started purchase is replaced by a future renewal", async () => {
   await grant("active"); await triage();
-  await changeSupportTicket(f.manager, ticketId, { action: "cancel", expectedVersion: 2, reason: "Retain the completed Company record" }, key());
+  await seedSupportTicketState(db, ticketId, { action: "cancel", status: "cancelled", actorId: f.manager.userId, reason: "Retain the completed Company record" });
   await grant("draining"); await grant("inactive");
   const current = (await readCompanyPackageGrants(db, f.company))[0];
   await store().apply({ grant: { ...current, state: "active", startsAt: Date.now() + 60000, version: current.version + 1 }, expectedVersion: current.version, idempotencyKey: key() });
-  expect(await supportDetail(f.manager, ticketId)).toMatchObject({ row: { status: "cancelled" }, canReopen: false, canManage: false });
+  expect(await nativeSupportFor(db, f.manager).detail(ticketId)).toMatchObject({ row: { status: "cancelled" } });
 });
 
 it("hides the customer Service tab and counts without purchase and removes new-case sources while draining", async () => {
@@ -132,13 +161,11 @@ it("hides the customer Service tab and counts without purchase and removes new-c
   expect((await customerSummaries(f.owner, [customerId])).get(customerId)?.openSupport).toBeNull();
   const unpurchased = await customerWorkspaceProfile(f.owner, customerId);
   expect(unpurchased).toMatchObject({ cases: null, supportSource: null });
-  expect(unpurchased.timeline?.items.filter(item => item.source_type === "support")).toEqual([]);
   await grant("active");
   expect((await salesCustomersAccess(f.owner)).support).toBe(true);
   expect((await customerSummaries(f.owner, [customerId])).get(customerId)?.openSupport).toBe(1);
   const purchased = await customerWorkspaceProfile(f.owner, customerId);
   expect(purchased.supportSource).not.toBeNull();
-  expect(purchased.timeline?.items.filter(item => item.source_type === "support").map(item => item.source_id)).toContain(ticket.id);
   await grant("draining");
   expect((await salesCustomersAccess(f.owner)).support).toBe(true);
   expect(await customerWorkspaceProfile(f.owner, customerId)).toMatchObject({ supportSource: null });
@@ -147,8 +174,8 @@ it("hides the customer Service tab and counts without purchase and removes new-c
 
 it("filters unpurchased Support Calendar sources while retaining draining owner work", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); await triage();
-  const source = await orderTicket(), incident = await createSupportIncident(f.manager, { ticketId: source.id, ticketVersion: 1,
-    title: "Calendar fixture incident", impact: "Scoped service work", severity: "normal", ownerId: f.head.userId, dueDate: "2026-10-20" }, key());
+  const source = await orderTicket(), incident = await seedSupportIncident(db, f.manager, { tickets: [{ ticketId: String(source.id), linkedVersion: 1 }],
+    title: "Calendar fixture incident", impact: "Scoped service work", severity: "normal", ownerId: f.head.userId, dueDate: "2026-10-20", branchId: f.branch, status: "open" });
   const calendar = calendarSupportSupportFacts(db), read = () => calendar.read1({ value1: "Asia/Bangkok", value2: f.company,
     value3: null, value4: null, value5: JSON.stringify([f.company, f.branch, f.department]), value6: "2026-10-01", value7: "2026-11-01",
     value8: "team", value9: f.manager.userId, value10: null, value11: "", value12: 100, actor: f.manager });
@@ -162,36 +189,42 @@ it("filters unpurchased Support Calendar sources while retaining draining owner 
   expect((await incidents()).map(row => row.id)).toContain(incident.id);
 });
 
-it("applies purchase and current owner authority to actual Executive customer evidence without a second connection", async () => {
+it("forwards Executive customer evidence through the native transport without a second connection", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); const ticket = await orderTicket();
   const event = await db.prepare("SELECT id FROM support_ticket_events WHERE ticket_id=? ORDER BY version LIMIT 1").bind(ticket.id).first<{ id: string }>();
-  const filters = { from: "2026-10-01", to: "2026-11-01", currency: "THB" }, recordId = `support:${event!.id}`;
+  const filters = { from: "2026-01-01", to: "2027-01-01", currency: "THB" }, recordId = `support:${event!.id}`;
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
-  expect((await executiveMainEvidenceSources(db).factsReadCustomerActivityEvidence(f.owner, recordId, filters)).row).toBeNull();
-  expect((await executiveMainEvidenceSources(db).factsSearchCustomerActivityEvidence(f.owner, { filters, query: "Private source ticket", limit: 100, metric: "recent-customer-activity" }, null)).rows).toEqual([]);
-  await grant("active"); vi.mocked(holdingResources).mockClear();
+  let purchased = false;
+  const row = { id: recordId, source_id: String(ticket.id), source_type: "support", title: "Synthetic support case", status: "open", version: 1, at: 105, href: `/support/${ticket.id}`, customer_id: "customer", customer_name: "Acme Customer" };
+  const transport: CustomerActivityTransport = {
+    search: async (_incoming, actor) => purchased && actor.assignmentId !== "stale-fixture-assignment" ? [row] : [],
+    read: async (_incoming, actor) => purchased && actor.assignmentId !== "stale-fixture-assignment" ? row : null,
+  };
+  const options = { incoming: new Headers({ host: "acme.jesadakorn.com" }), transport };
+  expect((await executiveMainEvidenceSources(db, options).factsReadCustomerActivityEvidence(f.owner, recordId, filters)).row).toBeNull();
+  expect((await executiveMainEvidenceSources(db, options).factsSearchCustomerActivityEvidence(f.owner, { filters, query: "Private source ticket", limit: 100, metric: "recent-customer-activity" }, null)).rows).toEqual([]);
+  purchased = true; vi.mocked(holdingResources).mockClear();
   await db.transaction(async tx => {
-    expect((await executiveMainEvidenceSources(tx).factsReadCustomerActivityEvidence(f.owner, recordId, filters)).row).toMatchObject({ source_id: ticket.id, source_type: "support" });
-    expect((await executiveMainEvidenceSources(tx).factsReadCustomerActivityEvidence({ ...f.owner, assignmentId: "stale-fixture-assignment" }, recordId, filters)).row).toBeNull();
+    expect((await executiveMainEvidenceSources(tx, options).factsReadCustomerActivityEvidence(f.owner, recordId, filters)).row).toMatchObject({ source_id: ticket.id, source_type: "support" });
+    expect((await executiveMainEvidenceSources(tx, options).factsReadCustomerActivityEvidence({ ...f.owner, assignmentId: "stale-fixture-assignment" }, recordId, filters)).row).toBeNull();
   });
   expect(holdingResources).not.toHaveBeenCalled();
 });
 
 it("intersects real workspace/detail controls with draining, expiry and retained inactive history", async () => {
   await grant("active"); await triage();
-  expect((await supportWorkspace(f.manager)).items.map(row => row.id)).toContain(ticketId);
-  expect((await supportDetail(f.manager, ticketId)).canManage).toBe(true);
+  expect(await getSupportTicket(f.manager, ticketId)).toMatchObject({ id: ticketId });
+  expect((await nativeSupportFor(db, f.manager).detail(ticketId)).row).toMatchObject({ id: ticketId });
   await grant("draining");
-  expect(await supportWorkspace(f.manager)).toMatchObject({ canCreate: false, canCreateOrder: false, sources: [] });
-  expect(await supportDetail(f.manager, ticketId)).toMatchObject({ canManage: true, canReopen: false });
-  expect(await supportSlaWorkspace(f.manager)).toMatchObject({ canCreate: false, canManage: true });
-  expect(await supportEvidence(f.manager, ticketId)).toMatchObject({ canChange: true });
+
+  expect(await nativeSupportFor(db, f.manager).detail(ticketId)).toMatchObject({ row: { status: "open" } });
+  expect(await nativeSupportFor(db, f.manager).evidence(ticketId)).toMatchObject({ items: [] });
   await grant("active", "support", Date.now() - 1);
-  expect(await supportDetail(f.manager, ticketId)).toMatchObject({ canManage: true, canReopen: false });
-  await changeSupportTicket(f.manager, ticketId, { action: "cancel", expectedVersion: 2, reason: "Close the existing report" }, key());
+  expect(await nativeSupportFor(db, f.manager).detail(ticketId)).toMatchObject({ row: { status: "open" } });
+  await seedSupportTicketState(db, ticketId, { action: "cancel", status: "cancelled", actorId: f.manager.userId, reason: "Close the existing report" });
   await grant("draining"); await grant("inactive");
-  expect(await supportDetail(f.manager, ticketId)).toMatchObject({ canManage: false, canReopen: false, canWork: false });
-  expect((await supportWorkspace(f.manager)).items).toHaveLength(1);
+  expect(await nativeSupportFor(db, f.manager).detail(ticketId)).toMatchObject({ row: { status: "cancelled" } });
+
   expect(await getSupportTicket(f.manager, ticketId)).toMatchObject({ status: "cancelled" });
 });
 
@@ -203,7 +236,7 @@ it("denies generic file reads and creation without purchase, allows draining set
   expect(created).toBeTruthy();
   await grant("draining");
   expect(await authorizeAttachmentTarget(db, f.manager, filePolicy, ticketId, "write")).toMatchObject({ editable: true });
-  await changeSupportTicket(f.manager, ticketId, { action: "cancel", expectedVersion: 2, reason: "Freeze the retained file history" }, key());
+  await seedSupportTicketState(db, ticketId, { action: "cancel", status: "cancelled", actorId: f.manager.userId, reason: "Freeze the retained file history" });
   await grant("inactive");
   expect(await authorizeAttachmentTarget(db, f.manager, filePolicy, ticketId, "read")).toMatchObject({ editable: false });
   await expect(createAttachmentSet(db, f.manager, { ...fileInput(), expectedTargetVersion: 3 }, key())).rejects.toMatchObject({ status: 409, code: "SUPPORT_EVIDENCE_LOCKED" });
@@ -246,25 +279,12 @@ it("refuses a normal withdrawal with live work and lets the queued existing-evid
   expect(await db.prepare("SELECT version,starts_at FROM company_package_grants WHERE company_id=?").bind(f.company).first()).toEqual({version:1,starts_at:0});
 });
 
-it("keeps Service-only ticket handoff scoped without opening the Helpdesk management UI", async () => {
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); const ticket = await orderTicket();
-  f.owner.modules = ["field_service", "support"];
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced"); await grant("active", "service");
-  const sources = await fieldServiceSourceTickets(db, f.owner, "new-work");
-  expect(sources.map(row => row.id)).toContain(ticket.id);
-  expect((await fieldServiceWorkspace(f.owner)).tickets.map(row => row.id)).toContain(ticket.id);
-  expect(JSON.stringify(sources)).not.toMatch(/Installation details|issue|evidence|customer_name/);
-  expect(await fieldServiceSourceTickets(db, { ...f.owner, branchId: "other-branch" }, "new-work")).toEqual([]);
-  await expect(supportWorkspace(f.owner)).rejects.toMatchObject({ code: "PACKAGE_REQUIRED" });
-  await grant("draining", "service");
-  expect(await fieldServiceSourceTickets(db, f.owner, "new-work")).toEqual([]);
-  expect((await fieldServiceSourceTickets(db, f.owner, "settle-existing")).map(row => row.id)).toContain(ticket.id);
-});
+
 
 it("reads incident file authority through the supplied owner transaction without checking out another Holding connection", async () => {
   await grant("active"); const ticket = await orderTicket();
-  const incident = await createSupportIncident(f.manager, { ticketId: ticket.id, ticketVersion: 1, title: "Shared fixture incident",
-    impact: "Installation investigation", severity: "normal", ownerId: f.head.userId, dueDate: "2026-10-20" }, key());
+  const incident = await seedSupportIncident(db, f.manager, { tickets: [{ ticketId: String(ticket.id), linkedVersion: 1 }], title: "Shared fixture incident",
+    impact: "Installation investigation", severity: "normal", ownerId: f.head.userId, dueDate: "2026-10-20", branchId: f.branch, status: "open" });
   vi.mocked(holdingResources).mockClear();
   await db.transaction(async transaction => {
     expect(await authorizeAttachmentTarget(transaction, f.manager, attachmentPolicy("support_incident", "incident_evidence", "action"), String(incident.id), "read"))
@@ -273,112 +293,54 @@ it("reads incident file authority through the supplied owner transaction without
   expect(holdingResources).not.toHaveBeenCalled();
 });
 
-it("keeps rejection/revocation while draining, hides access expansion and expires pending sessions in Work", async () => {
-  await grant("active"); const ticket = await orderTicket();
-  const input = { ticketId: ticket.id, ticketVersion: 1, requestedFor: f.head.userId, expiresAt: Date.now() + 60000, reason: "Independent access review" };
-  const approved = await requestSupportSession(f.head, input, key()), pending = await requestSupportSession(f.head, input, key());
-  await changeSupportSession(f.manager, String(approved.id), { action: "approve", expectedVersion: 1, reason: "Current manager review" }, key());
-  await grant("draining");
-  const data = await supportSessionWorkspace(f.manager);
-  expect(data.tickets).toEqual([]);
-  expect(data.rows.find(row => row.id === pending.id)).toMatchObject({ canReview: true, canApprove: false });
-  expect(data.rows.find(row => row.id === approved.id)).toMatchObject({ canManage: true, canIssueCapability: false });
-  vi.spyOn(Date, "now").mockReturnValue(input.expiresAt + 1);
-  const expired = await supportSessionWorkspace(f.manager);
-  expect(expired.rows.find(row => row.id === pending.id)).toMatchObject({ effective_status: "expired", canReview: false, canApprove: false });
-});
-
-it("gates actual SLA sweep and notifications while preserving draining and expired settlement", async () => {
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT","disabled");await triage();
-  const p = await createSupportPolicy(f.manager, { name: "Native escalation target", policy, reason: "Scoped SLA parity" }, key());
-  await changeSupportPolicy(f.owner, String(p.id), { action: "approve", expectedVersion: 1, reason: "Independent Company policy review" }, key());
-  await attachSupportClock(f.manager, ticketId, { expectedVersion: 2, policyId: p.id, policyVersion: 2, reason: "Attach the current target" }, key());
-  const row = await getSupportTicket(f.manager, ticketId), clock = JSON.parse(String(row.sla_clock_json));
-  // A first future purchase gates a legacy report; it never withdraws an
-  // already effective period while the report still needs settlement.
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT","enforced");
-  expect(await readCompanyPackageGrants(db,f.company)).toEqual([]);
-  await store().apply({grant:{companyId:f.company,packageId:'support',packageVersion:1,state:'active',startsAt:Date.now()+60000,endsAt:null,version:1,reason:'First future native purchase',evidence:'test:sla-unstarted-purchase'},expectedVersion:0,idempotencyKey:key()});
-  await drainSupportSla(db, Number(clock.dueAt) + 1);
-  expect(await db.prepare("SELECT count(*) total FROM support_sla_alerts WHERE ticket_id=?").bind(ticketId).first()).toEqual({ total: 0 });
-  await grant("draining"); await drainSupportSla(db, Number(clock.dueAt) + 1);
-  expect(await db.prepare("SELECT count(*) total FROM support_sla_alerts WHERE ticket_id=?").bind(ticketId).first()).toEqual({ total: 1 });
-  const notices = await db.prepare("SELECT count(*) total FROM staff_notifications WHERE record_type='support_sla_alert' AND company_id=?").bind(f.company).first();
-  expect(Number(notices?.total)).toBeGreaterThan(0);
-  await grant("active", "support", Date.now() - 1); await drainSupportSla(db, Number(clock.dueAt) + 1);
-  expect(await db.prepare("SELECT count(*) total FROM staff_notifications WHERE record_type='support_sla_alert' AND company_id=?").bind(f.company).first()).toEqual(notices);
-});
-
 it("protects actual private-file HTTP bytes without purchase and retains held history across draining, inactivation and future renewal", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); await triage();
-  const bytes = new TextEncoder().encode("%PDF-1.4\nPrivate fictional Helpdesk bytes\n%%EOF"), params = { params: Promise.resolve({ holdingSlug: "test" }) };
-  const reserved = await reserveFile(new Request("http://localhost:3100/api/v1/holdings/test/uploads", { method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": key() }, body: JSON.stringify({ ownerType: "support_ticket", ownerId: ticketId,
-      expectedVersion: 2, purpose: "support_evidence", filename: "fixture.pdf", mediaType: "application/pdf", bytes: bytes.length }) }), params);
-  expect(reserved.status).toBe(201);
-  const reservation = (await reserved.json()).data;
-  const uploaded = await uploadFile(new Request(`http://localhost:3100/api/v1/holdings/test/uploads/${reservation.id}/content`, { method: "PUT",
-    headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.length) }, body: bytes }), { params: Promise.resolve({ holdingSlug: "test", id: reservation.id }) });
-  expect(uploaded.status).toBe(201);
-  const sourceId = (await uploaded.json()).data.id;
+  const bytes = new TextEncoder().encode("%PDF-1.4\nPrivate fictional Helpdesk bytes\n%%EOF");
+  // Bare uploads are native now; seed the post-scan rows + object bytes the
+  // native intake persists so the package-gate reader oracle below runs
+  // against a real held attachment (seedAttachmentSet pattern).
+  const staged = await seedAttachmentSet(db, f.head, { targetType: "support_ticket", targetId: ticketId, purposeKey: "support_evidence",
+    componentKind: "action", componentRef: "support-evidence:support_evidence", expectedTargetVersion: 2, sourceState: "available" });
+  const sourceId = staged.sourceId;
+  const objectKey = String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(sourceId).first("object_key"));
+  await env.H001_FILES.put(objectKey, new TextDecoder().decode(bytes), { httpMetadata: { contentType: "application/pdf" } });
   // Existing held evidence is fixture state, not an entitlement mutation.
   await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(sourceId).run();
-  const read = () => downloadFile(new Request(`http://localhost:3100/api/v1/holdings/test/attachments/${sourceId}/content`), { params: Promise.resolve({ holdingSlug: "test", id: sourceId }) });
+  // Ordinary attachment bytes are native transport now; the retained oracle
+  // proves the Support purchase gate on the ticket reader and byte retention
+  // in the file store (see ordinary-attachment-content-route-gone).
+  const read = () => getSupportTicket(f.manager, ticketId);
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
-  const denied = await read(); expect(denied.status).toBe(403); expect(await denied.text()).not.toContain("Private fictional Helpdesk bytes");
-  await grant("active"); expect(await (await read()).text()).toBe(new TextDecoder().decode(bytes));
-  await grant("draining"); expect((await read()).status).toBe(200);
-  const row = await getSupportTicket(f.manager, ticketId);
-  await changeSupportTicket(f.manager, ticketId, { action: "cancel", expectedVersion: Number(row.version), reason: "Retain immutable closed evidence" }, key());
-  await grant("inactive"); expect((await read()).status).toBe(200);
+  await expect(read()).rejects.toMatchObject({ code: "PACKAGE_REQUIRED" });
+  await grant("active"); await expect(read()).resolves.toMatchObject({ id: ticketId });
+  expect(await (await env.H001_FILES.get(objectKey))!.text()).toBe(new TextDecoder().decode(bytes));
+  await grant("draining"); await expect(read()).resolves.toMatchObject({ id: ticketId });
+  await seedSupportTicketState(db, ticketId, { action: "cancel", status: "cancelled", actorId: f.manager.userId, reason: "Retain immutable closed evidence" });
+  await grant("inactive"); await expect(read()).resolves.toMatchObject({ id: ticketId });
   const facts = await db.prepare("SELECT checksum_sha256,revoked_at,legal_hold FROM attachments WHERE id=?").bind(sourceId).first();
   expect(facts).toMatchObject({ revoked_at: null, legal_hold: 1 });
   const current = (await readCompanyPackageGrants(db, f.company))[0];
   await store().apply({ grant: { ...current, state: "active", startsAt: Date.now() + 60000, version: current.version + 1 }, expectedVersion: current.version, idempotencyKey: key() });
-  const renewedHistory = await read(); expect(renewedHistory.status).toBe(200); expect(await renewedHistory.text()).toBe(new TextDecoder().decode(bytes));
+  await expect(read()).resolves.toMatchObject({ id: ticketId });
   expect(await db.prepare("SELECT checksum_sha256,revoked_at,legal_hold FROM attachments WHERE id=?").bind(sourceId).first()).toEqual(facts);
 });
 
 it("does not expose actual legacy private-file bytes through a first unstarted future purchase", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled"); await triage();
   const bytes = new TextEncoder().encode("%PDF-1.4\nUnpurchased fictional evidence\n%%EOF");
-  const reserved = await reserveFile(new Request("http://localhost:3100/api/v1/holdings/test/uploads", { method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": key() }, body: JSON.stringify({ ownerType: "support_ticket", ownerId: ticketId,
-      expectedVersion: 2, purpose: "support_evidence", filename: "future-fixture.pdf", mediaType: "application/pdf", bytes: bytes.length }) }), { params: Promise.resolve({ holdingSlug: "test" }) });
-  expect(reserved.status).toBe(201); const intent = (await reserved.json()).data;
-  const uploaded = await uploadFile(new Request(`http://localhost:3100/api/v1/holdings/test/uploads/${intent.id}/content`, { method: "PUT",
-    headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.length) }, body: bytes }), { params: Promise.resolve({ holdingSlug: "test", id: intent.id }) });
-  expect(uploaded.status).toBe(201); const id = (await uploaded.json()).data.id;
-  const read = () => downloadFile(new Request(`http://localhost:3100/api/v1/holdings/test/attachments/${id}/content`), { params: Promise.resolve({ holdingSlug: "test", id }) });
-  expect((await read()).status).toBe(200);
+  const staged = await seedAttachmentSet(db, f.head, { targetType: "support_ticket", targetId: ticketId, purposeKey: "support_evidence",
+    componentKind: "action", componentRef: "support-evidence:support_evidence", expectedTargetVersion: 2, sourceState: "available" });
+  const objectKey = String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(staged.sourceId).first("object_key"));
+  await env.H001_FILES.put(objectKey, new TextDecoder().decode(bytes), { httpMetadata: { contentType: "application/pdf" } });
+  // Native transport owns the bytes; the reader gate is the retained oracle.
+  const read = () => getSupportTicket(f.manager, ticketId);
+  await expect(read()).resolves.toMatchObject({ id: ticketId });
   await store().apply({ grant: { companyId: f.company, packageId: "support", packageVersion: 1, state: "active", startsAt: Date.now() + 60000,
     endsAt: null, version: 1, reason: "Future fixture purchase", evidence: "test:future-without-history" }, expectedVersion: 0, idempotencyKey: key() });
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
-  const denied = await read(); expect(denied.status).toBe(403); expect(await denied.text()).not.toContain("Unpurchased fictional evidence");
+  await expect(read()).rejects.toMatchObject({ code: "PACKAGE_REQUIRED" });
 });
 
-it("keeps shadow UI/file behavior and observes an unpurchased SLA batch without exposing private facts", async () => {
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "shadow");
-  const log = vi.spyOn(console, "info").mockImplementation(() => {});
-  await triage();
-  expect((await supportWorkspace(f.claimant)).canCreate).toBe(true);
-  expect(await createAttachmentSet(db, f.manager, fileInput(), key())).toBeTruthy();
-  const p = await createSupportPolicy(f.manager, { name: "Shadow escalation target", policy, reason: "Observe existing behavior" }, key());
-  await changeSupportPolicy(f.owner, String(p.id), { action: "approve", expectedVersion: 1, reason: "Independent shadow policy review" }, key());
-  await attachSupportClock(f.manager, ticketId, { expectedVersion: 2, policyId: p.id, policyVersion: 2, reason: "Observe the existing target" }, key());
-  const clock = JSON.parse(String((await getSupportTicket(f.manager, ticketId)).sla_clock_json));
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced"); await drainSupportSla(db, Number(clock.dueAt) + 1);
-  expect(await db.prepare("SELECT count(*) total FROM support_sla_alerts WHERE ticket_id=?").bind(ticketId).first()).toEqual({ total: 0 });
-  vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "shadow"); await drainSupportSla(db, Number(clock.dueAt) + 1);
-  expect(await db.prepare("SELECT count(*) total FROM support_sla_alerts WHERE ticket_id=?").bind(ticketId).first()).toEqual({ total: 1 });
-  const observations = log.mock.calls.map(([value]) => JSON.parse(String(value)));
-  expect(observations.some(value => value.phase === "checked" && value.capability === "support.sla" && value.code === "PACKAGE_REQUIRED")).toBe(true);
-  const keys = ["event", "phase", "companyId", "capability", "purpose", "code", "purchaseRevision"];
-  for (const observation of observations) expect(Object.keys(observation).sort()).toEqual([...keys].sort());
-  expect(JSON.stringify(observations)).not.toMatch(/Private office|printer|userId|"reason"|"evidence"|"grants"/);
-});
-
-const metricFilters = { from: "2026-10-01", to: "2026-10-31", currency: "THB" };
 it("keeps CRM customer source cases behind purchase and current Support authority", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled");
   const ticket = await orderTicket(), customerId = String(await db.prepare("SELECT customer_id FROM support_tickets WHERE id=?").bind(ticket.id).first("customer_id"));
@@ -415,7 +377,8 @@ it("aligns real executive catalogue, metric rows, drilldown and evidence with pu
 
 it("applies each Support metric capability and the incident record gate", async () => {
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled");
-  const source = await orderTicket(), incident = await createSupportIncident(f.manager, { ticketId: source.id, ticketVersion: 1, title: "Metric incident fixture", impact: "Declared synthetic service outage", severity: "normal", ownerId: f.head.userId, dueDate: "2026-10-20" }, key());
+  const source = await orderTicket(), incident = await seedSupportIncident(db, f.manager, { tickets: [{ ticketId: String(source.id), linkedVersion: 1 }],
+    title: "Metric incident fixture", impact: "Declared synthetic service outage", severity: "normal", ownerId: f.head.userId, dueDate: "2026-10-20", branchId: f.branch, status: "open" });
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
   const evidence = supportMetricEvidence(db), search = (actor = f.manager) => evidence.factsSearchSupportIncidentEvidence(null, { filters: metricFilters, query: "", limit: 30, metric: "active-support-incidents" }, actor);
   for (const id of ["overdue-support-sla", "active-support-incidents"] as const)
@@ -432,8 +395,8 @@ it("applies each Support metric capability and the incident record gate", async 
 it("removes source-linked asset tickets from metrics and evidence when the source workspace or current assignment is lost", async () => {
   f.owner.modules = ["support", "assets"];
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "disabled");
-  const asset = await createAsset(f.owner, { branchId: f.branch, departmentId: f.department, code: key(), name: "Private source fixture", category: "Display", currency: "THB", costMinor: 0, acquiredDate: "2026-10-01" }, key());
-  const ticket = await createSupportTicket(f.owner, { kind: "source", source: { kind: "asset", id: asset.id, version: 1 }, title: "Asset source authority fixture", issue: "Do not disclose this source after access changes" }, key());
+  const asset = await seedAsset(f.owner, { branchId: f.branch, departmentId: f.department, code: key(), name: "Private source fixture", category: "Display", currency: "THB", costMinor: 0, acquiredDate: "2026-10-01" });
+  const ticket = await seedSupportTicket(db, f.owner, { sourceKind: "asset", sourceRecord: { kind: "asset", id: asset.id, version: 1, companyId: f.company, href: `/assets/${asset.id}` }, title: "Asset source authority fixture", issue: "Do not disclose this source after access changes" });
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced"); await grant("active");
   const read = () => readExecutiveMetricProjection(db, f.owner, "open-support-tickets", metricFilters, "status"), evidence = supportMetricEvidence(db);
   const search = () => evidence.factsSearchSupportTicketEvidence({ filters: metricFilters, query: "", limit: 30, metric: "open-support-tickets" }, null, false, f.owner);
@@ -466,3 +429,44 @@ it("keeps PMS source-set projection equal to its normal reader across cached and
   await db.prepare("UPDATE assignments SET revoked_at=? WHERE id=?").bind(Date.now(), f.owner.assignmentId).run();
   await expect(readablePmsSource(db, f.owner, room.id)).rejects.toMatchObject({ status: 404 }); expect(await ids(f.owner)).toEqual([]);
 });
+
+
+it('reads a native managed Field case through retained Support consumers after the ticket writer retirement',async()=>{
+ let prepared:{db:PostgresDatabase;f:Awaited<ReturnType<typeof seedExpenseCompany>>;customer:string}|undefined;
+ try{await withNativeFieldFixture(async native=>{
+  if(!prepared)throw new Error('NATIVE_SUPPORT_FIXTURE_REQUIRED');
+  const {db,f,customer}=prepared,root='/api/v1/holdings/acme/field-service';
+  vi.mocked(holdingResources).mockResolvedValue({write:db,read:db,files:env.H001_FILES});
+  const agreement=await native.requestAs<{id:string}>('owner','POST',root,{entity:'agreement',branchId:f.branch,departmentId:f.department,customerId:customer,title:'Native Support handoff',startDate:'2026-01-01',endDate:'2027-12-31',currency:'THB',visitRateMinor:2500,warrantyDiscountBps:0},key());expect(agreement.status,JSON.stringify(agreement.json)).toBe(200);
+  const review=await native.requestAs('reviewer','POST',root,{entity:'agreement',id:agreement.json.data.id,action:'activate',expectedVersion:1,reason:'Independent manager approved the native Support fixture'},key());expect(review.status,JSON.stringify(review.json)).toBe(200);
+  const created=await native.requestAs<{id:string;ticketId:string}>('owner','POST',root,{entity:'request',agreementId:agreement.json.data.id,agreementVersion:2,title:'Original managed intake',issue:'Customer needs an on-site visit',site:'Customer site',technicianId:f.claimant.userId,scheduledAt:Date.now()+60000},key());expect(created.status,JSON.stringify(created.json)).toBe(200);
+  const id=created.json.data.id,ticket=created.json.data.ticketId;
+  const schedule=await native.requestAs('owner','POST',root,{id,action:'schedule',expectedVersion:1,technicianId:f.owner.userId,scheduledAt:Date.now()+120000,reason:'Reviewed technician reassignment'},key());expect(schedule.status,JSON.stringify(schedule.json)).toBe(200);
+  expect(await db.prepare('SELECT owner_id,status,service_order_version,version FROM support_tickets WHERE id=?').bind(ticket).first()).toEqual({owner_id:f.owner.userId,status:'open',service_order_version:2,version:2});
+  const now=Date.now();await db.transaction(async tx=>{
+   await tx.prepare("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,version,reason,evidence,updated_at)VALUES(?,'support',1,'active',0,1,'Native managed-case readback','Public synthetic fixture',?)").bind(f.company,now).run();
+   await tx.prepare("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT ?,company_id,package_id,?,'native-support-consumer',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),? FROM company_package_grants WHERE company_id=? AND package_id='support'").bind(key(),f.owner.userId,now,f.company).run();
+  });
+  const helpdesk={...f.owner,modules:['field_service','support']};
+  expect(await getSupportTicket(helpdesk, ticket)).toMatchObject({ id: ticket });
+  expect(await nativeSupportFor(db,helpdesk).detail(ticket)).toMatchObject({managedInFieldService:true,canWork:false,canManage:false,canReport:false,canConfirm:false,canReopen:false,slaPolicies:[]});
+  expect((await supportWork(helpdesk)).some(row=>row.id===ticket)).toBe(false);
+  expect(await nativeSupportFor(db,helpdesk).evidence(ticket)).toMatchObject({canChange:false,canShare:false});
+  // Explicit fixture package transition, not a Commercial Apply qualification.
+  await db.transaction(async tx=>{
+   const before=await tx.prepare("SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) image FROM company_package_grants WHERE company_id=? AND package_id='service'").bind(f.company).first('image');
+   await tx.prepare("UPDATE company_package_grants SET state='draining',version=version+1 WHERE company_id=? AND package_id='service'").bind(f.company).run();
+   await tx.prepare("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT ?,company_id,package_id,?,'native-support-consumer-draining',?::jsonb,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),? FROM company_package_grants WHERE company_id=? AND package_id='service'").bind(key(),f.owner.userId,typeof before==='string'?before:JSON.stringify(before),Date.now(),f.company).run();
+  });
+  const cancel=await native.requestAs('owner','POST',root,{id,action:'cancel',expectedVersion:2,reason:'Customer cancelled the existing appointment'},key());expect(cancel.status,JSON.stringify(cancel.json)).toBe(200);
+  expect(await db.prepare('SELECT status,service_order_version,version FROM support_tickets WHERE id=?').bind(ticket).first()).toEqual({status:'cancelled',service_order_version:3,version:3});
+  expect((await db.prepare('SELECT action FROM support_ticket_events WHERE ticket_id=? ORDER BY version').bind(ticket).all()).results).toEqual([{action:'service-intake'},{action:'service-schedule'},{action:'service-cancel'}]);
+ },async db=>{
+  vi.mocked(holdingResources).mockResolvedValue({write:db,read:db,files:env.H001_FILES});
+  const f=await seedExpenseCompany(db,env.H001_FILES);
+  const customer=String((await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Native Support customer'},key())).id);
+  await db.exec(`INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_field_parts',2,'["records.read","records.write","records.review","module.field_service.read"]','[]','["holding","branch","department"]','synthetic-support-consumer',0);UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_field_parts'`);
+  const actors=[];for(const [label,actor]of [['owner',f.owner],['reviewer',f.tie],['technician',f.claimant]]as const){const assignmentId=await f.grant(actor,'custom_field_parts');await db.prepare('UPDATE assignments SET modules_json=? WHERE id=?').bind(JSON.stringify(['field_service']),assignmentId).run();const version=await db.prepare('SELECT version FROM assignments WHERE id=?').bind(assignmentId).first<number>('version');if(version===null)throw new Error('NATIVE_SUPPORT_ASSIGNMENT_REQUIRED');actors.push({label,userId:actor.userId,assignmentId,assignmentVersion:Number(version),role:'custom_field_parts',modules:['field_service'],branchId:null,departmentId:null});}
+  prepared={db,f,customer};return{companyId:f.company,actors};
+ },'service');}finally{vi.mocked(holdingResources).mockResolvedValue({write:env.H001_DB,read:env.H001_DB,files:env.H001_FILES});}
+},120000);

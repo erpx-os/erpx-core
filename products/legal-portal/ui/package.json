@@ -1,0 +1,23 @@
+{
+  "name": "@erpx/product-legal-portal-ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./routes/legal-portal/[holdingSlug]/page": "./src/routes/legal-portal/[holdingSlug]/page.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/legal-ui": "workspace:*",
+    "@erpx/work-projection-ui": "workspace:*",
+    "@erpx/legal-server": "workspace:*",
+    "@erpx/manage-erpx-server": "workspace:*",
+    "@erpx/platform-runtime-server": "workspace:*",
+    "@erpx/work-projection-server": "workspace:*",
+    "next": "16.4.3",
+    "zod": "4.6.7"
+  }
+}

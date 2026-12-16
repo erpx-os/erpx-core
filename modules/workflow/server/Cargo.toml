@@ -1,0 +1,120 @@
+[package]
+name = "erpx-workflow-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["licenses", "../../../fixtures/workflow/rust-commands", "../../../scripts/testing/fixtures/generate-workflow-rust-oracle.ts"]
+
+[dependencies]
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ryu-js.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[[test]]
+name = "source_ordered_json"
+path = "../../../tests/unit/workflow/rust-source-ordered-json.test.rs"
+
+[[test]]
+name = "rfq_command_receipt_postgres"
+path = "../../../tests/integration/workflow/rust-rfq-command-receipt-postgres.test.rs"
+
+[[test]]
+name = "command_json"
+path = "../../../tests/unit/workflow/rust-command-json.test.rs"
+
+[[test]]
+name = "customer_portal_events_postgres"
+path = "../../../tests/integration/workflow/rust-customer-portal-events-postgres.test.rs"
+
+[[test]]
+name = "command_ledger_postgres"
+path = "../../../tests/integration/workflow/rust-command-ledger-postgres.test.rs"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "stock_count_flow"
+path = "../../../tests/unit/workflow/rust-stock-count-flow.test.rs"
+
+[[test]]
+name = "stock_count_flow_postgres"
+path = "../../../tests/integration/workflow/rust-stock-count-flow-postgres.test.rs"
+
+[[test]]
+name = "approval_oversight"
+path = "../../../tests/unit/workflow/rust-approval-oversight.test.rs"
+
+[[test]]
+name = "approval_oversight_http"
+path = "../../../tests/unit/workflow/rust-approval-oversight-http.test.rs"
+
+[[test]]
+name = "approval_oversight_postgres"
+path = "../../../tests/integration/workflow/rust-approval-oversight-postgres.test.rs"
+
+[[test]]
+name = "task_decision_postgres"
+path = "../../../tests/integration/workflow/rust-task-decision-postgres.test.rs"
+
+[[test]]
+name = "task_cancel_postgres"
+path = "../../../tests/integration/workflow/rust-task-cancel-postgres.test.rs"
+
+[[test]]
+name = "task_reroute_postgres"
+path = "../../../tests/integration/workflow/rust-task-reroute-postgres.test.rs"
+
+[[test]]
+name = "task_revise_postgres"
+path = "../../../tests/integration/workflow/rust-task-revise-postgres.test.rs"
+
+[[test]]
+name = "staff_approval_postgres"
+path = "../../../tests/integration/workflow/rust-staff-approval-postgres.test.rs"
+
+[[test]]
+name = "job_projector"
+path = "../../../tests/unit/workflow/rust-job-projector.test.rs"
+
+[[test]]
+name = "job_projector_postgres"
+path = "../../../tests/integration/workflow/rust-job-projector-postgres.test.rs"
+
+[[test]]
+name = "pms_social_event"
+path = "../../../tests/unit/workflow/rust-pms-social-event.test.rs"
+
+[[test]]
+name = "pms_social_event_postgres"
+path = "../../../tests/integration/workflow/rust-pms-social-event-postgres.test.rs"
+
+[[test]]
+name = "request_ai_effects_postgres"
+path = "../../../tests/integration/workflow/rust-request-ai-effects-postgres.test.rs"
+
+[[test]]
+name = "approval_planning_postgres"
+path = "../../../tests/integration/workflow/rust-approval-planning-postgres.test.rs"
+
+[[test]]
+name = "flow_assign_postgres"
+path = "tests/flow_assign_postgres.test.rs"
+
+[[test]]
+name = "staff_reroute"
+path = "../../../tests/unit/workflow/rust-staff-reroute.test.rs"

@@ -1,0 +1,68 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, test } from 'vitest';
+
+const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
+const src = (f: string) => readFileSync(resolve(srcRoot, f), 'utf8');
+const bridge = src('adapters/native-support-read.ts');
+const registry = src('adapters/native_support_read_sql.rs');
+
+const kind = 'support_rd_ticket_portal_ticket_image';
+const retiredSelect = 'SELECT to_jsonb(ticket)::text image FROM support_tickets ticket WHERE ticket.id=?';
+
+function selectCount() {
+    let total = 0;
+    const walk = (dir: string) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const path = resolve(dir, entry.name);
+            if (entry.isDirectory()) walk(path);
+            else if (entry.name.endsWith('.ts')) total += (readFileSync(path, 'utf8').match(/SELECT/g) ?? []).length;
+        }
+    };
+    walk(srcRoot);
+    return total;
+}
+
+describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
+    test('the bridge carries no TS arity mirror for the kind', () => {
+        expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_TICKET_IMAGE');
+        expect(bridge).not.toContain(`'${kind}': 1,`);
+        expect(bridge.match(/support_rd_ticket_portal_ticket_image/g) ?? []).toHaveLength(0);
+    });
+
+    test('the Rust registry owns the retired literal verbatim at 36->37 kinds', () => {
+        expect(registry).toContain(`RD_TICKET_PORTAL_TICKET_IMAGE: &str = "${kind}"`);
+        expect(registry).toContain(`"${retiredSelect}"`);
+        expect(registry).toContain('kind: RD_TICKET_PORTAL_TICKET_IMAGE,');
+        expect(registry).toContain('    READ_TICKET_PORTAL_TICKET_IMAGE,\n');
+        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
+        expect(registry).toContain('                RD_TICKET_PORTAL_TICKET_IMAGE,\n                SQL_TICKET_PORTAL_TICKET_IMAGE,\n                1usize,');
+        expect(registry).toContain('ticket_portal_ticket_image_read_renders_the_retired_owner_literal_byte_for_byte');
+    });
+
+    test('locks, advisory and other registered kinds stay untouched', () => {
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE command_receipts,command_assertions,audit_events,outbox_events IN SHARE ROW EXCLUSIVE MODE');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
+        for (const kept of [
+            'support_rd_ticket_portal_response',
+            'support_rd_ticket_portal_acknowledged_at',
+            'support_rd_sla_alerts',
+            'support_rd_ticket_recipients',
+        ]) expect(bridge).not.toContain(kept);
+        for (const kept of [
+            'READ_TICKET_PORTAL_RESPONSE',
+            'READ_TICKET_PORTAL_ACKNOWLEDGED_AT',
+            'READ_SLA_ALERTS',
+            'READ_TICKET_RECIPIENTS',
+        ]) expect(registry).toContain(`    ${kept},\n`);
+    });
+
+    test('retirement:ts-statements is strictly below the r34 BEFORE=45 baseline', () => {
+        // R8W471 retired the last bridge tokens; the r43/r45 renderers
+        // named here were already retired under their own tasks.
+        expect(selectCount()).toBe(0);
+        expect(selectCount()).toBeLessThan(44);
+    });
+});

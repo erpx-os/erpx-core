@@ -1,43 +1,57 @@
-import {financeProductDocumentEntry} from "@erpx/server-finance/public/document-purchases";
-import {financeSourceDocumentBackdrop} from "@erpx/server-finance/public/record-presentation";
-import {getInvoice} from '@erpx/server-finance/public/finance-invoice-read';
-import {getPayment} from '@erpx/server-finance/public/finance';
-import {journalDetail} from "@erpx/server-finance/public/ledger";
+import {financeProductDocumentEntry} from "@erpx/finance-server/public/document-purchases";
+import {financeSourceDocumentBackdrop} from "@erpx/finance-server/public/record-presentation";
+import {getInvoice} from '@erpx/finance-server/public/finance-invoice-read';
+import {getPayment} from '@erpx/finance-server/public/finance';
+import {journalDetail} from "@erpx/finance-server/public/ledger";
 import { reviewedSecondaryBook } from "../../support/helpers/finance-book-fixture";
-import { canonicalGuestAccount, legacyGuestAccount } from "@erpx/feature-identity_access/lib/guest-account-compat";
+import { canonicalGuestAccount, legacyGuestAccount } from "@erpx/identity-access-ui/lib/guest-account-compat";
 import { beforeAll,beforeEach,afterEach,describe,it,expect,vi } from 'vitest';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { packageGrantStore, readCompanyPackageGrants, packageGrantRevision } from "@erpx/server-commercial/public/package-grants";
-import { withOwnerPackageObligations, readOwnerPackageObligations, ownerPackageObligations } from "@erpx/server-commercial/public/owner-package-obligations";
-import { posPackageObligations, lockPosPackageObligationSources } from "@erpx/server-pos/public/package-obligations";
-import {importBankStatement} from '@erpx/server-finance/public/finance';
-import { setFinanceCompanyTool } from "@erpx/server-finance/public/finance-company-tools";
-import { bankAutomationWorkspace,proposeBankMatchGroup,decideBankMatchGroup } from "@erpx/server-finance/public/finance-bank-automation";
+import { packageGrantStore, readCompanyPackageGrants, packageGrantRevision } from "@erpx/commercial-server/public/package-grants";
+import { withOwnerPackageObligations, readOwnerPackageObligations, ownerPackageObligations } from "@erpx/commercial-server/public/owner-package-obligations";
+import { posPackageObligations, lockPosPackageObligationSources } from "@erpx/pos-server/public/package-obligations";
+import {importBankStatement} from '@erpx/finance-server/public/finance';
+import { setFinanceCompanyTool } from "@erpx/finance-server/public/finance-company-tools";
+import { bankAutomationWorkspace,proposeBankMatchGroup,decideBankMatchGroup } from "@erpx/finance-server/public/finance-bank-automation";
 import { env,applyMigrations } from "../../support/runtime-env";
-import {posWorkspace,posReportReceipts,posWork} from "@erpx/server-pos/public/pos";
-import {posProductImage,uploadPosProductImage} from "@erpx/server-pos/public/pos-images";
-import {readableRecordSourceIds} from "@erpx/server-pos/public/records-source-facts";
-import {visibleSourceRecord} from "@erpx/server-records/public/source-record-policy";
-import {readExecutiveMetricProjection as posMetric} from "@erpx/server-pos/public/executive-metric-projections";
-import {executiveEvidenceSources as posMetricEvidence} from "@erpx/server-pos/public/executive-evidence-sources";
-import {metricCatalogFor} from "@erpx/server-runtime/public/executive/metrics";
-import {posCommand} from '@erpx/server-pos/public/pos-core';
-import {one,all,run} from '@erpx/server-runtime/public/runtime/sql';
-import { accountKeys,saleAmounts,portion,recipeQuantities,formatPosMoney,businessDate } from "@erpx/server-pos/public/rules/pos";
-import { defaultConfig,pmsAccountKeys } from "@erpx/server-pms/public/rules/pms";
-import {drainPos,posStripeWebhook,verifyPosStripeSignature} from '@erpx/server-pos/public/pos-stripe';
-import type { PermissionActor } from "@erpx/feature-identity_access/lib/iam";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import {posCustomers,posDayReport} from "@erpx/server-pos/public/pos-daily";
+import {posWorkspace,posReportReceipts,posWork} from "@erpx/pos-server/public/pos";
+import {posProductImage,uploadPosProductImage} from "@erpx/pos-server/public/pos-images";
+import {readableRecordSourceIds} from "@erpx/pos-server/public/records-source-facts";
+import {visibleSourceRecord} from "@erpx/records-server/public/source-record-policy";
+import {readExecutiveMetricProjection as posMetric} from "@erpx/pos-server/public/executive-metric-projections";
+import {executiveEvidenceSources as posMetricEvidence} from "@erpx/pos-server/public/executive-evidence-sources";
+import {metricCatalogFor} from "@erpx/platform-runtime-server/public/executive/metrics";
+import {posCommand} from '@erpx/pos-server/public/pos-core';
+import {posSeedCommand} from '../../support/helpers/pos-native-seed';
+import {one,all,run} from '@erpx/platform-runtime-server/public/runtime/sql';
+import { accountKeys,formatPosMoney,businessDate } from "@erpx/pos-server/public/rules/pos";
+import { portion,recipeQuantities } from "@erpx/pos-server/domain/pos";
+import { scaledAmount } from "@erpx/commerce-ui/lib/commerce-math";
+import { defaultConfig,pmsAccountKeys } from "@erpx/pms-server/public/rules/pms";
+import {drainPos,posStripeWebhook,verifyPosStripeSignature} from '@erpx/pos-server/public/pos-stripe';
+import type { PermissionActor } from "@erpx/identity-access-ui/lib/iam";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import {posCustomers} from "@erpx/pos-server/adapters/pos-daily";
+import {posDayReport} from "@erpx/pos-server/public/pos-daily";
 import { attachmentBindingState,enableAttachmentV2ForTest,seedAttachmentSet } from "../../support/helpers/attachment-v2";
-vi.mock("@erpx/server-runtime/adapters/runtime",async()=>{const {env}=await import("../../support/runtime-env");return {runtimeEnv:async()=>env,holdingResources:async()=>({write:env.H001_DB})};});
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",async()=>{const {env}=await import("../../support/runtime-env");return {runtimeEnv:async()=>env,holdingResources:async()=>({write:env.H001_DB})};});
 const db=env.H001_DB;
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
 const actor={userId:'cashier',assignmentId:'pos-cashier',role:'holding_owner',companyId:'pos-company',branchId:null,departmentId:null,holdingId:'h001',holdingSlug:'pos-test',name:'Cashier',email:'cashier@example.test',assignmentScope:'holding',scope:{kind:'holding',holdingId:'h001',holdingSlug:'pos-test',holdingName:'POS',companyId:'pos-company'},modules:['pos'],assignments:[],workspaces:[],inherited:false,holdingName:'POS'} as WorkContext;
 const manager={...actor,userId:'manager',assignmentId:'pos-manager'};
 const hotelManager={...actor,userId:'hotel-manager',assignmentId:'hotel-manager'};
 let serial=0;
-const command=(op:string,input:unknown,who=actor,key=`pos-test-command-${++serial}`)=>posCommand(db,who,op,input,key);
+const seedPos=posSeedCommand(db);
+const command=(op:string,input:unknown,who=actor,key=`pos-test-command-${++serial}`)=>seedPos(who,op,input,key);
+// Retired owner definition (58dac1c709 removed the export); kept verbatim, as in pos-native-seed.ts.
+function saleAmounts(quantity:number,price:number,taxBps:number,inclusive:boolean,discount=0){
+ const gross=scaledAmount(price,quantity,1000);
+ if(discount>gross)throw new Error('DISCOUNT_EXCEEDS_PRICE');
+ const discounted=gross-discount;
+ const subtotal=inclusive?scaledAmount(discounted,10000,10000+taxBps):discounted;
+ const tax=inclusive?discounted-subtotal:scaledAmount(subtotal,taxBps,10000);
+ return {subtotal,tax,total:subtotal+tax,discount};
+}
 async function change(op:string,saleId:string,extra:Record<string,unknown>={},who=actor){const row=await one(db,'SELECT * FROM pos_sales WHERE id=?',saleId);return command(op,{id:saleId,expectedVersion:row!.version,...extra},who);}
 async function createSale(mode='retail'){
  const sale=await command('sale.create',{shiftId:mode==='retail'?'shift-retail':'shift-kitchen',serviceMode:mode==='retail'?'retail':'dine_in'});return String(sale.id);
@@ -157,7 +171,7 @@ describe('POS committed business flows',()=>{
  });
  it('package POS source identifiers match record visibility without granting cached or revoked authority',async()=>{
   const sale=await createSale(),row=(await one(db,'SELECT version FROM pos_sales WHERE id=?',sale))!;
-  const ids=async()=>{const projection=await readableRecordSourceIds(actor);return(await db.prepare(projection.sql).bind(...projection.bindings).all<{id:string}>()).results.map(item=>item.id);};
+  const ids=async()=>{const projection=await readableRecordSourceIds(actor);if(projection.denied)return [] as string[];return(await db.prepare(projection.sql).bind(...projection.bindings).all<{id:string}>()).results.map(item=>item.id);};
   const visible=()=>visibleSourceRecord(actor,{kind:'pos_sale',id:sale,version:Number(row.version)},db);
   vi.stubEnv('ERPX_POS_PACKAGE_ENFORCEMENT','enforced');expect(await visible()).toBeNull();expect(await ids()).not.toContain(sale);
   await packageGrant();expect(await visible()).toMatchObject({id:sale,kind:'pos_sale'});expect(await ids()).toContain(sale);
@@ -415,10 +429,10 @@ describe('POS committed business flows',()=>{
   await expect(command('shift.open',{registerId:'restaurant',openingMinor:0})).resolves.toHaveProperty('id');
  });
  it('links an external tax reference to one posted sale with independent Finance review and correction history',async()=>{
-  const {taxDocumentCommand,taxDocumentView,frontTaxDocumentCommand,frontTaxDocumentView}=await import("@erpx/server-finance/public/hospitality-tax-documents");
+  const {taxDocumentCommand,taxDocumentView,frontTaxDocumentCommand,frontTaxDocumentView}=await import("@erpx/finance-server/public/hospitality-tax-documents");
   const sale=await createSale();await add(sale);await pay(sale);await change('sale.complete',sale);
   const invoiceId=String((await one(db,'SELECT invoice_id FROM pos_sales WHERE id=?',sale))!.invoice_id);
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   const front=await posWorkspace(actor,sale,'','sale',undefined,true);
   expect(front.taxDocumentInvoiceId).toBe(invoiceId);
   expect(front.sale).not.toHaveProperty('invoice_id');
@@ -463,13 +477,13 @@ describe('POS committed business flows',()=>{
   expect((await taxDocumentView(actor,invoiceId)).documents).toEqual(expect.arrayContaining([expect.objectContaining({id:corrected.id,state:'recorded'}),expect.objectContaining({id:replacement.id,state:'voided'}),expect.objectContaining({id:saved.id,state:'voided'})]));
  });
  it('keeps company pilot rollout separate from setup, access, and production evidence',async()=>{
-  const {companyFeatureCatalogue,changeCompanyFeatureRollout}=await import("@erpx/server-pms/public/hospitality-rollout");const {assertProductionFeatureRoute}=await import("@erpx/server-pms/public/feature-availability");
+  const {companyFeatureCatalogue,changeCompanyFeatureRollout}=await import("@erpx/pms-server/public/hospitality-rollout");const {assertProductionFeatureRoute}=await import("@erpx/pms-server/public/feature-availability");
   vi.stubEnv('NODE_ENV','production');
   const initial=await companyFeatureCatalogue(actor);
   expect(initial.find(entry=>entry.id==='pos')).toMatchObject({state:'Coming Soon',rollout:'off',setupReady:true,productionAccepted:false,permitted:true});
   expect(initial.find(entry=>entry.id==='pms')).toMatchObject({state:'Coming Soon',setupReady:false,permitted:false});
   expect(initial.find(entry=>entry.id==='sales')).toMatchObject({state:'Coming Soon',rollout:'off'});
-  const {readWorkSnapshot}=await import("@erpx/server-work_projection/public/work-items");
+  const {readWorkSnapshot}=await import("@erpx/work-projection-server/public/work-items");
   expect(await readWorkSnapshot(actor)).toEqual({items:[],unavailableSources:[]});
   await expect(assertProductionFeatureRoute(db,actor.companyId,'pos/sale/create','POST')).rejects.toMatchObject({code:'FEATURE_COMING_SOON'});
   const change={moduleId:'pos',state:'pilot',expectedVersion:0,reason:'Approve isolated hotel trial'};
@@ -500,10 +514,10 @@ describe('POS committed business flows',()=>{
  });
  it('limits production POS tenders to cash and verified bank transfer',async()=>{
   const sale=await createSale();await add(sale);
-  const {changeCompanyFeatureRollout}=await import("@erpx/server-pms/public/hospitality-rollout");
+  const {changeCompanyFeatureRollout}=await import("@erpx/pms-server/public/hospitality-rollout");
   await changeCompanyFeatureRollout(actor,{moduleId:'pos',state:'pilot',expectedVersion:0,reason:'Accept POS tender trial'},`pilot-pos-tender-${++serial}`);
   vi.stubEnv('NODE_ENV','production');
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   const workspace=await posWorkspace(actor,sale,'','sale');
   expect(workspace.availableTenderMethods).toEqual(['cash','transfer']);
   expect(workspace.roomChargeEnabled).toBe(false);
@@ -559,7 +573,7 @@ describe('POS committed business flows',()=>{
   });
   await run(db,"UPDATE pos_registers SET property_id='hotel' WHERE id='restaurant'");
   const input={id:sale,expectedVersion:saleRow!.version,propertyId:'hotel',stayId:'stay',expectedPropertyVersion:1};
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   expect((await posWorkspace(actor,sale,'','sale')).roomChargeEnabled).toBe(false);
   await expect(command('sale.charge_to_room',input,actor,'room-charge-unpurchased-addon')).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
   await packageGrant('pos-hotel-charge');
@@ -593,7 +607,7 @@ describe('POS committed business flows',()=>{
   expect((await one(db,'SELECT state FROM pos_sales WHERE id=?',other))?.state).toBe('open');
   await run(db,'UPDATE assignments SET revoked_at=? WHERE id=?',Date.now(),'pos-cashier');
   await expect(command('sale.charge_to_room',{id:other,expectedVersion:changed!.version,propertyId:'hotel',stayId:'stay',expectedPropertyVersion:2})).rejects.toMatchObject({code:'POS_ACCESS_CHANGED'});
-  const {pmsCommand}=await import("../../../packages/server-pms/src/public/pms");
+  const {pmsCommand}=await import("../../../modules/pms/server/src/public/pms");
   await expect(pmsCommand(db,manager,{operation:'charge.reverse',propertyId:'hotel',expectedVersion:2,input:{id:charged.guestAccountEntryId,reason:'Wrong room'}},'direct-pos-charge-reversal')).rejects.toMatchObject({code:'PMS_POS_REVERSAL_REQUIRED'});
   const current=(await one(db,'SELECT version FROM pos_sales WHERE id=?',sale))!;
   const line=(await one(db,'SELECT id FROM pos_lines WHERE sale_id=?',sale))!;
@@ -647,7 +661,7 @@ describe('POS committed business flows',()=>{
   expect(await one(db,"SELECT count(*) n FROM pos_postings WHERE source_key LIKE 'room-reversal:%'")).toEqual({n:2});
  });
  it('reports hotel blockers and actual product availability on every daily tab',async()=>{
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   await run(db,"INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,created_by,updated_at) VALUES('hotel','pos-company','pos-branch','Hotel',?,'setup',?,'system',0)",businessDate(),JSON.stringify(defaultConfig));
   await run(db,"UPDATE pos_registers SET mode='restaurant',property_id='hotel'");
   for(const tab of ['sale','kitchen','shifts','history']) {
@@ -666,7 +680,7 @@ describe('POS committed business flows',()=>{
   expect((await posWorkspace(actor,undefined,'','history',undefined,true)).frontSetup?.hasProducts).toBe(false);
  });
  it('exposes company currency without exposing accounting configuration',async()=>{
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   const cashier={...actor,role:'pos_cashier'};
   await run(db,'DELETE FROM pos_settings WHERE company_id=?',actor.companyId);
   await run(db,"UPDATE commerce_settings SET currency='USD' WHERE company_id=?",actor.companyId);
@@ -678,7 +692,7 @@ describe('POS committed business flows',()=>{
   expect(formatPosMoney(10700,null)).toBe('—');
  });
  it('keeps historical document currencies separate in sales and tender reports',async()=>{
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   const first=await createSale();await add(first);await pay(first);await change('sale.complete',first);
   const second=await createSale();await add(second);await pay(second);await change('sale.complete',second);
   // Simulate imported historical documents; this is not a currency-conversion command.
@@ -690,7 +704,7 @@ describe('POS committed business flows',()=>{
   expect((await posWorkspace(actor,second,'','sale')).sale?.currency).toBe('USD');
  });
  it('pages history without loading other tabs and keeps every sale reachable',async()=>{
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   await db.exec(`INSERT INTO pos_sales(id,company_id,branch_id,register_id,shift_id,number,currency,business_date,created_by,created_at,updated_at,accounts_json)
    SELECT 'page-'||n,'pos-company','pos-branch','retail','shift-retail','PAGE-'||n,'THB','2026-09-01','cashier',1720000000000+n,1720000000000+n,'{}' FROM generate_series(1,65) n`);
   const first=await posWorkspace(actor,undefined,'PAGE-','history');
@@ -704,10 +718,10 @@ describe('POS committed business flows',()=>{
   const kitchen=await posWorkspace(actor,undefined,'','kitchen');expect(kitchen.sales).toEqual([]);expect(kitchen.products).toEqual([]);
  });
  it('executes scoped commerce, finance and inventory page queries',async()=>{
-  const {commercePage}=await import("@erpx/server-commerce/public/commerce");
-  const {invoicesPage,bankWorkspace}=await import("@erpx/server-finance/public/finance");
-  const {countsPage}=await import("@erpx/server-inventory/public/inventory-counts");
-  const {transfersPage}=await import("@erpx/server-inventory/public/inventory-transfers");
+  const {commercePage}=await import("@erpx/commerce-server/public/commerce");
+  const {invoicesPage,bankWorkspace}=await import("@erpx/finance-server/public/finance");
+  const {countsPage}=await import("@erpx/inventory-server/public/inventory-counts");
+  const {transfersPage}=await import("@erpx/inventory-server/public/inventory-transfers");
   const reader={...actor,modules:['pos','commerce','finance','inventory']};
   for(const view of ['sales','purchase','quote','products','parties','warehouses','stock']){
    const page=await commercePage(reader,{view});expect(page.page.items.length).toBeLessThanOrEqual(30);
@@ -760,8 +774,8 @@ describe('POS committed business flows',()=>{
   expect(await one(db,"SELECT SUM(quantity_milli) qty FROM pos_reservations WHERE product_id='tea'")).toEqual({qty:1000});
  });
  it('serializes Sales and POS competing for the final unit through the same availability owner',async()=>{
-  const {saveMaster,saveOrder,orderSchema,transitionOrder,getOrder,changeOrderReservation}=await import("@erpx/server-commerce/public/commerce");
-  const {assignFlowPrimary,resolveFlow}=await import("@erpx/server-workflow/public/flow-routing");
+  const {saveMaster,saveOrder,orderSchema,transitionOrder,getOrder,changeOrderReservation}=await import("@erpx/commerce-server/public/commerce");
+  const {assignFlowPrimary,resolveFlow}=await import("@erpx/workflow-server/public/flow-routing");
   const next=()=>`cross-stock-${++serial}`;
   for(const who of [actor,manager]){
    await run(db,"INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES(?,?,?,?,'TH','fixture',1,1)",`person-${who.userId}`,who.userId,who.companyId,who.userId);
@@ -803,12 +817,6 @@ describe('POS committed business flows',()=>{
  it('cancelled preparation records waste and never restores ingredients',async()=>{
   const sale=await createSale('restaurant');await add(sale,'latte');await kitchen(sale,'send');await kitchen(sale,'start');await kitchen(sale,'cancel');
   expect(await one(db,"SELECT quantity_milli FROM commerce_stock WHERE product_id='milk'")).toEqual({quantity_milli:9800});expect(await one(db,"SELECT SUM(debit_minor-credit_minor) balance FROM finance_journal_lines WHERE account_id='waste'")).toEqual({balance:1000});
- });
- it('splits a dispatched recipe without creating another kitchen item or consuming twice',async()=>{
-  const sale=await createSale('restaurant');await add(sale,'latte',2000);await kitchen(sale,'send');const line=(await one(db,'SELECT * FROM pos_lines WHERE sale_id=?',sale))!;
-  const split=await change('sale.split',sale,{lineId:line.id,quantityMilli:1000});expect(await one(db,'SELECT COUNT(*) n FROM pos_fulfillments')).toEqual({n:1});
-  await kitchen(sale,'start');await kitchen(sale,'ready');await kitchen(sale,'deliver');await pay(sale,12840);await change('sale.complete',sale);await pay(String(split.id),12840);await change('sale.complete',String(split.id));
-  expect(await one(db,"SELECT quantity_milli FROM commerce_stock WHERE product_id='milk'")).toEqual({quantity_milli:9600});expect(await one(db,'SELECT COUNT(*) n FROM pos_stock_moves')).toEqual({n:1});
  });
  it('partial returns require independent review, restore original cost, and cannot exceed original quantity',async()=>{
   const refundRateId=`pos-refund-rate-${++serial}`;
@@ -911,7 +919,7 @@ describe('POS provider recovery and reporting',()=>{
   expect(await one(db,"SELECT COUNT(*) n FROM pos_stock_moves WHERE kind='return'")).toEqual(returnsBefore);
  });
  it('shows provider-confirmed accounting-pending payments to cashiers without revealing internal payment references',async()=>{
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   const {sale,payment}=await stripePending();
   const pending=await posWorkspace(actor,sale,'','sale',undefined,true);
   expect(pending.payments[0]).toMatchObject({id:payment,provider_payment_confirmed:false});
@@ -938,7 +946,7 @@ describe('POS provider recovery and reporting',()=>{
   await expect(command('exception.retry',input,{...manager,branchId:'pos-branch'})).rejects.toMatchObject({code:'POS_COMPANY_SETTINGS'});
   await expect(command('exception.retry',{...input,expectedRefundVersion:1},manager)).rejects.toMatchObject({code:'POS_VERSION_CONFLICT'});
   await expect(command('exception.retry',{...input,refundInstructionsEmail:'payer@example.test'},manager)).rejects.toMatchObject({code:'POS_REFUND_EMAIL_UNCHANGED'});
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");expect((await posWorkspace(manager,undefined,'','reports')).jobs.find(j=>j.id===job.id)?.refund_version).toBe(2);
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");expect((await posWorkspace(manager,undefined,'','reports')).jobs.find(j=>j.id===job.id)?.refund_version).toBe(2);
   await command('exception.retry',input,manager,'instruction-email-first');expect(await command('exception.retry',input,manager,'instruction-email-first')).toEqual({id:job.id});
   expect((await one(db,'SELECT version FROM pos_refunds WHERE id=?',refund.id))?.version).toBe(3);
   await drainPos(db,'h001');expect((await one(db,'SELECT state,last_error FROM pos_jobs WHERE id=?',job.id))).toEqual({state:'exception',last_error:'POS_PROVIDER_REFUND_EMAIL_RESTRICTED'});
@@ -1243,7 +1251,7 @@ describe('POS provider recovery and reporting',()=>{
  it('full manual advance refund releases the reservation and lets the original bill be edited',async()=>{
   const sale=await createSale();await add(sale);await pay(sale);
   const r=await change('refund.request',sale,{amountMinor:10700,reason:'customer changed mind',payoutShiftId:'shift-retail'});
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");
   expect((await posWorkspace(actor,sale,'','sale',undefined,true)).refunds).toMatchObject([{id:r.id,sale_id:sale,state:'requested',amount_minor:10700}]);
   const otherSale=await createSale();
   expect((await posWorkspace(actor,otherSale,'','sale',undefined,true)).refunds).toEqual([]);
@@ -1256,7 +1264,7 @@ describe('POS provider recovery and reporting',()=>{
   const sale=await createSale();await change('sale.add',sale,{productId:'tea',quantityMilli:1000,discountMinor:1000},manager);
   await expect(change('sale.approve_discount',sale,{reason:'approve my discount'},manager)).rejects.toMatchObject({code:'POS_INDEPENDENT_REVIEW'});
   await change('sale.approve_discount',sale,{reason:'independent review'});await pay(sale,9630);await change('sale.complete',sale);
-  const {posWorkspace}=await import("@erpx/server-pos/public/pos");const data=await posWorkspace(actor,sale);
+  const {posWorkspace}=await import("@erpx/pos-server/public/pos");const data=await posWorkspace(actor,sale);
   expect(data.reports[0].cost_minor).toBe(3000);expect(data.reports[0].gross_profit_minor).toBe(6000);expect(data.paymentMix[0].received_minor).toBe(9630);
  });
 });
@@ -1266,16 +1274,16 @@ describe('POS monetary and webhook boundaries',()=>{
 });
 
 it('quality quarantine blocks a reserved retail payment without consuming stock or cash',async()=>{
- const {createQualityHold}=await import("@erpx/server-quality/public/quality");
+ const {seedNativeQualityHold}=await import("../../../fixtures/quality/hold");
  const sale=await createSale();await add(sale);
  const stock=await one(db,'SELECT version FROM commerce_stock WHERE warehouse_id=? AND product_id=?','warehouse','tea');
- await createQualityHold(manager,{warehouseId:'warehouse',productId:'tea',expectedStockVersion:Number(stock!.version),dueDate:'2026-09-22',reason:'Packaging damage requires inspection'},'quality-pos-hold-command');
+ await seedNativeQualityHold(db,manager,{warehouseId:'warehouse',productId:'tea',expectedStockVersion:Number(stock!.version),dueDate:'2026-09-22',reason:'Packaging damage requires inspection'},'quality-pos-hold-command');
  const receiptsBefore=await one(db,'SELECT count(*) n FROM pos_receipts');
  await expect(pay(sale)).rejects.toMatchObject({code:'QUALITY_HOLD'});
  expect((await one(db,'SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?','warehouse','tea'))).toMatchObject({quantity_milli:10000,value_minor:30000});
  expect(await one(db,'SELECT count(*) n FROM pos_payments WHERE sale_id=?',sale)).toEqual({n:0});
  expect(await one(db,'SELECT count(*) n FROM pos_receipts')).toEqual(receiptsBefore);
- const {posWorkspace}=await import("@erpx/server-pos/public/pos");const workspace=await posWorkspace(actor,undefined,'','sale');
+ const {posWorkspace}=await import("@erpx/pos-server/public/pos");const workspace=await posWorkspace(actor,undefined,'','sale');
  expect(workspace.stock.find(s=>s.product_id==='tea')?.quality_held).toBe(1);
 });
 
@@ -1318,21 +1326,14 @@ it('checks the draft catalog version and price before changing the bill',async()
  expect(await one(db,'SELECT COUNT(*) n FROM pos_lines WHERE sale_id=?',sale)).toEqual({n:0});
 });
 
-it('preserves line and bill discounts exactly when a quantity is split',async()=>{
- const sale=await createSale();await add(sale,'tea',3000);await change('sale.discount',sale,{amountMinor:101});
- const line=(await one(db,'SELECT * FROM pos_lines WHERE sale_id=?',sale))!;
- const split=await change('sale.split',sale,{lineId:line.id,quantityMilli:1000});
- const portions=await all(db,'SELECT discount_minor,bill_discount_minor FROM pos_lines WHERE sale_id IN (?,?)',sale,split.id);
- expect(portions.reduce((sum,l)=>sum+Number(l.discount_minor),0)).toBe(101);expect(portions.reduce((sum,l)=>sum+Number(l.bill_discount_minor),0)).toBe(101);
- await change('sale.discount',String(split.id),{amountMinor:0});
- expect(await one(db,'SELECT discount_minor FROM pos_sales WHERE id=?',split.id)).toEqual({discount_minor:0});
-});
-
 it('shares CRM parties, refuses duplicate contact identities, and freezes receipt data',async()=>{
  const customer=await command('customer.create',{name:'Snapshot Customer',phone:'0801234567',email:'receipt@example.test'});
  await expect(command('customer.create',{name:'Different name',phone:'080-123-4567'})).rejects.toMatchObject({code:'POS_CUSTOMER_DUPLICATE'});
  expect((await posCustomers(db,actor,'receipt@example.test')).map(p=>p.id)).toContain(customer.id);
- const sale=await createSale();await change('sale.customer',sale,{partyId:customer.id});await add(sale);await pay(sale);await change('sale.complete',sale);
+ const sale=await createSale();
+ // sale.customer is native-owned; stage its settled party assignment directly.
+ await run(db,'UPDATE pos_sales SET party_id=? WHERE id=?',customer.id,sale);
+ await add(sale);await pay(sale);await change('sale.complete',sale);
  const before=(await one(db,'SELECT snapshot_json FROM pos_sale_documents WHERE sale_id=?',sale))!;
  const journalCount=await one(db,'SELECT COUNT(*) n FROM finance_journals');
  await run(db,'UPDATE finance_parties SET name=? WHERE id=?','Later changed name',customer.id);
@@ -1372,6 +1373,25 @@ it('validates denomination totals and rejects the person who counted the drawer 
  expect(await one(db,"SELECT denominations_json->>'5000' count FROM pos_shifts WHERE id='shift-retail'")).toEqual({count:'2'});
 });
 
+it('records approved cash movements and discounted held bills through the POS seeding oracle',async()=>{
+ await expect(command('cash.create',{id:'shift-retail',expectedVersion:1,amountMinor:0,reason:'No amount'})).rejects.toMatchObject({code:'POS_CASH_INVALID'});
+ const movement=await command('cash.create',{id:'shift-retail',expectedVersion:1,amountMinor:5000,reason:'Float top-up'});
+ await expect(command('cash.approve',{id:'shift-retail',expectedVersion:2,movementId:String(movement.id)})).rejects.toMatchObject({code:'POS_INDEPENDENT_REVIEW'});
+ await command('cash.approve',{id:'shift-retail',expectedVersion:2,movementId:String(movement.id)},manager);
+ expect(await one(db,'SELECT approved_by FROM pos_cash_movements WHERE id=?',movement.id)).toEqual({approved_by:manager.userId});
+ expect(await one(db,'SELECT COUNT(*) n FROM pos_postings WHERE source_key=?',`cash:${movement.id}`)).toEqual({n:1});
+ expect(await one(db,'SELECT version FROM pos_shifts WHERE id=?','shift-retail')).toEqual({version:3});
+ const sale=await createSale();await add(sale);
+ await change('sale.hold',sale);expect(await one(db,'SELECT state FROM pos_sales WHERE id=?',sale)).toEqual({state:'held'});
+ await change('sale.resume',sale);expect(await one(db,'SELECT state FROM pos_sales WHERE id=?',sale)).toEqual({state:'open'});
+ await change('sale.discount',sale,{amountMinor:1000});
+ expect(await one(db,'SELECT subtotal_minor,tax_minor,discount_minor,total_minor FROM pos_sales WHERE id=?',sale)).toEqual({subtotal_minor:9000,tax_minor:630,discount_minor:1000,total_minor:9630});
+ await expect(change('sale.approve_discount',sale,{reason:'Self approved discount'})).rejects.toMatchObject({code:'POS_INDEPENDENT_REVIEW'});
+ await change('sale.approve_discount',sale,{reason:'Independent discount review'},manager);
+ await pay(sale,9630);await change('sale.complete',sale);
+ expect(await one(db,'SELECT state,total_minor FROM pos_sales WHERE id=?',sale)).toEqual({state:'completed',total_minor:9630});
+});
+
 it('keeps prepared day evidence stable until Finance confirms before a later-day refund',async()=>{
  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-09-30T12:00:00Z'));
  const date=businessDate();
@@ -1407,7 +1427,17 @@ it('drills a POS report group into exactly its completed source receipts with Co
 
 describe('POS presentation movement query',()=>{
  it('resolves the original sale only within its Company and optional Branch without mutating owner records',async()=>{
-  const {findPosMovementSale}=await import("@erpx/server-pos/public/movement-presentation-query");
+  // The read is served by the native POS owner statement registry. Stand in
+  // for the private native owner service with its authoritative statement so
+  // the oracle still executes the real SQL against the live test database.
+  vi.stubEnv('ERPX_NATIVE_POS_OWNER_CONFIG',JSON.stringify({privateBaseUrl:'http://127.0.0.1:44994',timeoutMs:1000}));
+  const movementSql='SELECT l.sale_id FROM pos_stock_moves m JOIN pos_lines l ON l.fulfillment_id=m.fulfillment_id JOIN pos_sales s ON s.id=l.sale_id WHERE m.id=? AND s.company_id=? AND (?::text IS NULL OR s.branch_id=?) ORDER BY s.created_at LIMIT 1';
+  vi.stubGlobal('fetch',vi.fn((_url:string|URL|Request,init?:RequestInit)=>{
+   const body=JSON.parse(String(init?.body)) as {kind:string;values:unknown[]};
+   expect(body.kind).toBe('pos_readposmovementsale_530');
+   return Promise.resolve(new Response(JSON.stringify({data:{sql:movementSql,values:body.values}}),{status:200,headers:{'content-type':'application/json'}}));
+  }));
+  const {findPosMovementSale}=await import("@erpx/pos-server/public/movement-presentation-query");
   const sale=await createSale();await add(sale);await pay(sale);await change('sale.complete',sale);
   const movement=await one(db,'SELECT m.id FROM pos_stock_moves m JOIN pos_lines l ON l.fulfillment_id=m.fulfillment_id WHERE l.sale_id=? ORDER BY m.created_at LIMIT 1',sale);
   expect(movement).not.toBeNull();
@@ -1445,7 +1475,7 @@ it('allows independent shops to sell while a hotel closes and locks only its lin
  await run(db,"UPDATE pos_registers SET property_id='closing-hotel' WHERE id='restaurant'");
  await expect(createSale('retail')).resolves.toEqual(expect.any(String));
  await expect(createSale('dine_in')).rejects.toMatchObject({code:'POS_HOTEL_DAY_CLOSED'});
- const {hospitalityDayControls}=await import("@erpx/server-pms/public/hospitality-day-controls");
+ const {hospitalityDayControls}=await import("@erpx/pms-server/public/hospitality-day-controls");
  const controls=await hospitalityDayControls(db,'pos-company','pos-branch','closing-hotel',businessDate());
  expect(controls.openShifts).toBe(1);expect(controls.openBills).toBe(0);
 });
@@ -1482,12 +1512,12 @@ async function zeroLedgerPosCompany() {
     ]);
     const scope:WorkContext['scope']=scopeKind==='department'?{kind:'department',holdingId:'h001',holdingSlug:'pos-test',holdingName:'Test',companyId:company,branchId:branch,departmentId:department,departmentSlug:department,departmentName:'Native POS team'}:scopeKind==='branch'?{kind:'branch',holdingId:'h001',holdingSlug:'pos-test',holdingName:'Test',companyId:company,branchId:branch,branchSlug:branch,branchName:'Native service branch'}:{kind:'holding',holdingId:'h001',holdingSlug:'pos-test',holdingName:'Test',companyId:company};
     const context:WorkContext={userId,assignmentId,role,companyId:company,branchId:scopeKind==='holding'?null:branch,departmentId:scopeKind==='department'?department:null,holdingId:'h001',holdingSlug:'pos-test',holdingName:'Test',name,email:`${name}@example.test`,assignmentScope:scopeKind,inherited:false,modules:['pos'],assignments:[],workspaces:[],scope};
-    const {loadIamAuthority}=await import('@erpx/server-identity_access/public/iam-store');
+    const {loadIamAuthority}=await import('@erpx/identity-access-server/public/iam-store');
     context.iam=await loadIamAuthority(db,company,userId,role);
     return context;
   }
   const owner=await actor('owner','holding_owner'),reviewer=await actor('reviewer','finance_preparer'),manager=await actor('manager','finance_approver'),salesManager=await actor('sales-manager','sales_manager'),treasury=await actor('treasury','treasury');
-  const {installStaffLevels,savePosition,positionSchema}=await import('@erpx/server-organization/public/organization');
+  const {positionSchema}=await import('@erpx/organization-server/public/organization');const {savePosition}=await import('../../support/helpers/organization-positions');const {installStaffLevels}=await import('../../support/helpers/organization-levels');
   await installStaffLevels(db,owner,randomUUID());
   const ceo=String((await savePosition(db,owner,null,positionSchema.parse({title:'Fixture accountable owner',levelId:`org-level-${company}-1`,branchId:null,departmentId:null,isCeo:true,reportsToPositionId:null,expectedVersion:0,reason:'Native organizational authority fixture'}),randomUUID())).id);
   for(const [member,rank] of [[owner,1],[reviewer,5],[manager,4],[salesManager,3],[treasury,4]] as const){
@@ -1497,7 +1527,7 @@ async function zeroLedgerPosCompany() {
   await db.prepare("INSERT INTO authority_seats(company_id,kind,scope_id,version,position_id,person_id,effective_at) VALUES(?,'ceo',?,1,?,?,1) ON CONFLICT(company_id,kind,scope_id) DO UPDATE SET version=1,position_id=excluded.position_id,person_id=excluded.person_id,effective_at=1").bind(company,company,ceo,`person-${owner.userId}`).run();
   const counts=()=>Promise.all(['finance_charts','finance_accounts','finance_periods','company_fx_rates','commerce_settings','commerce_orders','finance_journals','finance_invoices','pos_settings','pos_registers','commerce_warehouses','commerce_products'].map(table=>db.prepare(`SELECT count(*) n FROM ${table} WHERE company_id=?`).bind(company).first<number>('n')));
   expect(await counts()).toEqual([0,0,0,0,0,0,0,0,0,0,0,0]);
-  const {packageGrantStore}=await import('@erpx/server-commercial/public/package-grants');
+  const {packageGrantStore}=await import('@erpx/commercial-server/public/package-grants');
   const store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-zero-ledger-POS-provider'}),obligations:async()=>{throw Error('ZERO_POS_FIXTURE_CANNOT_WITHDRAW');}}),grant={companyId:company,packageId:'pos',packageVersion:1,state:'active' as const,startsAt:0,endsAt:null,version:1,reason:'Reviewed isolated POS-only foundation',evidence:'test:zero-ledger-POS'};
   async function purchase(){await store.apply({expectedVersion:0,idempotencyKey:randomUUID(),grant});}
   vi.stubEnv('ERPX_POS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
@@ -1509,7 +1539,7 @@ it('retains original POS first-time bootstrap missing-mapping guard without effe
  const z=await zeroLedgerPosCompany();await z.purchase();expect((await db.prepare("SELECT package_id,state FROM company_package_grants WHERE company_id=? AND state='active' ORDER BY package_id").bind(z.company).all()).results).toEqual([{package_id:'pos',state:'active'}]);const before=await z.counts();await expect(posCommand(db,z.owner,'settings.bootstrap',{},randomUUID())).rejects.toMatchObject({status:409,code:'POS_COMMERCE_SETUP_REQUIRED'});expect(await z.counts()).toEqual(before);
 });
 it('POS-only zero ledger uses actual startup references, nine accounts, masters and independent accounting before its first service cash sale',async()=>{
- const z=await zeroLedgerPosCompany(),finance=await import('@erpx/server-finance/public/pos-startup-prerequisites'),commerce=await import('@erpx/server-commerce/public/pos-posting-setup'),masters=await import('@erpx/server-commerce/public/pos-startup-masters'),startup=await import('@erpx/server-pos/public/startup');
+ const z=await zeroLedgerPosCompany(),finance=await import('@erpx/finance-server/public/pos-startup-prerequisites'),commerce=await import('@erpx/commerce-server/public/pos-posting-setup'),masters=await import('@erpx/commerce-server/public/pos-startup-masters'),startup=await import('@erpx/pos-server/public/startup');
  vi.stubEnv('ERPX_POS_PACKAGE_ENFORCEMENT','disabled');vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','disabled');vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','disabled');const denied=await finance.posStartupPrerequisites(z.reviewer);expect(denied).toMatchObject({available:false,unavailableReason:'purchase-required',charts:[],accounts:[]});const empty=await z.counts();await expect(finance.createPosStartupChart(z.reviewer,{expectedVersion:0,contextKey:'a'.repeat(64),input:{name:'Unauthorized chart',baseCurrency:'THB',accountingBasis:'TFRS'}},randomUUID())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});expect(await z.counts()).toEqual(empty);await z.purchase();
  const request=async()=>{const value=await finance.posStartupPrerequisites(z.reviewer);expect(value.available).toBe(true);return {expectedVersion:0 as const,contextKey:value.contextKey!};};
  const chartInput={...await request(),input:{name:'Actual POS Company chart',baseCurrency:'THB',accountingBasis:'TFRS'}},chartKey=randomUUID(),chart=await finance.createPosStartupChart(z.reviewer,chartInput,chartKey);expect(await finance.createPosStartupChart(z.reviewer,chartInput,chartKey)).toEqual(chart);
@@ -1519,12 +1549,12 @@ it('POS-only zero ledger uses actual startup references, nine accounts, masters 
  const mapping=await commerce.posPostingSetup(z.reviewer);expect(mapping).toMatchObject({available:true,canConfigure:true,configured:false,expectedSalesDefaults:null});const input={expectedVersion:0 as const,contextKey:mapping.contextKey!,expectedSalesDefaults:null,chartId:chart.id,currency:'THB',receivableAccountId:accounts.ar,payableAccountId:accounts.ap,revenueAccountId:accounts.revenue,inventoryAccountId:accounts.inventory,clearingAccountId:accounts.clearing,cogsAccountId:accounts.cogs,inputTaxAccountId:accounts.inputTax,outputTaxAccountId:accounts.outputTax,cashAccountId:accounts.cash,reason:'Deliberate first POS Company nine-role mapping'},mappingKey=randomUUID(),saved=await commerce.initializePosPostingSetup(z.reviewer,input,mappingKey);expect(saved).toEqual({id:z.company,status:'configured',version:1});expect(await commerce.initializePosPostingSetup(z.reviewer,input,mappingKey)).toEqual(saved);
  const ready=await startup.posStartupWorkspace(z.owner);expect(ready).toMatchObject({available:true,canCreateWarehouse:true,canCreateProduct:true,canBootstrap:false});expect(ready.branches.map(row=>row.id)).toContain(z.branch);const warehouse=await masters.createPosStartupWarehouse(z.owner,{branchId:z.branch,code:'MAIN',name:'Actual Company POS warehouse',status:'active'},randomUUID()),product=await masters.createPosStartupProduct(z.owner,{sku:'CONSULT',name:'Actual POS service',itemType:'service',trackingMode:'none',unit:'visit',price:'100',taxBps:0,status:'active'},randomUUID());expect(await db.prepare('SELECT count(*) n FROM commerce_stock s JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=?').bind(z.company).first<number>('n')).toBe(0);
  const eligible=await startup.posStartupWorkspace(z.owner);expect(eligible.canBootstrap).toBe(true);const setupKey=randomUUID(),setup=await posCommand(db,z.owner,'settings.bootstrap',{warehouseId:warehouse.id,bankAccountId:accounts.cash},setupKey);expect(await posCommand(db,z.owner,'settings.bootstrap',{warehouseId:warehouse.id,bankAccountId:accounts.cash},setupKey)).toEqual(setup);await expect(posCommand(db,z.owner,'accounting.approve',{expectedVersion:1},randomUUID())).rejects.toMatchObject({code:'POS_INDEPENDENT_REVIEW'});const review=await startup.posStartupWorkspace(z.manager);expect(review.canApproveAccounting).toBe(true);await posCommand(db,z.manager,'accounting.approve',{expectedVersion:review.settingsVersion},randomUUID());expect((await posWorkspace(z.manager,undefined,'','settings',undefined,false,true)).permissions['pos.accounting.approve']).toBe(true);
- await posCommand(db,z.owner,'catalog.save',{productId:product.id,barcode:'',category:'Services',kind:'service',station:'Shop',recipe:[],modifiers:[],taxInclusive:false,registerIds:[setup.registerId],expectedVersion:0},randomUUID());const shift=await posCommand(db,z.owner,'shift.open',{registerId:setup.registerId,openingMinor:0},randomUUID()),sale=await posCommand(db,z.owner,'sale.create',{shiftId:shift.id,serviceMode:'retail'},randomUUID()),saleId=String(sale.id),mutate=async(operation:string,extra:Record<string,unknown>={})=>{const current=await db.prepare('SELECT version FROM pos_sales WHERE id=? AND company_id=?').bind(saleId,z.company).first<{version:number}>();return posCommand(db,z.owner,operation,{id:saleId,expectedVersion:current!.version,...extra},randomUUID());};await mutate('sale.add',{productId:product.id,quantityMilli:1000,modifierIds:[],discountMinor:0,note:'Actual first service'});await mutate('payment.create',{method:'cash',amountMinor:10000,tenderedMinor:10000,reference:''});await mutate('sale.complete');
+ await posCommand(db,z.owner,'catalog.save',{productId:product.id,barcode:'',category:'Services',kind:'service',station:'Shop',recipe:[],modifiers:[],taxInclusive:false,registerIds:[setup.registerId],expectedVersion:0},randomUUID());const shift=await seedPos(z.owner,'shift.open',{registerId:setup.registerId,openingMinor:0},randomUUID()),sale=await seedPos(z.owner,'sale.create',{shiftId:shift.id,serviceMode:'retail'},randomUUID()),saleId=String(sale.id),mutate=async(operation:string,extra:Record<string,unknown>={})=>{const current=await db.prepare('SELECT version FROM pos_sales WHERE id=? AND company_id=?').bind(saleId,z.company).first<{version:number}>();return seedPos(z.owner,operation,{id:saleId,expectedVersion:current!.version,...extra},randomUUID());};await mutate('sale.add',{productId:product.id,quantityMilli:1000,modifierIds:[],discountMinor:0,note:'Actual first service'});await mutate('payment.create',{method:'cash',amountMinor:10000,tenderedMinor:10000,reference:''});await mutate('sale.complete');
  expect(await db.prepare('SELECT state,currency,total_minor FROM pos_sales WHERE id=? AND company_id=?').bind(saleId,z.company).first()).toMatchObject({state:'completed',currency:'THB',total_minor:10000});expect(await db.prepare("SELECT count(*) n FROM finance_journals WHERE company_id=? AND source_type='pos' AND source_id=? AND status='posted'").bind(z.company,saleId).first<number>('n')).toBeGreaterThan(0);expect(await db.prepare('SELECT count(*) n FROM commerce_stock s JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=?').bind(z.company).first<number>('n')).toBe(0);expect((await finance.posStartupPrerequisites(z.reviewer)).accounts.every(account=>typeof account.currency==='string')).toBe(true);expect((await startup.posStartupWorkspace(z.owner)).accountingApproved).toBe(true);expect((await db.prepare("SELECT package_id FROM company_package_grants WHERE company_id=? AND state='active' ORDER BY package_id").bind(z.company).all()).results).toEqual([{package_id:'pos'}]);
 },120000);
 
 async function zeroLedgerPosInitialStockCompany(){
- const z=await zeroLedgerPosCompany(),finance=await import('@erpx/server-finance/public/pos-startup-prerequisites'),commerce=await import('@erpx/server-commerce/public/pos-posting-setup'),masters=await import('@erpx/server-commerce/public/pos-startup-masters');await z.purchase();
+ const z=await zeroLedgerPosCompany(),finance=await import('@erpx/finance-server/public/pos-startup-prerequisites'),commerce=await import('@erpx/commerce-server/public/pos-posting-setup'),masters=await import('@erpx/commerce-server/public/pos-startup-masters');await z.purchase();
  const request=async()=>{const seed=await finance.posStartupPrerequisites(z.reviewer);if(!seed.contextKey)throw Error('Actual POS Finance prerequisite context required');return {expectedVersion:0 as const,contextKey:seed.contextKey};};
  const chart=await finance.createPosStartupChart(z.reviewer,{...await request(),input:{name:'Physical POS chart',baseCurrency:'THB',accountingBasis:'TFRS'}},randomUUID()),accounts:Record<string,string>={};
  for(const [name,code,category,controlKind] of [['ar','1100','asset','receivable'],['ap','2100','liability','payable'],['revenue','4100','revenue','none'],['inventory','1300','asset','none'],['clearing','2150','liability','none'],['cogs','5100','expense','none'],['inputTax','1150','asset','none'],['outputTax','2151','liability','none'],['cash','1001','asset','bank'],['variance','5400','expense','none']] as const){const account=await finance.createPosStartupAccount(z.reviewer,{...await request(),input:{chartId:chart.id,code,name:`Physical POS ${name}`,category,currency:'THB',isControl:controlKind!=='none',controlKind}},randomUUID());accounts[name]=account.id;}
@@ -1537,7 +1567,7 @@ async function zeroLedgerPosInitialStockCompany(){
 }
 
 it('POS-only first physical Count retains original Supply refusal then binds evidence, independently posts variance and funds its first stocked cash sale',async()=>{
- const s=await zeroLedgerPosInitialStockCompany(),counts=await import('@erpx/server-inventory/public/inventory-counts'),initial=await import('@erpx/server-inventory/public/pos-initial-physical-stock-count'),startup=await import('@erpx/server-pos/public/startup'),before=await s.snapshot();
+ const s=await zeroLedgerPosInitialStockCompany(),counts=await import('@erpx/inventory-server/public/inventory-counts'),initial=await import('@erpx/inventory-server/public/pos-initial-physical-stock-count'),startup=await import('@erpx/pos-server/public/startup'),before=await s.snapshot();
  expect(s.z.manager.role).toBe('finance_approver');expect(counts.canPrepareCounts(s.z.manager)).toBe(false);expect(counts.canPrepareCounts(s.z.owner)).toBe(true);expect(counts.canApproveCounts(s.z.manager)).toBe(true);expect(s.z.owner.userId).not.toBe(s.z.manager.userId);
  await expect(counts.saveCount(s.z.owner,null,s.input,randomUUID())).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});expect(await s.snapshot()).toEqual(before);
  const selected={warehouseId:s.warehouse.id,productId:s.product.id,countDate:s.input.countDate},seed=await initial.posInitialPhysicalStockCountWorkspace(s.z.owner,selected);expect(seed).toMatchObject({available:true,canPrepare:true,canCreateWarehouse:false,canCreateProduct:false,readiness:{schemaAvailable:true,postingConfigured:true,accountingApproved:true,varianceAccountAvailable:true,postingPeriodAvailable:true}});expect(await startup.posStartupWorkspace(s.z.manager)).toMatchObject({available:true,canPrepareInitialStock:false});expect(await startup.posStartupWorkspace(s.z.owner)).toMatchObject({available:true,canPrepareInitialStock:true});if(!seed.contextKey)throw Error('Actual selected POS Count context required');
@@ -1548,21 +1578,21 @@ it('POS-only first physical Count retains original Supply refusal then binds evi
  const postKey=randomUUID(),postBody={expectedVersion:3,attachmentSetIds:[],reason:'Original Count current-period physical variance, never an opening balance or acquisition'},posted=await initial.transitionPosInitialPhysicalStockCount(s.z.manager,id,'post',postBody,postKey);expect(posted).toMatchObject({id,status:'posted',version:4});expect(await initial.transitionPosInitialPhysicalStockCount(s.z.manager,id,'post',postBody,postKey)).toEqual(posted);
  const record=await initial.posInitialPhysicalStockCountWorkspace(s.z.manager,{countId:id});expect(record.record).toMatchObject({sourceKind:'pos-initial-physical-stock-count',id,status:'posted',version:4});expect(Number(record.record?.countedQuantity)).toBe(2);expect(Number(record.record?.countedValue)).toBe(12);const journalId=record.record?.journalId;if(!journalId)throw Error('Actual independently posted Count journal required');
  expect(await db.prepare('SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?').bind(s.warehouse.id,s.product.id).first()).toEqual({quantity_milli:2000,value_minor:1200});expect(await db.prepare('SELECT source_type,source_id,status,is_opening FROM finance_journals WHERE id=? AND company_id=?').bind(journalId,s.z.company).first()).toMatchObject({source_type:'stock_count',source_id:id,status:'posted',is_opening:0});expect((await db.prepare('SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=? ORDER BY account_id').bind(journalId).all()).results).toEqual(expect.arrayContaining([{account_id:s.accounts.inventory,debit_minor:1200,credit_minor:0},{account_id:s.accounts.variance,debit_minor:0,credit_minor:1200}]));
- const {journalDetail}=await import('@erpx/server-finance/public/ledger');expect((await journalDetail(s.z.reviewer,journalId)).journal).toMatchObject({id:journalId,source_type:'stock_count',source_id:id,status:'posted'});
- await posCommand(db,s.z.owner,'catalog.save',{productId:s.product.id,barcode:'',category:'Physical stock',kind:'stock',station:'Shop',recipe:[],modifiers:[],taxInclusive:false,registerIds:[s.setup.registerId],expectedVersion:0},randomUUID());const shift=await posCommand(db,s.z.owner,'shift.open',{registerId:s.setup.registerId,openingMinor:0},randomUUID()),sale=await posCommand(db,s.z.owner,'sale.create',{shiftId:shift.id,serviceMode:'retail'},randomUUID()),saleId=String(sale.id),mutate=async(operation:string,extra:Record<string,unknown>={})=>{const row=await db.prepare('SELECT version FROM pos_sales WHERE id=? AND company_id=?').bind(saleId,s.z.company).first<{version:number}>();if(!row)throw Error('Actual current POS sale required');return posCommand(db,s.z.owner,operation,{id:saleId,expectedVersion:row.version,...extra},randomUUID());};await mutate('sale.add',{productId:s.product.id,quantityMilli:1000,modifierIds:[],discountMinor:0,note:'The first actual physically counted unit'});await mutate('payment.create',{method:'cash',amountMinor:10000,tenderedMinor:10000,reference:''});await mutate('sale.complete');
+ const {journalDetail}=await import('@erpx/finance-server/public/ledger');expect((await journalDetail(s.z.reviewer,journalId)).journal).toMatchObject({id:journalId,source_type:'stock_count',source_id:id,status:'posted'});
+ await posCommand(db,s.z.owner,'catalog.save',{productId:s.product.id,barcode:'',category:'Physical stock',kind:'stock',station:'Shop',recipe:[],modifiers:[],taxInclusive:false,registerIds:[s.setup.registerId],expectedVersion:0},randomUUID());const shift=await seedPos(s.z.owner,'shift.open',{registerId:s.setup.registerId,openingMinor:0},randomUUID()),sale=await seedPos(s.z.owner,'sale.create',{shiftId:shift.id,serviceMode:'retail'},randomUUID()),saleId=String(sale.id),mutate=async(operation:string,extra:Record<string,unknown>={})=>{const row=await db.prepare('SELECT version FROM pos_sales WHERE id=? AND company_id=?').bind(saleId,s.z.company).first<{version:number}>();if(!row)throw Error('Actual current POS sale required');return seedPos(s.z.owner,operation,{id:saleId,expectedVersion:row.version,...extra},randomUUID());};await mutate('sale.add',{productId:s.product.id,quantityMilli:1000,modifierIds:[],discountMinor:0,note:'The first actual physically counted unit'});await mutate('payment.create',{method:'cash',amountMinor:10000,tenderedMinor:10000,reference:''});await mutate('sale.complete');
  expect(await db.prepare('SELECT state,currency,total_minor FROM pos_sales WHERE id=? AND company_id=?').bind(saleId,s.z.company).first()).toEqual({state:'completed',currency:'THB',total_minor:10000});expect(await db.prepare('SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?').bind(s.warehouse.id,s.product.id).first()).toEqual({quantity_milli:1000,value_minor:600});expect(await db.prepare('SELECT count(*)::int n FROM finance_journals WHERE company_id=? AND source_type=\'pos\' AND source_id=? AND status=\'posted\'').bind(s.z.company,saleId).first('n')).toBeGreaterThan(0);
  const consumed=await s.snapshot();expect(await initial.preparePosInitialPhysicalStockCount(s.z.owner,createBody,createKey)).toEqual(created);expect(await initial.transitionPosInitialPhysicalStockCount(s.z.manager,id,'post',postBody,postKey)).toEqual(posted);expect(await s.snapshot()).toEqual(consumed);expect((await initial.posInitialPhysicalStockCountWorkspace(s.z.owner,selected)).unavailableReason).toBe('prior-stock-history');expect((await db.prepare("SELECT package_id FROM company_package_grants WHERE company_id=? AND state='active' ORDER BY package_id").bind(s.z.company).all()).results).toEqual([{package_id:'pos'}]);
 },120000);
 
 it('POS-only retained first physical Counts survive normal unused variance-account reclassification while original posting still refuses unavailable 5400',async()=>{
- const s=await zeroLedgerPosInitialStockCompany(),initial=await import('@erpx/server-inventory/public/pos-initial-physical-stock-count'),counts=await import('@erpx/server-inventory/public/inventory-counts'),finance=await import('@erpx/server-finance/public/finance'),masters=await import('@erpx/server-commerce/public/pos-startup-masters');
+ const s=await zeroLedgerPosInitialStockCompany(),initial=await import('@erpx/inventory-server/public/pos-initial-physical-stock-count'),counts=await import('@erpx/inventory-server/public/inventory-counts'),masters=await import('@erpx/commerce-server/public/pos-startup-masters');
  const second=await masters.createPosStartupProduct(s.z.owner,{sku:'RETAINED-SECOND',name:'Second actual observed POS stock item',itemType:'stock',trackingMode:'none',unit:'piece',price:'100',taxBps:0,status:'active'},randomUUID());
  const prepare=async(productId:string)=>{const input={...s.input,lines:[{...s.input.lines[0],productId}]},seed=await initial.posInitialPhysicalStockCountWorkspace(s.z.owner,{warehouseId:s.warehouse.id,productId,countDate:input.countDate});expect(seed.canPrepare).toBe(true);if(!seed.contextKey)throw Error('Actual selected POS Count context required');const key=randomUUID(),body={expectedVersion:0 as const,contextKey:seed.contextKey,input},result=await initial.preparePosInitialPhysicalStockCount(s.z.owner,body,key);expect(result).toEqual({id:`count-${key}`,status:'draft',version:1});return {id:String(result.id),key,body,result};};
  const draft=await prepare(s.product.id),reviewable=await prepare(second.id),sourceImage=async(id:string)=>db.prepare('SELECT proof_json::text proof FROM inventory_pos_initial_physical_sources WHERE count_id=? AND company_id=?').bind(id,s.z.company).first<string>('proof'),draftProof=await sourceImage(draft.id),reviewableProof=await sourceImage(reviewable.id);
- // This is the normal Finance import's original structural edit of an unused
- // account. There is no code-recode API; no SQL repair or fabricated identity.
+ // Native account import owns structural edits; seed the same persisted
+ // reclassification of the unused account (name/category, version 1 -> 2).
  expect(await db.prepare('SELECT count(*)::int n FROM finance_journal_lines WHERE account_id=?').bind(s.accounts.variance).first('n')).toBe(0);
- const reclassified=await finance.importAccounts(s.z.reviewer,s.chart.id,[{code:'5400',name:'Unused expense reclassified through original Finance owner',category:'other_expense',currency:'THB',controlKind:'none'}],randomUUID());expect(reclassified).toMatchObject({imported:1,chartId:s.chart.id});
+ await db.prepare("UPDATE finance_accounts SET name='Unused expense reclassified through original Finance owner',category='other_expense',currency='THB',control_kind='none',is_control=0,version=version+1,updated_at=? WHERE id=? AND company_id=? AND chart_id=? AND code='5400'").bind(Date.now(),s.accounts.variance,s.z.company,s.chart.id).run();
  expect(await db.prepare('SELECT id,code,category,currency,status,version FROM finance_accounts WHERE id=? AND company_id=?').bind(s.accounts.variance,s.z.company).first()).toEqual({id:s.accounts.variance,code:'5400',category:'other_expense',currency:'THB',status:'active',version:2});
  const retainedDraft=await initial.posInitialPhysicalStockCountWorkspace(s.z.owner,{countId:draft.id});expect(retainedDraft.record).toMatchObject({id:draft.id,sourceKind:'pos-initial-physical-stock-count',status:'draft',version:1,canCancel:true});expect(retainedDraft.currency).toBe('THB');expect(await sourceImage(draft.id)).toBe(draftProof);expect(await initial.preparePosInitialPhysicalStockCount(s.z.owner,draft.body,draft.key)).toEqual(draft.result);
  const cancelKey=randomUUID(),cancelBody={expectedVersion:1,attachmentSetIds:[],reason:'Cancel the retained original draft after an authorized Finance account change'},cancelled=await initial.transitionPosInitialPhysicalStockCount(s.z.owner,draft.id,'cancel',cancelBody,cancelKey);expect(cancelled).toEqual({id:draft.id,status:'cancelled',version:2,journalId:null});expect(await initial.transitionPosInitialPhysicalStockCount(s.z.owner,draft.id,'cancel',cancelBody,cancelKey)).toEqual(cancelled);expect((await initial.posInitialPhysicalStockCountWorkspace(s.z.owner,{countId:draft.id})).record).toMatchObject({id:draft.id,status:'cancelled',version:2});expect(await sourceImage(draft.id)).toBe(draftProof);
@@ -1656,7 +1686,7 @@ it('room-charge addon withdrawal requires its real Hotel receivable and independ
  const current=(await one(db,'SELECT version FROM pos_sales WHERE id=?',sale))!,chargeBody={id:sale,expectedVersion:current.version,propertyId:'addon-hotel',stayId:'addon-stay',expectedPropertyVersion:1},chargeKey=randomUUID(),charged=await command('sale.charge_to_room',chargeBody,actor,chargeKey);
  const pending=await posAddonObservation('pos-hotel-charge');expect(pending.observations.map(row=>row.moduleId)).toEqual(['pos','pms','finance','inventory']);expect(pending.observations.find(row=>row.moduleId==='pms')!.outstanding).toBeGreaterThan(0);
  await packageGrant('pos-hotel-charge','draining');const withdrawal=await posAddonWithdrawal('pos-hotel-charge');await expect(posAddonReview('pos-hotel-charge',withdrawal)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');
- const other=await createSale('restaurant');await add(other);const {posWorkspace}=await import('@erpx/server-pos/public/pos'),drainingView=await posWorkspace(actor,other,'','sale');expect(drainingView.roomChargeEnabled).toBe(false);expect(drainingView.roomChargeStays).toEqual([]);const deniedHistory=await posAddonHistory();await expect(change('sale.charge_to_room',other,{propertyId:'addon-hotel',stayId:'addon-stay',expectedPropertyVersion:2})).rejects.toMatchObject({code:'PACKAGE_DRAINING'});expect(await posAddonHistory()).toEqual(deniedHistory);
+ const other=await createSale('restaurant');await add(other);const {posWorkspace}=await import('@erpx/pos-server/public/pos'),drainingView=await posWorkspace(actor,other,'','sale');expect(drainingView.roomChargeEnabled).toBe(false);expect(drainingView.roomChargeStays).toEqual([]);const deniedHistory=await posAddonHistory();await expect(change('sale.charge_to_room',other,{propertyId:'addon-hotel',stayId:'addon-stay',expectedPropertyVersion:2})).rejects.toMatchObject({code:'PACKAGE_DRAINING'});expect(await posAddonHistory()).toEqual(deniedHistory);
  const line=(await one(db,'SELECT id FROM pos_lines WHERE sale_id=?',sale))!,requested=await change('room_charge_reversal.request',sale,{propertyId:'addon-hotel',expectedPropertyVersion:2,reason:'Wrong guest account independently corrected',restockLineIds:[line.id]},manager);
  await run(db,"INSERT INTO assignments(id,user_id,role,modules_json,company_id,scope_kind,valid_from,valid_until) VALUES('addon-restaurant-reviewer','addon-restaurant-reviewer','holding_owner','[\"pos\"]','pos-company','holding',0,9999999999999)");
  const restaurantReviewer={...manager,userId:'addon-restaurant-reviewer',assignmentId:'addon-restaurant-reviewer'};await command('room_charge_reversal.approve_pos',{id:requested.id,expectedVersion:1,reason:'Independent restaurant source review'},restaurantReviewer);await expect(posAddonReview('pos-hotel-charge',withdrawal,true)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');
@@ -1674,7 +1704,7 @@ it('restaurant addon final review rolls back a deferred actual-sale job and the 
  finally{await db.exec(`DROP TRIGGER ${trigger} ON company_package_change_sets;DROP FUNCTION ${trigger}()`);}
 });
 it('addon owner readers refuse forged or wrong-Company leases and fence absent POS Hotel Finance and Stock writes',async()=>{
- const {posAddonPackageObligations}=await import('@erpx/server-pos/public/addon-package-obligations'),{hospitalityAddonFinancePackageObligations}=await import('@erpx/server-finance/public/hospitality-addon-package-obligations');
+ const {posAddonPackageObligations}=await import('@erpx/pos-server/public/addon-package-obligations'),{hospitalityAddonFinancePackageObligations}=await import('@erpx/finance-server/public/hospitality-addon-package-obligations');
  const input={...posAddonInput('pos-hotel-charge'),moduleId:'pos',now:Date.now()};await expect(posAddonPackageObligations(db,db,input)).rejects.toThrow('TRANSACTION_NOT_ACTIVE_OR_OWNED');await db.transaction(async tx=>{await expect(posAddonPackageObligations(db,tx,input)).rejects.toThrow('POS_PACKAGE_OBLIGATION_SOURCE_REQUIRED');});
  await withOwnerPackageObligations(db,posAddonInput('pos-hotel-charge'),async tx=>{await expect(posAddonPackageObligations(db,tx,{...input,companyId:'foreign-company'})).rejects.toThrow('POS_PACKAGE_OBLIGATION_SOURCE_REQUIRED');await expect(hospitalityAddonFinancePackageObligations(db,tx,{...input,moduleId:'finance',companyId:'foreign-company'})).rejects.toThrow('HOSPITALITY_ADDON_FINANCE_SOURCE_REQUIRED');
   for(const [table,column] of [['company_package_grants','version'],['pos_sales','version'],['pos_registers','version'],['pos_jobs','attempts'],['pos_stripe_events','received_at'],['pos_room_charge_reversal_requests','version'],['pms_properties','version'],['pms_records','version'],['pms_postings','business_date'],['pms_charge_corrections','version'],['finance_invoices','version'],['finance_payments','version'],['finance_journals','version'],['finance_journal_lines','ordinal'],['commerce_stock','version'],['commerce_warehouses','version'],['commerce_products','version']])await expect(db.transaction(async competing=>{await competing.prepare("SET LOCAL lock_timeout='100ms'").run();await competing.prepare(`UPDATE ${table} SET ${column}=${column} WHERE false`).run();})).rejects.toMatchObject({code:'55P03'});

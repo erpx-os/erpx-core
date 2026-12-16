@@ -1,6 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/server-runtime/public/runtime/types';
-import { sendBetaEmail } from '@erpx/server-manage_erpx/adapters/beta-email';
+import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+
+const nativeEmail = vi.hoisted(() => ({ rows: new Map<string, Record<string, unknown>>() }));
+
+vi.mock('../../../modules/manage-erpx/server/src/adapters/native-email-delivery-command', () => ({
+  NativeEmailDeliveryError: class extends Error { readonly status?: number; },
+  nativeReserveEmailDelivery: async (input: Record<string, unknown>) => {
+    if (nativeEmail.rows.has(String(input.deliveryKey))) return;
+    nativeEmail.rows.set(String(input.deliveryKey), {
+      id: input.id,
+      delivery_key: input.deliveryKey,
+      recipient: input.recipient,
+      subject: input.subject,
+      body_text: input.bodyText,
+      body_ciphertext: input.bodyCiphertext,
+      provider_id: input.providerId,
+      created_at: input.createdAt,
+      metadata_json: input.metadataJson,
+    });
+  },
+}));
+vi.mock('../../../modules/manage-erpx/server/src/adapters/native-lane-34/client', () => ({
+  nativeEmailDeliveryReceipt: async (deliveryKey: string) => nativeEmail.rows.get(deliveryKey) ?? null,
+}));
+
+import { sendBetaEmail } from '@erpx/manage-erpx-server/adapters/beta-email';
 
 type EmailRow = {
   id: string;
@@ -71,6 +95,7 @@ const secret = 'a long local test secret that is not used outside this test';
 const invitationUrl = 'https://portal.example.test/invite?token=one-time-secret';
 
 function sandboxEnvironment(database: MemoryEmailDatabase, authSecret: string | undefined = secret) {
+  nativeEmail.rows = database.rows as unknown as Map<string, Record<string, unknown>>;
   return {
     ERPX_EMAIL_ADAPTER: 'sandbox',
     ERPX_ENVIRONMENT: 'development',

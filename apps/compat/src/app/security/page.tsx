@@ -1,3 +1,0 @@
-// App-owned entry; shared payloads do not import another application.
-export { default } from "@erpx/feature-account/routes/security/page";
-export const dynamic='force-dynamic';

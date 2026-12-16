@@ -28,7 +28,7 @@ function crc32(bytes){let crc=0xffffffff;for(const value of bytes)crc=crcTable[(
 function pathName(value){if(!text(value)||isAbsolute(value)||value.includes('\\')||value.split('/').some(part=>!part||part==='.'||part==='..'))fail('UI_EVIDENCE_PATH_REQUIRED');return value;}
 export function workspaceSourcePath(value){
  pathName(value);
- return /^(?:src\/|apps\/[a-z0-9_-]+\/src\/|packages\/[a-z0-9_-]+\/src\/)/.test(value);
+ return /^(?:src\/|apps\/[a-z0-9_-]+\/src\/|packages\/[a-z0-9_-]+\/src\/|modules\/[a-z0-9_-]+\/(?:ui|server|iam-ui)\/src\/|products\/[a-z0-9_-]+\/ui\/src\/|platform\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)?\/src\/)/.test(value);
 }
 function currentTarget(inventory,target){
  if(!object(target)||!['route','source','style'].includes(target.kind)||!text(target.source)||!sha(target.fingerprint))fail('UI_TARGET_BINDING_REQUIRED');

@@ -1,0 +1,6 @@
+{
+  "allocationSum": "COALESCE((SELECT SUM(a.amount_minor) FROM staff_project_cost_allocations a WHERE a.journal_line_id=l.id AND a.state IN ('draft','approved')",
+  "taskMember": "EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id={task}.project_id AND hpm.company_id={task}.company_id AND hm.user_id={user})",
+  "ownerOrMember": "(iam_same_person({alias}.owner_user_id,?,{alias}.company_id) OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id={alias}.id AND iam_same_person(member.user_id,?,{alias}.company_id)))",
+  "dependencyRowsHead": "SELECT 1 FROM staff_project_milestone_dependencies "
+}

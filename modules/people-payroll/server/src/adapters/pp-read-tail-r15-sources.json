@@ -1,0 +1,3 @@
+{
+  "ppRd15PeopleSnapshot": "SELECT id,company_id,user_id,status,version,merged_into_id FROM hr_people"
+}

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { request } from "node:http";
+import { accountDevelopmentOrigin } from "@erpx/platform-contracts/holding-hosts";
 import { getLocalProxy } from "../../local/fixtures";
-import { drainPeopleLifecycle } from "@erpx/server-people_payroll/public/people-lifecycle-jobs";
-import type { PostgresDatabase } from "@erpx/server-runtime/adapters/runtime/postgres";
+import { drainPeopleLifecycle } from "@erpx/people-payroll-server/public/people-lifecycle-jobs";
+import type { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 const origin=process.env.ERPX_TEST_BASE_URL??"http://localhost:3100";
 if(!["localhost","127.0.0.1"].includes(new URL(origin).hostname))throw new Error("Local verification only.");
 const jars=new Map<string,Map<string,string>>();
@@ -11,6 +13,24 @@ async function api(who:string,path:string,input?:unknown,status=200,key=crypto.r
  if(who==="new"&&path.startsWith("/api/v1/holdings/northstar/"))path=path.replace("/northstar/","/northstar/branches/rotterdam/");
  if(who==="olivia"&&path.startsWith("/api/v1/holdings/northstar/")&&!path.includes("/branches/"))path=path.replace("/northstar/","/northstar/branches/toronto/");
  const context=contexts.get(who);const r=await fetch(`${origin}${path}`,{method,headers:{Origin:origin,"Content-Type":"application/json","Idempotency-Key":key,Cookie:[...(jars.get(who)??new Map())].map(([k,v])=>`${k}=${v}`).join("; "),...(context?{"x-erpx-context-revision":String(context.revision),"x-erpx-context-company":context.company,"x-erpx-context-assignment":context.assignment}: {})},...(input?{body:JSON.stringify(input)}:{})});remember(who,r);const data=await r.json() as {data:Record<string,unknown>;error?:{message:string}};assert.equal(r.status,status,`${path}: ${JSON.stringify(data.error)}`);return data.data;
+}
+async function activateInvitation(token: unknown, password: string, expectedStatus: number) {
+ const account = new URL(accountDevelopmentOrigin(process.env.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE === "container-localhost" ? "contributor" : "public"));
+ const body = JSON.stringify({token,password});
+ await new Promise<void>((resolve,reject)=>{
+  const outbound=request(new URL("/api/v1/account-invitations",origin),{method:"POST",headers:{
+   Host:account.host,Origin:account.origin,"Content-Type":"application/json","Content-Length":Buffer.byteLength(body),
+  }},response=>{
+   response.resume();
+   response.once("error",reject);
+   response.once("end",()=>{
+    if(response.statusCode!==expectedStatus){reject(new Error(`Account invitation: expected ${expectedStatus}, got ${response.statusCode}`));return;}
+    resolve();
+   });
+  });
+  outbound.once("error",reject);
+  outbound.end(body);
+ });
 }
 const base="/api/v1/holdings/northstar";
 async function selectWorkRole(who:string,assignment?:string){const active=await api(who,`${base}/assignments/active`);const selected=assignment??(active.assignmentId as string|null)??((active.options as Record<string,unknown>[])[0]?.id as string|undefined);assert.ok(selected,`No active work role for ${who}`);const chosen=await api(who,`${base}/assignments/active`,{assignmentId:selected,revision:Number(active.revision??0)});contexts.set(who,{revision:Number(chosen.revision),company:"northstar-co",assignment:String(chosen.assignmentId)});}
@@ -49,8 +69,8 @@ try {
  await api("mia",`${base}/iam/reviews/${invitation.reviewId}`,{expectedVersion:1,decision:"approve",reason:"Independent administrator approved the employee invitation."});
  await selectWorkRole("mia","acceptance-mia-hr");
  const password=`Acceptance-${crypto.randomUUID()}!`;
- await api("new","/api/v1/account-invitations",{token:invitation.token,password});
- await api("new","/api/v1/account-invitations",{token:invitation.token,password},410);
+ await activateInvitation(invitation.token,password,200);
+ await activateInvitation(invitation.token,password,403);
  await api("new","/api/auth/sign-in/email",{email,password});
  await selectWorkRole("new");
  const profile=await api("new",`${base}/people/people/${person.id}`);assert.ok(profile);

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { appDefinitions } from "@erpx/contracts/apps";
+import { appDefinitions } from "@erpx/platform-contracts/apps";
 
 const legacyMarker = "/* ERPX: cyclic React development debug metadata */";
 const marker = "/* ERPX: bounded cyclic React development debug metadata */";
@@ -29,7 +29,7 @@ export function guardPendingPerformanceMetadata(source: string): string {
 /** Called under the root startup lock before any workspace compiler starts. */
 export function clearDevelopmentCaches(root: string) {
   const canonical = realpathSync(root), build = process.env.ERPX_BUILD_DIR ?? ".next";
-  const directories = ["", "apps/compat", ...appDefinitions.map(app => app.directory)];
+  const directories = ["", ...appDefinitions.map(app => app.directory)];
   const caches = directories.map(directory => resolve(canonical, directory, build, "dev/cache"));
   // Validate the complete deletion set before changing any cache. Never follow
   // a linked build/cache directory into another checkout or external resource.
@@ -120,7 +120,8 @@ export function guardDebugChunkCycles(source: string): string {
 export function prepareNextDevelopment(root = process.cwd()) {
   const next = join(root, "node_modules/next");
   const version = JSON.parse(readFileSync(join(next, "package.json"), "utf8")).version;
-  if (version !== "16.4.0") throw new Error("Review the development debug-cycle workaround when changing Next 16.4.0.");
+  if (version !== "16.4.3" && version !== "16.4.6")
+    throw new Error("Review the development debug-cycle workaround when changing the installed Next.js version.");
   const compiled = join(next, "dist/compiled");
   const files = readdirSync(join(compiled, "next-server"))
     .filter(name => /^app-page.*\.runtime\.dev\.js$/.test(name))

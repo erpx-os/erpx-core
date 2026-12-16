@@ -1,0 +1,1808 @@
+//! Owner Postgres adapter for native Finance owner-write commands.
+//!
+//! This is the only place in the migrated path that holds executable SQL text.
+//! It runs an admitted statement and its positional values on the caller-owned
+//! serializable connection and writes the receipt/audit/outbox ledger in that
+//! same unit. It never opens a transaction, never mints authority and never
+//! accepts caller SQL: values are rendered as escaped literals in fixed
+//! owner-authored statements.
+use crate::adapters::finance_owner_write::statement_sql;
+use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteRepository};
+use crate::domain::finance_owner_write::{OwnerWriteEnvelope, unavailable, validate};
+use erpx_collaboration_server::public::notification_statement::{
+    NotificationStatement, NotificationStatementInput, asset_activate_statement,
+    asset_depreciation_insert_statement, asset_depreciation_update_statement,
+    asset_disposal_decision_statement, asset_disposal_insert_statement,
+    asset_disposal_retire_statement, asset_event_insert_statement, asset_insert_statement,
+    asset_retire_statement, asset_update_statement, bank_csv_mapping_insert_statement,
+    bank_import_file_insert_statement, bank_match_allocation_insert_statement,
+    bank_match_group_decision_statement, bank_match_group_insert_statement,
+    bank_match_target_delete_statement, bank_match_target_insert_statement,
+    bank_txn_match_statement, bank_txn_unmatch_statement, billing_correction_insert_statement,
+    billing_correction_post_statement, billing_correction_reject_statement,
+    billing_invoice_paid_statement, billing_refund_obligation_statement,
+    books_account_mapping_statement, books_dimension_definition_statement,
+    books_dimension_value_statement, books_rule_prepare_statement, calc_run_approve_statement,
+    calc_run_insert_statement, finance_accounting_profile_create_statement,
+    finance_accounting_profile_decide_statement, finance_accrual_event_created_statement,
+    finance_accrual_event_decision_statement, finance_accrual_event_run_statement,
+    finance_accrual_journal_insert_statement, finance_accrual_journal_lines_insert_statement,
+    finance_accrual_journal_post_statement, finance_accrual_run_insert_statement,
+    finance_accrual_run_post_statement, finance_accrual_schedule_decision_statement,
+    finance_accrual_schedule_insert_statement, finance_accrual_schedule_post_statement,
+    finance_calc_event_decide_statement, finance_calc_event_prepare_statement,
+    finance_calc_run_decide_statement, finance_calc_run_prepare_statement,
+    finance_collection_decide_statement, finance_collection_delivery_statement,
+    finance_collection_prepare_statement, finance_collection_revise_statement,
+    finance_collection_supersede_statement, finance_company_tool_set_statement,
+    finance_group_entity_statement, finance_intercompany_claim_statement,
+    finance_intercompany_claims_clear_statement, finance_intercompany_event_statement,
+    finance_intercompany_pair_create_statement, finance_intercompany_pair_decide_statement,
+    finance_intercompany_status_statement, finance_intercompany_transaction_statement,
+    finance_plan_edition_create_statement, finance_plan_edition_review_statement,
+    finance_refund_notification_statement, finance_report_snapshot_statement,
+    finance_statement_event_decision_statement, finance_statement_event_prepared_statement,
+    finance_statement_package_decision_statement, finance_statement_package_insert_statement,
+    finance_tax_identity_decide_statement, finance_tax_identity_supersede_statement,
+    finance_tax_identity_upsert_statement, finance_year_closing_decision_statement,
+    finance_year_closing_insert_statement, hospitality_tax_doc_decide_statement,
+    hospitality_tax_doc_record_statement, instrument_bank_unmatch_statement,
+    instrument_edition_activate_statement, instrument_edition_decision_statement,
+    instrument_edition_insert_statement, instrument_run_decision_statement,
+    instrument_run_insert_statement, instrument_run_reverse_statement,
+    refund_instruction_export_statement, refund_instruction_insert_statement,
+    refund_instruction_resolve_statement, refund_obligation_approve_statement,
+    refund_obligation_bump_statement, refund_obligation_bump2_statement,
+    statutory_package_approve_statement, statutory_package_export_statement,
+    statutory_package_file_statement, statutory_package_insert_statement,
+    statutory_package_supersede_statement, tax_entry_correction_decision_statement,
+    tax_entry_decision_statement, tax_entry_insert_statement, tax_package_event_statement,
+    thai_doc_change_insert_statement, vat_correction_decision_statement,
+    vat_correction_insert_statement, wh_assessment_decision_statement,
+    wh_assessment_insert_statement, wh_income_line_insert_statement, wh_package_decision_statement,
+    wh_package_insert_statement, wh_payment_withholding_statement,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use serde_json::Value;
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
+
+/// Adapter bound to one caller-owned connection and resolved Company for the
+/// lifetime of a command.
+pub struct PgFinanceOwnerWriteRepository<'a> {
+    connection: &'a mut PgConnection,
+    company: CompanyId,
+    envelope: OwnerWriteEnvelope,
+}
+
+impl<'a> PgFinanceOwnerWriteRepository<'a> {
+    pub fn new(connection: &'a mut PgConnection, company: CompanyId) -> Self {
+        Self {
+            connection,
+            company,
+            envelope: OwnerWriteEnvelope::default(),
+        }
+    }
+}
+
+/// Render one positional value as a SQL literal. The statement text itself is
+/// owner-authored; only this position is caller data. Single-quote doubling is
+/// the standard escape, so a value can never close the literal or add syntax.
+fn quote(value: &str) -> Result<String, BusinessError> {
+    if value.contains('\0') {
+        return Err(unavailable());
+    }
+    Ok(format!("'{}'", value.replace('\'', "''")))
+}
+
+fn literal(value: Value) -> Result<String, BusinessError> {
+    Ok(match value {
+        Value::Null => "NULL".to_owned(),
+        Value::Bool(flag) => if flag { "TRUE" } else { "FALSE" }.to_owned(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => quote(&text)?,
+        Value::Array(items) => quote(&Value::Array(items).to_string())?,
+        Value::Object(object) => quote(&Value::Object(object).to_string())?,
+    })
+}
+
+/// Replace the admitted statement's positional placeholders. PostgreSQL then
+/// infers each literal's target type from the statement, which is the same
+/// coercion the retired D1-style binder relied on for date/numeric columns.
+fn interpolate(sql: &str, values: Vec<Value>) -> Result<String, BusinessError> {
+    let mut rendered = String::with_capacity(sql.len() + values.len() * 8);
+    let mut values = values.into_iter();
+    for ch in sql.chars() {
+        if ch == '?' {
+            rendered.push_str(&literal(values.next().ok_or_else(unavailable)?)?);
+        } else {
+            rendered.push(ch);
+        }
+    }
+    if values.next().is_some() {
+        return Err(unavailable());
+    }
+    Ok(rendered)
+}
+
+/// Allocation count of a `collab_bank_match_group_propose` layout: the
+/// 8 retained group binds, one count bind, then 6 binds per allocation
+/// (`bank_match_allocation_insert`). Any other shape fails closed.
+fn bank_match_propose_count(values: &[Value]) -> Result<usize, BusinessError> {
+    if values.len() < 9 {
+        return Err(unavailable());
+    }
+    let count = values[8].as_u64().ok_or_else(unavailable)? as usize;
+    if count > 10_000 || values.len() != 9 + count * 6 {
+        return Err(unavailable());
+    }
+    Ok(count)
+}
+
+/// Parsed `collab_bank_match_group_decide` layout: action, bank count
+/// and ids, line count and ids, then the 7 retained decision binds
+/// (the group id is the last bind). `reject` carries no ids.
+struct BankMatchDecideLayout {
+    action: String,
+    bank_ids: Vec<Value>,
+    line_ids: Vec<Value>,
+    decision: Vec<Value>,
+}
+
+fn bank_match_decide_layout(values: &[Value]) -> Result<BankMatchDecideLayout, BusinessError> {
+    let action = values
+        .first()
+        .and_then(Value::as_str)
+        .ok_or_else(unavailable)?
+        .to_owned();
+    if !matches!(action.as_str(), "confirm" | "reverse" | "reject") || values.len() < 11 {
+        return Err(unavailable());
+    }
+    let banks = values[1].as_u64().ok_or_else(unavailable)? as usize;
+    let lines_at = 2 + banks;
+    if banks > 100 || values.len() < lines_at + 8 {
+        return Err(unavailable());
+    }
+    let lines = values[lines_at].as_u64().ok_or_else(unavailable)? as usize;
+    let decision_at = lines_at + 1 + lines;
+    if lines > 100 || values.len() != decision_at + 7 {
+        return Err(unavailable());
+    }
+    let valid = match action.as_str() {
+        "confirm" => banks >= 1 && lines >= 1,
+        "reverse" => banks >= 1 && lines == 0,
+        _ => banks == 0 && lines == 0,
+    };
+    if !valid {
+        return Err(unavailable());
+    }
+    Ok(BankMatchDecideLayout {
+        action,
+        bank_ids: values[2..lines_at].to_vec(),
+        line_ids: values[lines_at + 1..decision_at].to_vec(),
+        decision: values[decision_at..].to_vec(),
+    })
+}
+
+/// Collaboration-owned Finance statements executed in-process on the caller's
+/// serializable Finance unit. Only the fixed allow-listed kinds are admitted;
+/// the SQL and positional values come from the Collaboration owner crate.
+/// Compound kinds carry a documented fixed layout and run their statements in
+/// order; the receipt ledger is written once after the whole family succeeds.
+async fn collaboration_statements(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    kind: &str,
+    key: &str,
+    now: i64,
+    values: &[Value],
+) -> Result<Option<Vec<NotificationStatement>>, BusinessError> {
+    if !kind.starts_with("collab_") {
+        return Ok(None);
+    }
+    let statement = |values: &[Value], kind: Option<&str>, table_name: Option<&str>| {
+        Ok::<_, BusinessError>(NotificationStatementInput {
+            kind: kind.map(str::to_owned),
+            table_name: table_name.map(str::to_owned),
+            values_json: Some(serde_json::to_string(values).map_err(|_| unavailable())?),
+            ..Default::default()
+        })
+    };
+    let count = values.len();
+    let mut built = Vec::new();
+    match kind {
+        "collab_finance_company_tool_set" => built.push(
+            finance_company_tool_set_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_finance_accounting_profile_create" => built.push(
+            finance_accounting_profile_create_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_finance_accounting_profile_decide" => built.push(
+            finance_accounting_profile_decide_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_hospitality_tax_doc_record" => built.push(
+            hospitality_tax_doc_record_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_hospitality_tax_doc_decide_verified" => built.push(
+            hospitality_tax_doc_decide_statement(
+                connection,
+                company,
+                &statement(values, None, Some("verified_by"))?,
+            )
+            .await,
+        ),
+        "collab_hospitality_tax_doc_decide_voided" => built.push(
+            hospitality_tax_doc_decide_statement(
+                connection,
+                company,
+                &statement(values, None, Some("voided_by"))?,
+            )
+            .await,
+        ),
+        "collab_finance_tax_identity_insert" | "collab_finance_tax_identity_update" => {
+            let kind = if kind.ends_with("_insert") {
+                "finance_tax_identity_insert"
+            } else {
+                "finance_tax_identity_update"
+            };
+            built.push(
+                finance_tax_identity_upsert_statement(
+                    connection,
+                    company,
+                    &statement(values, Some(kind), None)?,
+                )
+                .await,
+            )
+        }
+        "collab_finance_tax_identity_decide" => built.push(
+            finance_tax_identity_decide_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_finance_tax_identity_approve" => {
+            if count != 12 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_tax_identity_supersede_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_tax_identity_decide_statement(
+                    connection,
+                    company,
+                    &statement(&values[2..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_finance_collection_revise" => {
+            if count != 18 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_collection_supersede_statement(
+                    connection,
+                    company,
+                    &statement(&values[..1], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_collection_revise_statement(
+                    connection,
+                    company,
+                    &statement(&values[1..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_finance_collection_decide" => built.push(
+            finance_collection_decide_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_finance_collection_deliver" => {
+            if count != 13 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_collection_delivery_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_collection_decide_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_statement_package" => {
+            if count != 27 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_statement_package_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..20], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_statement_event_prepared_statement(
+                    connection,
+                    company,
+                    &statement(&values[20..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_statement_package_decision" => {
+            if count != 17 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_statement_package_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[..8], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_statement_event_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[8..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_year_closing_decision" => {
+            if count != 16 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_year_closing_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[..7], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_statement_event_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[7..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_year_closing" => {
+            if count != 24 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_year_closing_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..17], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_statement_event_prepared_statement(
+                    connection,
+                    company,
+                    &statement(&values[17..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_bank_import" => {
+            if count < 17 {
+                return Err(unavailable());
+            }
+            let rows = values[15].as_u64().ok_or_else(unavailable)? as usize;
+            if rows > 1000 || count != 16 + rows * 8 {
+                return Err(unavailable());
+            }
+            for (kind, start, end, arity) in
+                [("finance_stmt_41", 0, 3, 3), ("finance_stmt_42", 3, 15, 12)]
+            {
+                let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..end].to_vec(),
+                }));
+            }
+            for index in 0..rows {
+                let start = 16 + index * 8;
+                let sql = statement_sql("finance_stmt_43", 8).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..start + 8].to_vec(),
+                }));
+            }
+        }
+        "collab_ai_reserve_retry" => {
+            if count != 20 {
+                return Err(unavailable());
+            }
+            for (kind, start, end, arity) in [
+                ("ai_stmt_5", 0, 4, 4),
+                ("ai_stmt_7", 4, 12, 8),
+                ("ai_stmt_1", 12, 20, 8),
+            ] {
+                let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..end].to_vec(),
+                }));
+            }
+        }
+        "collab_ai_reserve_new" => {
+            if count != 31 {
+                return Err(unavailable());
+            }
+            for (kind, start, end, arity) in [
+                ("ai_stmt_6", 0, 15, 15),
+                ("ai_stmt_7", 15, 23, 8),
+                ("ai_stmt_1", 23, 31, 8),
+            ] {
+                let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..end].to_vec(),
+                }));
+            }
+        }
+        "collab_ai_policy" => {
+            if count != 19 {
+                return Err(unavailable());
+            }
+            for (kind, start, end, arity) in [("ai_stmt_4", 0, 11, 11), ("ai_stmt_1", 11, 19, 8)] {
+                let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..end].to_vec(),
+                }));
+            }
+        }
+        "collab_ai_dismiss" => {
+            if count != 10 {
+                return Err(unavailable());
+            }
+            for (kind, start, end, arity) in [("ai_stmt_13", 0, 2, 2), ("ai_stmt_1", 2, 10, 8)] {
+                let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..end].to_vec(),
+                }));
+            }
+        }
+        "collab_wh_package_insert" => built.push(
+            wh_package_insert_statement(connection, company, &statement(values, None, None)?).await,
+        ),
+        "collab_wh_package_decision" => built.push(
+            wh_package_decision_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_payment_allocate" => {
+            if count != 18 {
+                return Err(unavailable());
+            }
+            for (kind, start, end, arity) in [
+                ("finance_stmt_38", 0, 9, 9),
+                ("finance_stmt_39", 9, 13, 4),
+                ("finance_stmt_40", 13, 18, 5),
+            ] {
+                let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
+                built.push(Ok(NotificationStatement {
+                    sql,
+                    values: values[start..end].to_vec(),
+                }));
+            }
+        }
+        "collab_plan_edition_create" => built.push(
+            finance_plan_edition_create_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_plan_edition_review" => built.push(
+            finance_plan_edition_review_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_plan_snapshot" => built.push(
+            finance_report_snapshot_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_accrual_schedule" => {
+            if count != 22 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_accrual_schedule_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..14], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_event_created_statement(
+                    connection,
+                    company,
+                    &statement(&values[14..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_accrual_schedule_decision" => {
+            if count != 14 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_accrual_schedule_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_event_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_accrual_run_prepare" => {
+            if count != 56 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_accrual_journal_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..14], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_journal_lines_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[14..32], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_run_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[32..45], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_event_run_statement(
+                    connection,
+                    company,
+                    &statement(&values[45..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_accrual_run_post" => {
+            if count != 23 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_accrual_journal_post_statement(
+                    connection,
+                    company,
+                    &statement(&values[..4], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_run_post_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..7], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_schedule_post_statement(
+                    connection,
+                    company,
+                    &statement(&values[7..12], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_accrual_event_run_statement(
+                    connection,
+                    company,
+                    &statement(&values[12..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_billing_correction_post" => {
+            if count != 11 {
+                return Err(unavailable());
+            }
+            built.push(
+                billing_invoice_paid_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                billing_correction_post_statement(
+                    connection,
+                    company,
+                    &statement(&values[2..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_billing_correction_post_refund" => {
+            if count != 27 {
+                return Err(unavailable());
+            }
+            built.push(
+                billing_invoice_paid_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                billing_correction_post_statement(
+                    connection,
+                    company,
+                    &statement(&values[2..11], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                billing_refund_obligation_statement(
+                    connection,
+                    company,
+                    &statement(&values[11..27], None, None)?,
+                )
+                .await,
+            );
+            let actor = values[3].as_str().ok_or_else(unavailable)?;
+            let refund = values[11].as_str().ok_or_else(unavailable)?;
+            built.push(
+                finance_refund_notification_statement(
+                    connection,
+                    company,
+                    refund,
+                    key,
+                    "Reviewed billing credit requires independent refund beneficiary approval",
+                    actor,
+                    "approval",
+                )
+                .await,
+            );
+        }
+        "collab_books_dimension" => {
+            if count < 8 {
+                return Err(unavailable());
+            }
+            let rows = values[7].as_u64().ok_or_else(unavailable)? as usize;
+            if rows > 1000 || count != 8 + rows * 6 {
+                return Err(unavailable());
+            }
+            built.push(
+                books_dimension_definition_statement(
+                    connection,
+                    company,
+                    &statement(&values[..7], None, None)?,
+                )
+                .await,
+            );
+            for index in 0..rows {
+                let start = 8 + index * 6;
+                built.push(
+                    books_dimension_value_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 6], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_books_rule" => {
+            if count < 12 {
+                return Err(unavailable());
+            }
+            let rows = values[11].as_u64().ok_or_else(unavailable)? as usize;
+            if rows > 1000 || count != 12 + rows * 3 {
+                return Err(unavailable());
+            }
+            built.push(
+                books_rule_prepare_statement(
+                    connection,
+                    company,
+                    &statement(&values[..11], None, None)?,
+                )
+                .await,
+            );
+            for index in 0..rows {
+                let start = 12 + index * 3;
+                built.push(
+                    books_account_mapping_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 3], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_billing_correction_prepare" => built.push(
+            billing_correction_insert_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_billing_correction_reject" => built.push(
+            billing_correction_reject_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_calc_run_prepare" => {
+            if count != 21 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_calc_run_prepare_statement(
+                    connection,
+                    company,
+                    &statement(&values[..16], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_calc_event_prepare_statement(
+                    connection,
+                    company,
+                    &statement(&values[16..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_calc_run_review" | "collab_calc_run_approve" => {
+            if count != 12 {
+                return Err(unavailable());
+            }
+            let column = if kind.ends_with("_review") {
+                "reviewed_by"
+            } else {
+                "approved_by"
+            };
+            built.push(
+                finance_calc_run_decide_statement(
+                    connection,
+                    company,
+                    &statement(&values[..4], None, Some(column))?,
+                )
+                .await,
+            );
+            built.push(
+                finance_calc_event_decide_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_activate" => {
+            if count != 14 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_activate_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_depreciate" => {
+            if count != 25 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_depreciation_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..12], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                asset_depreciation_update_statement(
+                    connection,
+                    company,
+                    &statement(&values[12..16], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[16..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_disposal_decide" => {
+            if count != 17 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_disposal_retire_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                asset_disposal_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[2..8], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[8..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_create" => {
+            if count != 24 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_insert_statement(connection, company, &statement(&values[..15], None, None)?)
+                    .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[15..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_edit" => {
+            if count != 22 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_update_statement(connection, company, &statement(&values[..13], None, None)?)
+                    .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[13..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_refund_prepare" => {
+            if count != 14 {
+                return Err(unavailable());
+            }
+            built.push(
+                refund_instruction_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..12], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                refund_obligation_bump_statement(
+                    connection,
+                    company,
+                    &statement(&values[12..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_cancel" => {
+            if count != 12 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_retire_statement(connection, company, &statement(&values[..3], None, None)?)
+                    .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[3..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_asset_disposal_prepare" => {
+            if count != 24 {
+                return Err(unavailable());
+            }
+            built.push(
+                asset_disposal_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..15], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[15..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_refund_approve" => {
+            if count != 7 {
+                return Err(unavailable());
+            }
+            built.push(
+                refund_obligation_approve_statement(
+                    connection,
+                    company,
+                    &statement(values, None, None)?,
+                )
+                .await,
+            );
+            let actor = values[3].as_str().ok_or_else(unavailable)?;
+            let refund = values[6].as_str().ok_or_else(unavailable)?;
+            built.push(
+                finance_refund_notification_statement(
+                    connection,
+                    company,
+                    refund,
+                    key,
+                    "Refund approved: prepare and verify bank instructions",
+                    actor,
+                    "treasury",
+                )
+                .await,
+            );
+        }
+        "collab_refund_exception" => {
+            if count != 7 {
+                return Err(unavailable());
+            }
+            built.push(
+                refund_instruction_resolve_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                refund_obligation_bump2_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+            let outcome = values[0].as_str().ok_or_else(unavailable)?;
+            let actor = values[2].as_str().ok_or_else(unavailable)?;
+            let refund = values[6].as_str().ok_or_else(unavailable)?;
+            built.push(
+                finance_refund_notification_statement(
+                    connection,
+                    company,
+                    refund,
+                    key,
+                    "Refund bank exception updated: review source evidence before retrying",
+                    actor,
+                    if outcome == "unknown" {
+                        "review"
+                    } else {
+                        "treasury"
+                    },
+                )
+                .await,
+            );
+        }
+        "collab_refund_export" => {
+            if count < 2 {
+                return Err(unavailable());
+            }
+            let hash = values[0].as_str().ok_or_else(unavailable)?;
+            let rows = values[1].as_u64().ok_or_else(unavailable)? as usize;
+            if rows > 1000 || count != 2 + rows {
+                return Err(unavailable());
+            }
+            for index in 0..rows {
+                let id = values[2 + index].as_str().ok_or_else(unavailable)?;
+                built.push(
+                    refund_instruction_export_statement(
+                        connection,
+                        company,
+                        &statement(
+                            &[
+                                Value::String(hash.to_owned()),
+                                Value::String(key.to_owned()),
+                                Value::from(now),
+                                Value::from(now),
+                                Value::String(id.to_owned()),
+                            ],
+                            None,
+                            None,
+                        )?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_instrument_edition_decision" => built.push(
+            instrument_edition_decision_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_instrument_run_decision" => built.push(
+            instrument_run_decision_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_instrument_run_reverse" => {
+            if count != 6 {
+                return Err(unavailable());
+            }
+            built.push(
+                instrument_bank_unmatch_statement(
+                    connection,
+                    company,
+                    &statement(&values[..1], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                instrument_run_reverse_statement(
+                    connection,
+                    company,
+                    &statement(&values[1..4], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                instrument_edition_activate_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_instrument_edition_insert" => built.push(
+            instrument_edition_insert_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_instrument_run_insert" => built.push(
+            instrument_run_insert_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_finance_group_entity" => built.push(
+            finance_group_entity_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_finance_intercompany_create" => {
+            if count != 22 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_intercompany_transaction_statement(
+                    connection,
+                    company,
+                    &statement(&values[..11], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_intercompany_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[11..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_finance_intercompany_decide" => {
+            if count != 14 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_intercompany_status_statement(
+                    connection,
+                    company,
+                    &statement(&values[..3], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_intercompany_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[3..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_bank_csv_mapping_insert" => built.push(
+            bank_csv_mapping_insert_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_bank_import_file_insert" => built.push(
+            bank_import_file_insert_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_bank_match_group_propose" => {
+            let allocations = bank_match_propose_count(values)?;
+            built.push(
+                bank_match_group_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..8], None, None)?,
+                )
+                .await,
+            );
+            for index in 0..allocations {
+                let start = 9 + index * 6;
+                built.push(
+                    bank_match_allocation_insert_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 6], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_bank_match_group_decide" => {
+            let layout = bank_match_decide_layout(values)?;
+            let group_id = layout.decision.last().cloned().ok_or_else(unavailable)?;
+            if layout.action == "confirm" {
+                for bank_id in &layout.bank_ids {
+                    let pair = vec![group_id.clone(), bank_id.clone()];
+                    built.push(
+                        bank_txn_match_statement(
+                            connection,
+                            company,
+                            &statement(&pair, None, None)?,
+                        )
+                        .await,
+                    );
+                }
+                for line_id in &layout.line_ids {
+                    let pair = vec![line_id.clone(), group_id.clone()];
+                    built.push(
+                        bank_match_target_insert_statement(
+                            connection,
+                            company,
+                            &statement(&pair, None, None)?,
+                        )
+                        .await,
+                    );
+                }
+            } else if layout.action == "reverse" {
+                for bank_id in &layout.bank_ids {
+                    built.push(
+                        bank_txn_unmatch_statement(
+                            connection,
+                            company,
+                            &statement(std::slice::from_ref(bank_id), None, None)?,
+                        )
+                        .await,
+                    );
+                }
+                built.push(
+                    bank_match_target_delete_statement(
+                        connection,
+                        company,
+                        &statement(std::slice::from_ref(&group_id), None, None)?,
+                    )
+                    .await,
+                );
+            }
+            built.push(
+                bank_match_group_decision_statement(
+                    connection,
+                    company,
+                    &statement(&layout.decision, None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_thai_doc_change_insert" => built.push(
+            thai_doc_change_insert_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_finance_collection_prepare" => built.push(
+            finance_collection_prepare_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_intercompany_pair_create" => {
+            if count != 24 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_intercompany_pair_create_statement(
+                    connection,
+                    company,
+                    &statement(&values[..18], None, None)?,
+                )
+                .await,
+            );
+            for start in [18, 21] {
+                built.push(
+                    finance_intercompany_claim_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 3], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_intercompany_pair_confirm" => built.push(
+            finance_intercompany_pair_decide_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
+        ),
+        "collab_intercompany_pair_void" => {
+            if count != 5 {
+                return Err(unavailable());
+            }
+            built.push(
+                finance_intercompany_pair_decide_statement(
+                    connection,
+                    company,
+                    &statement(&values[..4], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                finance_intercompany_claims_clear_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_vat_correction_prepare" => {
+            if count < 10 {
+                return Err(unavailable());
+            }
+            let entries = values[9].as_u64().ok_or_else(unavailable)? as usize;
+            if entries > 100 || count != 10 + entries * 26 {
+                return Err(unavailable());
+            }
+            built.push(
+                vat_correction_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..9], None, None)?,
+                )
+                .await,
+            );
+            for ordinal in 0..entries {
+                let start = 10 + ordinal * 26;
+                built.push(
+                    tax_entry_insert_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 26], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_vat_correction_decide" => {
+            if count != 10 {
+                return Err(unavailable());
+            }
+            built.push(
+                tax_entry_correction_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                vat_correction_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_tax_package_prepare" => {
+            if count != 32 {
+                return Err(unavailable());
+            }
+            built.push(
+                calc_run_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..10], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                statutory_package_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[10..24], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[24..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_tax_package_approve" => {
+            if count != 9 {
+                return Err(unavailable());
+            }
+            built.push(
+                statutory_package_approve_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                calc_run_approve_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_tax_package_export" => {
+            if count != 12 {
+                return Err(unavailable());
+            }
+            built.push(
+                statutory_package_export_statement(
+                    connection,
+                    company,
+                    &statement(&values[..4], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_tax_package_file" => {
+            if count != 13 {
+                return Err(unavailable());
+            }
+            built.push(
+                statutory_package_file_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_tax_package_supersede" => {
+            if count != 10 {
+                return Err(unavailable());
+            }
+            built.push(
+                statutory_package_supersede_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[2..], None, None)?,
+                )
+                .await,
+            );
+        }
+        "collab_tax_entry_insert" => built.push(
+            tax_entry_insert_statement(connection, company, &statement(values, None, None)?).await,
+        ),
+        "collab_tax_entry_decision" => built.push(
+            tax_entry_decision_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_wh_assessment_insert" => {
+            if count < 24 {
+                return Err(unavailable());
+            }
+            let lines = values[23].as_u64().ok_or_else(unavailable)? as usize;
+            if lines > 1000 || count != 24 + lines * 21 {
+                return Err(unavailable());
+            }
+            built.push(
+                wh_assessment_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..23], None, None)?,
+                )
+                .await,
+            );
+            for ordinal in 0..lines {
+                let start = 24 + ordinal * 21;
+                built.push(
+                    wh_income_line_insert_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 21], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_wh_assessment_decision" => built.push(
+            wh_assessment_decision_statement(connection, company, &statement(values, None, None)?)
+                .await,
+        ),
+        "collab_wh_assessment_approve" => {
+            if count != 10 {
+                return Err(unavailable());
+            }
+            built.push(
+                wh_payment_withholding_statement(
+                    connection,
+                    company,
+                    &statement(&values[..4], None, None)?,
+                )
+                .await,
+            );
+            built.push(
+                wh_assessment_decision_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
+            );
+        }
+        _ => return Err(unavailable()),
+    }
+    built
+        .into_iter()
+        .map(|statement| statement.map_err(|_| unavailable()))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
+    fn connection(&mut self) -> Option<&mut PgConnection> {
+        Some(&mut *self.connection)
+    }
+
+    fn envelope_mut(&mut self) -> &mut OwnerWriteEnvelope {
+        &mut self.envelope
+    }
+
+    fn execute<'a>(
+        &'a mut self,
+        kind: &'a str,
+        values: Vec<Value>,
+        key: &'a str,
+        now: i64,
+    ) -> OwnerWriteFuture<'a, u64> {
+        Box::pin(async move {
+            if !self.connection.is_in_transaction() {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "FINANCE_OWNER_TRANSACTION_REQUIRED",
+                    "A serializable Finance unit is required.",
+                ));
+            }
+            validate(kind, &values)?;
+            let collaboration = collaboration_statements(
+                &mut *self.connection,
+                &self.company,
+                kind,
+                key,
+                now,
+                &values,
+            )
+            .await?;
+            let statements = match collaboration {
+                Some(statements) => statements,
+                None => {
+                    let sql = statement_sql(kind, values.len()).ok_or_else(|| {
+                        BusinessError::new(
+                            erpx_platform_shared_server::public::FailureKind::InvalidInput,
+                            "FINANCE_OWNER_WRITE_KIND_UNSUPPORTED",
+                            "The finance owner write kind is not supported.",
+                        )
+                    })?;
+                    vec![NotificationStatement { sql, values }]
+                }
+            };
+            let mut rows = 0u64;
+            for statement in statements {
+                if statement.sql.matches('?').count() != statement.values.len() {
+                    return Err(unavailable());
+                }
+                let statement = interpolate(&statement.sql, statement.values)?;
+                let result = sqlx::query(AssertSqlSafe(statement))
+                    .execute(&mut *self.connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                rows += result.rows_affected();
+            }
+
+            // Receipt/audit/outbox share the caller's unit with the DML. The
+            // owner command key is the transport Idempotency-Key. When the
+            // caller supplies a workflow envelope, that key is the business
+            // command id and every ledger fact comes from the caller; retained
+            // callers keep the generic `finance.owner.{kind}` identity and the
+            // `{kind,rows}` result. JSON columns are typed explicitly and every
+            // value is escaped, so the ledger executes through the same literal
+            // path as the DML and never sends a text bind where jsonb is expected.
+            let envelope = self.envelope.clone();
+            envelope.validate()?;
+            let operation_text = envelope
+                .operation
+                .unwrap_or_else(|| format!("finance.owner.{kind}"));
+            let hash_text = envelope
+                .request_hash
+                .unwrap_or_else(|| format!("{kind}:{key}:{now}"));
+            let record_text = envelope.record_id.unwrap_or_else(|| key.to_owned());
+            let result_text = envelope
+                .result
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| {
+                    serde_json::json!({"ok":true,"kind":kind,"rows":rows}).to_string()
+                });
+            let authority_text = envelope
+                .authority
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "{}".to_owned());
+            let operation = quote(&operation_text)?;
+            let request_hash = quote(&hash_text)?;
+            let key_literal = quote(key)?;
+            let record_literal = quote(&record_text)?;
+            let attribution = format!("{}::jsonb", quote(&result_text)?);
+            let authority = format!("{}::jsonb", quote(&authority_text)?);
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
+                 VALUES({key_literal},{operation},'system',{request_hash},{record_literal},{attribution},{now},{authority}) \
+                 ON CONFLICT(command_id) DO NOTHING"
+            )))
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
+                 VALUES(gen_random_uuid()::text,{key_literal},'system','system',{operation},'finance_owner_write',{record_literal},1,{operation},{now},{authority})"
+            )))
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) \
+                 VALUES(gen_random_uuid()::text,{key_literal},{operation},'finance_owner_write',{record_literal},1,{attribution},{now})"
+            )))
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+
+            Ok(rows)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bank_match_propose_layout_counts_allocations() {
+        let group: Vec<Value> = (0..8).map(|index| json!(index)).collect();
+        assert_eq!(
+            bank_match_propose_count(&group).unwrap_err().code,
+            "FINANCE_OWNER_WRITE_UNAVAILABLE"
+        );
+        let mut values = group.clone();
+        values.push(json!(0));
+        assert_eq!(bank_match_propose_count(&values).unwrap(), 0);
+        values[8] = json!(2);
+        values.extend((0..12).map(|index| json!(index)));
+        assert_eq!(bank_match_propose_count(&values).unwrap(), 2);
+        values.pop();
+        assert!(bank_match_propose_count(&values).is_err());
+    }
+
+    #[test]
+    fn bank_match_decide_layout_splits_each_action() {
+        let decision = || {
+            vec![
+                json!("matched"),
+                json!("matched"),
+                json!("user-1"),
+                json!("matched"),
+                json!("user-1"),
+                json!(99),
+                json!("group-1"),
+            ]
+        };
+        let mut confirm = vec![
+            json!("confirm"),
+            json!(2),
+            json!("b2"),
+            json!("b1"),
+            json!(1),
+            json!("l1"),
+        ];
+        confirm.extend(decision());
+        let layout = bank_match_decide_layout(&confirm).unwrap();
+        assert_eq!(layout.action, "confirm");
+        assert_eq!(layout.bank_ids, vec![json!("b2"), json!("b1")]);
+        assert_eq!(layout.line_ids, vec![json!("l1")]);
+        assert_eq!(layout.decision.last(), Some(&json!("group-1")));
+
+        let mut reverse = vec![json!("reverse"), json!(1), json!("b1"), json!(0)];
+        reverse.extend(decision());
+        let layout = bank_match_decide_layout(&reverse).unwrap();
+        assert_eq!(layout.action, "reverse");
+        assert!(layout.line_ids.is_empty());
+
+        let mut reject = vec![json!("reject"), json!(0), json!(0)];
+        reject.extend(decision());
+        assert_eq!(bank_match_decide_layout(&reject).unwrap().action, "reject");
+
+        // Wrong shapes fail closed: reject with ids, confirm without
+        // lines, unknown action, truncated decision.
+        let mut bad = vec![json!("reject"), json!(1), json!("b1"), json!(0)];
+        bad.extend(decision());
+        assert!(bank_match_decide_layout(&bad).is_err());
+        let mut bad = vec![json!("confirm"), json!(1), json!("b1"), json!(0)];
+        bad.extend(decision());
+        assert!(bank_match_decide_layout(&bad).is_err());
+        let mut bad = vec![json!("bogus"), json!(0), json!(0)];
+        bad.extend(decision());
+        assert!(bank_match_decide_layout(&bad).is_err());
+        assert!(bank_match_decide_layout(&confirm[..confirm.len() - 1]).is_err());
+    }
+}

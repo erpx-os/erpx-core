@@ -1,4 +1,7 @@
 import type { ReactElement } from "react";
+import {holdingFetch} from '@erpx/platform-contracts/holding-fetch';
+import {canonicalUiHref} from '@erpx/work-projection-ui/lib/destination-registry';
+import {isProductHandoffHref} from '@erpx/work-projection-ui/lib/product-navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Drive the real provider's state and request callbacks without a DOM or server.
@@ -35,11 +38,11 @@ vi.mock("next/navigation", () => ({
   usePathname: () => hooks.pathname,
   useSearchParams: () => new URLSearchParams(),
 }));
-vi.mock("@erpx/feature-work_projection/lib/work-fetch", () => ({ workFetch: vi.fn() }));
-vi.mock("@erpx/feature-work_projection/lib/work-refresh", () => ({scheduleWorkRefresh: () => () => {}}));
-vi.mock("@erpx/feature-work_projection/lib/context-switch", () => ({contextIsSwitching: () => false}));
-import { workFetch } from "@erpx/feature-work_projection/lib/work-fetch";
-import { NavigationCountsProvider, useNavigationCounts } from "@erpx/workplace/components/navigation-counts";
+vi.mock("@erpx/work-projection-ui/lib/work-fetch", () => ({ workFetch: vi.fn() }));
+vi.mock("@erpx/work-projection-ui/lib/work-refresh", () => ({scheduleWorkRefresh: () => () => {}}));
+vi.mock("@erpx/work-projection-ui/lib/context-switch", () => ({contextIsSwitching: () => false}));
+import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";
+import { NavigationCountsProvider, useNavigationCounts } from "@erpx/platform-workplace/components/navigation-counts";
 
 type Navigation = ReturnType<typeof useNavigationCounts>;
 
@@ -160,21 +163,23 @@ describe("streamed badge retry",()=>{
 
 // Work-context hydration uses its actual hook/effect body. Network, clock and
 // browser event ports are controlled; no server authority is fabricated here.
-vi.mock("@erpx/workplace/components/context-switch-provider",()=>({useContextSwitch:()=>({busy:false,switchContext:async()=>false})}));
-import {WorkContextBoundary,type InitialWorkContextSnapshot} from '@erpx/workplace/components/work-context-boundary';
+vi.mock("@erpx/platform-workplace/components/context-switch-provider",()=>({useContextSwitch:()=>({busy:false,switchContext:async()=>false})}));
+import {WorkContextBoundary,type InitialWorkContextSnapshot} from '@erpx/platform-workplace/components/work-context-boundary';
 import type {ComponentProps} from 'react';
 type BoundaryProps=ComponentProps<typeof WorkContextBoundary>;
-const boundaryIdentity={base:'/holdings/acme',userId:'current-user',companyId:'current-company',assignmentId:'current-role',revision:7};
-function boundarySnapshot(extra:Partial<InitialWorkContextSnapshot>={}):InitialWorkContextSnapshot{return {version:1,...boundaryIdentity,checkedAt:1_000_000,...extra};}
+const boundaryIdentity={base:'/holdings/acme',userId:'current-user',companyId:'current-company',assignmentId:'current-role',revision:7,assignmentVersion:3};
+function boundarySnapshot(extra:Partial<InitialWorkContextSnapshot>={}):InitialWorkContextSnapshot{return {version:2,...boundaryIdentity,checkedAt:1_000_000,...extra};}
 function boundaryData(extra:Record<string,unknown>={}){return {valid:true,...boundaryIdentity,...extra};}
 function boundaryEventPort(){
  const handlers=new Map<string,Set<EventListenerOrEventListenerObject>>();
- return {addEventListener(name:string,handler:EventListenerOrEventListenerObject){const selected=handlers.get(name)??new Set();selected.add(handler);handlers.set(name,selected);},removeEventListener(name:string,handler:EventListenerOrEventListenerObject){handlers.get(name)?.delete(handler);},async emit(name:string){for(const handler of handlers.get(name)??[])await (typeof handler==='function'?handler(new Event(name)):handler.handleEvent(new Event(name)));},count(name:string){return handlers.get(name)?.size??0;}};
+ return {addEventListener(name:string,handler:EventListenerOrEventListenerObject){const selected=handlers.get(name)??new Set();selected.add(handler);handlers.set(name,selected);},removeEventListener(name:string,handler:EventListenerOrEventListenerObject){handlers.get(name)?.delete(handler);},dispatchEvent(event:Event){for(const handler of handlers.get(event.type)??[]){if(typeof handler==='function')handler(event);else handler.handleEvent(event);}return true;},async emit(name:string){for(const handler of handlers.get(name)??[])await (typeof handler==='function'?handler(new Event(name)):handler.handleEvent(new Event(name)));},count(name:string){return handlers.get(name)?.size??0;}};
 }
-function mountedWorkBoundary(input:Partial<BoundaryProps>={},response:()=>Promise<Response>=async()=>Response.json({data:boundaryData()})){
+function mountedWorkBoundary(input:Partial<BoundaryProps>={},response:()=>Promise<Response>=async()=>Response.json({data:boundaryData()}),options:{deviceAccounts?:boolean;holding?:boolean}={}){
  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(1_000_100);
- const browser={...boundaryEventPort(),location:{pathname:'/holdings/acme/work',search:'?view=actions',hash:'#current',replace:vi.fn()}},channels:Array<ReturnType<typeof boundaryEventPort>&{closed:boolean}>=[];
- vi.stubGlobal('window',browser);vi.stubGlobal('BroadcastChannel',class{private readonly port=boundaryEventPort();closed=false;constructor(){channels.push(this);}addEventListener=this.port.addEventListener;removeEventListener=this.port.removeEventListener;emit=this.port.emit;count=this.port.count;close(){this.closed=true;}});
+ const url=new URL('/holdings/acme/work?view=actions#current',options.holding?'https://acme.jesadakorn.com':'https://console-dev-erpx.jesadakorn.com');
+ const browser={...boundaryEventPort(),location:{host:url.host,href:url.href,origin:url.origin,pathname:url.pathname,search:url.search,hash:url.hash,replace:vi.fn()}},channels:Array<ReturnType<typeof boundaryEventPort>&{closed:boolean}>=[];
+ vi.stubGlobal('document',{documentElement:{dataset:{deviceAccounts:String(options.deviceAccounts??false),erpxApp:options.holding?'finance':'apps'}}});
+ vi.stubGlobal('window',browser);vi.stubGlobal('BroadcastChannel',class{private readonly port=boundaryEventPort();closed=false;constructor(){channels.push(this);}addEventListener=this.port.addEventListener;removeEventListener=this.port.removeEventListener;dispatchEvent=this.port.dispatchEvent;emit=this.port.emit;count=this.port.count;close(){this.closed=true;}});
  vi.stubGlobal('MutationObserver',class{observe(){}disconnect(){}});const fetcher=vi.fn<(...args:Parameters<typeof fetch>)=>ReturnType<typeof fetch>>(response);vi.stubGlobal('fetch',fetcher);
  let props:BoundaryProps={...boundaryIdentity,children:null,...input},cleanup:(()=>void)|undefined;
  const node={setAttribute:vi.fn(),removeAttribute:vi.fn(),contains:()=>false,addEventListener:vi.fn(),removeEventListener:vi.fn()};
@@ -193,6 +198,7 @@ it.each([
  {name:'different Company',snapshot:boundarySnapshot({companyId:'other-company'})},
  {name:'different assignment',snapshot:boundarySnapshot({assignmentId:'other-role'})},
  {name:'different revision',snapshot:boundarySnapshot({revision:8})},
+ {name:'different assignment version',snapshot:boundarySnapshot({assignmentVersion:4})},
  {name:'expired',snapshot:boundarySnapshot({checkedAt:969_999})},
  {name:'future clock',snapshot:boundarySnapshot({checkedAt:1_000_101})},
  {name:'wrong Front endpoint',snapshot:boundarySnapshot({frontRoleEndpoint:'/api/v1/front/acme/other/pos'})},
@@ -267,54 +273,56 @@ it('keeps an actual Work purchase request title when product navigation is held 
   contextPort={busy:false,switchContext:vi.fn()},
   contextSwitch={contextSwitchBlockReason:()=>null,hasUnsavedWork:()=>document.querySelector('[data-work-dirty="true"]')!==null,setContextSwitching:vi.fn()},
   compile=async(path:string,exportName:string,dependencies:(name:string)=>unknown)=>{
-   const text=await readFile(new URL(`../../../${path}`,import.meta.url),'utf8'),code=ts.transpileModule(text,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,loadedModule={exports:{} as Record<string,unknown>};
+   const text=await readFile(new URL(`../../../${path}`,import.meta.url),'utf8'),code=ts.transpileModule(text,{compilerOptions:{esModuleInterop: false, jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,loadedModule={exports:{} as Record<string,unknown>};
    new Function('require','module','exports',code)((name:string)=>name==='react'?reactHooks:name==='react/jsx-runtime'?require(name):dependencies(name),loadedModule,loadedModule.exports);return loadedModule.exports[exportName] as (props:Record<string,unknown>)=>React.ReactNode;
   };
- const requestEditor=await compile('packages/workplace/src/components/request-controls-content.tsx','RequestEditor',name=>{
-  if(name.endsWith("@erpx/ui/components/foundation"))return controls;
-  if(name.endsWith("@erpx/workplace/components/request-validation"))return{RequestValidation:({children}:{children:React.ReactNode})=>children};
-  if(name.endsWith("@erpx/feature-work_projection/lib/request-draft-create"))return{createRequestDraftOnce:()=>createAttempt,createRequestUploader:()=>upload};
-  if(name.endsWith("@erpx/workplace/components/review-decision"))return{ReviewDecisionForm:()=>null};
-  if(name.endsWith("@erpx/workplace/components/request-experience"))return{RequestSteps:()=>null,RoutePreview:()=>null};
-  if(name.endsWith("@erpx/feature-work_projection/lib/destination-registry"))return{canonicalUiHref:(href:string)=>href};
-  if(name.endsWith("@erpx/feature-work_projection/lib/work-fetch"))return{workFetch};
-  if(name.endsWith("@erpx/workplace/components/workspace-link"))return{default:newWorkLink};
-  if(name.endsWith("@erpx/feature-shared/lib/destination-router"))return{useRouter:()=>router};
-  if(name.endsWith("@erpx/ui/components/use-hydrated"))return{useHydrated:()=>true};
-  if(name.endsWith("@erpx/ui/components/use-recoverable-draft"))return{useRecoverableDraft};
+ const requestEditor=await compile('platform/workplace/src/components/request-controls-content.tsx','RequestEditor',name=>{
+  if(name.endsWith("@erpx/platform-ui/components/foundation"))return controls;
+  if(name.endsWith("@erpx/platform-workplace/components/request-validation"))return{RequestValidation:({children}:{children:React.ReactNode})=>children};
+  if(name.endsWith("@erpx/work-projection-ui/lib/request-draft-create"))return{createRequestDraftOnce:()=>createAttempt,createRequestUploader:()=>upload};
+  if(name.endsWith("@erpx/platform-workplace/components/review-decision"))return{ReviewDecisionForm:()=>null};
+  if(name.endsWith("@erpx/platform-workplace/components/request-experience"))return{RequestSteps:()=>null,RoutePreview:()=>null};
+  if(name.endsWith("@erpx/work-projection-ui/lib/destination-registry"))return{canonicalUiHref};
+  if(name.endsWith("@erpx/work-projection-ui/lib/work-fetch"))return{workFetch};
+  if(name.endsWith("@erpx/platform-workplace/components/workspace-link"))return{default:newWorkLink};
+  if(name.endsWith("@erpx/platform-shared-ui/lib/destination-router"))return{useRouter:()=>router};
+  if(name.endsWith("@erpx/platform-ui/components/use-hydrated"))return{useHydrated:()=>true};
+  if(name.endsWith("@erpx/platform-shared-ui/components/use-recoverable-draft"))return{useRecoverableDraft};
   if(name.endsWith('/guided-intake'))return{clearGuidedIntakeHandoff:vi.fn(),readGuidedIntakeHandoff:()=>null};
-  if(name.endsWith("@erpx/feature-people_payroll/components/time/time-preference-context"))return{TimeText:()=>null};
-  if(name.endsWith("@erpx/feature-work_projection/components/use-staff-command"))return{useStaffCommand:()=>({send,busy:false,error:''})};
-  if(name.endsWith("@erpx/feature-people_payroll/lib/employee-services"))return{serviceCategories:[],requestStateLabels:{}};
+  if(name.endsWith("@erpx/people-payroll-ui/components/time/time-preference-context"))return{TimeText:()=>null};
+  if(name.endsWith("@erpx/work-projection-ui/components/use-staff-command"))return{useStaffCommand:()=>({send,busy:false,error:''})};
+  if(name.endsWith("@erpx/people-payroll-ui/lib/employee-services"))return{serviceCategories:[],requestStateLabels:{}};
   if(name.endsWith('.module.css'))return{default:new Proxy({},{get:(_target,key)=>String(key)})};
   throw Error('Unexpected actual RequestEditor import '+name);
  });
- const NewWork=await compile('packages/workplace/src/components/new-work.tsx','NewWork',name=>{
-  if(name.endsWith("@erpx/ui/components/foundation"))return controls;
-  if(name.endsWith("@erpx/ui/components/button"))return buttons;
+ const NewWork=await compile('platform/workplace/src/components/new-work.tsx','NewWork',name=>{
+  if(name.endsWith("@erpx/platform-ui/components/foundation"))return controls;
+  if(name.endsWith("@erpx/platform-ui/components/button"))return buttons;
   if(name==='next/dynamic')return{default:()=>++dynamicCount.value===3?requestEditor:()=>null};
-  if(name.endsWith("@erpx/workplace/components/workspace-link"))return{default:newWorkLink};
-  if(name.endsWith("@erpx/feature-work_projection/lib/work-fetch"))return{workFetch};
-  if(name.endsWith("@erpx/ui/components/dialog"))return{Dialog:newWorkDialog};
+  if(name.endsWith("@erpx/platform-workplace/components/workspace-link"))return{default:newWorkLink};
+  if(name.endsWith("@erpx/work-projection-ui/lib/work-fetch"))return{workFetch};
+  if(name.endsWith("@erpx/platform-ui/components/dialog"))return{Dialog:newWorkDialog};
   if(name.endsWith('/work-cards'))return{newWorkHref:(base:string)=>base+'/requests/new?kind=purchase'};
-  if(name.endsWith("@erpx/feature-work_projection/lib/request-actions"))return{requestActions:{purchase_request:{label:'Purchase request',objective:'Describe the item.'}}};
-  if(name.endsWith("@erpx/ui/components/use-hydrated"))return{useHydrated:()=>true};
-  if(name.endsWith("@erpx/ui/components/draft-form-drawer"))return{DraftFormDrawer:drawer};
+  if(name.endsWith("@erpx/work-projection-ui/lib/request-actions"))return{requestActions:{purchase_request:{label:'Purchase request',objective:'Describe the item.'}}};
+  if(name.endsWith("@erpx/platform-ui/components/use-hydrated"))return{useHydrated:()=>true};
+  if(name.endsWith("@erpx/platform-ui/components/draft-form-drawer"))return{DraftFormDrawer:drawer};
   if(name.endsWith('.module.css'))return{default:{}};
-  if(name.endsWith("@erpx/feature-work_projection/lib/destination-registry"))return{canonicalUiHref:(href:string)=>href};
+  if(name.endsWith("@erpx/work-projection-ui/lib/destination-registry"))return{canonicalUiHref};
   throw Error('Unexpected actual NewWork import '+name);
  });
- const WorkBoundary=await compile('packages/workplace/src/components/work-context-boundary.tsx','WorkContextBoundary',name=>{
-  if(name.endsWith("@erpx/ui/components/foundation"))return controls;
-  if(name.endsWith("@erpx/workplace/components/context-switch-provider"))return{useContextSwitch:()=>contextPort};
+ const WorkBoundary=await compile('platform/workplace/src/components/work-context-boundary.tsx','WorkContextBoundary',name=>{
+  if(name==='@erpx/platform-contracts/holding-fetch')return{holdingFetch};
+  if(name.endsWith("@erpx/platform-ui/components/foundation"))return controls;
+  if(name.endsWith("@erpx/platform-workplace/components/context-switch-provider"))return{useContextSwitch:()=>contextPort};
   throw Error('Unexpected actual WorkContextBoundary import '+name);
  });
- const ProductBoundary=await compile('packages/workplace/src/components/product-navigation-boundary.tsx','ProductNavigationBoundary',name=>{
-  if(name.endsWith("@erpx/feature-work_projection/lib/product-navigation"))return{isProductHandoffHref:()=>true};
+ const ProductBoundary=await compile('platform/workplace/src/components/product-navigation-boundary.tsx','ProductNavigationBoundary',name=>{
+  if(name.endsWith("@erpx/work-projection-ui/lib/product-navigation"))return{isProductHandoffHref};
   if(name==='next/navigation')return{useRouter:()=>router};
-  if(name.endsWith("@erpx/feature-work_projection/lib/context-switch"))return contextSwitch;
-  if(name.endsWith("@erpx/ui/components/dialog"))return{Dialog:newWorkDialog};
-  if(name.endsWith("@erpx/ui/components/button"))return buttons;
+  if(name.endsWith("@erpx/work-projection-ui/lib/context-switch"))return contextSwitch;
+  if(name.endsWith("@erpx/platform-ui/components/dialog"))return{Dialog:newWorkDialog};
+  if(name.endsWith("@erpx/platform-ui/components/button"))return buttons;
+  if(name.endsWith("@erpx/platform-ui/components/use-hydrated"))return{useHydrated:()=>true};
   throw Error('Unexpected actual ProductNavigationBoundary import '+name);
  });
  const attributes=new Map<string,string>(),rootListeners=new Map<string,Set<(event:{target:unknown})=>void>>(),root={
@@ -325,7 +333,7 @@ it('keeps an actual Work purchase request title when product navigation is held 
   location={origin:'https://work.example.test',pathname:'/holdings/acme/work',search:'',hash:'',assign:vi.fn(),replace:vi.fn()},browser=new EventTarget();Object.assign(browser,{location});
  vi.stubGlobal('window',browser);vi.stubGlobal('HTMLElement',class{});vi.stubGlobal('document',{visibilityState:'visible',documentElement:{dataset:{}},activeElement:null,querySelector:(selector:string)=>selector==='[data-work-dirty="true"]'&&attributes.get('data-work-dirty')==='true'?root:null});
  vi.stubGlobal('sessionStorage',{getItem:()=>null,setItem:vi.fn(),removeItem:vi.fn()});vi.stubGlobal('MutationObserver',class{observe(){}disconnect(){}});vi.stubGlobal('BroadcastChannel',class{addEventListener(){}close(){}});
- const creation=[{kind:'purchase_request',label:'Purchase request',href:'/holdings/acme/requests/new?kind=purchase'}],workOptions={base:'/holdings/acme',userId:'current-user',companyId:'current-company',assignmentId:'current-role',revision:7,initialCurrent:{version:1,base:'/holdings/acme',userId:'current-user',companyId:'current-company',assignmentId:'current-role',revision:7,checkedAt:Date.now()}},
+ const creation=[{kind:'purchase_request',label:'Purchase request',href:'/holdings/acme/requests/new?kind=purchase'}],workOptions={base:'/holdings/acme',userId:'current-user',companyId:'current-company',assignmentId:'current-role',revision:7,assignmentVersion:3,initialCurrent:{version:2,base:'/holdings/acme',userId:'current-user',companyId:'current-company',assignmentId:'current-role',revision:7,assignmentVersion:3,checkedAt:Date.now()}},
   children=React.createElement(React.Fragment,null,React.createElement(NewWork,{base:'/holdings/acme',creation,current:'/holdings/acme/work'}),React.createElement('a',{href:'https://finance-dev-erpx.jesadakorn.com/sso/start','data-product-switch':true},'Finance')),
   page=React.createElement(WorkBoundary,workOptions,children),tree=React.createElement(ProductBoundary,null,page);
  type TestNode=React.ReactElement<Record<string,unknown>>;
@@ -343,4 +351,19 @@ it('keeps an actual Work purchase request title when product navigation is held 
   (find(nodes,node=>node.type==='button'&&node.props.children==='Keep editing').props.onClick as()=>void)();nodes=render();expect(find(nodes,node=>node.type==='input'&&node.props.placeholder==='Uses the first item').props.value).toBe('Unsaved purchase request');expect(find(nodes,node=>node.type==='aside'&&node.props.title==='Leave unsaved work?').props.open).toBe(false);
   expect(calls).toHaveLength(1);expect(send).not.toHaveBeenCalled();expect(createAttempt).not.toHaveBeenCalled();expect(upload).not.toHaveBeenCalled();expect(router.push).not.toHaveBeenCalled();expect(router.replace).not.toHaveBeenCalled();expect(router.refresh).not.toHaveBeenCalled();expect(location.assign).not.toHaveBeenCalled();expect(formNode.type).toBe('form');
  }finally{for(const selected of allStores)for(const effect of selected.effects.values())effect.cleanup?.();vi.unstubAllGlobals();}
+});
+
+it('keeps Account-aware401 recovery separate and gives every mounted boundary its own browser metadata',async()=>{
+ const account=mountedWorkBoundary({initialCurrent:boundarySnapshot()},async()=>new Response(null,{status:401}),{deviceAccounts:true});
+ const stale=vi.fn();account.browser.addEventListener('erpx:device-account-stale',stale);await account.browser.emit('focus');expect(stale).toHaveBeenCalledOnce();expect(account.browser.location.replace).not.toHaveBeenCalled();account.unmount();
+ const ordinary=mountedWorkBoundary({initialCurrent:boundarySnapshot()},async()=>new Response(null,{status:401}));await ordinary.browser.emit('focus');expect(ordinary.browser.location.replace).toHaveBeenCalledExactlyOnceWith('/login?reason=expired&next='+encodeURIComponent('/holdings/acme/work?view=actions#current'));expect(stale).toHaveBeenCalledTimes(1);ordinary.unmount();
+});
+it('uses the real registered Holding transport while retaining Company headers and current-authority denial',async()=>{
+ const view=mountedWorkBoundary({initialCurrent:boundarySnapshot()},async()=>new Response(null,{status:403}),{holding:true});expect(view.fetcher).not.toHaveBeenCalled();await view.browser.emit('focus');
+ expect(view.fetcher).toHaveBeenCalledExactlyOnceWith(new URL('https://acme.jesadakorn.com/__erpx/finance/api/v1/holdings/acme/assignments/active'),{cache:'no-store',headers:{'x-erpx-context-company':'current-company'}});expect(view.stale()).toBe('true');expect(view.browser.location.replace).not.toHaveBeenCalled();view.unmount();
+});
+
+it('marks the rendered role stale when only its assignment version changes',async()=>{
+ const view=mountedWorkBoundary({initialCurrent:boundarySnapshot()},async()=>Response.json({data:boundaryData({assignmentVersion:4})}));
+ expect(view.fetcher).not.toHaveBeenCalled();await view.browser.emit('focus');expect(view.stale()).toBe('true');view.unmount();
 });

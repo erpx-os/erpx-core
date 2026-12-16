@@ -1,11 +1,6 @@
-import { beforeAll, expect, it } from "vitest";
-import { applyMigrations, env } from "../../support/runtime-env";
-import { calculateSeatForecast, nextBillingMonth, parseForecastBaht, parseForecastGb } from "@erpx/feature-billing/lib/billing-forecast";
-import { readSeatForecastBaseline } from "@erpx/server-billing/public/billing-forecast";
-import type { TargetPrice } from "@erpx/feature-billing/lib/billing-target-pricing";
-
-const db = env.CONTROL_DB;
-beforeAll(() => applyMigrations(db, env.CONTROL_TEST_MIGRATIONS));
+import { expect, it } from "vitest";
+import { calculateSeatForecast, nextBillingMonth, parseForecastBaht, parseForecastGb } from "@erpx/billing-ui/lib/billing-forecast";
+import type { TargetPrice } from "@erpx/billing-ui/lib/billing-target-pricing";
 
 const price: TargetPrice = {
   id: "holding-usage-2026-12-v3", effectiveMonth: "2026-12",
@@ -54,31 +49,4 @@ it("requires explicit, valid scenario inputs", () => {
   expect(parseForecastBaht("-1")).toBeNull();
   expect(() => calculateSeatForecast({ month: "2026-10", price, seats: -1,
     averageOriginalBytes: BigInt(0), assumedProviderAiCostSatang: null })).toThrow("INVALID_FORECAST_SEATS");
-});
-
-it("reads the current projected users and original files without creating a bill", async () => {
-  const holdingId = `forecast_${crypto.randomUUID()}`;
-  const now = Date.parse("2026-09-28T04:00:00Z");
-  await db.pool.query("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES($1,$1,'Forecast test',$2,$3,$4,'active')",
-    [holdingId, `W${holdingId}`, `R${holdingId}`, `F${holdingId}`]);
-  await db.pool.query(`INSERT INTO billing_usage_snapshots
-    (holding_id,month,snapshot_id,refreshed_at,source_count,storage_coverage,active_seat_count,active_seat_observed_at)
-    VALUES($1,'2026-09','forecast-snapshot',$2,1,'partial',282,$2)`, [holdingId, now]);
-  await db.pool.query(`INSERT INTO billing_usage_meters
-    (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,
-     quantity,input_tokens,output_tokens,average_daily_bytes,active_at_period_end,snapshot_id)
-    VALUES($1,'2026-09',$2,'company','Company','storage','unknown','unpriced',2636112,0,0,2636112,TRUE,'forecast-snapshot')`,
-    [holdingId, "a".repeat(64)]);
-  const first = await readSeatForecastBaseline(db, holdingId, now);
-  expect(first.forecastMonth).toBe("2026-10");
-  expect(first.price?.id).toBe("holding-usage-2026-12-v3");
-  expect(first.priceEffectiveForMonth).toBe(false);
-  expect(first.seats).toEqual({count:282,observedAt:now});
-  expect(first.storage).toEqual({originalBytes:2_636_112,observedAt:now,coverage:"partial"});
-  expect((await db.pool.query("SELECT COUNT(*)::int n FROM billing_target_assignments WHERE holding_id=$1", [holdingId])).rows[0].n).toBe(0);
-  expect((await db.pool.query("SELECT COUNT(*)::int n FROM billing_target_rated_periods WHERE holding_id=$1", [holdingId])).rows[0].n).toBe(0);
-  await db.pool.query("UPDATE billing_usage_snapshots SET source_count=2 WHERE holding_id=$1 AND month='2026-09'", [holdingId]);
-  const mismatch = await readSeatForecastBaseline(db, holdingId, now);
-  expect(mismatch.storage).toEqual({originalBytes:null,observedAt:null,coverage:"unavailable"});
-  expect(mismatch.seats.count).toBe(282);
 });

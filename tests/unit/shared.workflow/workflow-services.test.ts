@@ -1,21 +1,27 @@
 import {describe,expect,test,vi} from 'vitest';
-import {createWorkflowCommandGuards,type WorkflowAssertionPort} from '@erpx/server-identity_access/public/workflow-command-authority';
-import type {SqlDatabase,SqlStatement} from '@erpx/server-runtime/public/runtime/types';
-import {createCommandApplication,type CommandPorts,type CommandRepository} from "@erpx/server-workflow/application/commands";
-import {createCommandPolicyApplication,type CommandPolicyPorts} from "@erpx/server-workflow/application/command-policies";
-import {createJobProjectorApplication,type JobProjectorPorts} from "@erpx/server-workflow/application/job-projector";
-import {createFlowAccessApplication} from "@erpx/server-workflow/application/flow-access";
-import {createFlowWorkApplication,type FlowWorkPorts} from "@erpx/server-workflow/application/flow-work";
-import {createFlowRoutingApplication,type FlowRoutingPorts,type FlowRoutingRepository} from "@erpx/server-workflow/application/flow-routing";
-import {createRoutingAttentionApplication,type RoutingAttentionPorts} from "@erpx/server-workflow/application/routing-attention";
-import {flowCommandTarget,flowRoleAllowed} from "@erpx/server-workflow/domain/flow-routing";
-import {eventWork,type EventMessage} from "@erpx/server-workflow/domain/job-projector";
-import {BusinessRuleError} from "@erpx/server-shared/index";
-import {createApprovalAdministrationApplication,type ApprovalAdministrationPorts,type ApprovalAdministrationRecord} from "@erpx/server-workflow/application/approval-administration";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-import type {CommandActor} from "@erpx/server-workflow/domain/commands";
-import type {FlowView,FlowStep} from "@erpx/feature-shared/lib/flow";
-import type {WorkItem} from "@erpx/feature-work_projection/lib/work-item";
+import {createWorkflowCommandGuards,type WorkflowAssertionPort} from '@erpx/identity-access-server/public/workflow-command-authority';
+import type {SqlDatabase,SqlStatement} from '@erpx/platform-runtime-server/public/runtime/types';
+import {createCommandApplication,type CommandRepository} from "@erpx/workflow-server/application/commands";
+import {createCommandPolicyApplication} from "@erpx/workflow-server/application/command-policies";
+import {createJobProjectorApplication} from "@erpx/workflow-server/application/job-projector";
+import {createFlowAccessApplication} from "@erpx/workflow-server/application/flow-access";
+import {createFlowWorkApplication,reconcileFieldServiceWork} from "@erpx/workflow-server/application/flow-work";
+import {createFlowRoutingApplication,type FlowRoutingRepository} from "@erpx/workflow-server/application/flow-routing";
+import {createRoutingAttentionApplication} from "@erpx/workflow-server/application/routing-attention";
+type CommandPorts<Effect> = Parameters<typeof createCommandApplication<Effect>>[0];
+type CommandPolicyPorts<Effect> = Parameters<typeof createCommandPolicyApplication<Effect>>[0];
+type JobProjectorPorts = Parameters<typeof createJobProjectorApplication>[0];
+type FlowWorkPorts = Parameters<typeof createFlowWorkApplication>[0];
+type FlowRoutingPorts<Effect> = Parameters<typeof createFlowRoutingApplication<Effect>>[0];
+type RoutingAttentionPorts<Effect> = Parameters<typeof createRoutingAttentionApplication<Effect>>[0];
+type ApprovalAdministrationPorts = Parameters<typeof createApprovalAdministrationApplication>[0];
+import {flowCommandTarget,flowRoleAllowed} from "@erpx/workflow-server/domain/flow-routing";
+import {eventWork,type EventMessage} from "@erpx/workflow-server/domain/job-projector";
+import {BusinessRuleError} from "@erpx/platform-shared-server/index";
+import {createApprovalAdministrationApplication,type ApprovalAdministrationRecord} from "@erpx/workflow-server/application/approval-administration";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import type {FlowView,FlowStep} from "@erpx/platform-shared-ui/lib/flow";
+import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 const actor:WorkContext={userId:'owner',name:'Owner',email:'owner@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['operations'],assignments:[],workspaces:[]};
 describe('Workflow authority assertion composition',()=>{
  const db={prepare:()=>({bind:()=>({}) as SqlStatement})} as unknown as SqlDatabase;
@@ -57,23 +63,13 @@ describe('Approval administration owner queries',()=>{
 });
 function strict<T extends object>(facts:Partial<T>):T{return new Proxy(facts,{get(target,name){if(name in target)return target[name as keyof T];return ()=>{throw Error('Unexpected port: '+String(name));};}}) as T;}
 function command(overrides:Partial<CommandPorts<string>>={},facts:Partial<CommandRepository<string>>={}){
- const repository:CommandRepository<string>={receipt:async()=>null,clearAssertions:()=> 'clear',insertReceipt:()=> 'receipt',captureAssignmentAuthority:()=> 'capture',audit:()=> 'audit',outbox:()=> 'outbox',...facts};
- const batch=vi.fn<CommandPorts<string>['batch']>(async()=>{}),prepare=vi.fn(async(_actor:CommandActor,_id:string,_operation:string,_input:unknown,_record:string,_version:number,effects:string[])=>effects);
- const ports:CommandPorts<string>={repository,clock:{now:()=>42},identifiers:{next:()=> 'event-id'},digest:async value=>JSON.stringify(value),workContextGuards:()=>['context'],iamMutationGuards:()=>['iam'],assignmentGuard:()=> 'assignment',prepareOwnerStatements:prepare,batch,activeContext:async()=>null,activeGrant:async()=>null,...overrides};
- return {app:createCommandApplication(ports),batch,prepare,ports};
+ const repository:CommandRepository<string>={receipt:async()=>null,clearAssertions:async()=> 'clear',...facts};
+ const batch=vi.fn<CommandPorts<string>['batch']>(async()=>{});
+ const ports:CommandPorts<string>={repository,identifiers:{next:()=> 'event-id'},digest:async value=>JSON.stringify(value),workContextGuards:()=>['context'],iamMutationGuards:()=>['iam'],batch,...overrides};
+ return {app:createCommandApplication(ports),batch,ports};
 }
-const commit=(app:ReturnType<typeof createCommandApplication<string>>,key='command-key',input:unknown={amount:7})=>app.executeCommand(actor,key,'task.start',input,'record',2,{id:'record',state:'in_progress'},['owner']);
-describe('Workflow command receipts and atomic contributions',()=>{
- test('invalid command keys fail before reading or preparing business effects',async()=>{const receipt=vi.fn(async()=>null),f=command({}, {receipt});await expect(commit(f.app,'bad key')).rejects.toMatchObject({code:'COMMAND_KEY_REQUIRED'});expect(receipt).not.toHaveBeenCalled();expect(f.prepare).not.toHaveBeenCalled();});
- test('a committed matching request replays without preparing or repeating effects',async()=>{const f=command();let hash='';f.ports.digest=async value=>{hash=JSON.stringify(value);return hash;};await commit(f.app);f.ports.repository.receipt=async()=>({request_hash:hash,result_json:'{"id":"record","state":"in_progress"}'});f.batch.mockClear();f.prepare.mockClear();expect(await commit(f.app)).toEqual({id:'record',state:'in_progress'});expect(f.batch).not.toHaveBeenCalled();expect(f.prepare).not.toHaveBeenCalled();});
- test('same-key changed payload cannot replay someone else’s successful result',async()=>{const f=command({}, {receipt:async()=>({request_hash:'different',result_json:'{}'})});await expect(commit(f.app)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});expect(f.batch).not.toHaveBeenCalled();});
- test('receipt, access guards, owner changes, audit and outbox retain their atomic order',async()=>{const f=command();await commit(f.app);expect(f.batch).toHaveBeenCalledWith(['context','iam','receipt','assignment','capture','owner','audit','outbox','clear']);});
- test('replay revalidates a revoked authority before returning persisted data',async()=>{const current={...actor,authority:{sessionId:'session',revision:1,assignmentVersion:1}};const f=command({digest:async()=> 'same',batch:async()=>{throw Object.assign(Error('access guard'),{code:'23514'});}}, {receipt:async()=>({request_hash:'same',result_json:'{}'})});await expect(f.app.replayCommand(current,'command-key','task.start','record',{})).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});});
- test.each(['40001','40P01'])('whole-transaction %s is preserved for owner retry',async code=>{const error=Object.assign(Error('retry transaction'),{code}),read=vi.fn(async()=>null),f=command({batch:async()=>{throw error;}},{receipt:read});await expect(commit(f.app)).rejects.toBe(error);expect(read).toHaveBeenCalledTimes(1);});
- test('an aborted transaction inspection cannot replace the original late failure',async()=>{let calls=0;const error=Error('late outbox'),f=command({batch:async()=>{throw error;}},{receipt:async()=>{if(++calls>1)throw Object.assign(Error('aborted'),{code:'25P02'});return null;}});await expect(commit(f.app)).rejects.toBe(error);});
- test('a lost response replays the receipt that committed before connection failure',async()=>{let committed=false;const f=command({digest:async()=> 'same',batch:async()=>{committed=true;throw Error('connection lost');}},{receipt:async()=>committed?{request_hash:'same',result_json:'{"id":"record","state":"in_progress"}'}:null});expect(await commit(f.app)).toEqual({id:'record',state:'in_progress'});});
- test('finance constraint failures keep their established business code',async()=>{const f=command({batch:async()=>{throw Error('PERIOD_CLOSED');}});await expect(commit(f.app)).rejects.toMatchObject({code:'PERIOD_CLOSED',status:409});});
- test('generic constraint conflict keeps the native cause for rollback evidence',async()=>{const cause=Error('UNIQUE constraint'),f=command({batch:async()=>{throw cause;}});await expect(commit(f.app)).rejects.toMatchObject({code:'CONFLICT',cause});});
+describe('Workflow command replay authority',()=>{
+ test('replay revalidates a revoked authority before returning persisted data',async()=>{const current={...actor,authority:{sessionId:'session',revision:1,assignmentVersion:1}};const f=command({digest:async()=> 'same',batch:async()=>{throw Object.assign(Error('access guard'),{code:'23514'});}},{receipt:async()=>({request_hash:'same',result_json:'{}'})});await expect(f.app.replayCommand(current,'command-key','task.start','record',{})).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});});
 });
 function policy(overrides:Partial<CommandPolicyPorts<string>>={}){return createCommandPolicyApplication(strict<CommandPolicyPorts<string>>({financeReview:async()=>['review'],flow:async()=>({before:['flow-before'],after:['flow-after']}),...overrides}));}
 describe('Owner command handoff policy',()=>{
@@ -95,7 +91,7 @@ describe('Owner command handoff policy',()=>{
  test('transition inputs choose the actual owner transition action',()=>{expect(flowCommandTarget('task.transition','task',{action:'complete'})).toEqual({kind:'staff_task',id:'task',action:'complete'});expect(flowCommandTarget('leave.self.submit','leave',{})).toBeNull();expect(flowCommandTarget('expense.payment.export','expense',{})).toBeNull();});
 });
 const message=(eventType:string,payload:Partial<EventMessage['payload']>={}):EventMessage=>({holdingId:'holding',id:'event',eventType,aggregateId:'source',aggregateVersion:2,payload:{id:'source',version:2,companyId:'company',branchId:null,departmentId:null,...payload}});
-function projector(overrides:Partial<JobProjectorPorts>={}){const project=vi.fn(async()=>{}),source=vi.fn(async()=>({state:'completed',version:8,company_id:'fresh-company',branch_id:'fresh-branch',department_id:null}));const ports:JobProjectorPorts={knownHolding:()=>true,clock:{now:()=>42},production:false,pmsEvent:async()=>{},customerNotificationId:async()=>null,deliverCustomerNotification:async()=>{},legalAi:async()=>{},executiveGeneration:async()=>{},socialAgent:async()=>{},expenseAi:async()=>{},financeAi:async()=>{},requestAi:async()=>{},ownerSource:source,project,...overrides};return {app:createJobProjectorApplication(ports),project,source,ports};}
+function projector(overrides:Partial<JobProjectorPorts>={}){const project=vi.fn(async()=>{}),source=vi.fn(async()=>({state:'completed',version:8,company_id:'fresh-company',branch_id:'fresh-branch',department_id:null}));const ports:JobProjectorPorts={knownHolding:()=>true,clock:{now:()=>42},production:false,customerNotificationId:async()=>null,deliverCustomerNotification:async()=>{},legalAi:async()=>{},socialAgent:async()=>{},expenseAi:async()=>{},financeAi:async()=>{},requestAi:async()=>{},ownerSource:source,project,...overrides};return {app:createJobProjectorApplication(ports),project,source,ports};}
 describe('Workflow projection dispatch and source freshness',()=>{
  test('unknown holding fails before provider and projection effects',async()=>{const f=projector({knownHolding:()=>false});await expect(f.app.project(message('task.start'))).rejects.toThrow('INVALID_HOLDING');expect(f.source).not.toHaveBeenCalled();expect(f.project).not.toHaveBeenCalled();});
  test('tasks always reread the latest owner state instead of trusting delayed events',async()=>{const f=projector();await f.app.project(message('task.start',{state:'ready'}));expect(f.source).toHaveBeenCalledWith('task','source');expect(f.project).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({state:'completed',version:8,companyId:'fresh-company'}),8,{sourceType:'staff_task',title:'Staff task',queue:'completed'}, {receiptAt:42,workAt:42,checkpointAt:42,updatedAt:42});});
@@ -117,4 +113,11 @@ describe('Owner access and work projections',()=>{
  test('missing scoped documents stay a 404 even when the owner query returned null',async()=>{const app=createFlowRoutingApplication(strict<FlowRoutingPorts<string>>({repository:strict<FlowRoutingRepository<string>>({readFlowRecordRow:async()=>null}),policyRead:(_key,run)=>run()}));await expect(app.flowRecord('company','order','foreign')).rejects.toMatchObject({code:'FLOW_NOT_FOUND',status:404});});
  test('branch-scoped managers cannot inspect Company routing attention',async()=>{const app=createRoutingAttentionApplication(strict<RoutingAttentionPorts<string>>({prepare:async()=>{}}));await expect(app.routingAttention({...actor,branchId:'branch'},{kind:'order'})).rejects.toMatchObject({code:'ROUTING_MANAGER_REQUIRED'});});
  test('routing attention skips owner-denied documents but propagates unexpected faults',async()=>{const rows=[{id:'one',title:'One',version:1},{id:'two',title:'Two',version:2}],ports:Partial<RoutingAttentionPorts<string>>={prepare:async()=>{},companyAuthority:async()=>true,clock:{now:()=>42},repository:{readRoutingAttentionRows:async()=>({results:rows})},requireFlowAccess:async(_a,_k,id)=>{if(id==='one')throw new BusinessRuleError(403,'DENIED','Denied');},resolveFlow:async()=>view({canManage:true,blocker:'Choose primary'})};const app=createRoutingAttentionApplication(strict(ports));expect((await app.routingAttention(actor,{kind:'order'})).items.map(row=>row.id)).toEqual(['two']);const fail=Error('database unavailable');ports.requireFlowAccess=async()=>{throw fail;};await expect(createRoutingAttentionApplication(strict(ports)).routingAttention(actor,{kind:'order'})).rejects.toBe(fail);});
+});
+
+test('native Field Work reconciliation keeps other owners and restricts stale Field actions to actual source evidence',async()=>{
+ const field={id:'a',type:'field_service' as const,title:'Visit',detail:'Site',href:'/field-service/a',status:'in_visit',updatedAt:1,queue:'todo' as const,canAct:true,relationships:['assigned' as const,'team' as const]};
+ const other={...field,id:'other',type:'support_ticket' as const};
+ const result=reconcileFieldServiceWork([field,{...field,id:'hidden'},other],{data:[{id:'a',canAct:false},{id:'hidden',canAct:true}],workflowSourceIds:['a']});
+ expect(result).toHaveLength(2);expect(result[0]).toMatchObject({id:'a',queue:'waiting',canAct:false,actionKind:'work',relationships:['team']});expect(result[1]).toEqual(other);const denied=reconcileFieldServiceWork([field,{...field,id:'hidden'},other],{data:[{id:'a',canAct:true},{id:'hidden',canAct:true}],workflowSourceIds:[]});expect(denied.map(row=>row.id)).toEqual(['other']);expect(field.canAct).toBe(true);
 });

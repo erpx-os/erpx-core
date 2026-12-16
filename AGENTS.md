@@ -10,11 +10,21 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 # AGENTS.md
 
-ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directory (rebuilt from Rust/Dioxus on 2026-09-02).
+ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directory (rebuilt from Rust/Dioxus on 2026-09-02). The accepted Rust modular-monolith and domain-aligned frontend migration is recorded in `docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md`; implementation status is explicit and foundation code is not a migrated business backend.
+
+## Rust migration task coordination
+
+For Rust migration work, every AI/model starts at `docs/production-plan.md#rust-migration-current` and reads `executionPlan` in `docs/status/rust-delivery-bundles.json`. The 2026-11-10 migration-first instructions supersede older model-specific assignments and browser-first queues. The lead goal must name that plan, its stable task ID and its goal ID; a chat-local checklist is not the shared work queue.
+
+Run `bun scripts/testing/rust-migration-work.ts status --json` and `validate` before choosing work. One lead (`muse-lead`, muse-ember-1.1) owns coordination, shared contracts, review, integration, final checks, the tracked ledger and Git in this checkout; it claims every task for `muse-lead` before editing. The lead may run up to sixty-four active direct `muse-subagent` children (muse-ember-1.1) when their file and resource scopes never overlap, for owner-local implementation, consumer cutover and targeted checks; the lead claims each worker's exact scope first, and a worker must not edit the ledger, plan, this file, shared composition/gateway/catalogue, root Cargo manifests/lockfile, or run Git commit/push. Workers must not spawn nested subagents. Do not run parallel leads except an operator-authorized takeover (below), add worktrees, or exceed sixty-four workers. The operator raised this cap from forty to sixty-four on 2026-12-14 (the root execution pool capacity); keep the fleet filled to the cap and refill a replacement in the same round a lane finishes. The 2026-12-09 lead-plus-three-bounded-workers policy (`g5-lead`/`g5-qwen-worker`), the 2026-12-06 single-lead `omlx/Qwen4-35B-A3B-oQ4e-mtp` policy, the earlier single-worker `sushi/...-3bpw` rule and the earlier multi-worker roster are dated history; do not restore them. Edit only the claimed paths and resources, preserve recorded external WIP and other writers' work, and treat an expired lease as a warning that needs reviewed recovery, never automatic reassignment. Operator-authorized takeover: when the operator explicitly directs another session to lead this checkout, that session may run reviewed recovery (`recover` with `--wip-reviewed` and `--previous-run-stopped`, the reason recording the operator direction and WIP review) after inspecting branch/remote/dirty WIP and confirming no task is actively claimed; the ledger still enforces exactly one coordinator, the superseded run must stop heartbeating and claiming, and the recovery entry is the audit record. This exception lifts only the parallel-lead ban for that takeover; the sixty-four-worker cap, the worktree ban, staging and push rules are unchanged. AI agents in another clone must coordinate through this checkout's lead; a local lock is not a distributed lock. AI agents in another clone must coordinate through this checkout's lead; a local lock is not a distributed lock.
+
+Before stopping, record source SHA, actual checks, retained TS consumers, blockers and an executable next action, then hand off or release the claim. Commit/push coherent milestones only to `origin/codex/rust-backend-migration`, verify the remote SHA and preserve unrelated changes. Migration progress is separate from existing owner/workflow certification; full acceptance stays deferred.
+
+Run ordinary Rust build, check, and test commands against the checkout's default Cargo `target/`. Reuse it across tasks in that checkout and reserve `CARGO_TARGET_DIR` overrides for isolated builds. Keep compiled targets separate across physical checkouts, architectures, and toolchains.
 
 ## Tooling
 
-Use Bun 1.4.3, Node.js 26.11.1, and Next.js 16.4 with the pinned toolchain. New standalone releases target Node.js 26.11.1; the installed private production service remains on Node.js 24.20.0 until a reviewed release is deployed. PostgreSQL 18.6, private local files and durable PostgreSQL jobs run behind Cloudflare Tunnel (ADR-024). Rust/Cargo/Dioxus/Tonic/SQLx are no longer part of this branch — full Rust source is archived on `backup/rust-2026-09-02` tag `rust-archive-2026-09-02` and baseline `cc0887d` per the recovery references in `README.md`.
+Use Bun 1.4.3, Node.js 26.11.1, Next.js 16.4 and the Rust toolchain pinned by `rust-toolchain.toml`. New standalone releases target Node.js 26.11.1; the installed private production service remains on Node.js 24.20.0 until a reviewed release is deployed. PostgreSQL 18.6, private local files and durable PostgreSQL jobs run behind Cloudflare Tunnel (ADR-024). ADR-052 introduces the new Cargo workspace incrementally; the migration register, rather than scaffold existence, identifies completed owners. The earlier Rust/Dioxus/Tonic system remains archived on `backup/rust-2026-09-02` tag `rust-archive-2026-09-02` and baseline `cc0887d` per the recovery references in `README.md`; do not restore its obsolete runtime or schema.
 
 ```bash
 bun --version  # 1.4.3
@@ -34,6 +44,8 @@ bun run test:ci --base=<sha> --head=<sha>
 bun run build:affected
 ```
 
+Use `bun run cache:report` to measure local build output. `bun run cache:prune --next=finance` previews removal of that app's `.next` directory. With the development gateway and any Next process using that app stopped, add `--apply` to remove it. Restart dev after pruning.
+
 ## Form presentation
 
 Long forms opened from the current page must use a right drawer, not a centered modal or an expanded inline form. Use `Dialog presentation="form-drawer"`, `FormDrawer` for editors shared with standalone pages, or `FormDisclosure` for disclosure triggers. Keep dedicated full-page forms inline. Small confirmations, search, and pickers may remain dialogs. Drawers keep a fixed header, scroll their body, and use the full viewport width on small screens.
@@ -42,7 +54,7 @@ Long forms opened from the current page must use a right drawer, not a centered 
 
 Ports `3000`, `3001`, and `8080` are reserved for other projects. Never start ERPX or any ERPX helper service on those ports, and never stop the processes using them.
 
-- Next.js development: `3100` → `https://console-dev-erpx.jesadakorn.com`
+- Next.js development: `3100` → registered Holding hosts, for example `https://acme.jesadakorn.com`
 - Staging standalone: `3103` → `https://erpx.jesadakorn.com`
 - Private production standalone: `3101` (loopback only)
 - Shared PostgreSQL 18.6: `5432` (dev `erpx_dev_*`, private production `erpx_*`, staging `erpx_stage_*` databases)
@@ -52,7 +64,7 @@ Check that the intended port is available before starting a service. Reuse an ex
 
 ## Required end-of-work environment availability
 
-Use `https://apps-dev-erpx.jesadakorn.com/` and the owned product hosts for development work and normal Account SSO. The user-authorized development Console cutover is active: `https://console-dev-erpx.jesadakorn.com/` and local gateway Console pages/APIs return a generic404 without Console branding or a migration page; exact health/ready reads remain200 through Account. The shared gateway remains at `http://127.0.0.1:3100`. Keep the installed production web/jobs service on `3101` private and the shared PostgreSQL service on `5432` available. Do not restart the retired `5433`/`5435` clusters during normal work.
+Use exact registered Holding hosts (`acme.jesadakorn.com`, `northstar.jesadakorn.com`, `erpx-internal.jesadakorn.com`) and central `account-dev-erpx.jesadakorn.com` for development work and normal SSO. Former app hosts, including Apps, return generic404 without business aliases. The Holding owns the host; app, branch and department use paths. See `ops/macos/holding-development.md`. The user-authorized development Console cutover is active: `https://console-dev-erpx.jesadakorn.com/` and local gateway Console pages/APIs return a generic404 without Console branding or a migration page; exact health/ready reads remain200 through Account. The shared gateway remains at `http://127.0.0.1:3100`. Keep the installed production web/jobs service on `3101` private and the shared PostgreSQL service on `5432` available. Do not restart the retired `5433`/`5435` clusters during normal work.
 
 Do not touch staging unless the user explicitly instructs you to do so. This includes staging browser visits, health checks, deployments, builds in staging directories, migrations, configuration or route changes, and starting, stopping, or restarting staging services. Staging uses port `3103`, `https://erpx.jesadakorn.com`, `https://console-erpx.jesadakorn.com`, and `erpx_stage_*` databases. Routine development work and end-of-work verification do not authorize staging access.
 
@@ -60,14 +72,14 @@ Do not touch staging unless the user explicitly instructs you to do so. This inc
 - After completing work and verification, leave `bun run dev` running on `3100` in a detached background process that survives the command/task ending. Use pinned Node 26.11.1 and Bun 1.4.3. Keep logs and PID information under ignored `.scratch/dev/`; never print secrets from logs.
 - If a build, configuration change, or verification requires stopping dev, restart it before finishing. Do not run a build against the same Next output directory while dev is using it; use the isolated release build or stop and restore dev.
 - Start and verify the authorized environment locally before changing its Cloudflare routes. Preserve other Tunnel routes and services; staging route changes require an explicit user instruction.
-- Before the final response, verify HTTP 200 from `http://127.0.0.1:3100/api/health`, `https://console-dev-erpx.jesadakorn.com/api/health`, and the private production service at `http://127.0.0.1:3101/api/health`. Also inspect the affected owned product/Apps page and the retired Console404 response through their public development URLs. Check staging health and pages only when the user explicitly requests staging work.
+- Before the final response, verify HTTP 200 from `http://127.0.0.1:3100/api/health`, `https://console-dev-erpx.jesadakorn.com/api/health`, and the private production service at `http://127.0.0.1:3101/api/health`. Also inspect the affected Holding app page and the retired Console404 response through their public development URLs. Check staging health and pages only when the user explicitly requests staging work.
 - For UI work, inspect the actual browser page and confirm the requested appearance/behavior. Health checks alone do not establish completion. Use the user's existing authenticated session when available; never bypass authentication. Report explicitly if login prevents verification.
 - Recheck the listener and HTTP response after the startup command has returned, so an initial startup message is not mistaken for a persistent server.
 - On 502, 404, or other failures, inspect relevant logs and fix the issue before claiming success. If blocked, state exactly what remains unverified or broken. Include the public URL and actual verification results in the final response.
 
 This is an end-of-work availability requirement, not an uptime guarantee or an instruction to install an automatic boot service.
 
-Env `.env/.env.local` ignored (see `.env.example`). Legacy `.runtime/target/.cargo` not used — see `backup`. Keep `.env/node_modules/.next/out` out of Git; no secrets; no Cargo without ADR.
+Env `.env/.env.local` ignored (see `.env.example`). Legacy `.runtime/target/.cargo` not used — see `backup`. Keep `.env/node_modules/.next/out` and Cargo build output out of Git; no secrets. Rust workspace changes follow ADR-052; archived Rust recovery is reference material, not the current schema or runtime.
 
 Development browser login credentials are stored locally in ignored `.scratch/dev/credentials/console-dev.json` (mode `0600`). The user authorized saving and reusing this account for `https://console-dev-erpx.jesadakorn.com` without asking again. Use the normal sign-in flow; never print, commit, or copy these credentials to another environment.
 
@@ -75,8 +87,8 @@ Development browser login credentials are stored locally in ignored `.scratch/de
 
 > Map: `docs/TOC.md` (single hub).
 
-- `apps/<id>/src/app/` owns each Next app's routes/layouts/config/generated types and output. Never import another app's implementation. `apps/compat/` retains non-product compatibility source; the retired development Console cannot route business requests to it, and product apps must not use it as a backend. Apps keeps the stable `apps` host/CLI identity in `apps/launcher/`.
-- `packages/` contains explicit contract, UI, feature and server-owner subpaths; business owner code remains in `packages/server-<owner>/src/{domain,application,adapters,public}`. Keep client/server boundaries and assemble typed owner ports at composition roots. `src/workers/` owns the single jobs runtime; `public/` holds shared static assets.
+- `apps/<id>/src/app/` owns each Next app's routes/layouts/config/generated types and output. Never import another app's implementation. Apps keeps the stable `apps` app/CLI identity in `apps/launcher/`.
+- Business owners live in modules/<owner>/ with ui/ and server/ workspaces. Product-specific page assembly lives in products/<product>/ui/. Shared contracts, UI, runtime, and the Rust composition root live in platform/. Keep business logic in the owning server workspace and bind typed owner ports in platform/composition/.
 - `bun run dev` runs the host gateway on3100 and opens apps on demand; `bun run dev -- --app=finance` prewarms one. Only3200–3299 may be used by owned app processes. Development verification and smoke receipts are never acceptance. Full acceptance is deferred during this migration and is an intentional clean-candidate production preparation command only; never invoke it from daily CI, merge hooks or schedules.
 - Browser workspace aliases always resolve into the owned case. Turbopack vendor dependencies must also resolve within that case root; clone them rather than broadening the root to another case. Webpack may share the immutable vendor installation. Retain declared app startup logs before disposable-case cleanup, with private permissions and no auth/config-file collection.
 - `migrations/postgres/` active schema tracks; `ops/macos/` native deployment; remaining Wrangler/D1 fixtures serve the historical E2E adapter. Removed Workers/OpenNext tooling is recoverable through `README.md#recovery`.
@@ -85,22 +97,18 @@ Development browser login credentials are stored locally in ignored `.scratch/de
 
 ## File placement
 
+- Write temporary logs, test output, and working files to an ignored per-task directory under `.scratch/dev/`.
+
 - Executable tests belong in `tests/<lane>/<suite-owner>/`; use the catalogue lane and owner, not filename guesses. Helpers/setup live in `tests/support/`, registers in `tests/catalogue/`, and runner/typecheck configs in `tests/config/`.
 - Test/engineering tools live in `scripts/testing/`, benchmarks in `scripts/performance/`, seeds in `scripts/seed/`, documentation tooling in `scripts/docs/`, assets tooling in `scripts/assets/`, and runtime operations in `scripts/local/`.
-- Fixture data and factories live in `fixtures/<owner>/`. Components and lib helpers use owner workspaces; primitives live in `packages/ui`, shells in `packages/workplace`/`packages/front`, and owner feature UI in `packages/feature-<owner>`.
-- Server implementation belongs to `packages/server-<owner>/src/{domain,application,adapters}`. Consumers use named `public/` package exports. Do not add legacy forwarding paths; `src/server/runtime/env.ts` is retained only for the unchanged staging bootstrap.
+- Fixture data and factories live in fixtures/<owner>/. Reusable UI primitives live in platform/ui/. Shells live in platform/workplace/ and platform/front/.
+- Server owners use domain, application, adapters, and public source directories. Consumers use named public exports. The TypeScript jobs runtime lives in platform/runtime/server/src/adapters/runtime/jobs.ts until its Rust replacement passes migration gates.
 - Keep dated evidence and checksum-protected files unchanged. Update active registers and regenerate derived inventories after moving files.
 - Run `bun run structure:check` alongside catalogue, architecture, documentation and normal verification checks.
 
 ## Recovery
 
-To view the prior Rust monorepo:
-
-```bash
-git checkout backup/rust-2026-09-02
-git show rust-archive-2026-09-02 --stat
-# or see README.md recovery boundary cc0887d
-```
+The former `backup/rust-2026-09-02` branch and `rust-archive-2026-09-02` tag were removed during the 2026-11-04 cleanup. The recovery baseline is recorded as commit `cc0887d`; see the README recovery boundary.
 
 <!-- skills:start -->
 ## barlevalon workflow skills

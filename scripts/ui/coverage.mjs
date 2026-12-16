@@ -7,16 +7,32 @@ import { appPageContext, appPageBoundaries } from './route-topology.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const walk = dir => readdirSync(dir, {withFileTypes:true}).flatMap(x => x.isDirectory() ? ['node_modules','.next','.build','.cache','.turbo'].includes(x.name)?[]:walk(resolve(dir,x.name)) : x.isFile()?[resolve(dir,x.name)]:[]);
 const rel = x => relative(root,x).replaceAll('\\','/');
-const files = ['src','apps','packages'].filter(name=>existsSync(resolve(root,name))).flatMap(name=>walk(resolve(root,name))).filter(x=>/\.(tsx?|css)$/.test(x)).sort((a,b)=>{
+const files = ['src','apps','packages','modules','products','platform'].filter(name=>existsSync(resolve(root,name))).flatMap(name=>walk(resolve(root,name))).filter(x=>/\.(tsx?|css)$/.test(x)).sort((a,b)=>{
  const left=rel(a),right=rel(b);return left<right?-1:left>right?1:0;
 });
 const hash = text => createHash('sha256').update(text).digest('hex');
 const sourceHashes=new Map(files.map(file=>[rel(file),hash(readFileSync(file))]));
+// Current workspace package names map to owner directories; keep the historical
+// packages/<name>/src root as a fallback for isolated fixtures.
+const workspaceDirectory=name=>{
+  if(name==='identity-access-iam-ui')return 'modules/identity-access/iam-ui';
+  const platform=/^platform-(?:(shared|runtime)-(ui|server)|(ui|workplace|front|contracts|native-sdk|catalogue))$/.exec(name);
+  if(platform)return platform[1]?`platform/${platform[1]}/${platform[2]}`:`platform/${platform[3]}`;
+  const product=/^product-(.+)-ui$/.exec(name);
+  if(product)return `products/${product[1]}/ui`;
+  const owner=/^(.+)-(ui|server)$/.exec(name);
+  return owner?`modules/${owner[1]}/${owner[2]}`:`packages/${name}`;
+};
 const resolveImport = (owner, name) => {
   const workspace=/^@erpx\/([^/]+)\/(.+)$/.exec(name);
   if (!workspace && !name.startsWith('.') && !name.startsWith('@/')) return null;
-  const base = workspace ? resolve(root,'packages',workspace[1],'src',workspace[2]) : name.startsWith('@/') ? resolve(root,'src',name.slice(2)) : resolve(dirname(owner),name);
-  return ['', '.tsx', '.ts', '/index.tsx', '/index.ts', '.css'].map(s=>base+s).find(candidate=>existsSync(candidate)&&statSync(candidate).isFile()) ?? null;
+  const bases = workspace ? [resolve(root,'packages',workspace[1],'src',workspace[2]), resolve(root,workspaceDirectory(workspace[1]),'src',workspace[2])]
+    : [name.startsWith('@/') ? resolve(root,'src',name.slice(2)) : resolve(dirname(owner),name)];
+  for(const base of bases){
+    const found=['', '.tsx', '.ts', '.json', '/index.tsx', '/index.ts', '.css'].map(s=>base+s).find(candidate=>existsSync(candidate)&&statSync(candidate).isFile());
+    if(found)return found;
+  }
+  return null;
 };
 // These explicit type edges are erased under this workspace's TypeScript
 // configuration (verbatimModuleSyntax is not enabled). Keep conservative value
@@ -121,7 +137,7 @@ const closurePaths=[...closurePathSet].sort(),closurePathIds=new Map(closurePath
 const sourceEdges=closurePaths.map(file=>[...(graph.get(file)?.imports??[])].filter(file=>closurePathIds.has(file)).map(file=>closurePathIds.get(file)).sort((a,b)=>a-b));
 for(const route of routes){route.entryIds=[route.source,...route.boundaries].map(path=>closurePathIds.get(path)).sort((a,b)=>a-b);delete route.closure;delete route.dependencies;}
 
-const output={schemaVersion:5,boundaryConsumers,closurePaths,sourceEdges,styleSources,notes:['Source inventory is not browser acceptance.','Pending states include conditional permissions, data, pagination, portals and print.','Excluded subtrees keep legacy defaults; shared owners require caller-specific evidence.'],summary:{routes:routes.length,components:sources.filter(x=>/^(?:src\/components\/|packages\/[^/]+\/src\/components\/)/.test(x.source)).length,pendingRoutes:routes.filter(x=>x.verification==='pending').length,pendingSources:sources.filter(x=>x.verification==='pending').length},routes,sources};
+const output={schemaVersion:5,boundaryConsumers,closurePaths,sourceEdges,styleSources,notes:['Source inventory is not browser acceptance.','Pending states include conditional permissions, data, pagination, portals and print.','Excluded subtrees keep legacy defaults; shared owners require caller-specific evidence.'],summary:{routes:routes.length,components:sources.filter(x=>/^(?:src\/components\/|(?:packages|modules|products|platform)\/[^/]+\/(?:ui\/)?src\/components\/)/.test(x.source)).length,pendingRoutes:routes.filter(x=>x.verification==='pending').length,pendingSources:sources.filter(x=>x.verification==='pending').length},routes,sources};
 if(existsSync(resolve(root,'docs/ux-ui/acceptance-receipts.json'))) {
  const receipts=await import('./acceptance.mjs');
  receipts.applyUiAcceptance(output,await receipts.loadUiAcceptance(root,output));

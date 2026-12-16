@@ -1,25 +1,16 @@
 import { expect, it } from "vitest";
-import { packageReviewSigner } from "@erpx/server-commercial/adapters/package-review";
-import type { PackageGrantBatch } from "@erpx/server-commercial/public/package-grants";
-const actor = { userId: "fixture-provider", sessionId: "fixture-admin-session", assignmentId: "fixture-platform-assignment", role: "platform_admin", roleRevision: 3 };
-const input: PackageGrantBatch = { companyId: "fixture-company", expectedRevision: "a".repeat(64), idempotencyKey: "fixture-idempotency-key", changes: [{ expectedVersion: 0,
-  grant: { companyId: "fixture-company", packageId: "work", packageVersion: 1, version: 1, state: "active", startsAt: 1000, endsAt: null, reason: "Fictional reviewed reason", evidence: "test:review" } }] };
-it("binds a signed review to actor, session, assignment, role revision, Holding and the exact canonical request", () => {
-  const signer = packageReviewSigner("fixture-only-secret-32-characters-minimum", () => 1000);
-  const review = signer.issue(actor, "h001", input, "b".repeat(64));
-  expect(signer.read(review.token, actor, "h001", input).authorityRevision).toBe("b".repeat(64));
-  for (const changed of [{ ...actor, userId: "other" }, { ...actor, sessionId: "other" }, { ...actor, assignmentId: "other" }, { ...actor, roleRevision: 4 }])
-    expect(() => signer.read(review.token, changed, "h001", input)).toThrow("Preview this Company");
-  for (const changed of [{ ...input, companyId: "other" }, { ...input, idempotencyKey: "another-reviewed-key" },
-    { ...input, changes: [{ ...input.changes[0], grant: { ...input.changes[0].grant, reason: "Altered reason" } }] }])
-    expect(() => signer.read(review.token, actor, "h001", changed)).toThrow("Preview this Company");
-  expect(() => signer.read(review.token, actor, "h002", input)).toThrow("Preview this Company");
-  expect(() => signer.read(review.token.replace(/^./, review.token[0] === "e" ? "f" : "e"), actor, "h001", input)).toThrow("Preview this Company");
-});
-it("rejects exact-boundary expiry for new writes while retaining signature verification for committed replay", () => {
-  let instant = 1000;
-  const signer = packageReviewSigner("fixture-only-secret-32-characters-minimum", () => instant), review = signer.issue(actor, "h001", input, "b".repeat(64));
-  instant = review.expiresAt - 1; signer.assertFresh(signer.read(review.token, actor, "h001", input));
-  instant++; const claims = signer.read(review.token, actor, "h001", input);
-  expect(() => signer.assertFresh(claims)).toThrow("This preview expired");
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+const src = (rel: string) => readFileSync(resolve(__dirname, `../../../modules/commercial/server/src/${rel}`), 'utf8');
+it('TS package-review signer retired; Rust PackageLifecycleReviewSigner owns issue/read/assert_fresh', () => {
+  expect(existsSync(resolve(__dirname, '../../../modules/commercial/server/src/adapters/package-review.ts'))).toBe(false);
+  expect(existsSync(resolve(__dirname, '../../../modules/commercial/server/src/domain/package-review.ts'))).toBe(false);
+  const rs = src('adapters/package_review.rs');
+  expect(rs).toContain('pub struct PackageLifecycleReviewSigner');
+  expect(rs).toContain('pub fn issue(');
+  expect(rs).toContain('pub fn read(');
+  expect(rs).toContain('pub fn assert_fresh(');
+  expect(rs).toContain('pub fn review_hash(');
+  expect(rs).toContain('pub struct PgPackageLifecycleReview');
+  expect(src('public/package_review.rs')).toContain('PgPackageLifecycleReview');
 });

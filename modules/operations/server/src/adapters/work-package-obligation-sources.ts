@@ -1,0 +1,8 @@
+import 'server-only';
+import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
+import {nativeOperationsFragment,OPERATIONS_FRAGMENT_SETTLEMENT_DELEGATIONS,OPERATIONS_FRAGMENT_SETTLEMENT_EXCEPTION_EVENTS,OPERATIONS_FRAGMENT_SETTLEMENT_EXCEPTIONS,OPERATIONS_FRAGMENT_SETTLEMENT_PAUSES,OPERATIONS_FRAGMENT_SETTLEMENT_POLICIES,OPERATIONS_FRAGMENT_SETTLEMENT_SCHEDULES,OPERATIONS_FRAGMENT_SETTLEMENT_TASKS,OPERATIONS_FRAGMENT_SETTLEMENT_TEMPLATES,nativeOperationsLock,OPERATIONS_LOCK_WORK_SETTLEMENT_SOURCES} from './native-operations-plan';
+/** Closed actual Work sources, planned by the native caller-unit fragment
+ *  contract. A non-null persisted project_id keeps the Project owner even
+ *  when a caller has no Project purchase or visible Work. */
+export const workOperationsSettlementSources={tasks:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_TASKS),templates:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_TEMPLATES),schedules:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_SCHEDULES),pauses:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_PAUSES),delegations:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_DELEGATIONS),exceptions:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_EXCEPTIONS),policies:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_POLICIES),exceptionEvents:nativeOperationsFragment(OPERATIONS_FRAGMENT_SETTLEMENT_EXCEPTION_EVENTS)} as const;
+export function lockWorkOperationsSettlementSources(database:SqlDatabase){return nativeOperationsLock(OPERATIONS_LOCK_WORK_SETTLEMENT_SOURCES,database).run();}

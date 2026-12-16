@@ -8,7 +8,7 @@ import type {ExecutiveWorkHostLease} from '../../../scripts/testing/executive-wo
 import {formsHostOrigin,readFormsHostLease} from '../../../scripts/testing/forms-host-cohort';
 
 const compiledOrigin='http://127.0.0.1:3104';
-const executiveWorkOrigin='https://work-dev-erpx.jesadakorn.com';
+const executiveWorkOrigin='https://apps-dev-erpx.jesadakorn.com';
 const browserEvidenceRoot='.scratch/dev/test-suites/browser';
 const coveragePath='docs/ux-ui/standard-coverage.json';
 const hash=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -63,7 +63,7 @@ export type WorkflowUiObserver={
 
 function assert(condition:unknown,code:string):asserts condition{if(!condition)throw new Error(code);}
 function safeRepoPath(value:string){
- assert(isText(value)&&/^(?:src\/|apps\/[a-z][a-z0-9-]*\/src\/|packages\/[a-z][a-z0-9_-]*\/src\/)/.test(value)&&!value.includes('\\')&&!value.split('/').some(part=>!part||part==='.'||part==='..'),'UI_WORKFLOW_SOURCE_PATH_REQUIRED');
+ assert(isText(value)&&/^(?:src\/|apps\/[a-z][a-z0-9-]*\/src\/|packages\/[a-z][a-z0-9_-]*\/src\/|modules\/[a-z][a-z0-9_-]*\/(?:ui|server)\/src\/|platform\/[a-z][a-z0-9_-]*\/src\/|products\/[a-z][a-z0-9_-]*\/ui\/src\/)/.test(value)&&!value.includes('\\')&&!value.split('/').some(part=>!part||part==='.'||part==='..'),'UI_WORKFLOW_SOURCE_PATH_REQUIRED');
  return value;
 }
 function safeRelativePath(value:string){

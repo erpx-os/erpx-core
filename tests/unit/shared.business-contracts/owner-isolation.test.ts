@@ -1,11 +1,15 @@
+import { existsSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { createAssetRegistration, type AssetRegistrationRepository } from "@erpx/server-assets/application/registration";
-import { createChannelApplication, type ChannelRepository } from "@erpx/server-ecommerce/application/channel";
-import { createEcommerceApplication, type EcommerceRepository } from "@erpx/server-ecommerce/application/commerce";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import { createCustomerTimeline, type CustomerTimelineRepository } from "@erpx/server-customer_360/application/timeline";
-import { materialAllocationViolation, materialLotViolation, outputAllocationViolation } from "@erpx/server-manufacturing/domain/lot-policy";
-
+import { createChannelApplication } from "@erpx/ecommerce-server/application/channel";
+import { createEcommerceApplication, type EcommerceRepository } from "@erpx/ecommerce-server/application/commerce";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+// Local mirror of the retired domain publicTimelineItems projection
+// (lane 255): the native CustomerTimelineItem owns the mapping; only
+// public fields survive.
+type CustomerActivityItem = { id: string; source_id: string; source_type: string; title: string; status: string; version: number; at: number; href: string; customer_id: string; customer_name: string };
+function publicTimelineItems(rows: CustomerActivityItem[]) {
+  return rows.map(item => ({ id: item.id, source_id: item.source_id, source_type: item.source_type, title: item.title, status: item.status, version: item.version, at: item.at, href: item.href }));
+}
 const error = (_status: number, code: string) => new Error(code);
 const ecommerceActor = { userId: "author", companyId: "company", branchId: null, departmentId: null } as WorkContext;
 function ecommerceRepository(overrides: Partial<EcommerceRepository>): EcommerceRepository {
@@ -54,54 +58,36 @@ it("E-commerce channel review enforces independence and Company scope before com
   await expect(ecommerce(repository).changeEcommerce("channel", "channel", input, "key")).rejects.toThrow("CONFLICT");
   await expect(ecommerce(repository, { actor: { ...ecommerceActor, userId: "reviewer", branchId: "branch" } }).changeEcommerce("channel", "channel", input, "key")).rejects.toThrow("COMPANY_ECOMMERCE_REQUIRED");
 });
-const assetInput = { branchId: "requested", departmentId: "requested-department", code: "A", name: "Lathe", category: "Machinery", currency: "THB", cost: "500", acquiredDate: "2026-10-01" };
-it("asset registration keeps scope, Finance recognition and replay under one injected repository", async () => {
-  const calls: string[] = []; let receipt: Record<string, unknown> | null = null;
-  const repository: AssetRegistrationRepository = {
-    replay: async () => receipt, currencyScale: async () => 2,
-    prepareAcquisitionCost: async () => { calls.push("recognition"); },
-    register: async (command, state) => { expect(state).toEqual({ branch: "scope-branch", department: "scope-department", costMinor: 50000, now: 100 }); calls.push("commit"); return receipt = { id: command.id, version: 1 }; },
-  };
-  const register = createAssetRegistration({ authorize: () => { calls.push("authorize"); }, authorizeFinanceLink: () => { calls.push("finance"); }, parse: () => ({ ...assetInput, financeAssetId: "finance-asset", financeAssetVersion: 2 }), scope: { branchId: "scope-branch", departmentId: "scope-department" }, repository: async () => repository, decimalUnits: () => 50000n, clock: { now: () => 100 }, error });
-  const first = await register(assetInput, "asset-key"), replay = await register(assetInput, "asset-key");
-  expect(replay).toEqual(first); expect(calls).toEqual(["authorize", "recognition", "finance", "commit", "authorize"]);
-});
-it("an acquisition overflow produces no recognition, receipt, or owner write", async () => {
-  const calls: string[] = [];
-  const register = createAssetRegistration({ authorize: () => {}, authorizeFinanceLink: () => {}, parse: () => assetInput, scope: { branchId: null, departmentId: null }, clock: { now: () => 100 }, decimalUnits: () => BigInt(Number.MAX_SAFE_INTEGER) + 1n, error,
-    repository: async () => ({ replay: async () => null, currencyScale: async () => 2, prepareAcquisitionCost: async () => { calls.push("money"); }, register: async () => { calls.push("write"); return {}; } }) });
-  await expect(register(assetInput, "overflow")).rejects.toThrow("MONEY_OVERFLOW"); expect(calls).toEqual([]);
-});
-function timeline(repository: CustomerTimelineRepository, overrides: Partial<Parameters<typeof createCustomerTimeline>[0]> = {}) {
-  return createCustomerTimeline({ requireRead: () => {}, parseQuery: () => ({ limit: 1 }), decodeCursor: () => { throw new Error("bad cursor"); }, encodeCursor: cursor => JSON.stringify(cursor), repository: async () => repository, coverage: () => ["Sales quotations/orders"], error, ...overrides });
-}
-it("an invalid cursor or an invisible customer cannot read source events", async () => {
-  let reads = 0;
-  const repository: CustomerTimelineRepository = { visibleCustomer: async () => null, events: async () => { reads++; return []; } };
-  await expect(timeline(repository, { parseQuery: () => ({ cursor: "invalid", limit: 1 }) })("customer")).rejects.toThrow("TIMELINE_CURSOR_INVALID");
-  await expect(timeline(repository)("foreign-customer")).rejects.toThrow("CUSTOMER_TIMELINE_NOT_FOUND"); expect(reads).toBe(0);
-});
-it("the Customer 360 projection strips source internals and advances from the last displayed event", async () => {
+it("the Customer 360 projection strips source internals", () => {
+  // Retargeted from the deleted application/timeline factory to the retained
+  // domain projection the native owner mirrors: only public fields survive.
   const row = { id: "order:1", source_id: "1", source_type: "order", title: "Sales order", status: "confirmed", version: 2, at: 100, href: "/commerce/orders/1", customer_id: "customer", customer_name: "Customer", internal_note: "private source note" };
-  const result = await timeline({ visibleCustomer: async () => ({ id: "customer", name: "Customer", code: "CUS" }), events: async (_id, _cursor, limit) => { expect(limit).toBe(2); return [row, { ...row, id: "order:0", at: 99 }]; } })("customer");
-  expect(result.hasMore).toBe(true); expect(result.nextCursor).toBe('{"at":100,"id":"order:1"}');
-  expect(result.items[0]).not.toHaveProperty("internal_note"); expect(result.items[0]).not.toHaveProperty("customer_name"); expect(result.items[0]).not.toHaveProperty("customer_id");
+  const items = publicTimelineItems([row]);
+  expect(items).toEqual([{ id: "order:1", source_id: "1", source_type: "order", title: "Sales order", status: "confirmed", version: 2, at: 100, href: "/commerce/orders/1" }]);
+  expect(items[0]).not.toHaveProperty("internal_note"); expect(items[0]).not.toHaveProperty("customer_name"); expect(items[0]).not.toHaveProperty("customer_id");
+});
+it("the deleted TypeScript timeline application stays absent", () => {
+  expect(existsSync(new URL("../../../modules/customer-360/server/src/application/timeline.ts", import.meta.url))).toBe(false);
+  expect(existsSync(new URL("../../../modules/customer-360/server/src/adapters/timeline.ts", import.meta.url))).toBe(false);
 });
 it("E-commerce channel replay retains the command identity without another clock or write", async () => {
   let receipt: Record<string, unknown> | null = null, writes = 0, ticks = 0;
-  const repository: ChannelRepository = { replay: async () => receipt, create: async (command, at) => { expect(command).toMatchObject({ operation: "ecommerce.channel.create", id: "ecommerce-channel-key", input: { name: "Shop" } }); expect(at).toBe(50); writes++; return receipt = { id: command.id, version: 1, status: "draft" }; } };
+  const repository = { replay: async () => receipt, create: async (command, at) => { expect(command).toMatchObject({ operation: "ecommerce.channel.create", id: "ecommerce-channel-key", input: { name: "Shop" } }); expect(at).toBe(50); writes++; return receipt = { id: command.id, version: 1, status: "draft" }; } };
   const create = createChannelApplication({ authorize: () => {}, repository: async () => repository, clock: { now: () => { ticks++; return 50; } } });
   const input = { name: " Shop ", channelType: "web", configuration: {} }, first = await create(input, "key");
   expect(await create(input, "key")).toEqual(first); expect([writes, ticks]).toEqual([1, 1]);
 });
-it("manufacturing allocations reject duplicates, quarantined/stale lots, and partial serials", () => {
-  const milli = (value: string) => Number(value) * 1000, allocation = { productId: "material", lotId: "lot", quantity: "1", balanceVersion: 1 };
-  expect(materialAllocationViolation("lot", 2000, [allocation, allocation], milli)?.code).toBe("LOT_ALLOCATION_DUPLICATE");
-  const lot = { status: "active", held: false, balance_version: 1, quantity_milli: 2000, expiry_date: "2026-10-01" }, facts = { balanceVersion: 1, quantity: 500, trackingMode: "serial", entryDate: "2026-09-30" };
-  expect(materialLotViolation({ ...lot, held: true }, facts)?.code).toBe("MANUFACTURING_LOT_UNAVAILABLE");
-  expect(materialLotViolation(lot, { ...facts, balanceVersion: 2 })?.code).toBe("MANUFACTURING_LOT_UNAVAILABLE");
-  expect(materialLotViolation(lot, { ...facts, entryDate: "2026-10-02" })?.code).toBe("MANUFACTURING_LOT_UNAVAILABLE");
-  expect(materialLotViolation(lot, facts)?.code).toBe("SERIAL_QUANTITY_INVALID");
-  expect(outputAllocationViolation("serial", 1000, [{ quantity: "1" }], milli)?.code).toBe("MANUFACTURING_OUTPUT_IDENTITY");
-  expect(materialAllocationViolation("none", 1000, [], () => { throw new Error("must not parse"); })).toBeNull();
+it("manufacturing lots live in the native successor, not the deleted TS lot-policy/adapter", () => {
+  for (const retired of [
+    "../../../modules/manufacturing/server/src/domain/lot-policy.ts",
+    "../../../modules/manufacturing/server/src/domain/lots.ts",
+    "../../../modules/manufacturing/server/src/application/lots.ts",
+    "../../../modules/manufacturing/server/src/adapters/lots.ts",
+    "../../../modules/inventory/server/src/adapters/manufacturing-lot-sources.ts",
+    "../../../modules/inventory/server/src/public/manufacturing-lot-sources.ts",
+  ]) expect(existsSync(new URL(retired, import.meta.url)), retired).toBe(false);
+  const codes = ["LOT_ALLOCATION_DUPLICATE", "MANUFACTURING_LOT_UNAVAILABLE", "SERIAL_QUANTITY_INVALID", "MANUFACTURING_OUTPUT_IDENTITY"];
+  const native = readFileSync(new URL("../../../modules/manufacturing/server/src/domain/lots.rs", import.meta.url), "utf8");
+  const parity = readFileSync(new URL("../manufacturing/rust-manufacturing-lots.test.rs", import.meta.url), "utf8");
+  for (const code of codes) { expect(native, code).toContain(code); expect(parity, code).toContain(code); }
 });

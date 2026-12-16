@@ -1,0 +1,109 @@
+.banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 34%);
+  overflow: hidden;
+  margin-bottom: 1rem;
+  border-radius: 1.15rem;
+  background: #211a1b;
+  color: #fff2e9;
+  border: 1px solid #734d46;
+}
+.intro { padding: clamp(1.25rem, 4vw, 2.5rem); }
+.kicker {
+  margin: 0 0 .5rem;
+  font-weight: 700;
+  font-size: .85rem;
+  letter-spacing: .075em;
+}
+.banner .kicker { color: #ffb9a3; }
+.banner h1, .report h1 {
+  margin: 0;
+  font-size: clamp(1.7rem, 4vw, 2.7rem);
+  line-height: 1.25;
+  letter-spacing: -.025em;
+}
+.banner p:not(.kicker), .reportHeader p:not(.kicker) { margin: .5rem 0 0; }
+.banner p:not(.kicker) { color: #e6cec6; }
+.photo { position: relative; min-height: 11rem; }
+.photo img { object-fit: cover; object-position: center 54%; }
+.links { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.25rem; }
+.links a, .primary {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 44px;
+  padding: .45rem .9rem;
+  border-radius: .6rem;
+  border: 1px solid #92726b;
+  color: inherit;
+  text-decoration: none;
+  font: inherit;
+  font-weight: 650;
+}
+.links .primary, .primary {
+  border-color: #ffb39e;
+  background: #ffb39e;
+  color: #2d1612;
+}
+.links a:hover, .primary:hover:not(:disabled) { box-shadow: inset 0 0 0 1px currentColor; }
+.primary { cursor: pointer; }
+.primary:disabled { cursor: progress; opacity: .75; }
+.links a:focus-visible, .primary:focus-visible, .back:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.report { width: min(100%, 78rem); margin: auto; padding: clamp(1rem, 4vw, 2.6rem); }
+.back { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: .2em; }
+.reportHeader {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: .75rem 0 1.5rem;
+}
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .85rem; margin: 0; }
+.card, .summary {
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+  border-radius: .9rem;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.card dt { font-weight: 650; }
+.card dd { margin: .45rem 0; font-weight: 750; font-size: clamp(1.55rem, 3vw, 2rem); font-variant-numeric: tabular-nums; }
+.card p { margin: 0; font-size: .9rem; }
+.summary { margin-top: 1rem; }
+.summary h2 { font-size: 1.2rem; margin: 0 0 .55rem; }
+.summary p { margin: 0; max-width: 74ch; }
+.summary .model { margin-top: .75rem; font-size: .875rem; }
+@media (max-width: 720px) {
+  .banner { grid-template-columns: 1fr; }
+  .photo { min-height: 9rem; max-height: 12rem; aspect-ratio: 3 / 1; }
+}
+
+.rail { grid-area: rail; margin-bottom: 1rem; }
+.rail h2 { margin: 0 0 .6rem; font-size: 1.15rem; }
+.rail a {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .25rem .75rem;
+  min-height: 44px;
+  color: inherit;
+  text-underline-offset: .2em;
+}
+.rail a + a { border-top: 1px solid var(--ui-line); }
+.rail span { font-size: .85rem; color: var(--ui-muted); }
+
+.documents { display: grid; gap: .85rem; }
+.documents summary { cursor: pointer; }
+.documents summary div { display: inline-grid; gap: .25rem; margin: 0 1rem .25rem 0; vertical-align: top; }
+.documents summary span { font-size: .9rem; }
+.documents summary div:last-child { float: right; text-align: right; margin-right: 0; }
+.documents summary div:last-child span { text-transform: capitalize; }
+.documents .documentDate { margin-top: 1rem; }
+.documentTable { overflow-x: auto; }
+.documentTable table { width: 100%; border-collapse: collapse; }
+.documentTable th, .documentTable td { padding: .55rem .75rem; border-bottom: 1px solid var(--ui-line); text-align: right; white-space: nowrap; }
+.documentTable th:first-child, .documentTable td:first-child { white-space: normal; text-align: left; }
+@media (max-width: 500px) {
+  .documents summary div:last-child { float: none; text-align: left; }
+}

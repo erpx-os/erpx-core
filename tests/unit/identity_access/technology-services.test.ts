@@ -1,17 +1,17 @@
 import {expect,it,vi} from "vitest";
-import {createTechnologyService,type TechnologyPorts,type TechnologyStore} from "@erpx/server-identity_access/application/technology";
-import {provisioningInput} from "@erpx/server-identity_access/domain/provisioning-input";
-import type {ProvisionOperation,ProvisionGrant} from "@erpx/server-identity_access/domain/technology";
-import {grantInput} from "@erpx/server-identity_access/domain/iam-service";
-import type {IamActor} from "@erpx/server-identity_access/domain/iam-actor";
-import {ApiError} from "@erpx/server-runtime/public/http";
+import {createTechnologyService,type TechnologyStore} from "@erpx/identity-access-server/application/technology";
+import {provisioningInput} from "@erpx/identity-access-server/domain/provisioning-input";
+import type {ProvisionOperation,ProvisionGrant} from "@erpx/identity-access-server/domain/technology";
+import {grantInput} from "@erpx/identity-access-server/domain/iam-service";
+import type {IamActor} from "@erpx/identity-access-server/domain/iam-actor";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
 function only<T>(values:Partial<T>):T{return new Proxy(values,{get(target,name){if(name in target)return Reflect.get(target,name);throw Error(`Unexpected port ${String(name)}`);}}) as T;}
 const actor={userId:"operator",assignmentId:"authority",sessionId:"session",companyId:"company",platform:false} as IamActor;
 const input=provisioningInput.parse({engagementIds:["engagement"],validUntil:200,reason:"Reviewed provision resources"});
-function service(overrides:Partial<TechnologyPorts>={}){return createTechnologyService(only<TechnologyPorts>({now:()=>100,id:()=>"operation",hash:JSON.stringify,error:(s,c,m)=>new ApiError(s,c,m),errorCode:e=>e instanceof ApiError?e.code:undefined,assertCompanyScope:()=>{},authorize:()=>{},fresh:async()=>{},parseGrant:v=>grantInput.parse(v),...overrides}));}
+function service(overrides:Partial<Parameters<typeof createTechnologyService>[0]>={}){return createTechnologyService(only<Parameters<typeof createTechnologyService>[0]>({now:()=>100,id:()=>"operation",hash:JSON.stringify,error:(s,c,m)=>new ApiError(s,c,m),errorCode:e=>e instanceof ApiError?e.code:undefined,assertCompanyScope:()=>{},authorize:()=>{},fresh:async()=>{},parseGrant:v=>grantInput.parse(v),...overrides}));}
 function previewStore(overrides:Partial<TechnologyStore>={}){return only<TechnologyStore>({parentExpiry:async()=>({valid_until:500}),activeApplications:async()=>[],membershipSources:async()=>[],engagement:async()=>({id:"engagement",person_id:"person",company_id:"company",position_id:"position",branch_id:null,department_id:null,version:1,status:"active",person_status:"active",legal_name:"Person",user_id:"user"}),accessCutoff:async()=>0,positionPackage:async()=>({package_id:"package",revision:1}),packageRevision:async()=>({definition:{name:"Pinned package",account:"local",groupIds:[],directoryGroupIds:[],windowsPolicies:[],grants:[],tasks:[]}}),verifiedUsers:async()=>[],...overrides});}
 const operation:ProvisionOperation={id:"operation",company_id:"company",created_by:"operator",assignment_id:"authority",session_id:"session",status:"queued",version:1,last_error:null,steps:[],definition:input,evidence:{plans:[],directory:[],inventories:[],sources:[],beforeApps:[]}};
-function workerService(store:TechnologyStore,events:string[],override:Partial<TechnologyPorts>={}){return service({due:async()=>[{id:"operation"}],worker:async()=>({store,begin:async()=>{events.push("begin");},commit:async()=>{events.push("commit");},rollback:async()=>{events.push("rollback");},release:()=>{events.push("release");}}),...override});}
+function workerService(store:TechnologyStore,events:string[],override:Partial<Parameters<typeof createTechnologyService>[0]>={}){return service({due:async()=>[{id:"operation"}],worker:async()=>({store,begin:async()=>{events.push("begin");},commit:async()=>{events.push("commit");},rollback:async()=>{events.push("rollback");},release:()=>{events.push("release");}}),...override});}
 it("requires live company scope and permission before any read or command replay",async()=>{await expect(service().technologyData({...actor,platform:true})).rejects.toMatchObject({code:"COMPANY_SCOPE_REQUIRED"});const command=vi.fn();await expect(service({authorize:()=>{throw new ApiError(403,"FORBIDDEN","Revoked.");},command}).applyProvisioning(actor,input,"token","key")).rejects.toMatchObject({code:"FORBIDDEN"});expect(command).not.toHaveBeenCalled();});
 it("keeps preview on the provided repeatable-read transaction and pins package facts in the digest",async()=>{const store=previewStore();const result=await service({preview:async run=>run(store)}).previewProvisioning(actor,input);expect(result.employees).toMatchObject([{id:"engagement",name:"Person",packageName:"Pinned package",revision:1,reviews:0}]);expect(JSON.parse(result.token)).toMatchObject({input,evidence:{plans:[{engagementVersion:1,packageId:"package",revision:1}]}});});
 it("rejects expiry outside delegated authority without reading person facts",async()=>{const store=only<TechnologyStore>({parentExpiry:async()=>({valid_until:150})});await expect(service({preview:async run=>run(store)}).previewProvisioning(actor,input)).rejects.toMatchObject({code:"PROVISIONING_CHANGED"});});
@@ -38,12 +38,12 @@ it("retries only the same operator's interrupted version with fresh authority",a
 import {afterEach} from 'vitest';
 import {createElement,isValidElement,Children,type ReactNode,type ReactElement,type ComponentProps} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {createPositionBindingCommands,createPositionBindingCommandStore,positionBindingCanPrepare,positionBindingCanPreview,type PositionBindingSource,type PositionBindingInput,type PositionBindingPreview} from '@erpx/feature-identity_access/lib/position-binding-command';
-import {StandardPositionConsole} from '@erpx/feature-identity_access/components/technology/standard-position-console';
-import {DraftFormDrawer} from '@erpx/ui/components/draft-form-drawer';
-import {Button,Select} from '@erpx/ui/components/foundation';
-import {packageDefinition,type PeopleLifecycleData} from '@erpx/feature-people_payroll/lib/people-lifecycle';
-import type {workFetch,WorkCommandCompletion} from '@erpx/feature-work_projection/lib/work-fetch';
+import {createPositionBindingCommands,createPositionBindingCommandStore,positionBindingCanPrepare,positionBindingCanPreview,type PositionBindingSource,type PositionBindingInput,type PositionBindingPreview} from '@erpx/identity-access-ui/lib/position-binding-command';
+import {StandardPositionConsole} from '@erpx/identity-access-ui/components/technology/standard-position-console';
+import {DraftFormDrawer} from '@erpx/platform-ui/components/draft-form-drawer';
+import {Button,Select} from '@erpx/platform-ui/components/foundation';
+import {packageDefinition,type PeopleLifecycleData} from '@erpx/people-payroll-ui/lib/people-lifecycle';
+import type {workFetch,WorkCommandCompletion} from '@erpx/work-projection-ui/lib/work-fetch';
 
 const positionHooks=vi.hoisted(()=>({active:false,index:0,slots:[] as unknown[],effects:[] as (()=>void|(()=>void))[],cleanups:[] as (()=>void)[],refresh:vi.fn()}));
 // Exercise the actual function component and its actual handlers without adding
@@ -60,7 +60,7 @@ vi.mock('react',async original=>{
   useSyncExternalStore:<T,>(subscribe:(listener:()=>void)=>()=>void,read:()=>T,server?:()=>T)=>positionHooks.active?read():react.useSyncExternalStore(subscribe,read,server),
  };
 });
-vi.mock("@erpx/feature-shared/lib/destination-router",()=>({useRouter:()=>({refresh:positionHooks.refresh,push:vi.fn(),replace:vi.fn()})}));
+vi.mock("@erpx/platform-shared-ui/lib/destination-router",()=>({useRouter:()=>({refresh:positionHooks.refresh,push:vi.fn(),replace:vi.fn()})}));
 vi.mock('next/navigation',()=>({usePathname:()=>'/holdings/acme/administration/technology/organization',useSearchParams:()=>new URLSearchParams(),useRouter:()=>({refresh:positionHooks.refresh,push:vi.fn(),replace:vi.fn()})}));
 afterEach(()=>{for(const cleanup of positionHooks.cleanups)cleanup();positionHooks.cleanups=[];positionHooks.effects=[];positionHooks.slots=[];positionHooks.index=0;positionHooks.active=false;positionHooks.refresh.mockClear();vi.unstubAllGlobals();});
 
@@ -164,9 +164,9 @@ it('actual standard Position keeps exact recovery visible after late props misma
 });
 
 // The real standard Organization/Directory owners replace live callers, not the protected legacy module.
-import {StandardOrganizationAccessWorkspace,StandardOrganizationActionDialog} from '@erpx/feature-identity_access/components/technology/standard-organization-access-workspace';
-import {StandardDirectoryWorkspace} from '@erpx/feature-identity_access/components/technology/standard-directory-workspace';
-import {createOrganizationAccessCommands,type OrganizationAccessCommandScope} from '@erpx/feature-identity_access/lib/organization-access-command';
+import {StandardOrganizationAccessWorkspace,StandardOrganizationActionDialog} from '@erpx/identity-access-ui/components/technology/standard-organization-access-workspace';
+import {StandardDirectoryWorkspace} from '@erpx/identity-access-ui/components/technology/standard-directory-workspace';
+import {createOrganizationAccessCommands,type OrganizationAccessCommandScope} from '@erpx/identity-access-ui/lib/organization-access-command';
 function standardOrganizationProps():ComponentProps<typeof StandardOrganizationAccessWorkspace>{return {base:positionBase,companyName:'Actual Company',organization:{positions:[],people:[],nodes:[],levels:[],canManage:false,canMovePeople:false,actorId:'operator'},lifecycle:positionData({positions:[],roster:[],canManage:false,canPrepare:false}),automation:{connections:[],cases:[],jobs:[],canManage:false,canReview:false},technology:{applications:[],operations:[]},canApply:false};}
 it('actual standard Organization and closed Directory SSR preserve initial owner snapshots and honest missing prerequisites without mount reads',()=>{
  const network=vi.fn();vi.stubGlobal('fetch',network);const props=standardOrganizationProps(),html=renderToStaticMarkup(createElement(StandardOrganizationAccessWorkspace,props));
@@ -219,9 +219,9 @@ it('actual Organization action preview preserves later reason edits during ORIGI
  Reflect.apply(positionElement(tree,node=>typeof node.props.onSubmit==='function').props.onSubmit as (event:unknown)=>void,undefined,[{preventDefault(){},currentTarget:form}]);await vi.waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(2));await vi.waitFor(()=>expect(props.commandStore.busy()).toBe(false));tree=presenter.render();expect(positionText(tree)).toContain('Publish GPO rule');expect(props.onComplete).not.toHaveBeenCalled();expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).reason).toBe('Original reviewed GPO');expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).reason).toBe('Newer reviewed GPO reason');expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Idempotency-Key')).not.toBe(new Headers(fetcher.mock.calls[0][1]?.headers).get('Idempotency-Key'));
 });
 
-import {OrganizationStructureSurface} from '@erpx/feature-organization/components/organization-structure-surface';
-import * as organizationDestinationRouter from '@erpx/feature-shared/lib/destination-router';
-import * as organizationDestinationSearch from '@erpx/feature-shared/lib/destination-search';
+import {OrganizationStructureSurface} from '@erpx/organization-ui/components/organization-structure-surface';
+import * as organizationDestinationRouter from '@erpx/platform-shared-ui/lib/destination-router';
+import * as organizationDestinationSearch from '@erpx/platform-shared-ui/lib/destination-search';
 function standardOrganizationPresenter(props:ComponentProps<typeof StandardOrganizationAccessWorkspace>){return {render:()=>{for(const cleanup of positionHooks.cleanups)cleanup();positionHooks.cleanups=[];positionHooks.index=0;positionHooks.effects=[];positionHooks.active=true;let tree:ReturnType<typeof StandardOrganizationAccessWorkspace>;try{tree=StandardOrganizationAccessWorkspace(props);}finally{positionHooks.active=false;}for(const effect of positionHooks.effects){const cleanup=effect();if(cleanup)positionHooks.cleanups.push(cleanup);}return tree;}};}
 it('actual standard Organization selection preserves query context and GPO drag opens only its authorized native target with the same parent-owned command store',()=>{
  const env=positionEnvironment();Object.assign(window,{matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}})});

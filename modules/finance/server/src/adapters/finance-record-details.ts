@@ -1,0 +1,16 @@
+import {withFinancePurchasedRead} from "@erpx/finance-server/adapters/purchase-boundary";
+import 'server-only';
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {requirePermission} from "@erpx/identity-access-server/public/iam-permissions";
+import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
+import {nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
+import {businessContractWorkspace} from "@erpx/finance-server/public/finance-business-contracts";
+import {bankAutomationWorkspace} from "@erpx/finance-server/public/finance-bank-automation";
+import {collectionWorkspace,cashDueForecast} from "@erpx/finance-server/public/finance-collections";
+import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
+import {createFinanceRecordDetails} from "@erpx/finance-server/application/record-details";
+import type {FinanceExtraKind,FinanceRecordRow as Row} from "@erpx/finance-server/domain/record-kinds";
+export {isFinanceExtraKind,type FinanceExtraKind} from "@erpx/finance-server/domain/record-kinds";
+export async function financeExtraRecord(actor:WorkContext,kind:FinanceExtraKind,id:string,args:Record<string,string>,page:number){return withFinancePurchasedRead(actor,db=>nativeFinanceExtraRecord(actor,kind,id,args,page,db),["bank_match_group","bank_profile","cash_forecast_sources"].includes(kind)?"finance.banking":kind==="collection_case"?"finance.receivables":"finance.accounting");}
+async function nativeFinanceExtraRecord(actor:WorkContext,kind:FinanceExtraKind,id:string,args:Record<string,string>,page:number,provided?:SqlDatabase){let write:SqlDatabase;return createFinanceRecordDetails({error:(...args)=>new ApiError(...args),permission:requirePermission,ready:async actor=>{write=provided??(await holdingResources(actor.holdingId)).write},today:()=>new Date().toISOString().slice(0,10),bankWorkspace:bankAutomationWorkspace,contractWorkspace:businessContractWorkspace,collectionWorkspace,forecast:cashDueForecast,row:async(actor,kind,id)=>kind==="bank_match_group"?nativeFinanceReadFirst<Row>('finance_rd_bank_match_group_row',[actor.companyId,id],write):kind==="bank_profile"?nativeFinanceReadFirst<Row>('finance_rd_bank_csv_mapping_row',[actor.companyId,id],write):kind==="finance_business_contract"?nativeFinanceReadFirst<Row>('finance_rd_contract_point',[id,actor.companyId],write):kind==="finance_recognition"?nativeFinanceReadFirst<Row>('finance_rd_contract_recognition_row',[id,actor.companyId],write):nativeFinanceReadFirst<Row>('finance_rd_contract_parent_bill_row',[id,actor.companyId],write),collectionCase:async(actor,id)=>nativeFinanceReadFirst<Row>('finance_rd_collection_case_row',[actor.companyId,id],write),bill:async(actor,id)=>nativeFinanceReadFirst<Row>('finance_rd_business_bill_row',[id,actor.companyId],write),historicalInvoices:async(actor,asOf,selected)=>(await nativeFinanceReadAll<Row>('finance_rd_record_historical_invoices',[actor.companyId,asOf,JSON.stringify(selected)],write)).results,bankAccounts:async(actor,chartId,asOf)=>(await nativeFinanceReadAll<{id:string}>('finance_rd_record_bank_accounts',[actor.companyId,chartId,asOf],write)).results}).financeExtraRecord(actor,kind,id,args,page);}

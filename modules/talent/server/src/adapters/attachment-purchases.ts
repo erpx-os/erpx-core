@@ -1,0 +1,27 @@
+import "server-only";
+import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
+import {randomUUID} from "node:crypto";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
+import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
+import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
+import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
+import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
+import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
+import {nativeTalentGuard,nativeTalentStatement} from "./native-talent-read";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
+import {requireTalentCurrentAuthority,talentOwnerSourceImage,talentOwnerSourceWitnessAssertion,talentOwnerSourceReadLocks} from "@erpx/talent-server/adapters/purchases";
+export type TalentAttachmentPurchase={companyId:string;capability:"recruit.candidates"|"recruit.offers";purpose:CapabilityPurpose;actor:WorkContext;target:{kind:"candidate"|"offer";id:string};witness:string};
+export async function talentAttachmentPurchaseScope(database:SqlDatabase,actor:WorkContext,policy:Pick<AttachmentPolicy,"targetType"|"purposeKey">,id:string,purpose:CapabilityPurpose="settle-existing"):Promise<TalentAttachmentPurchase|null>{
+ if(!["talent_candidate","talent_offer"].includes(policy.targetType)||await talentPackageEnforcementMode()==="disabled")return null;const kind=policy.targetType==="talent_candidate"?"candidate" as const:"offer" as const,target={kind,id},witness=await talentOwnerSourceImage(database,actor,target,true);if(!witness)throw new ApiError(404,"ATTACHMENT_TARGET_NOT_FOUND","The actual Recruitment file source is unavailable.");return {companyId:actor.companyId,capability:kind==="candidate"?"recruit.candidates":"recruit.offers",purpose,actor,target,witness};
+}
+export async function authorizeTalentAttachmentPurchase(database:SqlDatabase,actor:WorkContext,policy:AttachmentPolicy,id:string,operation:AttachmentOperation){const scope=await talentAttachmentPurchaseScope(database,actor,policy,id,operation==="read"?"history":"settle-existing");if(scope){await requireTalentCurrentAuthority(database,actor,[operation==="read"?"talent.documents.read":"talent.documents.manage"],`talent-file-read:${randomUUID()}`);await checkPurchasedCapability(database,await talentPackageEnforcementMode(),scope);}}
+export async function talentAttachmentSourceReadLocks(database:SqlDatabase,scopes:readonly TalentAttachmentPurchase[]){if(!scopes.length||await talentPackageEnforcementMode()==="disabled")return [];const locks:SqlStatement[]=[];for(const companyId of [...new Set(scopes.map(scope=>scope.companyId))].sort())locks.push(...await talentOwnerSourceReadLocks(database,companyId));return locks;}
+export async function talentAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly TalentAttachmentPurchase[]){
+ const mode=await talentPackageEnforcementMode();if(mode==="disabled"||!scopes.length)return undefined;const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.target.kind}:${scope.target.id}:${scope.purpose}`,scope])).values()],boundaries=await Promise.all(unique.map(async scope=>{const key=`talent-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
+ const guards=async (phase:string)=>(await Promise.all(unique.map(async scope=>{const actor=scope.actor,key=`talent-file-${phase}:${randomUUID()}`;return [nativeTalentStatement(database,"talent_rd_assignment_share_lock",[actor.assignmentId,actor.companyId]),...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativeTalentGuard(database,key,"talent-file-authority","talent_gd_file_authority",[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]),await talentOwnerSourceWitnessAssertion(database,key,"talent-file-source",actor,scope.target,scope.witness,true),await nativeClearCommandAssertions(database, actor.companyId, key)];}))).flat();
+ return {before:[...boundaries.flatMap(item=>item.boundary.before),...await guards("before")],after:[...financeDeferredEffectStatements(database),...await guards("after"),...boundaries.flatMap(item=>item.boundary.after),...await Promise.all(boundaries.map(item=>nativeClearCommandAssertions(database, item.companyId, item.key)))],observe:mode==="shadow"?observePurchaseResults:undefined};
+}
+export function talentAttachmentFailure(error:unknown){let cause=error;for(let depth=0;depth<5&&cause&&typeof cause==="object";depth++){const value=cause as {code?:string;detail?:string;cause?:unknown};if(value.code==="23514"&&value.detail?.includes("talent-file-")){const failure=new ApiError(409,"TALENT_ATTACHMENT_CHANGED","The Recruitment file source or authority changed. Refresh before retrying.");failure.cause=cause;return failure;}cause=value.cause;}return null;}

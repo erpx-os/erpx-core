@@ -1,0 +1,1 @@
+SELECT l.*,p.sku,p.name,p.tracking_mode,COALESCE((SELECT SUM(e.quantity_milli) FROM inventory_transit_events e WHERE e.line_id=l.id AND e.kind='loss_requested' AND NOT EXISTS(SELECT 1 FROM inventory_transit_events r WHERE r.proposal_id=e.id)),0) pending_loss_milli FROM inventory_transit_lines l JOIN commerce_products p ON p.id=l.product_id WHERE l.transit_id=? ORDER BY l.id

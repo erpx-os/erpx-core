@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { appDefinitions } from "@erpx/platform-contracts/apps";
 
 const root = resolve(import.meta.dir, "../..");
-const appRoot = resolve(root, "apps/compat/src/app");
+const appRoots = appDefinitions.map(app => resolve(root, app.directory, "src/app"));
+const appRootFor = (path: string) => appRoots.find(appRoot => path.startsWith(appRoot + "/"))!;
 // This retains the pre-existing Console matrix identity. Product host evidence
 // is separately bound to each workspace and never inferred from this matrix.
 const outputRoot = resolve(root, "docs/testing");
@@ -17,9 +19,9 @@ function walk(directory: string): string[] {
   });
 }
 
-const pageFiles = walk(appRoot)
+const pageFiles = [...new Map(appRoots.flatMap(appRoot => walk(appRoot)
   .filter((path) => /\/page\.(?:tsx|ts|jsx|js)$/.test(path) && !relative(appRoot,path).split("/").some(segment=>segment.startsWith("_")||segment.startsWith("@")))
-  .sort();
+  .sort().map(path => [routeTemplate(path), path] as const))).values()].sort();
 const publicPrefixes = [
   "/access",
   "/activate",
@@ -50,7 +52,7 @@ const stateSignals: Array<[string, RegExp]> = [
 ];
 
 function routeTemplate(path: string): string {
-  const route = relative(appRoot, path).replace(/(^|\/)page\.(?:tsx|ts|jsx|js)$/, "");
+  const route = relative(appRootFor(path), path).replace(/(^|\/)page\.(?:tsx|ts|jsx|js)$/, "");
   return route ? `/${route}` : "/";
 }
 
@@ -139,7 +141,7 @@ const rows = entries.map((entry) => {
 const markdown = [
   "# ERPX UAT route inventory",
   "",
-  `Generated from \`apps/compat/src/app\` compatibility page files on ${inventory.generatedDate}. The route source fingerprint is \`${sourceFingerprint}\`. This inventories implemented page files and is not a capability-catalog acceptance claim.`,
+  `Generated from registered app page files under \`apps/*/src/app\` on ${inventory.generatedDate}. The route source fingerprint is \`${sourceFingerprint}\`. This inventories implemented page files and is not a capability-catalog acceptance claim.`,
   "",
   `- ${entries.length} page routes in source (current source count)`,
   "- Desktop Chrome and Pixel 7 emulation",

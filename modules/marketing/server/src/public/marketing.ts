@@ -1,0 +1,1 @@
+export { marketingWorkspace, createMarketingAsset, createMarketingCandidate, changeMarketing, marketingDetail, marketingExecutiveEvidenceRow, marketingWork } from "@erpx/marketing-server/adapters/marketing";

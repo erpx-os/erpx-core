@@ -1,0 +1,6 @@
+{
+  "attachmentVersionStep": "UPDATE employee_requests SET version=version+1,updated_at=? WHERE id=? AND version=?",
+  "commerceOwnerSourceLock": "LOCK TABLE employee_requests IN SHARE ROW EXCLUSIVE MODE",
+  "legalRequestSourceLock": "LOCK TABLE employee_requests,employee_request_events IN SHARE ROW EXCLUSIVE MODE",
+  "legalApprovalSourceLock": "LOCK TABLE approval_instances,approval_steps,approval_decisions IN SHARE ROW EXCLUSIVE MODE"
+}

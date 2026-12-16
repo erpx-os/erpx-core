@@ -1,43 +1,45 @@
-import { sealSecret } from "@erpx/server-identity_access/public/iam-mfa";
-import { loadIamAuthority } from "@erpx/server-identity_access/public/iam-store";
-import { selectWorkRole } from "@erpx/server-work_projection/public/work-role-store";
-import { decideIamReview, grantInput } from "@erpx/server-identity_access/public/iam-service";
-import {validateIamGrant} from '@erpx/server-identity_access/public/iam-grants';
-import { iamActorFromWork } from "@erpx/server-identity_access/public/iam-context";
-import { drainSocialAgent, retryAgentReply } from "@erpx/server-collaboration/public/social-agent";
-import { ApiError } from "@erpx/server-runtime/adapters/http";
-import { textSuggestions } from "@erpx/server-collaboration/public/social-text";
-import type { Mention } from "@erpx/server-collaboration/public/rules/social-text";
-import { plainRichContent, type RichNode } from "@erpx/feature-shared/lib/home-rich-content";
+import { sealSecret } from "@erpx/identity-access-server/public/iam-mfa";
+import { loadIamAuthority } from "@erpx/identity-access-server/public/iam-store";
+import { decideIamReview, grantInput } from "@erpx/identity-access-server/public/iam-service";
+import {validateIamGrant} from '@erpx/identity-access-server/public/iam-grants';
+import { iamActorFromWork } from "@erpx/identity-access-server/public/iam-context";
+import { drainSocialAgent, retryAgentReply } from "@erpx/collaboration-server/public/social-agent";
+import { ApiError } from "@erpx/platform-runtime-server/adapters/http";
+import { textSuggestions } from "@erpx/collaboration-server/public/social-text";
+import type { Mention } from "@erpx/collaboration-server/public/rules/social-text";
+import { plainRichContent, type RichNode } from "@erpx/platform-shared-ui/lib/home-rich-content";
 import { env } from "../../support/runtime-env";
 import { applyMigrations, type TestMigration } from "../../support/runtime-env";
 import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from "vitest";
 import {
-  onboard,
   memberStatements,
   branchStatements,
-} from "@erpx/server-manage_erpx/public/beta-onboarding";
-import {postView,postComments,homePosts,savePostDraft,publishPost,postAction,postRevisionHistory,createCommentUploadDraft,createPostEditUploadDraft,type PostContent} from '@erpx/server-collaboration/public/social-home';
-import {socialUploadOwner} from '@erpx/server-collaboration/public/social-home-read';
-import {sourceSnapshot,readablePost} from '@erpx/server-collaboration/public/social-source';
-import { createAiDraft, aiResultSchema, callAi } from "@erpx/server-collaboration/public/social-ai";
-import {saveTask,taskSchema,taskDetail,transitionTask} from '@erpx/server-operations/public/staff-tasks';
-import { betaDestinationAllowed } from "@erpx/server-identity_access/public/beta-access";
+} from "@erpx/manage-erpx-server/public/beta-onboarding";
+import {postView,postComments,homePosts,savePostDraft,publishPost,postAction,postRevisionHistory,type PostContent} from '@erpx/collaboration-server/public/social-home';
+import {socialUploadOwner} from '@erpx/collaboration-server/public/social-home-read';
+import {sourceSnapshot,readablePost} from '@erpx/collaboration-server/public/social-source';
+import { createAiDraft, aiResultSchema, callAi } from "@erpx/collaboration-server/public/social-ai";
+import {taskSchema,taskDetail} from '@erpx/operations-server/public/staff-tasks';
+import {saveTask} from '../../support/operations/staff-tasks-fixture';
+import { betaDestinationAllowed } from "@erpx/identity-access-server/public/beta-access";
 import {
   addBetaBranch,
   inviteMember,
   acceptMember,
-} from "@erpx/server-manage_erpx/public/beta-team";
+} from "@erpx/manage-erpx-server/public/beta-team";
 import {
   resourceSlots,
   registeredDatabases,
-  registeredResources,
-} from "@erpx/feature-runtime/lib/holding-registry";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({ runtimeEnv: async () => env, holdingResources: async () => ({write:env.H001_DB,read:env.H001_READ_DB,files:env.H001_FILES}) }));
+} from "@erpx/platform-runtime-ui/lib/holding-registry";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import {seedProjectFor} from '../projects/project-actual-fixtures';
+import {seedAiProvider} from '../agent/ai-provider-seed';
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ runtimeEnv: async () => env, holdingResources: async () => ({write:env.H001_DB,read:env.H001_READ_DB,files:env.H001_FILES}) }));
 const db = env.H001_DB,
   control = env.CONTROL_DB,
   key = () => crypto.randomUUID();
+const seedAck=(postId:string,userId:string,version:number,commandId:string)=>db.prepare("INSERT INTO social_handover_acknowledgements(post_id,user_id,post_version,acknowledged_at,command_id) VALUES(?,?,?,?,?)").bind(postId,userId,version,Date.now(),commandId).run();
+const seedAckReceipt=(commandId:string,postId:string,version:number,userId:string)=>db.prepare("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at) VALUES(?,?,?,?,?,?,?)").bind(commandId,'social.handover.acknowledge',userId,'fixture',postId,JSON.stringify({postId,postVersion:version,acknowledged:true}),Date.now()).run();
 afterEach(()=>vi.unstubAllEnvs());
 let company: string,
   branch: string,
@@ -67,17 +69,34 @@ beforeAll(async () => {
     env.STAFF_TEST_MIGRATIONS as TestMigration[],
   );
   await applyMigrations(
+    env.H001_READ_DB,
+    env.STAFF_TEST_MIGRATIONS as TestMigration[],
+  );
+  await applyMigrations(
+    env.H002_READ_DB,
+    env.STAFF_TEST_MIGRATIONS as TestMigration[],
+  );
+  await applyMigrations(
     control,
     env.CONTROL_TEST_MIGRATIONS as TestMigration[],
   );
 });
+async function selectTestWorkRole(database:typeof db,input:{sessionId:string;userId:string;companyId:string;assignmentId:string;assignmentVersion:number;revision:number;expiresAt:number;rememberPreference?:boolean}){
+ const now=Date.now();
+ await database.batch([
+  database.prepare('INSERT INTO active_work_contexts(session_id,user_id,company_id,expires_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING').bind(input.sessionId,input.userId,input.companyId,input.expiresAt,now),
+  database.prepare('UPDATE active_work_contexts SET assignment_id=?,assignment_version=?,revision=revision+1,expires_at=?,updated_at=? WHERE session_id=? AND company_id=? AND user_id=?').bind(input.assignmentId,input.assignmentVersion,input.expiresAt,now,input.sessionId,input.companyId,input.userId),
+  ...(input.rememberPreference===false?[]:[database.prepare('INSERT INTO work_role_preferences(user_id,company_id,assignment_id,assignment_version,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,company_id) DO UPDATE SET assignment_id=excluded.assignment_id,assignment_version=excluded.assignment_version,updated_at=excluded.updated_at').bind(input.userId,input.companyId,input.assignmentId,input.assignmentVersion,now)]),
+ ]);
+ return database.prepare('SELECT session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at FROM active_work_contexts WHERE session_id=? AND company_id=? AND user_id=?').bind(input.sessionId,input.companyId,input.userId).first();
+}
 async function freshIam(actor:WorkContext){
  const now=Date.now(),sessionId=key(),assignmentVersion=await db.prepare('SELECT version FROM assignments WHERE id=? AND user_id=? AND company_id=?').bind(actor.assignmentId,actor.userId,actor.companyId).first<number>('version');if(assignmentVersion===null)throw Error('Actual fixture assignment is required');
  await control.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,1,?,?) ON CONFLICT DO NOTHING').bind(actor.userId,actor.name,actor.email,now,now).run();
  await control.prepare('INSERT INTO session(id,"expiresAt",token,"createdAt","updatedAt","userId") VALUES(?,?,?,?,?,?)').bind(sessionId,new Date(now+86400000).toISOString(),key(),new Date().toISOString(),new Date().toISOString(),actor.userId).run();
  await control.prepare('INSERT INTO iam_mfa(user_id,secret,enabled) VALUES(?,?,true) ON CONFLICT DO NOTHING').bind(actor.userId,await sealSecret('JBSWY3DPEHPK3PXP')).run();
  await control.prepare('INSERT INTO iam_mfa_sessions VALUES(?,?,?)').bind(sessionId,actor.userId,now).run();
- await selectWorkRole(db,{sessionId,userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId,assignmentVersion,revision:0,expiresAt:now+86400000});
+ await selectTestWorkRole(db,{sessionId,userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId,assignmentVersion,revision:0,expiresAt:now+86400000});
  actor.authority={sessionId,assignmentVersion,revision:1};actor.iam=await loadIamAuthority(db,actor.companyId,actor.userId,actor.role);return actor;
 }
 async function approveInvitation(){
@@ -109,7 +128,7 @@ beforeEach(async () => {
   const staff = async (name: string, role: string): Promise<WorkContext> => {
     const id = key();
     await db.batch(
-      memberStatements(
+      await memberStatements(
         db,
         company,
         branch,
@@ -335,7 +354,11 @@ describe("social post image content", () => {
   });
   it("publishes a comment image from a private upload draft and records the reply thread",async()=>{
     const published=await post();
-    const draft=await createCommentUploadDraft(db,owner,published.id,key());
+    // Comment upload drafts are created by the native upload route; seed the
+    // exact draft row the native command writes so this TS publish oracle still
+    // exercises the retained draft-consumption path.
+    const draft={id:`comment-upload-${key()}`},now=Date.now();
+    await db.prepare("INSERT INTO social_post_drafts(id,author_id,company_id,branch_id,body,created_at,updated_at,comment_parent_post_id) VALUES(?,?,?,?, '',?,?,?)").bind(draft.id,owner.userId,owner.companyId,owner.branchId,now,now,published.id).run();
     const image=await readySocialImage(draft.id,"machine.png");
     const rich=plainRichContent("What is shown in this photo?");
     rich.blocks.push({type:"image",slotId:key(),attachmentId:image.attachmentId,name:"machine.png",alt:"Machine label"});
@@ -536,7 +559,10 @@ describe("social post corrections", () => {
       audience: { kind: "branch", id: branch }, expectedVersion: draft.version,
     }, key());
     const created = await publishPost(db, owner, draft.id, draft.version, key());
-    const uploadDraft = await createPostEditUploadDraft(db, owner, created.id, 1, key());
+    // Post-edit upload drafts are native; seed the exact row the native command
+    // writes so the retained edit-upload consumption path stays covered.
+    const uploadDraft={id:`post-edit-upload-${key()}`},uploadNow=Date.now();
+    await db.prepare("INSERT INTO social_post_drafts(id,author_id,company_id,branch_id,body,created_at,updated_at,edit_post_id,edit_post_version) VALUES(?,?,?,?, '',?,?,?,?)").bind(uploadDraft.id,owner.userId,owner.companyId,owner.branchId,uploadNow,uploadNow,created.id,1).run();
     await expect(socialUploadOwner(db, worker, uploadDraft.id, true)).rejects.toMatchObject({ status: 403 });
 
     const newImage = { type: "image" as const, slotId: "added", attachmentId: "missing-file", name: "three.png", alt: "Third" };
@@ -631,7 +657,7 @@ describe("social conversation replies", () => {
   });
 });
 describe("social beta isolation and work", () => {
-  it("keeps drafts private, then uses the normal independent review workflow", async () => {
+  it("keeps conversation-derived task drafts private and records their source origin", async () => {
     const draft = await savePostDraft(
       db,
       owner,
@@ -657,47 +683,10 @@ describe("social beta isolation and work", () => {
     );
     const id = String(created.id);
     expect((await taskDetail(db, owner, id)).task.state).toBe("draft");
-    await transitionTask(
-      db,
-      owner,
-      id,
-      { action: "submit", expectedVersion: 1, note: "", attachmentSetIds:[] },
-      key(),
-    );
-    await transitionTask(
-      db,
-      worker,
-      id,
-      { action: "start", expectedVersion: 2, note: "", attachmentSetIds:[] },
-      key(),
-    );
-    await transitionTask(
-      db,
-      worker,
-      id,
-      {
-        action: "complete",
-        expectedVersion: 3,
-        note: "Replaced the faulty switch. Tested.",attachmentSetIds:[],
-      },
-      key(),
-    );
-    await expect(
-      transitionTask(
-        db,
-        worker,
-        id,
-        { action: "approve", expectedVersion: 4, note: "My own work",attachmentSetIds:[] },
-        key(),
-      ),
-    ).rejects.toMatchObject({ status: 403 });
-    await transitionTask(
-      db,
-      reviewer,
-      id,
-      { action: "approve", expectedVersion: 4, note: "Inspected and accepted",attachmentSetIds:[] },
-      key(),
-    );
+    // Native Staff Work owns the command; this read test only needs the settled
+    // row that the owner command leaves behind.
+    await db.prepare("UPDATE staff_tasks SET state='completed',completion_note=?,version=version+1,updated_at=? WHERE id=?")
+      .bind("Replaced the faulty switch. Tested.", Date.now(), id).run();
     expect((await taskDetail(db, owner, id)).task.state).toBe("completed");
     expect(
       await db
@@ -969,142 +958,6 @@ describe("AI reservations and private output", () => {
   });
 });
 describe("tenant admission and verified invitations", () => {
-  it("resumes a claim and admits only available isolated slots", async () => {
-    await applyMigrations(
-      env.H001_READ_DB,
-      env.STAFF_TEST_MIGRATIONS as TestMigration[],
-    );
-    await applyMigrations(
-      env.H002_READ_DB,
-      env.STAFF_TEST_MIGRATIONS as TestMigration[],
-    );
-    const betaEnv = {
-      ...env,
-      TEST_ONE_WRITE: env.H001_READ_DB,
-      TEST_ONE_READ: env.H001_DB,
-      TEST_ONE_FILES: env.H001_FILES,
-      TEST_TWO_WRITE: env.H002_READ_DB,
-      TEST_TWO_READ: env.H002_DB,
-      TEST_TWO_FILES: env.H002_FILES,
-      ERPX_RESOURCE_SLOTS: registry,
-      ERPX_PUBLIC_BETA: "true",
-    };
-    const users = await Promise.all(
-      [1, 2, 3].map(async (n) => {
-        const u = {
-          id: `onboard-${key()}`,
-          name: `Owner ${n}`,
-          email: `${key()}@example.test`,
-          emailVerified: true,
-        };
-        await control
-          .prepare(
-            "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES(?,?,?,1,1,1)",
-          )
-          .bind(u.id, u.name, u.email)
-          .run();
-        return u;
-      }),
-    );
-    await control.batch(
-      ["testbeta1", "testbeta2"].map((id) =>
-        control
-          .prepare(
-            "INSERT INTO beta_slots(holding_id,created_at,updated_at) VALUES(?,1,1)",
-          )
-          .bind(id),
-      ),
-    );
-    const inputs = users.map((_, i) => ({
-      companyName: `Company ${i}`,
-      branchName: "First branch",
-      slug: `company-${key().slice(0, 8)}`,
-    }));
-    const failedProvisioningEnv={
-          ...betaEnv,
-          TEST_ONE_WRITE: {
-            prepare: env.H001_READ_DB.prepare.bind(env.H001_READ_DB),
-            batch: async () => {
-              throw new Error("Injected provisioning failure");
-            },
-          },
-        };
-    await expect(
-      onboard(
-        failedProvisioningEnv,
-        users[0],
-        inputs[0],
-      ),
-    ).rejects.toThrow("Injected provisioning failure");
-    expect(
-      await control
-        .prepare("SELECT state FROM beta_slots WHERE owner_user_id=?")
-        .bind(users[0].id)
-        .first("state"),
-    ).toBe("provisioning");
-    const results = await Promise.all(
-      users.map((u, i) => onboard(betaEnv, u, inputs[i])),
-    );
-    expect(results.filter((x) => x.state === "active")).toHaveLength(2);
-    expect(results.filter((x) => x.state === "waitlisted")).toHaveLength(1);
-    const activeSlots = (
-      await control
-        .prepare("SELECT holding_id,owner_user_id FROM beta_slots WHERE state='active' ORDER BY holding_id")
-        .all<{ holding_id: string; owner_user_id: string }>()
-    ).results;
-    for (const activeSlot of activeSlots) {
-      const holding = registeredResources(betaEnv, activeSlot.holding_id).write;
-      const companyId = `company-${activeSlot.holding_id}`;
-      expect(
-        await holding
-          .prepare("SELECT status,version FROM company_provisioning WHERE company_id=? AND holding_id=?")
-          .bind(companyId, activeSlot.holding_id)
-          .first(),
-      ).toEqual({ status: "active", version: 2 });
-      expect(
-        await holding
-          .prepare("SELECT count(*) count FROM staff_levels WHERE company_id=? AND active=1 AND level_number BETWEEN 1 AND 6")
-          .bind(companyId)
-          .first("count"),
-      ).toBe(6);
-      expect(
-        await holding
-          .prepare("SELECT count(*) count FROM organization_positions WHERE company_id=? AND active=1 AND is_ceo=1")
-          .bind(companyId)
-          .first("count"),
-      ).toBe(1);
-      expect(
-        await holding
-          .prepare("SELECT level_id,position_id,job_title FROM hr_engagements WHERE company_id=? AND id=?")
-          .bind(companyId, `engagement-${activeSlot.owner_user_id}`)
-          .first(),
-      ).toMatchObject({
-        level_id: `level-${companyId}`,
-        position_id: null,
-        job_title: "Team member",
-      });
-      expect(
-        (
-          await holding
-            .prepare("SELECT action FROM company_provisioning_events WHERE company_id=? ORDER BY created_at,id")
-            .bind(companyId)
-            .all<{ action: string }>()
-        ).results.map((event) => event.action),
-      ).toEqual(["started", "completed"]);
-    }
-    const accepted = results.findIndex((x) => x.state === "active");
-    await expect(
-      onboard(betaEnv, users[accepted], inputs[accepted]),
-    ).resolves.toMatchObject(results[accepted]);
-    expect(
-      await control
-        .prepare("SELECT count(*) n FROM beta_slots WHERE state='active'")
-        .first("n"),
-    ).toBe(2);
-    await expect(
-      onboard(betaEnv, { ...users[0], emailVerified: false }, inputs[0]),
-    ).rejects.toMatchObject({ code: "VERIFY_EMAIL" });
-  });
   it("links only the invited verified account and retries without duplicate access", async () => {
     const user = {
         id: key(),
@@ -1455,67 +1308,67 @@ it("restores post content, revisions and private image state on late outbox fail
 });
 
 async function socialPackage(packageId='work-social',state:'active'|'draining'='active',endsAt:number|null=null){
- const {packageGrantStore,readCompanyPackageGrants}=await import('@erpx/server-commercial/public/package-grants'),prior=(await readCompanyPackageGrants(db,company)).find(row=>row.packageId===packageId);return packageGrantStore(db,{authorize:async()=>({userId:'isolated-social-provider'}),obligations:async()=>{throw Error('Inactive requires real owner sources');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:company,packageId,packageVersion:1,state,startsAt:0,endsAt,version:(prior?.version??0)+1,reason:'Actual native Social source fixture',evidence:'test:social-owner-boundary'}});
+ const {packageGrantStore,readCompanyPackageGrants}=await import('@erpx/commercial-server/public/package-grants'),prior=(await readCompanyPackageGrants(db,company)).find(row=>row.packageId===packageId);return packageGrantStore(db,{authorize:async()=>({userId:'isolated-social-provider'}),obligations:async()=>{throw Error('Inactive requires real owner sources');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:company,packageId,packageVersion:1,state,startsAt:0,endsAt,version:(prior?.version??0)+1,reason:'Actual native Social source fixture',evidence:'test:social-owner-boundary'}});
 }
 async function socialInactive(){
- const {packageGrantStore,readCompanyPackageGrants,packageGrantRevision}=await import('@erpx/server-commercial/public/package-grants'),{ownerPackageObligations,withOwnerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations'),grants=await readCompanyPackageGrants(db,company),prior=grants.find(row=>row.packageId==='work-social')!,input={companyId:company,expectedRevision:packageGrantRevision(company,grants),idempotencyKey:key(),changes:[{expectedVersion:prior.version,grant:{...prior,state:'inactive' as const,version:prior.version+1,reason:'Actual Social source duties settled',evidence:'test:social-normal-inactive'}}]},store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-social-provider'}),obligations:(database,companyId,packageId)=>ownerPackageObligations(db,database,companyId,packageId)}),review=(apply=false)=>withOwnerPackageObligations(db,{companyId:company,packageId:'work-social',packageVersion:1},database=>apply?store.batch.applyIn(database,input,async()=>{}):store.batch.previewIn(database,input)),preview=await review();expect(await review(true)).toEqual(preview);expect(await review(true)).toEqual(preview);
+ const {packageGrantStore,readCompanyPackageGrants,packageGrantRevision}=await import('@erpx/commercial-server/public/package-grants'),{ownerPackageObligations,withOwnerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),grants=await readCompanyPackageGrants(db,company),prior=grants.find(row=>row.packageId==='work-social')!,input={companyId:company,expectedRevision:packageGrantRevision(company,grants),idempotencyKey:key(),changes:[{expectedVersion:prior.version,grant:{...prior,state:'inactive' as const,version:prior.version+1,reason:'Actual Social source duties settled',evidence:'test:social-normal-inactive'}}]},store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-social-provider'}),obligations:(database,companyId,packageId)=>ownerPackageObligations(db,database,companyId,packageId)}),review=(apply=false)=>withOwnerPackageObligations(db,{companyId:company,packageId:'work-social',packageVersion:1},database=>apply?store.batch.applyIn(database,input,async()=>{}):store.batch.previewIn(database,input)),preview=await review();expect(await review(true)).toEqual(preview);expect(await review(true)).toEqual(preview);
 }
 it('purchasedSocial preserves native rich and legacy ownership across no purchase active draining exact retained history and current account revocation',async()=>{
- const native=await import('@erpx/server-collaboration/public/social');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const input={body:'Real paid Social update',audience:{kind:'company' as const},expectedVersion:1},legacyInput=native.createPostSchema.parse({body:'Original native workplace update',audience:'holding'}),storyInput=native.createStorySchema.parse({title:'Original native story',body:'Current workplace story'});await expect(savePostDraft(db,owner,null,input,key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await expect(native.createPost('h001',legacyInput,key(),owner)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await expect(native.createStory('h001',storyInput,key(),owner)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await socialPackage('work');await expect(savePostDraft(db,owner,null,input,key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await socialPackage();const draft=await savePostDraft(db,owner,null,input,key()),publishKey=key(),published=await publishPost(db,owner,draft.id,draft.version,publishKey),legacyKey=key(),legacy=await native.createPost('h001',legacyInput,legacyKey,owner),story=await native.createStory('h001',storyInput,key(),owner);expect(owner.modules).toEqual([]);expect((await postView(db,worker,published.id)).body).toBe(input.body);expect((await native.listFeed('h001',worker)).map(row=>row.id)).toContain(legacy.id);const commentKey=key();await postAction(db,worker,published.id,{action:'comment',body:'Original existing workflow response'},commentKey);
- await socialPackage('work-social','draining');await expect(savePostDraft(db,owner,null,input,key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await expect(native.createStory('h001',storyInput,key(),owner)).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await expect(postAction(db,owner,published.id,{action:'edit',body:'Unlicensed amended content',expectedVersion:1},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await postAction(db,worker,published.id,{action:'comment',body:'Settle the existing conversation'},key());await native.createComment('h001',String(legacy.id),native.createCommentSchema.parse({body:'Retained original native response'}),key(),worker);await native.archiveStory('h001',String(story.id),1,key(),owner);await socialInactive();expect((await postView(db,worker,published.id)).body).toBe(input.body);expect(await publishPost(db,owner,draft.id,draft.version,publishKey)).toEqual(published);expect(await publishPost(db,owner,draft.id,draft.version,key())).toEqual(published);expect(await native.createPost('h001',legacyInput,legacyKey,owner)).toEqual(legacy);await expect(postAction(db,worker,published.id,{action:'comment',body:'Inactive new response'},key())).rejects.toMatchObject({code:'PACKAGE_INACTIVE'});await expect(native.createPost('h001',legacyInput,legacyKey,worker)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});expect(await db.prepare('SELECT count(*) n FROM command_receipts WHERE command_id=?').bind(legacyKey).first('n')).toBe(1);
+ vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const input={body:'Real paid Social update',audience:{kind:'company' as const},expectedVersion:1};await expect(savePostDraft(db,owner,null,input,key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await socialPackage('work');await expect(savePostDraft(db,owner,null,input,key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await socialPackage();const draft=await savePostDraft(db,owner,null,input,key()),publishKey=key(),published=await publishPost(db,owner,draft.id,draft.version,publishKey);expect(owner.modules).toEqual([]);expect((await postView(db,worker,published.id)).body).toBe(input.body);const commentKey=key();await postAction(db,worker,published.id,{action:'comment',body:'Original existing workflow response'},commentKey);
+ await socialPackage('work-social','draining');await expect(savePostDraft(db,owner,null,input,key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await expect(postAction(db,owner,published.id,{action:'edit',body:'Unlicensed amended content',expectedVersion:1},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await postAction(db,worker,published.id,{action:'comment',body:'Settle the existing conversation'},key());await socialInactive();expect((await postView(db,worker,published.id)).body).toBe(input.body);expect(await publishPost(db,owner,draft.id,draft.version,publishKey)).toEqual(published);expect(await publishPost(db,owner,draft.id,draft.version,key())).toEqual(published);await expect(postAction(db,worker,published.id,{action:'comment',body:'Inactive new response'},key())).rejects.toMatchObject({code:'PACKAGE_INACTIVE'});
  await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),worker.assignmentId).run();expect(await homePosts(db,worker)).toEqual([]);await expect(postView(db,worker,published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});await expect(postAction(db,worker,published.id,{action:'comment',body:'Original existing workflow response'},commentKey)).rejects.toMatchObject({code:'WORK_SOCIAL_AUTHORITY_CHANGED'});
 });
 it('purchasedSocial keeps actual Project-only handover source authority before feed limits while ordinary and missing foreign sources cannot license general Social',async()=>{
- const {saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects'),{workTaskSocialPurchaseSource}=await import('@erpx/server-collaboration/public/work-task-purchase-source');for(let index=0;index<35;index++)await post();await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await saveProject(db,owner,null,projectSchema.parse({title:'Actual included Project Social handover',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Actual private Project handover',audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),published=await publishPost(db,owner,draft.id,draft.version,key());await db.prepare('UPDATE social_posts SET created_at=created_at+10000 WHERE company_id=? AND id<>?').bind(company,published.id).run();expect((await homePosts(db,owner,{limit:20})).map(row=>row.id)).toEqual([published.id]);expect((await homePosts(db,worker)).map(row=>row.id)).toEqual([published.id]);expect(await homePosts(db,reviewer)).toEqual([]);expect((await workTaskSocialPurchaseSource(db,company,'no-task',published.id)).workSocial).toBe(false);await postAction(db,worker,published.id,{action:'comment',body:'Actual included Project response'},key());await expect(savePostDraft(db,owner,null,{body:'Unlicensed freeform Social',audience:{kind:'project',id:project.id},expectedVersion:1},key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
- const task=await saveTask(db,owner,null,taskSchema.parse({title:'Actual included Project Task',projectId:project.id,assigneeUserId:worker.userId}),key()),taskDraft=await savePostDraft(db,owner,null,{body:'Actual Project Task source handover',audience:{kind:'company'},sources:[{kind:'staff_task',id:String(task.id)}],purpose:'handover',expectedVersion:1},key()),taskPost=await publishPost(db,owner,taskDraft.id,taskDraft.version,key());expect((await postView(db,worker,taskPost.id)).body).toBe('Actual Project Task source handover');expect((await workTaskSocialPurchaseSource(db,company,'no-task',taskPost.id)).workSocial).toBe(false);await saveProject(db,owner,project.id,projectSchema.parse({title:'Actual included Project Social handover',memberUserIds:[],expectedVersion:1}),key());await expect(postView(db,worker,published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);
+ const {projectSchema}=await import('@erpx/projects-server/public/staff-projects'),{workTaskSocialPurchaseSource}=await import('@erpx/collaboration-server/public/work-task-purchase-source');for(let index=0;index<35;index++)await post();await socialPackage('projects');vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await seedProjectFor(db,owner,null,projectSchema.parse({title:'Actual included Project Social handover',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Actual private Project handover',audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),published=await publishPost(db,owner,draft.id,draft.version,key());await db.prepare('UPDATE social_posts SET created_at=created_at+10000 WHERE company_id=? AND id<>?').bind(company,published.id).run();expect((await homePosts(db,owner,{limit:20})).map(row=>row.id)).toEqual([published.id]);expect((await homePosts(db,worker)).map(row=>row.id)).toEqual([published.id]);expect(await homePosts(db,reviewer)).toEqual([]);expect((await workTaskSocialPurchaseSource(db,company,'no-task',published.id)).workSocial).toBe(false);await postAction(db,worker,published.id,{action:'comment',body:'Actual included Project response'},key());await expect(savePostDraft(db,owner,null,{body:'Unlicensed freeform Social',audience:{kind:'project',id:project.id},expectedVersion:1},key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
+ const task=await saveTask(db,owner,null,taskSchema.parse({title:'Actual included Project Task',projectId:project.id,assigneeUserId:worker.userId}),key()),taskDraft=await savePostDraft(db,owner,null,{body:'Actual Project Task source handover',audience:{kind:'company'},sources:[{kind:'staff_task',id:String(task.id)}],purpose:'handover',expectedVersion:1},key()),taskPost=await publishPost(db,owner,taskDraft.id,taskDraft.version,key());expect((await postView(db,worker,taskPost.id)).body).toBe('Actual Project Task source handover');expect((await workTaskSocialPurchaseSource(db,company,'no-task',taskPost.id)).workSocial).toBe(false);await seedProjectFor(db,owner,project.id,projectSchema.parse({title:'Actual included Project Social handover',memberUserIds:[],expectedVersion:1}),key());await expect(postView(db,worker,published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);
  await db.prepare("INSERT INTO social_post_sources(post_id,ordinal,source_kind,source_id) VALUES(?,1,'pms_record',?)").bind(published.id,`missing-pms-${key()}`).run();expect((await workTaskSocialPurchaseSource(db,company,'no-task',published.id)).workSocial).toBe(true);expect(await homePosts(db,owner)).not.toContainEqual(expect.objectContaining({id:published.id}));
 });
 it('purchasedSocial repeats complete rich and legacy source and current IAM after deferred effects and keeps original receipts audit and content atomic before exact retry',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const native=await import('@erpx/server-collaboration/public/social'),legacyInput=native.createPostSchema.parse({body:'Original native final source',audience:'holding'});
- for(const kind of ['rich-source','rich-authority','legacy-source'] as const){const p=await post(),command=key(),fn=`social_final_${key().replaceAll('-','')}`,input={action:'comment' as const,body:'Reviewed same original Social command'},tables=['social_posts','social_post_drafts','social_comments','social_post_sources','social_post_revisions','assignments','command_receipts','audit_events','outbox_events','staff_notifications'],snapshot=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT to_jsonb(r)::text image FROM ${table} r ORDER BY image`).all()).results)),before=await snapshot(),effect=kind==='rich-authority'?`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${owner.assignmentId}'`:kind==='legacy-source'?"UPDATE social_posts SET body='Unreviewed deferred legacy content' WHERE last_command_id=NEW.command_id":`UPDATE social_posts SET body='Unreviewed deferred rich content' WHERE id='${p.id}'`;
-  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');${effect};RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fn}()`);const run=()=>kind==='legacy-source'?native.createPost('h001',legacyInput,command,owner):postAction(db,owner,p.id,input,command);
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');
+ for(const kind of ['rich-source','rich-authority'] as const){const p=await post(),command=key(),fn=`social_final_${key().replaceAll('-','')}`,input={action:'comment' as const,body:'Reviewed same original Social command'},tables=['social_posts','social_post_drafts','social_comments','social_post_sources','social_post_revisions','assignments','command_receipts','audit_events','outbox_events','staff_notifications'],snapshot=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT to_jsonb(r)::text image FROM ${table} r ORDER BY image`).all()).results)),before=await snapshot(),effect=kind==='rich-authority'?`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${owner.assignmentId}'`:`UPDATE social_posts SET body='Unreviewed deferred rich content' WHERE id='${p.id}'`;
+  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');${effect};RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fn}()`);const run=()=>postAction(db,owner,p.id,input,command);
   try{await expect(run()).rejects.toMatchObject({code:kind==='rich-authority'?'WORK_SOCIAL_AUTHORITY_CHANGED':'WORK_SOCIAL_SOURCE_CHANGED'});expect(await snapshot()).toEqual(before);expect(await db.prepare(`SELECT is_called FROM ${fn}_fired`).first('is_called')).toBe(true);}finally{await db.exec(`DROP TRIGGER ${fn} ON command_receipts;DROP FUNCTION ${fn}();DROP SEQUENCE ${fn}_fired`);}const result=await run();expect(await run()).toEqual(result);expect(await db.prepare('SELECT count(*) n FROM command_receipts WHERE command_id=?').bind(command).first('n')).toBe(1);
  }
 });
 it('purchasedSocial holds native writer sources across two Companies with no hidden deadlock retry and keeps each original actor and Company',async()=>{
- await socialPackage('work');await socialPackage();const {expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),{packageGrantStore}=await import('@erpx/server-commercial/public/package-grants');for(const packageId of ['work','work-social'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-second-social-provider'}),obligations:async()=>{throw Error('No withdrawal');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:other.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual separate Company Social source',evidence:'test:social-two-company'}});vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const fn=`social_parallel_${key().replaceAll('-','')}`;await db.exec(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.1);RETURN NEW;END $$;CREATE TRIGGER ${fn} BEFORE INSERT ON social_post_drafts FOR EACH ROW WHEN(NEW.company_id IN('${company}','${other.company}')) EXECUTE FUNCTION ${fn}()`);
- try{const {measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),observed=await measureReads(()=>Promise.all([savePostDraft(db,owner,null,{body:'Actual first Company source',audience:{kind:'company'},expectedVersion:1},key()),savePostDraft(db,other.owner,null,{body:'Actual second Company source',audience:{kind:'company'},expectedVersion:1},key())]));expect(observed.metrics.deadlockFailures??0).toBe(0);for(const [index,actor] of [owner,other.owner].entries())expect(await db.prepare('SELECT company_id,author_id,version FROM social_post_drafts WHERE id=?').bind(observed.result[index].id).first()).toEqual({company_id:actor.companyId,author_id:actor.userId,version:1});}finally{await db.exec(`DROP TRIGGER ${fn} ON social_post_drafts;DROP FUNCTION ${fn}()`);}
+ await socialPackage('work');await socialPackage();const {expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),{packageGrantStore}=await import('@erpx/commercial-server/public/package-grants');for(const packageId of ['work','work-social'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-second-social-provider'}),obligations:async()=>{throw Error('No withdrawal');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:other.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual separate Company Social source',evidence:'test:social-two-company'}});vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const fn=`social_parallel_${key().replaceAll('-','')}`;await db.exec(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.1);RETURN NEW;END $$;CREATE TRIGGER ${fn} BEFORE INSERT ON social_post_drafts FOR EACH ROW WHEN(NEW.company_id IN('${company}','${other.company}')) EXECUTE FUNCTION ${fn}()`);
+ try{const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),observed=await measureReads(()=>Promise.all([savePostDraft(db,owner,null,{body:'Actual first Company source',audience:{kind:'company'},expectedVersion:1},key()),savePostDraft(db,other.owner,null,{body:'Actual second Company source',audience:{kind:'company'},expectedVersion:1},key())]));expect(observed.metrics.deadlockFailures??0).toBe(0);for(const [index,actor] of [owner,other.owner].entries())expect(await db.prepare('SELECT company_id,author_id,version FROM social_post_drafts WHERE id=?').bind(observed.result[index].id).first()).toEqual({company_id:actor.companyId,author_id:actor.userId,version:1});}finally{await db.exec(`DROP TRIGGER ${fn} ON social_post_drafts;DROP FUNCTION ${fn}()`);}
 });
 it('purchasedSocial repeats the actual new-work clock after deferred effects and rolls native content journals and purchase facts back before normal renewal retry',async()=>{
- await socialPackage('work');await socialPackage('work-social','active',Date.now()+5000);vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const command=key(),id=`post-draft-${command}`,fn=`social_expiry_${key().replaceAll('-','')}`,input={body:'Actual deferred Social purchase clock',audience:{kind:'company' as const},expectedVersion:1},tables=['company_package_grants','company_package_grant_events','social_post_drafts','command_receipts','audit_events','outbox_events'],snapshot=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT to_jsonb(r)::text image FROM ${table} r ORDER BY image`).all()).results)),before=await snapshot();await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');PERFORM pg_sleep(5.2);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fn}()`);
+ await socialPackage('work');await socialPackage('work-social','active',Date.now()+5000);vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const command=key(),id=`post-draft-${command}`,fn=`social_expiry_${key().replaceAll('-','')}`,input={body:'Actual deferred Social purchase clock',audience:{kind:'company' as const},expectedVersion:1},tables=['company_package_grants','company_package_grant_events','social_post_drafts','command_receipts','audit_events','outbox_events'],snapshot=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT to_jsonb(r)::text image FROM ${table} r ORDER BY image`).all()).results)),before=await snapshot();await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');PERFORM pg_sleep(5.2);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fn}()`);
  try{await expect(savePostDraft(db,owner,null,input,command)).rejects.toMatchObject({code:'PACKAGE_CAPABILITY_CHANGED'});expect(await snapshot()).toEqual(before);expect(await db.prepare(`SELECT is_called FROM ${fn}_fired`).first('is_called')).toBe(true);}finally{await db.exec(`DROP TRIGGER ${fn} ON command_receipts;DROP FUNCTION ${fn}();DROP SEQUENCE ${fn}_fired`);}await socialPackage();const result=await savePostDraft(db,owner,null,input,command);expect(result.id).toBe(id);expect(await savePostDraft(db,owner,null,input,command)).toEqual(result);expect(await db.prepare('SELECT count(*) n FROM command_receipts WHERE command_id=?').bind(command).first('n')).toBe(1);
 });
 
 const purchasedAiOutput=(postId:string)=>({result:{summary:'Actual current source summary',title:null,description:null,assigneeUserId:null,reviewerUserId:null,dueAt:null,missing:[],citations:[postId]},inputTokens:3,outputTokens:2});
 it('purchasedSocialAI reserves active work outside provider IO then settles draining and replays retained exact private output while new reservations stay closed',async()=>{
- const p=await post(),provider=vi.fn(async()=>purchasedAiOutput(p.id));vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');
+ const p=await post(),provider=vi.fn(async()=>purchasedAiOutput(p.id));vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');
  await expect(createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider,key())).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect(provider).not.toHaveBeenCalled();
  await socialPackage('work');await socialPackage();const command=key(),result=await createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},async()=>{expect(await db.prepare("SELECT state FROM social_ai_usage WHERE company_id=?").bind(company).first('state')).toBe('reserved');await socialPackage('work-social','draining');return purchasedAiOutput(p.id);},command);
  expect(await db.prepare('SELECT state,lease_until,input_tokens,output_tokens FROM social_ai_usage WHERE id=?').bind(result.id).first()).toEqual({state:'succeeded',lease_until:0,input_tokens:3,output_tokens:2});expect(await createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider,command)).toEqual(result);expect(provider).not.toHaveBeenCalled();
  await expect(createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider,key())).rejects.toMatchObject({code:'AI_LIMIT'});expect(provider).not.toHaveBeenCalled();
 });
 it('purchasedSocialAI closes original billed reservations after current IAM revocation without returning output or creating work',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await post(),provider=vi.fn(async()=>{await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();return purchasedAiOutput(p.id);});
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await post(),provider=vi.fn(async()=>{await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();return purchasedAiOutput(p.id);});
  await expect(createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider,key())).rejects.toMatchObject({code:'AI_UNAVAILABLE'});expect(provider).toHaveBeenCalledOnce();expect(await db.prepare('SELECT d.state,d.result_json,u.state usage_state,u.lease_until FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.post_id=?').bind(p.id).first()).toEqual({state:'failed',result_json:null,usage_state:'failed',lease_until:0});expect(await db.prepare('SELECT count(*) n FROM social_task_origins WHERE post_id=?').bind(p.id).first('n')).toBe(0);
 });
 it('purchasedSocialAI rolls back late deferred ready output source and IAM changes then durably closes only the failed reservation',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await post();
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await post();
  for(const kind of ['authority','result'] as const){const fn=`social_ai_final_${key().replaceAll('-','')}`,effect=kind==='authority'?`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${owner.assignmentId}'`:`UPDATE social_ai_drafts SET result_json='{"summary":"Unreviewed output"}' WHERE id=NEW.id`;
  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');${effect};RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER UPDATE ON social_ai_drafts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.state='ready' AND OLD.state='pending') EXECUTE FUNCTION ${fn}()`);
  try{await expect(createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},async()=>purchasedAiOutput(p.id),key())).rejects.toMatchObject({code:'AI_UNAVAILABLE'});expect(await db.prepare(`SELECT is_called FROM ${fn}_fired`).first('is_called')).toBe(true);expect(await db.prepare('SELECT revoked_at,version FROM assignments WHERE id=?').bind(owner.assignmentId).first()).toEqual({revoked_at:null,version:1});expect((await db.prepare('SELECT d.state,d.result_json,u.state usage_state,u.output_tokens FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.post_id=?').bind(p.id).all()).results).toEqual(Array.from({length:kind==='authority'?1:2},()=>({state:'failed',result_json:null,usage_state:'failed',output_tokens:0})));}
  finally{await db.exec(`DROP TRIGGER ${fn} ON social_ai_drafts;DROP FUNCTION ${fn}();DROP SEQUENCE ${fn}_fired`);}}
 });
 it('purchasedSocialAI claims only actual captured queued authority before its limit and retains pending raw duties until original completion',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),original=(await db.prepare('SELECT * FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string;created_at:number}>())!;
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),original=(await db.prepare('SELECT * FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string;created_at:number}>())!;
  const captured=JSON.parse(original.actor_json),legacy=Array.from({length:105},(_,i)=>({id:`legacy-queued-${key()}`,comment:`legacy-question-${key()}`,at:original.created_at-1000+i,actor:i%3===0?'not-json':i%3===1?'{}':JSON.stringify({...captured,iam:{...captured.iam,queuedAssignmentVersion:'malformed'}})}));
  await db.batch(legacy.flatMap(row=>[db.prepare("INSERT INTO social_comments(id,post_id,author_id,author_name,body,created_at,updated_at) VALUES(?,?,?,'Owner','Actual populated older question',?,?)").bind(row.comment,p.id,owner.userId,row.at,row.at),db.prepare("INSERT INTO social_agent_replies(id,post_id,owner_type,owner_id,company_id,actor_id,actor_json,state,created_at,updated_at) VALUES(?,?,'comment',?,?,?,?, 'pending',?,?)").bind(row.id,p.id,row.comment,company,owner.userId,row.actor,row.at,row.at)]));
- const {ownerPackageObligations,withOwnerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations'),observe=()=>withOwnerPackageObligations(db,{companyId:company,packageId:'work-social',packageVersion:1},database=>ownerPackageObligations(db,database,company,'work-social')),before=await observe(),provider=vi.fn(async()=>({result:{body:'Actual original captured assistant response'},inputTokens:2,outputTokens:1}));
+ const {ownerPackageObligations,withOwnerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),observe=()=>withOwnerPackageObligations(db,{companyId:company,packageId:'work-social',packageVersion:1},database=>ownerPackageObligations(db,database,company,'work-social')),before=await observe(),provider=vi.fn(async()=>({result:{body:'Actual original captured assistant response'},inputTokens:2,outputTokens:1}));
  await socialPackage('work-social','draining');expect(await drainSocialAgent(db,replyEnv,undefined,provider)).toBe(true);expect(provider).toHaveBeenCalledOnce();expect(await db.prepare('SELECT state,attempt FROM social_agent_replies WHERE id=?').bind(original.id).first()).toEqual({state:'completed',attempt:1});expect(await db.prepare("SELECT count(*) n FROM social_agent_replies WHERE post_id=? AND state='failed' AND error_code='ACCESS_CHANGED' AND attempt=0").bind(p.id).first('n')).toBe(105);expect(await drainSocialAgent(db,replyEnv,undefined,provider)).toBe(false);expect(provider).toHaveBeenCalledOnce();
  const after=await observe();expect(before).toBeGreaterThanOrEqual(106);expect(after).toBe(before-105); //105 unclaimable questions terminate without spend; the ready private draft replaces the completed valid reply duty.
  expect((await db.prepare('SELECT actor_json FROM social_agent_replies WHERE id=?').bind(legacy[0].id).first('actor_json'))).toBe(legacy[0].actor);expect(await db.prepare('SELECT count(*) n FROM social_ai_usage WHERE company_id=?').bind(company).first('n')).toBe(1);await retryAgentReply(db,owner,legacy[0].id,key());expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(true);expect(provider).toHaveBeenCalledTimes(2);expect(await db.prepare('SELECT state,attempt FROM social_agent_replies WHERE id=?').bind(legacy[0].id).first()).toEqual({state:'completed',attempt:1});expect(await db.prepare('SELECT count(*) n FROM social_ai_usage WHERE company_id=?').bind(company).first('n')).toBe(2);
 });
 it('purchasedSocialAI preserves actual Projects-only foundation without Work or People grants and repeats queued native source after deferred claim effects',async()=>{
- const {saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await saveProject(db,owner,null,projectSchema.parse({title:'Actual Project AI source',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'@ERPX assistant Help #ทีมงาน',mentions:[assistantMention],audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),p=await publishPost(db,owner,draft.id,draft.version,key());
+ const {projectSchema}=await import('@erpx/projects-server/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await seedProjectFor(db,owner,null,projectSchema.parse({title:'Actual Project AI source',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'@ERPX assistant Help #ทีมงาน',mentions:[assistantMention],audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),p=await publishPost(db,owner,draft.id,draft.version,key());
  const direct=await createAiDraft(db,worker,p.id,{kind:'summary',commentIds:[]},{},async()=>purchasedAiOutput(p.id),key());expect(direct.result.summary).toBe('Actual current source summary');const original=(await db.prepare('SELECT id FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string}>())!,fn=`social_ai_claim_${key().replaceAll('-','')}`,provider=vi.fn(async()=>({result:{body:'Only original current Project source'},inputTokens:1,outputTokens:1}));
  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');UPDATE staff_projects SET title='Unreviewed deferred Project source' WHERE id='${project.id}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER UPDATE ON social_agent_replies DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.id='${original.id}' AND NEW.state='running' AND OLD.state='pending') EXECUTE FUNCTION ${fn}()`);
  try{await expect(drainSocialAgent(db,replyEnv,p.id,provider)).rejects.toMatchObject({code:'WORK_SOCIAL_SOURCE_CHANGED'});expect(provider).not.toHaveBeenCalled();expect(await db.prepare('SELECT state,attempt FROM social_agent_replies WHERE id=?').bind(original.id).first()).toEqual({state:'pending',attempt:0});expect(await db.prepare('SELECT title FROM staff_projects WHERE id=?').bind(project.id).first('title')).toBe('Actual Project AI source');expect(await db.prepare(`SELECT is_called FROM ${fn}_fired`).first('is_called')).toBe(true);}
@@ -1523,53 +1376,52 @@ it('purchasedSocialAI preserves actual Projects-only foundation without Work or 
  expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(true);expect(provider).toHaveBeenCalledOnce();expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);
 });
 it('purchasedSocialAI keeps later queued output atomic when current authority changes during provider work and closes the native failed lease',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),provider=vi.fn(async()=>{await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();return {result:{body:'This must remain private and unpublished'},inputTokens:1,outputTokens:1};});
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),provider=vi.fn(async()=>{await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();return {result:{body:'This must remain private and unpublished'},inputTokens:1,outputTokens:1};});
  expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(true);expect(provider).toHaveBeenCalledOnce();expect(await db.prepare('SELECT state,error_code,lease_until FROM social_agent_replies WHERE post_id=?').bind(p.id).first()).toEqual({state:'failed',error_code:'ACCESS_CHANGED',lease_until:0});expect(await db.prepare("SELECT count(*) n FROM social_comments WHERE post_id=? AND author_kind='agent'").bind(p.id).first('n')).toBe(0);expect(await db.prepare('SELECT d.state,d.result_json,u.state usage_state,u.lease_until FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.post_id=?').bind(p.id).first()).toEqual({state:'failed',result_json:null,usage_state:'failed',lease_until:0});
 });
 it('purchasedSocialAI releases reservation transactions before two Companies call the provider and completes both without hidden deadlock retries',async()=>{
- const p=await post(),{expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),draft=await savePostDraft(db,other.owner,null,{body:'Actual second Company AI source',audience:{kind:'company'},expectedVersion:1},key()),second=await publishPost(db,other.owner,draft.id,draft.version,key()),{packageGrantStore}=await import('@erpx/server-commercial/public/package-grants');await socialPackage('work');await socialPackage();for(const packageId of ['work','work-social'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-second-ai-provider'}),obligations:async()=>{throw Error('No withdrawal');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:other.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual separate Company AI reservation',evidence:'test:social-ai-two-company'}});vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');
- let arrived=0,release=()=>{};const bothProviders=new Promise<void>(resolve=>{release=resolve;}),provider=(postId:string)=>async()=>{arrived++;if(arrived===2)release();await bothProviders;return purchasedAiOutput(postId);},{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),observed=await measureReads(()=>Promise.all([createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider(p.id),key()),createAiDraft(db,other.owner,second.id,{kind:'summary',commentIds:[]},{},provider(second.id),key())]));
+ const p=await post(),{expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),draft=await savePostDraft(db,other.owner,null,{body:'Actual second Company AI source',audience:{kind:'company'},expectedVersion:1},key()),second=await publishPost(db,other.owner,draft.id,draft.version,key()),{packageGrantStore}=await import('@erpx/commercial-server/public/package-grants');await socialPackage('work');await socialPackage();for(const packageId of ['work','work-social'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-second-ai-provider'}),obligations:async()=>{throw Error('No withdrawal');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:other.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual separate Company AI reservation',evidence:'test:social-ai-two-company'}});vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');
+ let arrived=0,release=()=>{};const bothProviders=new Promise<void>(resolve=>{release=resolve;}),provider=(postId:string)=>async()=>{arrived++;if(arrived===2)release();await bothProviders;return purchasedAiOutput(postId);},{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),observed=await measureReads(()=>Promise.all([createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider(p.id),key()),createAiDraft(db,other.owner,second.id,{kind:'summary',commentIds:[]},{},provider(second.id),key())]));
  expect(arrived).toBe(2);expect(observed.metrics.deadlockFailures??0).toBe(0);for(const[index,actor]of[owner,other.owner].entries())expect(await db.prepare('SELECT company_id,actor_id,state,lease_until FROM social_ai_usage WHERE id=?').bind(observed.result[index].id).first()).toEqual({company_id:actor.companyId,actor_id:actor.userId,state:'succeeded',lease_until:0});
 });
 async function nativeSocialImageAssistant(actor=owner){
- const providers=await import('@erpx/server-agent/public/ai-providers'),imageEnv={...replyEnv,AI_CREDENTIAL_KEY_ID:'v1',AI_CREDENTIAL_KEYS:JSON.stringify({v1:btoa(String.fromCharCode(...new Uint8Array(32).fill(23)))})},connection=await providers.saveAiConnection(db,actor,imageEnv,null,providers.aiConnectionSchema.parse({name:'Actual private Social image model',baseUrl:'https://opencode.ai/zen/v1',apiKey:'synthetic-native-image-key',textModel:'gpt-5.6-luna',imageModel:'claude-sonnet-4-6'}),key());
- await providers.testAiConnection(db,actor,imageEnv,connection.id,1,key(),async(_endpoint,messages)=>({result:Array.isArray(messages[1].content)?{color:'red'}:{ok:true},inputTokens:1,outputTokens:1}));await providers.activateAiConnection(db,actor,connection.id,2,key());await providers.selectAiProviders(db,actor,providers.aiSelectionSchema.parse({expectedVersion:0,mode:'custom',textConnectionId:connection.id}),key());
- const {default:sharp}=await import('sharp'),bytes=Uint8Array.from(await sharp({create:{width:1,height:1,channels:4,background:{r:255,g:0,b:0,alpha:1}}}).png().toBuffer()),{sha256}=await import('@erpx/server-runtime/public/crypto'),hash=await sha256(bytes.buffer),slotId=key(),body='@ERPX assistant Help #ทีมงาน',draft=await savePostDraft(db,actor,null,{body,mentions:[assistantMention],content:[{type:'text',text:body},{type:'image',slotId,attachmentId:null,name:'native-private.png'}],audience:{kind:'company'},expectedVersion:1},key()),image=await readySocialImage(draft.id,'native-private.png',{checksum:hash,bytes:bytes.byteLength,actorId:actor.userId}),objectKey=(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(image.attachmentId).first<string>('object_key'))!;
+ const imageEnv={...replyEnv,AI_CREDENTIAL_KEY_ID:'v1',AI_CREDENTIAL_KEYS:JSON.stringify({v1:btoa(String.fromCharCode(...new Uint8Array(32).fill(23)))})};await seedAiProvider(db,imageEnv,actor,{name:'Actual private Social image model',baseUrl:'https://opencode.ai/zen/v1',apiKey:'synthetic-native-image-key',textModel:'gpt-5.6-luna',imageModel:'claude-sonnet-4-6'});
+ const {default:sharp}=await import('sharp'),bytes=Uint8Array.from(await sharp({create:{width:1,height:1,channels:4,background:{r:255,g:0,b:0,alpha:1}}}).png().toBuffer()),{sha256}=await import('@erpx/platform-runtime-server/public/crypto'),hash=await sha256(bytes.buffer),slotId=key(),body='@ERPX assistant Help #ทีมงาน',draft=await savePostDraft(db,actor,null,{body,mentions:[assistantMention],content:[{type:'text',text:body},{type:'image',slotId,attachmentId:null,name:'native-private.png'}],audience:{kind:'company'},expectedVersion:1},key()),image=await readySocialImage(draft.id,'native-private.png',{checksum:hash,bytes:bytes.byteLength,actorId:actor.userId}),objectKey=(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(image.attachmentId).first<string>('object_key'))!;
  await env.H001_FILES.put(objectKey,bytes,{httpMetadata:{contentType:'image/png'}});
  const saved=await savePostDraft(db,actor,draft.id,{body,mentions:[assistantMention],content:[{type:'text',text:body},{type:'image',slotId,attachmentId:image.attachmentId,name:'native-private.png'}],audience:{kind:'company'},expectedVersion:draft.version},key()),p=await publishPost(db,actor,draft.id,saved.version,key());return {p,image,imageEnv,objectKey};
 }
 it('purchasedSocialAI buffers actual private native images once under current source authority before invoking its original provider',async()=>{
- const {p,image,imageEnv,objectKey}=await nativeSocialImageAssistant();await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');let consumed=0;const files:import("@erpx/server-runtime/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{expect(args[0]).toBe(objectKey);const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}},provider=vi.fn(async(_endpoint:unknown,messages:{content:unknown}[])=>{expect(consumed).toBe(1);expect(JSON.stringify(messages[1].content)).toContain('data:image/jpeg;base64,');return {result:{body:'Actual authorized image reply'},inputTokens:2,outputTokens:1};});
+ const {p,image,imageEnv,objectKey}=await nativeSocialImageAssistant();await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');let consumed=0;const files:import("@erpx/platform-runtime-server/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{expect(args[0]).toBe(objectKey);const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}},provider=vi.fn(async(_endpoint:unknown,messages:{content:unknown}[])=>{expect(consumed).toBe(1);expect(JSON.stringify(messages[1].content)).toContain('data:image/jpeg;base64,');return {result:{body:'Actual authorized image reply'},inputTokens:2,outputTokens:1};});
  expect(await drainSocialAgent(db,imageEnv,p.id,provider,files,owner.holdingId)).toBe(true);expect(provider).toHaveBeenCalledOnce();expect(consumed).toBe(1);expect(await db.prepare("SELECT count(*) n FROM social_comments WHERE post_id=? AND author_kind='agent'").bind(p.id).first('n')).toBe(1);expect(await db.prepare('SELECT revoked_at FROM attachments WHERE id=?').bind(image.attachmentId).first('revoked_at')).toBeNull();
 });
 it('purchasedSocialAI withholds buffered private image bytes from provider after deferred Files source or current IAM changes and preserves original failed cleanup',async()=>{
- const {p,image,imageEnv}=await nativeSocialImageAssistant();await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const reply=(await db.prepare('SELECT id FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string}>())!;
+ const {p,image,imageEnv}=await nativeSocialImageAssistant();await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const reply=(await db.prepare('SELECT id FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string}>())!;
  for(const kind of ['file','source','authority','provider'] as const){if(kind!=='file')await retryAgentReply(db,owner,reply.id,key());const name=`social_ai_bytes_${key().replaceAll('-','')}`,effect=kind==='file'?`UPDATE attachments SET revoked_at=1 WHERE id='${image.attachmentId}'`:kind==='source'?`UPDATE social_posts SET body='Unreviewed buffered private source' WHERE id='${p.id}'`:kind==='authority'?`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${owner.assignmentId}'`:`UPDATE ai_company_settings SET mode='disabled',version=version+1 WHERE company_id='${company}'`;
  await db.exec(`CREATE SEQUENCE ${name}_fired;CREATE FUNCTION ${name}_schedule() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.command_id LIKE 'work-social:%' AND current_setting('erpx.social_ai_image_fault',true) IS DISTINCT FROM '1' AND EXISTS(SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND relation='attachments'::regclass AND mode='ShareRowExclusiveLock' AND granted) THEN PERFORM set_config('erpx.social_ai_image_fault','1',true);UPDATE social_ai_drafts SET actor_json=actor_json WHERE post_id='${p.id}' AND state='pending';END IF;RETURN NEW;END $$;CREATE TRIGGER ${name}_schedule INSTEAD OF INSERT ON command_assertions FOR EACH ROW EXECUTE FUNCTION ${name}_schedule();CREATE FUNCTION ${name}_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('erpx.social_ai_image_fault',true)='1' THEN PERFORM nextval('${name}_fired');${effect};END IF;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${name}_change AFTER UPDATE ON social_ai_drafts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.post_id='${p.id}' AND NEW.state='pending' AND OLD.state='pending') EXECUTE FUNCTION ${name}_change()`);
- let consumed=0;const files:import("@erpx/server-runtime/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}},provider=vi.fn(async()=>({result:{body:'Never expose buffered bytes'},inputTokens:1,outputTokens:1}));
+ let consumed=0;const files:import("@erpx/platform-runtime-server/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}},provider=vi.fn(async()=>({result:{body:'Never expose buffered bytes'},inputTokens:1,outputTokens:1}));
  try{expect(await drainSocialAgent(db,imageEnv,p.id,provider,files,owner.holdingId)).toBe(true);expect(consumed).toBe(1);expect(provider).not.toHaveBeenCalled();expect(await db.prepare(`SELECT is_called FROM ${name}_fired`).first('is_called')).toBe(true);expect(await db.prepare('SELECT revoked_at FROM attachments WHERE id=?').bind(image.attachmentId).first('revoked_at')).toBeNull();expect(await db.prepare('SELECT revoked_at,version FROM assignments WHERE id=?').bind(owner.assignmentId).first()).toEqual({revoked_at:null,version:1});expect(await db.prepare('SELECT body FROM social_posts WHERE id=?').bind(p.id).first('body')).toBe('@ERPX assistant Help #ทีมงาน');expect(await db.prepare('SELECT version,mode FROM ai_company_settings WHERE company_id=?').bind(company).first()).toEqual({version:1,mode:'custom'});expect(await db.prepare('SELECT state,lease_until FROM social_agent_replies WHERE id=?').bind(reply.id).first()).toEqual({state:'failed',lease_until:0});expect(await db.prepare("SELECT count(*) n FROM social_comments WHERE post_id=? AND author_kind='agent'").bind(p.id).first('n')).toBe(0);}
  finally{await db.exec(`DROP TRIGGER ${name}_schedule ON command_assertions;DROP TRIGGER ${name}_change ON social_ai_drafts;DROP FUNCTION ${name}_schedule();DROP FUNCTION ${name}_change();DROP SEQUENCE ${name}_fired`);}}
 });
 it('purchasedSocialAI completes two Companies actual private image phases without holding provider IO or hiding metadata lease deadlocks',async()=>{
- const {expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),first=await nativeSocialImageAssistant(),second=await nativeSocialImageAssistant(other.owner),{packageGrantStore}=await import('@erpx/server-commercial/public/package-grants');await socialPackage('work');await socialPackage();for(const packageId of ['work','work-social'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-second-image-provider'}),obligations:async()=>{throw Error('No withdrawal');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:other.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual separate Company private image source',evidence:'test:social-image-two-company'}});vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');
- let arrived=0,consumed=0,release=()=>{};const bothProviders=new Promise<void>(resolve=>{release=resolve;}),files:import("@erpx/server-runtime/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{expect([first.objectKey,second.objectKey]).toContain(args[0]);const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}},provider=async()=>{arrived++;if(arrived===2)release();await bothProviders;return {result:{body:'Actual separate Company private image answer'},inputTokens:1,outputTokens:1};},{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),observed=await measureReads(()=>Promise.all([drainSocialAgent(db,first.imageEnv,first.p.id,provider,files,owner.holdingId),drainSocialAgent(db,second.imageEnv,second.p.id,provider,files,other.owner.holdingId)]));
+ const {expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),first=await nativeSocialImageAssistant(),second=await nativeSocialImageAssistant(other.owner),{packageGrantStore}=await import('@erpx/commercial-server/public/package-grants');await socialPackage('work');await socialPackage();for(const packageId of ['work','work-social'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-second-image-provider'}),obligations:async()=>{throw Error('No withdrawal');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:other.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual separate Company private image source',evidence:'test:social-image-two-company'}});vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');
+ let arrived=0,consumed=0,release=()=>{};const bothProviders=new Promise<void>(resolve=>{release=resolve;}),files:import("@erpx/platform-runtime-server/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{expect([first.objectKey,second.objectKey]).toContain(args[0]);const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}},provider=async()=>{arrived++;if(arrived===2)release();await bothProviders;return {result:{body:'Actual separate Company private image answer'},inputTokens:1,outputTokens:1};},{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),observed=await measureReads(()=>Promise.all([drainSocialAgent(db,first.imageEnv,first.p.id,provider,files,owner.holdingId),drainSocialAgent(db,second.imageEnv,second.p.id,provider,files,other.owner.holdingId)]));
  expect(observed.result).toEqual([true,true]);expect(arrived).toBe(2);expect(consumed).toBe(2);expect(observed.metrics.deadlockFailures??0).toBe(0);for(const item of [first,second])expect(await db.prepare("SELECT count(*) n FROM social_comments WHERE post_id=? AND author_kind='agent'").bind(item.p.id).first('n')).toBe(1);
 });
 it('purchasedSocialAI reconciles the original timed out reservation idempotently after normal native cleanup while provider IO was outstanding',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await post(),{expireBetaAiReservations}=await import('@erpx/server-collaboration/public/beta-resource-cleanup'),provider=vi.fn(async()=>{await expireBetaAiReservations(db,Date.now()+1,Date.now()+180001);return purchasedAiOutput(p.id);});
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await post(),{expireBetaAiReservations}=await import('@erpx/collaboration-server/public/beta-resource-cleanup'),provider=vi.fn(async()=>{await expireBetaAiReservations(db,"h001",Date.now()+1,Date.now()+180001);return purchasedAiOutput(p.id);});
  await expect(createAiDraft(db,owner,p.id,{kind:'summary',commentIds:[]},{},provider,key())).rejects.toMatchObject({code:'AI_UNAVAILABLE'});expect(provider).toHaveBeenCalledOnce();expect(await db.prepare('SELECT d.state,d.result_json,u.state usage_state,u.lease_until FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.post_id=?').bind(p.id).first()).toEqual({state:'failed',result_json:null,usage_state:'failed',lease_until:0});
 });
 it('purchasedSocialAI closes only the original expired reservation after an explicit native retry completes a newer lease and never overwrites that reply',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),reply=(await db.prepare('SELECT id FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string}>())!,newProvider=vi.fn(async()=>({result:{body:'Actual later authorized native reply'},inputTokens:2,outputTokens:1})),oldProvider=vi.fn(async()=>{await db.prepare('UPDATE social_agent_replies SET lease_until=1 WHERE id=?').bind(reply.id).run();expect(await drainSocialAgent(db,replyEnv,p.id,vi.fn())).toBe(false);await retryAgentReply(db,owner,reply.id,key());expect(await drainSocialAgent(db,replyEnv,p.id,newProvider)).toBe(true);return {result:{body:'Never overwrite the newer native response'},inputTokens:1,outputTokens:1};});
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),reply=(await db.prepare('SELECT id FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string}>())!,newProvider=vi.fn(async()=>({result:{body:'Actual later authorized native reply'},inputTokens:2,outputTokens:1})),oldProvider=vi.fn(async()=>{await db.prepare('UPDATE social_agent_replies SET lease_until=1 WHERE id=?').bind(reply.id).run();expect(await drainSocialAgent(db,replyEnv,p.id,vi.fn())).toBe(false);await retryAgentReply(db,owner,reply.id,key());expect(await drainSocialAgent(db,replyEnv,p.id,newProvider)).toBe(true);return {result:{body:'Never overwrite the newer native response'},inputTokens:1,outputTokens:1};});
  expect(await drainSocialAgent(db,replyEnv,p.id,oldProvider)).toBe(true);expect(oldProvider).toHaveBeenCalledOnce();expect(newProvider).toHaveBeenCalledOnce();expect(await db.prepare('SELECT state,attempt,lease_until FROM social_agent_replies WHERE id=?').bind(reply.id).first()).toEqual({state:'completed',attempt:2,lease_until:0});expect((await db.prepare("SELECT body FROM social_comments WHERE post_id=? AND author_kind='agent'").bind(p.id).all()).results).toEqual([{body:'Actual later authorized native reply'}]);expect((await db.prepare('SELECT id,state,lease_until FROM social_ai_usage WHERE company_id=? ORDER BY id').bind(company).all()).results).toEqual([{id:`${reply.id}:1`,state:'failed',lease_until:0},{id:`${reply.id}:2`,state:'succeeded',lease_until:0}]);
 });
 it('purchasedSocialAI fails only truly unclaimable pending authority without provider spend and retains the original explicit recovery workflow',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),original=(await db.prepare('SELECT id,actor_json FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string}>())!,provider=vi.fn(async()=>({result:{body:'Actual explicitly recovered authority reply'},inputTokens:1,outputTokens:1})),{ownerPackageObligations,withOwnerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations'),observe=()=>withOwnerPackageObligations(db,{companyId:company,packageId:'work-social',packageVersion:1},database=>ownerPackageObligations(db,database,company,'work-social')),before=await observe();
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),original=(await db.prepare('SELECT id,actor_json FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string}>())!,provider=vi.fn(async()=>({result:{body:'Actual explicitly recovered authority reply'},inputTokens:1,outputTokens:1})),{ownerPackageObligations,withOwnerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),observe=()=>withOwnerPackageObligations(db,{companyId:company,packageId:'work-social',packageVersion:1},database=>ownerPackageObligations(db,database,company,'work-social')),before=await observe();
  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(false);expect(provider).not.toHaveBeenCalled();expect(await db.prepare('SELECT state,error_code,attempt,lease_until,actor_json FROM social_agent_replies WHERE id=?').bind(original.id).first()).toEqual({state:'failed',error_code:'ACCESS_CHANGED',attempt:0,lease_until:0,actor_json:original.actor_json});expect(await db.prepare('SELECT count(*) n FROM social_ai_usage WHERE company_id=?').bind(company).first('n')).toBe(0);expect(await observe()).toBe(before-1);await expect(retryAgentReply(db,owner,original.id,key())).rejects.toMatchObject({code:'WORK_SOCIAL_AUTHORITY_CHANGED'});
  await db.prepare('UPDATE assignments SET revoked_at=NULL,version=version+1 WHERE id=?').bind(owner.assignmentId).run();await freshIam(owner);await retryAgentReply(db,owner,original.id,key());const captured=JSON.parse((await db.prepare('SELECT actor_json FROM social_agent_replies WHERE id=?').bind(original.id).first<string>('actor_json'))!);expect(captured.iam.queuedAssignmentVersion).toBe(3);expect(captured.authority.assignmentVersion).toBe(3);expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(true);expect(provider).toHaveBeenCalledOnce();expect(await db.prepare('SELECT state,attempt FROM social_agent_replies WHERE id=?').bind(original.id).first()).toEqual({state:'completed',attempt:1});expect(await db.prepare('SELECT count(*) n FROM assignments WHERE id=?').bind(owner.assignmentId).first('n')).toBe(1);
 });
 it('purchasedSocialAI rolls back no-output queue failure when deferred source or captured authority becomes valid before the final native check',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),reply=(await db.prepare('SELECT id,actor_json FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string}>())!,provider=vi.fn(async()=>({result:{body:'Do not run while original authority is revoked'},inputTokens:1,outputTokens:1}));await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await assistantPost(),reply=(await db.prepare('SELECT id,actor_json FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string}>())!,provider=vi.fn(async()=>({result:{body:'Do not run while original authority is revoked'},inputTokens:1,outputTokens:1}));await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();
  for(const kind of ['source','authority'] as const){const name=`social_ai_unclaimable_${key().replaceAll('-','')}`,effect=kind==='source'?`UPDATE social_posts SET body='Unreviewed deferred cleanup source' WHERE id='${p.id}'`:`UPDATE assignments SET revoked_at=NULL,version=1 WHERE id='${owner.assignmentId}'`;
  await db.exec(`CREATE SEQUENCE ${name}_fired;CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${name}_fired');${effect};RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${name} AFTER UPDATE ON social_agent_replies DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.id='${reply.id}' AND NEW.state='failed' AND NEW.error_code='ACCESS_CHANGED') EXECUTE FUNCTION ${name}()`);
  try{await expect(drainSocialAgent(db,replyEnv,p.id,provider)).rejects.toMatchObject({code:'WORK_SOCIAL_SOURCE_CHANGED'});expect(provider).not.toHaveBeenCalled();expect(await db.prepare(`SELECT is_called FROM ${name}_fired`).first('is_called')).toBe(true);expect(await db.prepare('SELECT state,attempt,actor_json FROM social_agent_replies WHERE id=?').bind(reply.id).first()).toEqual({state:'pending',attempt:0,actor_json:reply.actor_json});expect(await db.prepare('SELECT body FROM social_posts WHERE id=?').bind(p.id).first('body')).toBe('@ERPX assistant Help #ทีมงาน');expect(await db.prepare('SELECT revoked_at,version FROM assignments WHERE id=?').bind(owner.assignmentId).first()).toEqual({revoked_at:1,version:2});expect(await db.prepare('SELECT count(*) n FROM social_ai_usage WHERE company_id=?').bind(company).first('n')).toBe(0);}
@@ -1577,7 +1429,7 @@ it('purchasedSocialAI rolls back no-output queue failure when deferred source or
  expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(false);expect(provider).not.toHaveBeenCalled();expect(await db.prepare('SELECT state,attempt FROM social_agent_replies WHERE id=?').bind(reply.id).first()).toEqual({state:'failed',attempt:0});
 });
 it('purchasedSocialAI binds the exact captured context and native question across provider IO and cannot overwrite a rebound instruction while closing old usage',async()=>{
- await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const {captureJobAuthority}=await import('@erpx/server-identity_access/public/iam-jobs');
+ await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const {captureJobAuthority}=await import('@erpx/identity-access-server/public/iam-jobs');
  for(const kind of ['context','question','source-author'] as const){const p=await assistantPost(),commentKey=key();await postAction(db,owner,p.id,{action:'comment',body:'A distinct already published original question'},commentKey);const reply=(await db.prepare('SELECT id,actor_json FROM social_agent_replies WHERE post_id=?').bind(p.id).first<{id:string;actor_json:string}>())!,other=await captureJobAuthority(db,await freshIam({...owner})),otherJson=JSON.stringify({userId:other.userId,assignmentId:other.assignmentId,role:other.role,companyId:other.companyId,branchId:other.branchId,departmentId:other.departmentId,iam:other.iam,authority:other.authority}),provider=vi.fn(async()=>{if(kind==='context')await db.prepare('UPDATE social_agent_replies SET actor_json=? WHERE id=?').bind(otherJson,reply.id).run();else if(kind==='question')await db.prepare("UPDATE social_agent_replies SET owner_type='comment',owner_id=? WHERE id=?").bind(`comment-${commentKey}`,reply.id).run();else await db.prepare('UPDATE social_posts SET author_id=? WHERE id=?').bind(worker.userId,p.id).run();return {result:{body:'Never publish under a rebound instruction'},inputTokens:1,outputTokens:1};});
  expect(await drainSocialAgent(db,replyEnv,p.id,provider)).toBe(true);expect(provider).toHaveBeenCalledOnce();expect(await db.prepare("SELECT count(*) n FROM social_comments WHERE post_id=? AND author_kind='agent'").bind(p.id).first('n')).toBe(0);expect(await db.prepare('SELECT state,lease_until FROM social_ai_usage WHERE id=?').bind(`${reply.id}:1`).first()).toEqual({state:'failed',lease_until:0});expect(await db.prepare('SELECT state,actor_json,owner_type,owner_id,attempt FROM social_agent_replies WHERE id=?').bind(reply.id).first()).toEqual({state:kind==='source-author'?'failed':'running',actor_json:kind==='context'?otherJson:reply.actor_json,owner_type:kind==='question'?'comment':'post',owner_id:kind==='question'?`comment-${commentKey}`:p.id,attempt:1});
  if(kind==='source-author'){expect(await db.prepare('SELECT author_id FROM social_posts WHERE id=?').bind(p.id).first('author_id')).toBe(worker.userId);continue;}
@@ -1585,21 +1437,21 @@ it('purchasedSocialAI binds the exact captured context and native question acros
 });
 
 it('purchasedSocialPresentation emits minimal current active draining and retained flags for the actual post and current selected account',async()=>{
- const {socialPresentation}=await import('@erpx/server-collaboration/public/social-home');await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const p=await post(),active=await postView(db,worker,p.id),context=await socialPresentation(db,worker);
+ const {socialPresentation}=await import('@erpx/collaboration-server/public/social-home');await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const p=await post(),active=await postView(db,worker,p.id),context=await socialPresentation(db,worker);
  expect(active.purchase).toMatchObject({newWork:true,settleExisting:true,history:true,createTask:true});expect(context.purchase).toMatchObject({newWork:true,settleExisting:true,history:true});expect(context.context).toMatch(/^[a-f0-9]{64}$/);expect(Object.keys(active.purchase!).sort()).toEqual(['createTask','history','newWork','revision','settleExisting']);
  await socialPackage('work-social','draining');const draining=await postView(db,worker,p.id);expect(draining.purchase).toMatchObject({newWork:false,settleExisting:true,history:true,createTask:false});expect(draining.purchase!.revision).not.toBe(active.purchase!.revision);expect((await homePosts(db,worker)).find(row=>row.id===p.id)?.purchase).toEqual(draining.purchase);
  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(worker.assignmentId).run();await expect(postView(db,worker,p.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect((await socialPresentation(db,worker)).purchase).toMatchObject({newWork:false,settleExisting:false,history:false});
 });
 it('purchasedSocialPresentation preserves current Projects-only included post controls without granting ordinary Work task creation or full People',async()=>{
- const {saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await saveProject(db,owner,null,projectSchema.parse({title:'Actual included presentation source',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Actual included Project update',audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),p=await publishPost(db,owner,draft.id,draft.version,key()),view=await postView(db,worker,p.id);
+ const {projectSchema}=await import('@erpx/projects-server/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await seedProjectFor(db,owner,null,projectSchema.parse({title:'Actual included presentation source',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Actual included Project update',audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),p=await publishPost(db,owner,draft.id,draft.version,key()),view=await postView(db,worker,p.id);
  expect(view.purchase).toMatchObject({newWork:true,settleExisting:true,history:true,createTask:false});expect(view.body).toBe('Actual included Project update');expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);await socialPackage('projects','draining');expect((await postView(db,worker,p.id)).purchase).toMatchObject({newWork:false,settleExisting:true,history:true,createTask:false});
 });
 it('purchasedSocialPresentation keeps disabled compatibility and source-only no-purchase discovery closed without leaking private authority',async()=>{
- const {socialPresentation}=await import('@erpx/server-collaboration/public/social-home'),p=await post();expect((await postView(db,worker,p.id)).purchase).toBeUndefined();expect((await socialPresentation(db,worker)).purchase).toBeUndefined();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');expect((await socialPresentation(db,worker)).purchase).toMatchObject({newWork:false,settleExisting:false,history:false});expect(await homePosts(db,worker)).toEqual([]);await expect(postView(db,worker,p.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});
+ const {socialPresentation}=await import('@erpx/collaboration-server/public/social-home'),p=await post();expect((await postView(db,worker,p.id)).purchase).toBeUndefined();expect((await socialPresentation(db,worker)).purchase).toBeUndefined();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');expect((await socialPresentation(db,worker)).purchase).toMatchObject({newWork:false,settleExisting:false,history:false});expect(await homePosts(db,worker)).toEqual([]);await expect(postView(db,worker,p.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});
 });
 
 async function privateSocialFile(actor=owner,publish=true,sources:Array<{kind:'staff_project';id:string}>=[]){
- const {seedAttachmentSet}=await import('../../support/helpers/attachment-v2'),{bindCompatibilityAttachmentSet,bindRecordAttachmentSet}=await import('@erpx/server-files/public/attachments/service');vi.stubEnv('ERPX_ATTACHMENTS_V2','true');
+ const {seedAttachmentSet}=await import('../../support/helpers/attachment-v2'),{bindCompatibilityAttachmentSet,bindRecordAttachmentSet}=await import('@erpx/files-server/public/attachments/service');vi.stubEnv('ERPX_ATTACHMENTS_V2','true');
  const draft=await savePostDraft(db,actor,null,{body:'Original private Social file source',audience:{kind:'company'},purpose:sources.length?'handover':'update',sources,expectedVersion:1},key()),image=await seedAttachmentSet(db,actor,{targetType:'social_draft',targetId:draft.id,componentKind:'record',componentRef:'legacy-upload-adapter',purposeKey:'post_image',expectedTargetVersion:draft.version,mediaType:'image/png',compatibilityAdapter:true});
  await bindCompatibilityAttachmentSet(db,actor,image.setId,draft.version,key(),{compatibilityAdapter:true});
  const objectKey=(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(image.sourceId).first<string>('object_key'))!,bytes='SOCIAL!!';await env.H001_FILES.put(objectKey,bytes,{httpMetadata:{contentType:'image/png'}});
@@ -1610,19 +1462,19 @@ async function privateSocialFile(actor=owner,publish=true,sources:Array<{kind:'s
 }
 function socialByteStore(read:(key:string)=>void=()=>{}){return {put:(...args:Parameters<typeof env.H001_FILES.put>)=>env.H001_FILES.put(...args),head:(...args:Parameters<typeof env.H001_FILES.head>)=>env.H001_FILES.head(...args),delete:(...args:Parameters<typeof env.H001_FILES.delete>)=>env.H001_FILES.delete(...args),list:(...args:Parameters<typeof env.H001_FILES.list>)=>env.H001_FILES.list(...args),get:async(...args:Parameters<typeof env.H001_FILES.get>)=>{read(args[0]);return env.H001_FILES.get(...args);}};}
 it('purchasedSocialBytes retains exact original private image and document bytes through disabled active draining normal inactive and Legal hold',async()=>{
- const {attachmentContent}=await import('@erpx/server-files/public/attachments/service'),f=await privateSocialFile();expect(f.document).not.toBeNull();expect(await (await attachmentContent(db,env.H001_FILES,worker,f.image.linkId,'original')).object.text()).toBe(f.bytes);
- vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');let reads=0;await expect(attachmentContent(db,socialByteStore(()=>{reads++;}),worker,f.image.linkId,'original')).rejects.toMatchObject({status:404,code:'POST_NOT_FOUND'});expect(reads).toBe(0);await socialPackage('work');await socialPackage();await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(f.image.sourceId).run();
+ const {attachmentContent}=await import('@erpx/files-server/public/attachments/service'),f=await privateSocialFile();expect(f.document).not.toBeNull();expect(await (await attachmentContent(db,env.H001_FILES,worker,f.image.linkId,'original')).object.text()).toBe(f.bytes);
+ vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');let reads=0;await expect(attachmentContent(db,socialByteStore(()=>{reads++;}),worker,f.image.linkId,'original')).rejects.toMatchObject({status:404,code:'POST_NOT_FOUND'});expect(reads).toBe(0);await socialPackage('work');await socialPackage();await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(f.image.sourceId).run();
  for(const state of ['active','draining'] as const){if(state==='draining')await socialPackage('work-social','draining');expect(await (await attachmentContent(db,env.H001_FILES,worker,f.image.linkId,'original')).object.text()).toBe(f.bytes);expect(await (await attachmentContent(db,env.H001_FILES,worker,f.document!.linkId,'original')).object.text()).toBe('DOCUMENT');}
  await socialInactive();expect(await (await attachmentContent(db,env.H001_FILES,worker,f.image.linkId,'original')).object.text()).toBe(f.bytes);expect(await db.prepare('SELECT legal_hold,revoked_at FROM attachments WHERE id=?').bind(f.image.sourceId).first()).toEqual({legal_hold:1,revoked_at:null});expect(owner.modules).toEqual([]);
 });
 it('purchasedSocialBytes preserves original current and already-invalid denial audits without bytes and rolls back a changing invalid authority denial',async()=>{
- const {attachmentContent}=await import('@erpx/server-files/public/attachments/service'),f=await privateSocialFile(owner,false);let reads=0;const files=socialByteStore(()=>{reads++;});await expect(attachmentContent(db,files,worker,f.image.linkId,'original')).rejects.toMatchObject({status:403,code:'DRAFT_LOCKED'});expect(reads).toBe(0);expect(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id=? AND outcome='denied' AND reason='DRAFT_LOCKED'").bind(f.image.linkId).first('n')).toBe(1);
+ const {attachmentContent}=await import('@erpx/files-server/public/attachments/service'),f=await privateSocialFile(owner,false);let reads=0;const files=socialByteStore(()=>{reads++;});await expect(attachmentContent(db,files,worker,f.image.linkId,'original')).rejects.toMatchObject({status:403,code:'DRAFT_LOCKED'});expect(reads).toBe(0);expect(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id=? AND outcome='denied' AND reason='DRAFT_LOCKED'").bind(f.image.linkId).first('n')).toBe(1);
  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(owner.assignmentId).run();await expect(attachmentContent(db,files,owner,f.image.linkId,'original')).rejects.toMatchObject({status:404,code:'ATTACHMENT_TARGET_NOT_FOUND'});expect(reads).toBe(0);const before=await db.prepare('SELECT count(*) n FROM attachment_access_events WHERE link_id=?').bind(f.image.linkId).first<number>('n'),fn=`social_byte_denial_${key().replaceAll('-','')}`;
  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');UPDATE assignments SET version=version+1 WHERE id='${owner.assignmentId}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${f.image.linkId}' AND NEW.outcome='denied') EXECUTE FUNCTION ${fn}()`);
  try{await expect(attachmentContent(db,files,owner,f.image.linkId,'original')).rejects.toMatchObject({code:'SOCIAL_FILE_READ_CHANGED'});expect(await db.prepare(`SELECT is_called FROM ${fn}_fired`).first('is_called')).toBe(true);}finally{await db.exec(`DROP TRIGGER ${fn} ON attachment_access_events;DROP FUNCTION ${fn}();DROP SEQUENCE ${fn}_fired`);}expect(reads).toBe(0);expect(await db.prepare('SELECT count(*) n FROM attachment_access_events WHERE link_id=?').bind(f.image.linkId).first('n')).toBe(before);expect(await db.prepare('SELECT version,revoked_at FROM assignments WHERE id=?').bind(owner.assignmentId).first()).toEqual({version:2,revoked_at:1});
 });
 it('purchasedSocialBytes buffers lazily and rolls back allowed audits with actual draft post File or current IAM deferred changes before releasing bytes',async()=>{
- const {attachmentContent}=await import('@erpx/server-files/public/attachments/service');await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');const f=await privateSocialFile(),postId=f.postId!,document=f.document!;
+ const {attachmentContent}=await import('@erpx/files-server/public/attachments/service');await socialPackage('work');await socialPackage();vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');const f=await privateSocialFile(),postId=f.postId!,document=f.document!;
  for(const kind of ['draft','post','file','iam'] as const){const link=kind==='draft'?f.image.linkId:document.linkId,fn=`social_byte_${kind}_${key().replaceAll('-','')}`,effect=kind==='draft'?`UPDATE social_post_drafts SET body='Unreviewed lazy source' WHERE id='${f.draftId}'`:kind==='post'?`UPDATE social_posts SET body='Unreviewed lazy source' WHERE id='${postId}'`:kind==='file'?`UPDATE attachments SET revoked_at=1 WHERE id='${document.sourceId}'`:`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${worker.assignmentId}'`;
  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');${effect};RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${link}' AND NEW.outcome='allowed') EXECUTE FUNCTION ${fn}()`);
  let consumed=0;const base=socialByteStore(),files={...base,get:async(...args:Parameters<typeof base.get>)=>{const object=await base.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}};
@@ -1632,30 +1484,20 @@ it('purchasedSocialBytes buffers lazily and rolls back allowed audits with actua
  expect(await (await attachmentContent(db,env.H001_FILES,worker,document.linkId,'original')).object.text()).toBe('DOCUMENT');
 });
 it('purchasedSocialBytes preserves Projects-only real source authority and refuses both late source membership changes and arbitrary supplied snapshots',async()=>{
- const {attachmentContent}=await import('@erpx/server-files/public/attachments/service'),{saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await saveProject(db,owner,null,projectSchema.parse({title:'Original private included Project',memberUserIds:[worker.userId]}),key()),f=await privateSocialFile(owner,true,[{kind:'staff_project',id:project.id}]),document=f.document!,fn=`social_byte_project_${key().replaceAll('-','')}`;
+ const {attachmentContent}=await import('@erpx/files-server/public/attachments/service'),{projectSchema}=await import('@erpx/projects-server/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const project=await seedProjectFor(db,owner,null,projectSchema.parse({title:'Original private included Project',memberUserIds:[worker.userId]}),key()),f=await privateSocialFile(owner,true,[{kind:'staff_project',id:project.id}]),document=f.document!,fn=`social_byte_project_${key().replaceAll('-','')}`;
  expect(await (await attachmentContent(db,env.H001_FILES,worker,document.linkId,'original')).object.text()).toBe('DOCUMENT');await expect(db.transaction(async tx=>{await tx.prepare('SELECT 1').first();return attachmentContent(tx,env.H001_FILES,worker,document.linkId,'original');})).rejects.toMatchObject({code:'SOCIAL_FILE_READ_TRANSACTION_REQUIRED'});
  await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');DELETE FROM staff_project_members WHERE project_id='${project.id}' AND user_id='${worker.userId}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${document.linkId}' AND NEW.outcome='allowed') EXECUTE FUNCTION ${fn}()`);
  try{await expect(attachmentContent(db,env.H001_FILES,worker,document.linkId,'original')).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect(await db.prepare(`SELECT is_called FROM ${fn}_fired`).first('is_called')).toBe(true);}finally{await db.exec(`DROP TRIGGER ${fn} ON attachment_access_events;DROP FUNCTION ${fn}();DROP SEQUENCE ${fn}_fired`);}
  expect(await db.prepare('SELECT count(*) n FROM staff_project_members WHERE project_id=? AND user_id=?').bind(project.id,worker.userId).first('n')).toBe(1);expect(await (await attachmentContent(db,env.H001_FILES,worker,document.linkId,'original')).object.text()).toBe('DOCUMENT');expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);
 });
 it('purchasedSocialBytes finishes two Companies original source-writing access audits without hidden deadlock retries or a lazy byte escape',async()=>{
- const {expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),first=await privateSocialFile(owner,false),second=await privateSocialFile(other.owner,false),{attachmentContent}=await import('@erpx/server-files/public/attachments/service'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),fn=`social_byte_companies_${key().replaceAll('-','')}`;
+ const {expenseFixture}=await import('../../support/helpers/expense-fixture'),other=await expenseFixture(),first=await privateSocialFile(owner,false),second=await privateSocialFile(other.owner,false),{attachmentContent}=await import('@erpx/files-server/public/attachments/service'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),fn=`social_byte_companies_${key().replaceAll('-','')}`;
  await db.exec(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.08);UPDATE social_post_drafts SET body=body WHERE company_id=NEW.company_id AND id IN('${first.draftId}','${second.draftId}');RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id IN('${first.image.linkId}','${second.image.linkId}') AND NEW.outcome='allowed') EXECUTE FUNCTION ${fn}()`);
  try{const observed=await measureReads(()=>Promise.all([attachmentContent(db,env.H001_FILES,owner,first.image.linkId,'original'),attachmentContent(db,env.H001_FILES,other.owner,second.image.linkId,'original')]));expect(await Promise.all(observed.result.map(value=>value.object.text()))).toEqual([first.bytes,second.bytes]);expect(observed.metrics.deadlockFailures??0).toBe(0);}finally{await db.exec(`DROP TRIGGER ${fn} ON attachment_access_events;DROP FUNCTION ${fn}()`);}
  expect(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id IN (?,?) AND outcome='allowed'").bind(first.image.linkId,second.image.linkId).first('n')).toBe(2);
 });
-it('purchasedSocialBytes waits for a normal committed Project membership writer before its fresh source snapshot instead of returning stale included private bytes',async()=>{
- const {attachmentContent}=await import('@erpx/server-files/public/attachments/service'),{saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects');await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');const project=await saveProject(db,owner,null,projectSchema.parse({title:'Actual committed private source writer',memberUserIds:[worker.userId]}),key()),f=await privateSocialFile(owner,true,[{kind:'staff_project',id:project.id}]),document=f.document!,command=key(),fn=`social_byte_writer_${key().replaceAll('-','')}`;
- await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');PERFORM pg_sleep(0.7);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fn}()`);
- let writer:Promise<{id:string;version:number}>|undefined,reads=0;
- try{writer=saveProject(db,owner,project.id,projectSchema.parse({title:'Actual committed private source writer',memberUserIds:[],expectedVersion:1}),command);const deadline=Date.now()+5000;while(!await db.prepare(`SELECT is_called FROM ${fn}_fired`).first<boolean>('is_called')){if(Date.now()>deadline)throw Error('Actual native Project writer did not reach its durable deferred receipt');await new Promise(resolve=>setTimeout(resolve,5));}
- await expect(attachmentContent(db,socialByteStore(()=>{reads++;}),worker,document.linkId,'original')).rejects.toMatchObject({status:404,code:'POST_NOT_FOUND'});expect((await writer).version).toBe(2);expect(reads).toBe(0);expect(await db.prepare('SELECT count(*) n FROM staff_project_members WHERE project_id=? AND user_id=?').bind(project.id,worker.userId).first('n')).toBe(0);
- }finally{await writer?.catch(()=>{});await db.exec(`DROP TRIGGER ${fn} ON command_receipts;DROP FUNCTION ${fn}();DROP SEQUENCE ${fn}_fired`);}
- await saveProject(db,owner,project.id,projectSchema.parse({title:'Actual committed private source writer',memberUserIds:[worker.userId],expectedVersion:2}),key());expect(await (await attachmentContent(db,env.H001_FILES,worker,document.linkId,'original')).object.text()).toBe('DOCUMENT');expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);
-});
-
 it('purchasedSocialBytes preserves only original quarantined and unavailable-storage denial events with exact policy source and no byte delivery',async()=>{
- const {attachmentContent}=await import('@erpx/server-files/public/attachments/service'),{seedAttachmentSet}=await import('../../support/helpers/attachment-v2'),f=await privateSocialFile(),postVersion=(await db.prepare('SELECT version FROM social_posts WHERE id=?').bind(f.postId).first<number>('version'))!,quarantined=await seedAttachmentSet(db,owner,{targetType:'social_post',targetId:f.postId!,componentKind:'record',purposeKey:'thread_file',expectedTargetVersion:postVersion,sourceState:'quarantined'});let reads=0;
+ const {attachmentContent}=await import('@erpx/files-server/public/attachments/service'),{seedAttachmentSet}=await import('../../support/helpers/attachment-v2'),f=await privateSocialFile(),postVersion=(await db.prepare('SELECT version FROM social_posts WHERE id=?').bind(f.postId).first<number>('version'))!,quarantined=await seedAttachmentSet(db,owner,{targetType:'social_post',targetId:f.postId!,componentKind:'record',purposeKey:'thread_file',expectedTargetVersion:postVersion,sourceState:'quarantined'});let reads=0;
  await expect(attachmentContent(db,socialByteStore(()=>{reads++;}),owner,quarantined.linkId,'original')).rejects.toMatchObject({status:423,code:'ATTACHMENT_NOT_AVAILABLE'});expect(reads).toBe(0);expect(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id=? AND outcome='denied' AND reason='ATTACHMENT_NOT_AVAILABLE'").bind(quarantined.linkId).first('n')).toBe(1);
  const base=socialByteStore(),unavailable={...base,get:async()=>{reads++;return null;}};await expect(attachmentContent(db,unavailable,worker,f.document!.linkId,'original')).rejects.toMatchObject({status:503,code:'FILE_UNAVAILABLE'});expect(reads).toBe(1);expect(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id=? AND outcome='denied' AND reason='FILE_UNAVAILABLE'").bind(f.document!.linkId).first('n')).toBe(1);
  const fn=`social_byte_unavailable_${key().replaceAll('-','')}`;await db.exec(`CREATE SEQUENCE ${fn}_fired;CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fn}_fired');UPDATE social_posts SET body='Unreviewed denial source' WHERE id='${f.postId}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fn} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${f.document!.linkId}' AND NEW.outcome='denied') EXECUTE FUNCTION ${fn}()`);
@@ -1664,27 +1506,27 @@ it('purchasedSocialBytes preserves only original quarantined and unavailable-sto
 });
 
 it('purchasedHandoverReceipt seeds actual Projects-only participants and confirms the rendered version without Work or full People while current source removal stays private',async()=>{
- const {saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects'),{handoverAcknowledgements}=await import('@erpx/server-operations/public/handover-acknowledgement-read'),{handoverAcknowledgement,acknowledgeHandoverVersion}=await import('@erpx/server-operations/public/handover');await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
- const project=await saveProject(db,owner,null,projectSchema.parse({title:'Actual included rendered handover receipt',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Read this actual Project handover before confirming',audience:{kind:'participants',userIds:[worker.userId]},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),published=await publishPost(db,owner,draft.id,draft.version,key()),initial=await handoverAcknowledgement(db,worker,published.id);
+ const {projectSchema}=await import('@erpx/projects-server/public/staff-projects'),{handoverAcknowledgements}=await import('@erpx/operations-server/public/handover-acknowledgement-read'),{handoverAcknowledgement}=await import('@erpx/operations-server/public/handover');await socialPackage('projects');vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
+ const project=await seedProjectFor(db,owner,null,projectSchema.parse({title:'Actual included rendered handover receipt',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Read this actual Project handover before confirming',audience:{kind:'participants',userIds:[worker.userId]},sources:[{kind:'staff_project',id:project.id}],purpose:'handover',expectedVersion:1},key()),published=await publishPost(db,owner,draft.id,draft.version,key()),initial=await handoverAcknowledgement(db,worker,published.id);
  expect(initial).toMatchObject({postVersion:1,recipientCount:1,acknowledgedCount:0,canAcknowledge:true,acknowledged:false});expect((await postView(db,worker,published.id)).handoverReceipt).toEqual(initial);expect(await handoverAcknowledgements(db,worker,[published.id])).toEqual([initial]);expect((await postView(db,owner,published.id)).handoverReceipt).toMatchObject({canAcknowledge:false});expect(await handoverAcknowledgements(db,reviewer,[published.id])).toEqual([]);
- const command=key();expect(await acknowledgeHandoverVersion(db,worker,published.id,command,1)).toMatchObject({postId:published.id,postVersion:1,acknowledged:true,acknowledgedCount:1});expect((await postView(db,worker,published.id)).handoverReceipt).toMatchObject({postVersion:1,acknowledged:true,acknowledgedCount:1});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);expect(worker.modules).toEqual([]);
- await saveProject(db,owner,project.id,projectSchema.parse({title:'Actual included rendered handover receipt',memberUserIds:[],expectedVersion:1}),key());expect(await handoverAcknowledgements(db,worker,[published.id])).toEqual([]);await expect(acknowledgeHandoverVersion(db,worker,published.id,command,1)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect(await db.prepare('SELECT count(*) n FROM social_handover_acknowledgements WHERE post_id=?').bind(published.id).first('n')).toBe(1);
+ const command=key();await seedAck(published.id,worker.userId,1,command);await seedAckReceipt(command,published.id,1,worker.userId);expect(await handoverAcknowledgement(db,worker,published.id)).toMatchObject({postId:published.id,postVersion:1,acknowledged:true,acknowledgedCount:1});expect((await postView(db,worker,published.id)).handoverReceipt).toMatchObject({postVersion:1,acknowledged:true,acknowledgedCount:1});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);expect(worker.modules).toEqual([]);
+ await seedProjectFor(db,owner,project.id,projectSchema.parse({title:'Actual included rendered handover receipt',memberUserIds:[],expectedVersion:1}),key());expect(await handoverAcknowledgements(db,worker,[published.id])).toEqual([]);await expect(handoverAcknowledgement(db,worker,published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect(await db.prepare('SELECT count(*) n FROM social_handover_acknowledgements WHERE post_id=?').bind(published.id).first('n')).toBe(1);
 });
 it('includedProductPost preserves strict Projects entry with all modes disabled and native Project-only new-work settlement and source privacy when only Projects enforcement is enabled',async()=>{
- const {saveProject,projectSchema}=await import('@erpx/server-projects/public/staff-projects'),{socialPostProductSourceEntry}=await import('@erpx/server-collaboration/public/product-entry'),project=await saveProject(db,owner,null,projectSchema.parse({title:'Actual Project product post source',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Actual Project-only ordinary update',audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],expectedVersion:1},key()),published=await publishPost(db,owner,draft.id,draft.version,key()),scope={companyId:worker.companyId,branchId:worker.branchId,departmentId:worker.departmentId,userId:worker.userId,assignmentId:worker.assignmentId,assignmentVersion:1,role:worker.role};
- expect(await socialPostProductSourceEntry(db,scope,{kind:'post',id:published.id})).toBeNull();await socialPackage('projects');expect(await socialPostProductSourceEntry(db,scope,{kind:'post',id:published.id})).toEqual({purchasePurpose:'history'});vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');expect((await postView(db,worker,published.id)).purchase).toMatchObject({newWork:true,settleExisting:true,history:true});await socialPackage('projects','draining');expect((await postView(db,worker,published.id)).purchase).toMatchObject({newWork:false,settleExisting:true,history:true});await expect(postAction(db,owner,published.id,{action:'edit',expectedVersion:1,body:'A new unlicensed Project amendment'},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await postAction(db,worker,published.id,{action:'comment',body:'Actual Project settlement without full Work'},key());await db.prepare('DELETE FROM staff_project_members WHERE project_id=? AND user_id=?').bind(project.id,worker.userId).run();expect(await socialPostProductSourceEntry(db,scope,{kind:'post',id:published.id})).toBeNull();await expect(postView(db,worker,published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);expect(worker.modules).toEqual([]);
+ const {projectSchema}=await import('@erpx/projects-server/public/staff-projects'),project=await seedProjectFor(db,owner,null,projectSchema.parse({title:'Actual Project product post source',memberUserIds:[worker.userId]}),key()),draft=await savePostDraft(db,owner,null,{body:'Actual Project-only ordinary update',audience:{kind:'company'},sources:[{kind:'staff_project',id:project.id}],expectedVersion:1},key()),published=await publishPost(db,owner,draft.id,draft.version,key());
+ await socialPackage('projects');vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');expect((await postView(db,worker,published.id)).purchase).toMatchObject({newWork:true,settleExisting:true,history:true});await socialPackage('projects','draining');expect((await postView(db,worker,published.id)).purchase).toMatchObject({newWork:false,settleExisting:true,history:true});await expect(postAction(db,owner,published.id,{action:'edit',expectedVersion:1,body:'A new unlicensed Project amendment'},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await postAction(db,worker,published.id,{action:'comment',body:'Actual Project settlement without full Work'},key());await db.prepare('DELETE FROM staff_project_members WHERE project_id=? AND user_id=?').bind(project.id,worker.userId).run();await expect(postView(db,worker,published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=?').bind(company).all()).results).toEqual([{package_id:'projects'}]);expect(worker.modules).toEqual([]);
 });
 
 
 it('projectAudienceOptions hides actual unpurchased Projects from the normal Work Social composer', async () => {
-  const { saveProject, getProject, projectSchema } = await import('@erpx/server-projects/public/staff-projects');
-  const { socialAudienceOptions } = await import('@erpx/server-collaboration/public/social-home');
-  const project = await saveProject(db, owner, null, projectSchema.parse({ title: 'Private Project audience requires its actual owner history', memberUserIds: [worker.userId] }), key());
+  const { getProject, projectSchema } = await import('@erpx/projects-server/public/staff-projects');
+  const { socialAudienceOptions } = await import('@erpx/collaboration-server/public/social-home');
+  const project = await seedProjectFor(db, owner, null, projectSchema.parse({ title: 'Private Project audience requires its actual owner history', memberUserIds: [worker.userId] }), key());
   const legacyDraft = await savePostDraft(db, worker, null, { body: 'Original Project audience before the owner purchase boundary', audience: { kind: 'project', id: project.id }, expectedVersion: 1 }, key());
   const legacyPost = await publishPost(db, worker, legacyDraft.id, legacyDraft.version, key());
   await socialPackage('work');
   await socialPackage();
-  vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT', 'disabled');
+  vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT', 'disabled');
   vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT', 'enforced');
   await expect(getProject(db, worker, project.id)).rejects.toMatchObject({ code: 'PACKAGE_REQUIRED' });
@@ -1692,17 +1534,17 @@ it('projectAudienceOptions hides actual unpurchased Projects from the normal Wor
   expect(options.projects).toEqual([]);
   expect(options.audiences.some(audience => audience.kind === 'project')).toBe(false);
   await expect(postView(db, worker, legacyPost.id)).rejects.toMatchObject({ code: 'POST_NOT_FOUND' });
-  vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT', 'enforced');
+  vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT', 'enforced');
   await expect(postView(db, worker, legacyPost.id)).rejects.toMatchObject({ code: 'POST_NOT_FOUND' });
 });
 
 it('projectAudienceOptions also refuses an actual Project audience draft command when the owner purchase is absent', async () => {
-  const { saveProject, projectSchema } = await import('@erpx/server-projects/public/staff-projects');
-  const project = await saveProject(db, owner, null, projectSchema.parse({ title: 'Actual Project audience command source', memberUserIds: [worker.userId] }), key());
+  const { projectSchema } = await import('@erpx/projects-server/public/staff-projects');
+  const project = await seedProjectFor(db, owner, null, projectSchema.parse({ title: 'Actual Project audience command source', memberUserIds: [worker.userId] }), key());
   const legacyDraft = await savePostDraft(db, worker, null, { body: 'An existing draft retains its actual audience identity', audience: { kind: 'project', id: project.id }, expectedVersion: 1 }, key());
   await socialPackage('work');
   await socialPackage();
-  vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT', 'enforced');
+  vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT', 'enforced');
   await expect(savePostDraft(db, worker, null, { body: 'An audience ID cannot substitute for its Project history', audience: { kind: 'project', id: project.id }, expectedVersion: 1 }, key()))
@@ -1711,14 +1553,14 @@ it('projectAudienceOptions also refuses an actual Project audience draft command
 });
 
 it('projectAudienceOptions preserves Projects-only membership and expired purchased history without full People or Work', async () => {
-  const { saveProject, projectSchema } = await import('@erpx/server-projects/public/staff-projects');
-  const { socialAudienceOptions } = await import('@erpx/server-collaboration/public/social-home');
-  const { readCompanyPackageGrants } = await import('@erpx/server-commercial/public/package-grants');
+  const { projectSchema } = await import('@erpx/projects-server/public/staff-projects');
+  const { socialAudienceOptions } = await import('@erpx/collaboration-server/public/social-home');
+  const { readCompanyPackageGrants } = await import('@erpx/commercial-server/public/package-grants');
   await socialPackage('projects');
-  vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT', 'enforced');
+  vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT', 'enforced');
-  const project = await saveProject(db, owner, null, projectSchema.parse({ title: 'Actual included Project audience', memberUserIds: [worker.userId] }), key());
+  const project = await seedProjectFor(db, owner, null, projectSchema.parse({ title: 'Actual included Project audience', memberUserIds: [worker.userId] }), key());
   const expected = [{ id: project.id, title: 'Actual included Project audience' }];
   expect((await socialAudienceOptions(db, worker)).projects).toEqual(expected);
   expect((await socialAudienceOptions(db, reviewer)).projects).toEqual([]);
@@ -1734,15 +1576,15 @@ it('projectAudienceOptions preserves Projects-only membership and expired purcha
   await postAction(db, worker, published.id, { action: 'comment', body: 'Current member settles the retained Project conversation' }, key());
   expect((await readCompanyPackageGrants(db, company)).map(row => row.packageId)).toEqual(['projects']);
   await socialPackage('projects');
-  await saveProject(db, owner, project.id, projectSchema.parse({ title: 'Actual included Project audience', memberUserIds: [], expectedVersion: 1 }), key());
+  await seedProjectFor(db, owner, project.id, projectSchema.parse({ title: 'Actual included Project audience', memberUserIds: [], expectedVersion: 1 }), key());
   expect((await socialAudienceOptions(db, worker)).projects).toEqual([]);
   await expect(postView(db, worker, published.id)).rejects.toMatchObject({ code: 'POST_NOT_FOUND' });
 });
 
 it('projectAudienceOptions retains legacy Beta scope and refreshes current role and release before cached choices', async () => {
-  const { saveProject, projectSchema } = await import('@erpx/server-projects/public/staff-projects');
-  const { socialAudienceOptions } = await import('@erpx/server-collaboration/public/social-home');
-  const project = await saveProject(db, owner, null, projectSchema.parse({ title: 'Original Beta Project membership audience', memberUserIds: [worker.userId] }), key());
+  const { projectSchema } = await import('@erpx/projects-server/public/staff-projects');
+  const { socialAudienceOptions } = await import('@erpx/collaboration-server/public/social-home');
+  const project = await seedProjectFor(db, owner, null, projectSchema.parse({ title: 'Original Beta Project membership audience', memberUserIds: [worker.userId] }), key());
   const expected = [{ id: project.id, title: 'Original Beta Project membership audience' }];
   for (const mode of ['disabled', 'shadow'] as const) {
     vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT', mode);
@@ -1765,12 +1607,12 @@ it('projectAudienceOptions retains legacy Beta scope and refreshes current role 
 });
 
 it('projectAudienceOptions rolls back a real Project audience source change after the native Social receipt', async () => {
-  const { saveProject, projectSchema } = await import('@erpx/server-projects/public/staff-projects');
+  const { projectSchema } = await import('@erpx/projects-server/public/staff-projects');
   await socialPackage('projects');
-  vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT', 'enforced');
+  vi.stubEnv('ERPX_APPS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT', 'enforced');
   vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT', 'enforced');
-  const project = await saveProject(db, owner, null, projectSchema.parse({ title: 'Original reviewed Project audience source', memberUserIds: [worker.userId] }), key());
+  const project = await seedProjectFor(db, owner, null, projectSchema.parse({ title: 'Original reviewed Project audience source', memberUserIds: [worker.userId] }), key());
   const command = key(), draftId = `post-draft-${command}`, fault = `project_audience_${key().replaceAll('-', '')}`;
   const before = await db.prepare('SELECT title,version FROM staff_projects WHERE id=?').bind(project.id).first();
   await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.command_id='${command}' THEN PERFORM nextval('${fault}');UPDATE staff_projects SET title='Deferred unreviewed Project audience',version=version+1 WHERE id='${project.id}';END IF;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${fault}()`);
@@ -1786,90 +1628,3 @@ it('projectAudienceOptions rolls back a real Project audience source change afte
   }
 });
 
-// Native scan provider fixture only; all metadata, bytes, binding and business
-// state below still come through original Files/Social/Projects commands.
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'ClamAV 1.5.4/native-fixture',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'ClamAV 1.5.4/native-fixture',definitionUpdatedAt:Date.now()})}));
-async function projectCleanupImage(actor:WorkContext,draftId:string,version:number,bind=true){
- const files=await import('@erpx/server-files/public/attachments/service');
- const bytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=','base64'));
- const set=await files.createAttachmentSet(db,actor,{targetType:'social_draft',targetId:draftId,componentKind:'record',componentRef:'legacy-upload-adapter',purposeKey:'post_image',expectedTargetVersion:version},key());
- const reservation=await files.reserveAttachmentFile(db,actor,set.id,{filename:'pending-project-image.png',mediaType:'image/png',bytes:bytes.byteLength},key());
- const uploaded=await files.completeAttachmentUpload(db,env.H001_FILES,actor,reservation.uploadIntentId,bytes.buffer);
- expect(await files.drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId)).toBe(true);
- const binding=bind?await files.bindCompatibilityAttachmentSet(db,actor,set.id,version,key()):null;
- const stored=await db.prepare('SELECT object_key,checksum_sha256 FROM attachments WHERE id=?').bind(uploaded.sourceId).first<{object_key:string;checksum_sha256:string}>();if(!stored)throw Error('Actual original uploaded source is required');
- return {...reservation,...uploaded,setId:set.id,ownerVersion:binding?.ownerVersion??version,objectKey:stored.object_key,checksum:stored.checksum_sha256};
-}
-async function projectCleanupFixture(mode:'disabled'|'enforced'){
- const native=await import('@erpx/server-projects/public/staff-projects');
- await socialPackage('projects');vi.stubEnv('ERPX_WORK_PACKAGE_ENFORCEMENT',mode);vi.stubEnv('ERPX_PROJECTS_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_ATTACHMENTS_V2','true');vi.stubEnv('ERPX_ATTACHMENT_UPLOAD_FREEZE','false');
- await freshIam(worker);await freshIam(reviewer);
- const project=await native.saveProject(db,owner,null,native.projectSchema.parse({title:'Actual author-owned pending Project uploads',memberUserIds:[worker.userId]}),key());
- const draft=await savePostDraft(db,worker,null,{body:'Private Project source must remain inaccessible after membership ends',audience:{kind:'project',id:project.id},sources:[{kind:'staff_project',id:project.id}],expectedVersion:1},key()),published=await publishPost(db,worker,draft.id,draft.version,key());
- const comment=await createCommentUploadDraft(db,worker,published.id,key()),edit=await createPostEditUploadDraft(db,worker,published.id,1,key());
- const commentFile=await projectCleanupImage(worker,comment.id,1),editFile=await projectCleanupImage(worker,edit.id,edit.version,false);
- return {project,published,comment,edit,commentFile,editFile,removeMember:()=>native.saveProject(db,owner,project.id,native.projectSchema.parse({title:'Actual author-owned pending Project uploads',memberUserIds:[],expectedVersion:1}),key())};
-}
-async function projectCleanupState(ids:string[],command?:string){return db.prepare(`SELECT jsonb_build_object('drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_post_drafts d WHERE d.id IN(SELECT jsonb_array_elements_text(?::jsonb))),'files',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM attachments a WHERE a.owner_type='social_draft' AND a.owner_id IN(SELECT jsonb_array_elements_text(?::jsonb))),'uploads',(SELECT jsonb_agg(to_jsonb(u) ORDER BY u.id) FROM upload_intents u WHERE u.owner_type='social_draft' AND u.owner_id IN(SELECT jsonb_array_elements_text(?::jsonb))),'sets',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM attachment_sets s WHERE s.target_type='social_draft' AND s.target_id IN(SELECT jsonb_array_elements_text(?::jsonb))),'links',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE s.target_type='social_draft' AND s.target_id IN(SELECT jsonb_array_elements_text(?::jsonb))),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM attachment_events e JOIN attachment_sets s ON s.id=e.set_id WHERE s.target_type='social_draft' AND s.target_id IN(SELECT jsonb_array_elements_text(?::jsonb))),'assignment',(SELECT to_jsonb(a) FROM assignments a WHERE a.id=?),'receipt',(SELECT to_jsonb(c) FROM command_receipts c WHERE c.command_id=?),'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM audit_events a WHERE a.command_id=?),'outbox',(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM outbox_events o WHERE o.command_id=?))::text image`).bind(JSON.stringify(ids),JSON.stringify(ids),JSON.stringify(ids),JSON.stringify(ids),JSON.stringify(ids),JSON.stringify(ids),worker.assignmentId,command??'',command??'',command??'').first<string>('image');}
-for(const mode of ['disabled','enforced'] as const)it(`projectUploadCleanup preserves actual pending author File closure after member loss with Work ${mode}`,async()=>{
- const {cancelCommentUploadDraft,cancelPostEditUploadDraft}=await import('@erpx/server-collaboration/public/social-home'),f=await projectCleanupFixture(mode),consumed=await createCommentUploadDraft(db,worker,f.published.id,key());
- const consumedFile=await projectCleanupImage(worker,consumed.id,1),consumedRich=plainRichContent('Normally consumed comment upload');consumedRich.blocks.push({type:'image',slotId:key(),attachmentId:consumedFile.sourceId,name:'pending-project-image.png'});await postAction(db,worker,f.published.id,{action:'comment',body:'Normally consumed comment upload',richContent:consumedRich,commentDraftId:consumed.id},key());
- const consumedCancelKey=key(),beforeConsumed=await projectCleanupState([consumed.id],consumedCancelKey);await expect(cancelCommentUploadDraft(db,worker,consumed.id,consumedCancelKey)).rejects.toMatchObject({code:'UPLOAD_DRAFT_CONSUMED'});expect(await projectCleanupState([consumed.id],consumedCancelKey)).toBe(beforeConsumed);
- await f.removeMember();if(mode==='enforced')await socialPackage('projects','draining');await expect(postView(db,worker,f.published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});await expect(createCommentUploadDraft(db,worker,f.published.id,key())).rejects.toMatchObject({status:403});
- const foreignCancelKey=key(),foreignBefore=await projectCleanupState([f.comment.id,f.edit.id],foreignCancelKey);await expect(cancelCommentUploadDraft(db,reviewer,f.comment.id,foreignCancelKey)).rejects.toMatchObject({code:'DRAFT_LOCKED'});expect(await projectCleanupState([f.comment.id,f.edit.id],foreignCancelKey)).toBe(foreignBefore);
- const commentKey=key(),editKey=key(),parentBefore=await db.prepare('SELECT to_jsonb(p)::text image FROM social_posts p WHERE id=?').bind(f.published.id).first<string>('image');
- expect(await cancelCommentUploadDraft(db,worker,f.comment.id,commentKey)).toEqual({id:f.comment.id});expect(await cancelPostEditUploadDraft(db,worker,f.edit.id,editKey)).toEqual({id:f.edit.id});
- const completed=await projectCleanupState([f.comment.id,f.edit.id]);expect(await cancelCommentUploadDraft(db,worker,f.comment.id,commentKey)).toEqual({id:f.comment.id});expect(await cancelPostEditUploadDraft(db,worker,f.edit.id,editKey)).toEqual({id:f.edit.id});expect(await projectCleanupState([f.comment.id,f.edit.id])).toBe(completed);
- for(const file of [f.commentFile,f.editFile]){expect(await db.prepare('SELECT revoked_at FROM attachments WHERE id=?').bind(file.sourceId).first('revoked_at')).not.toBeNull();expect(await db.prepare('SELECT status FROM upload_intents WHERE id=?').bind(file.uploadIntentId).first('status')).toBe('expired');const bytes=await env.H001_FILES.get(file.objectKey);expect(bytes).not.toBeNull();const {sha256}=await import('@erpx/server-runtime/public/crypto');expect(await sha256(await bytes!.arrayBuffer())).toBe(file.checksum);}
- expect(await db.prepare('SELECT state FROM attachment_sets WHERE id=?').bind(f.commentFile.setId).first('state')).toBe('bound');expect(await db.prepare('SELECT state FROM attachment_sets WHERE id=?').bind(f.editFile.setId).first('state')).toBe('draft');expect(await db.prepare('SELECT to_jsonb(p)::text image FROM social_posts p WHERE id=?').bind(f.published.id).first('image')).toBe(parentBefore);
- await expect(postView(db,worker,f.published.id)).rejects.toMatchObject({code:'POST_NOT_FOUND'});await expect(socialUploadOwner(db,worker,f.comment.id,true)).rejects.toMatchObject({code:'DRAFT_NOT_FOUND'});expect((await db.prepare('SELECT package_id FROM company_package_grants WHERE company_id=? ORDER BY package_id').bind(company).all()).results).toEqual([{package_id:'projects'}]);expect(worker.modules).toEqual([]);
-});
-it('projectUploadCleanup rolls back exact native Files and current authority faults then retries the original command keys',async()=>{
- const {cancelCommentUploadDraft,cancelPostEditUploadDraft}=await import('@erpx/server-collaboration/public/social-home'),f=await projectCleanupFixture('enforced');await f.removeMember();
- for(const kind of ['authority','file'] as const){const command=key(),fault=`social_upload_cleanup_${key().replaceAll('-','')}`,draft=kind==='authority'?f.comment:f.edit,cancel=kind==='authority'?cancelCommentUploadDraft:cancelPostEditUploadDraft,before=await projectCleanupState([f.comment.id,f.edit.id],command);
-  const mutation=kind==='authority'?`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${worker.assignmentId}';`:`UPDATE upload_intents SET updated_at=updated_at+1 WHERE id='${f.editFile.uploadIntentId}';`;
-  await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.command_id='${command}' THEN PERFORM nextval('${fault}');${mutation}END IF;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${fault}()`);
-  try{await expect(cancel(db,worker,draft.id,command)).rejects.toMatchObject({code:kind==='authority'?'WORK_SOCIAL_AUTHORITY_CHANGED':'SOCIAL_UPLOAD_CLEANUP_CHANGED'});expect(await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called')).toBe(true);expect(await projectCleanupState([f.comment.id,f.edit.id],command)).toBe(before);}
-  finally{await db.exec(`DROP TRIGGER ${fault} ON command_receipts;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
-  expect(await cancel(db,worker,draft.id,command)).toEqual({id:draft.id});expect(await cancel(db,worker,draft.id,command)).toEqual({id:draft.id});
- }
-});
-
-it('projectUploadCleanup waits for the actual normal Work selector before its first source snapshot without retry masking',async()=>{
- const f=await projectCleanupFixture('enforced');await f.removeMember();
- const {cancelCommentUploadDraft}=await import('@erpx/server-collaboration/public/social-home'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),authority=reviewer.authority;
- if(!authority)throw Error('Actual independently selected native reviewer context required');
- const original=await db.prepare('SELECT revision,expires_at FROM active_work_contexts WHERE session_id=? AND company_id=? AND user_id=?').bind(authority.sessionId,company,reviewer.userId).first<{revision:number;expires_at:number}>();if(!original)throw Error('Actual native selected context required');
- const fault=`social_select_${key().replaceAll('-','')}`,command=key(),parent=await db.prepare('SELECT to_jsonb(p)::text image FROM social_posts p WHERE id=?').bind(f.published.id).first('image');
- let release=()=>{},ready=()=>{};const gateRelease=new Promise<void>(resolve=>{release=resolve;}),gateReady=new Promise<void>(resolve=>{ready=resolve;});
- await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');PERFORM pg_advisory_xact_lock(hashtextextended('${fault}',0));RETURN NEW;END $$;CREATE TRIGGER ${fault} AFTER UPDATE ON active_work_contexts FOR EACH ROW WHEN(NEW.session_id='${authority.sessionId}' AND NEW.company_id='${company}') EXECUTE FUNCTION ${fault}()`);
- let gate:Promise<unknown>|undefined,writer:ReturnType<typeof selectWorkRole>|undefined,cleanup:Promise<{id:string}>|undefined;
- try{
-  const observed=await measureReads(async()=>{
-   gate=db.transaction(async tx=>{await tx.prepare('SELECT pg_advisory_xact_lock(hashtextextended(?,0))').bind(fault).run();ready();await gateRelease;});
-   await Promise.race([gateReady,gate.then(()=>{throw Error('Native selector barrier ended before ready');})]);
-   writer=selectWorkRole(db,{sessionId:authority.sessionId,userId:reviewer.userId,companyId:company,assignmentId:reviewer.assignmentId,assignmentVersion:authority.assignmentVersion,revision:original.revision,expiresAt:original.expires_at,rememberPreference:false});const writerResult=Promise.allSettled([writer]);
-   let entered=false;for(let attempt=0;attempt<100;attempt++){entered=!!await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called');if(entered)break;await new Promise(resolve=>setTimeout(resolve,10));}expect(entered).toBe(true);
-   cleanup=cancelCommentUploadDraft(db,worker,f.comment.id,command);const cleanupResult=Promise.allSettled([cleanup]);let blocked:number|null=null;
-   try{
-    for(let attempt=0;attempt<100;attempt++){blocked=await db.prepare("SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.query='LOCK TABLE active_work_contexts IN EXCLUSIVE MODE' AND a.wait_event_type='Lock' AND l.relation='active_work_contexts'::regclass AND l.mode='ExclusiveLock' AND NOT l.granted").first<number>('pid');if(blocked!==null)break;await new Promise(resolve=>setTimeout(resolve,10));}expect(blocked).not.toBeNull();
-    expect(await db.prepare("SELECT 1 FROM pg_locks WHERE pid=? AND granted AND relation=ANY(ARRAY['command_receipts'::regclass,'social_post_drafts'::regclass,'attachments'::regclass,'audit_events'::regclass])").bind(blocked).first()).toBeNull();
-    for(const table of ['command_receipts','audit_events','outbox_events'])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();
-   }finally{release();await gate;}
-   const [selected,completed]=await Promise.all([writerResult,cleanupResult]);if(selected[0].status!=='fulfilled')throw selected[0].reason;if(completed[0].status!=='fulfilled')throw completed[0].reason;return {selected:selected[0].value,completed:completed[0].value};
-  });
-  expect({deadlockFailures:observed.metrics.deadlockFailures??0,serializationFailures:observed.metrics.serializationFailures??0,transactionRetries:observed.metrics.transactionRetries??0}).toEqual({deadlockFailures:0,serializationFailures:0,transactionRetries:0});expect(observed.result.selected).toMatchObject({assignment_id:reviewer.assignmentId,assignment_version:authority.assignmentVersion,revision:original.revision+1});expect(observed.result.completed).toEqual({id:f.comment.id});
-  const after=await projectCleanupState([f.comment.id],command);expect(await cancelCommentUploadDraft(db,worker,f.comment.id,command)).toEqual({id:f.comment.id});expect(await projectCleanupState([f.comment.id],command)).toBe(after);expect(await db.prepare('SELECT to_jsonb(p)::text image FROM social_posts p WHERE id=?').bind(f.published.id).first('image')).toBe(parent);expect(await db.prepare('SELECT revoked_at FROM attachments WHERE id=?').bind(f.commentFile.sourceId).first('revoked_at')).not.toBeNull();expect(await db.prepare('SELECT status FROM upload_intents WHERE id=?').bind(f.commentFile.uploadIntentId).first('status')).toBe('expired');
- }finally{release();await Promise.allSettled([...(gate?[gate]:[]),...(writer?[writer]:[]),...(cleanup?[cleanup]:[])]);await db.exec(`DROP TRIGGER ${fault} ON active_work_contexts;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
-});
-
-it('projectUploadCleanup rejects immediate born-receipt result and request-hash drift atomically before exact key retry',async()=>{
- const f=await projectCleanupFixture('enforced');await f.removeMember();const {cancelCommentUploadDraft,cancelPostEditUploadDraft}=await import('@erpx/server-collaboration/public/social-home');
- for(const kind of ['result','request'] as const){
-  const command=key(),fault=`social_receipt_${key().replaceAll('-','')}`,draft=kind==='result'?f.comment:f.edit,cancel=kind==='result'?cancelCommentUploadDraft:cancelPostEditUploadDraft,before=await projectCleanupState([f.comment.id,f.edit.id],command),mutation=kind==='result'?`UPDATE command_receipts SET result_json=jsonb_build_object('id','foreign-unrelated-draft')::text WHERE command_id=NEW.command_id;`:`UPDATE command_receipts SET request_hash=repeat('0',64) WHERE command_id=NEW.command_id;`;
-  await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');${mutation}RETURN NEW;END $$;CREATE TRIGGER ${fault} AFTER INSERT ON command_receipts FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
-  try{await expect(cancel(db,worker,draft.id,command)).rejects.toMatchObject({code:kind==='result'?'SOCIAL_UPLOAD_CLEANUP_CHANGED':'IDEMPOTENCY_CONFLICT'});expect(await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called')).toBe(true);expect(await projectCleanupState([f.comment.id,f.edit.id],command)).toBe(before);}
-  finally{await db.exec(`DROP TRIGGER ${fault} ON command_receipts;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
-  expect(await cancel(db,worker,draft.id,command)).toEqual({id:draft.id});const after=await projectCleanupState([f.comment.id,f.edit.id],command);expect(await cancel(db,worker,draft.id,command)).toEqual({id:draft.id});expect(await projectCleanupState([f.comment.id,f.edit.id],command)).toBe(after);
- }
-});

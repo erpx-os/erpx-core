@@ -6,20 +6,21 @@ import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
 import {workplaceAttachmentOwner,legalAttachmentOwner,controlAccount,type WorkplaceAttachmentTuple} from "../../support/helpers/engineering-workplace-platform-attachment-owners";
 import ownerMatrix from "../../catalogue/engineering-attachment-owner-cases.json";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-import {loadIamAuthority} from "@erpx/server-identity_access/public/iam-store";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {loadIamAuthority} from "@erpx/identity-access-server/public/iam-store";
 import {attachmentBindingState} from "../../support/helpers/attachment-v2";
-import {requiresSanitizedEvidenceAttestation} from "@erpx/server-files/public/attachments/finance-operations-policy";
-import {attachmentContent,attachmentLinkStatus,attestAttachmentSetSanitized,bindRecordAttachmentSet,completeAttachmentUpload,createAttachmentSet,drainAttachmentScans,listAttachmentSets,prepareAttachmentBinding,reserveAttachmentFile,createAttachmentPublication,approveAttachmentPublication,publicAttachmentPublication} from "@erpx/server-files/public/attachments/service";
-import {uploadDocument,documentExport} from "@erpx/server-legal/public/legal/documents";
-import {legalCommand,detail as legalDetail} from "@erpx/server-legal/public/legal/service";
-import {portalUpload,portalDetail} from "@erpx/server-legal/public/legal/portal";
+import {requiresSanitizedEvidenceAttestation} from "@erpx/files-server/public/attachments/finance-operations-policy";
+import {attachmentContent,attachmentLinkStatus,attestAttachmentSetSanitized,bindRecordAttachmentSet,completeAttachmentUpload,createAttachmentSet,drainAttachmentScans,listAttachmentSets,prepareAttachmentBinding,reserveAttachmentFile,createAttachmentPublication,approveAttachmentPublication,publicAttachmentPublication} from "@erpx/files-server/public/attachments/service";
+import {uploadDocument,documentExport} from "@erpx/legal-server/public/legal/documents";
+import {legalCommand,detail as legalDetail} from "@erpx/legal-server/public/legal/service";
+import {portalUpload} from "@erpx/legal-server/public/legal/portal";
+import {portalDetail} from "@erpx/legal-server/adapters/legal/portal";
 
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 // Declared clean scanner fixture only. Bytes, signature detection, real preview
 // rendering, private storage and all owner authorization/binding are native.
 // The compiled release scanner is independently required by the release gate.
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({
+vi.mock("@erpx/files-server/public/attachments/scanner",()=>({
  attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'Declared engineering scanner fixture',definitionUpdatedAt:Date.now(),error:null}),
  scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'Declared engineering scanner fixture',definitionUpdatedAt:Date.now()}),
 }));
@@ -45,6 +46,8 @@ async function storedEvidence(sourceId:string,actor:WorkContext,targetType:strin
 describe('Workplace and Platform File Sources owner intake',()=>{
  it.each(tuples.filter(row=>row.targetType!=='legal_item').map(row=>[row.id,row] as const))('proves authorized intake scan binding reload and revocation for %s',async(_id,tuple)=>{
   const owner=await workplaceAttachmentOwner(tuple),actor=owner.actor;if(actor.role!=='external_customer')actor.iam=await loadIamAuthority(db,actor.companyId,actor.userId,actor.role,actor.authority?.sessionId);
+  const nativeBrandReader=['holding_brand','branch_brand','company_storefront_brand'].includes(tuple.targetType);
+  const legacyPrivateReader=!nativeBrandReader&&!['messaging_room','support_incident','support_ticket'].includes(tuple.targetType);
   const input={targetType:tuple.targetType,targetId:owner.targetId,componentKind:tuple.componentKind,purposeKey:tuple.purposeKey,componentRef:owner.componentRef??undefined,expectedTargetVersion:owner.version},setKey=key(),fileInput={filename:'synthetic-reviewed-evidence.png',mediaType:'image/png',bytes:png.byteLength,caption:'Reviewed sanitized synthetic business artifact only.'};
   await expect(createAttachmentSet(db,actor,{...input,expectedTargetVersion:owner.version+1},key())).rejects.toMatchObject({code:'ATTACHMENT_TARGET_CHANGED'});
   const set=await createAttachmentSet(db,actor,input,setKey);expect(await createAttachmentSet(db,actor,input,setKey)).toMatchObject({id:set.id,state:'draft'});
@@ -52,7 +55,10 @@ describe('Workplace and Platform File Sources owner intake',()=>{
   await expect(reserveAttachmentFile(db,actor,set.id,{...fileInput,caption:'Different reviewed payload'},reservationKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
   const extraSet=await createAttachmentSet(db,actor,{...input,componentRef:`${owner.componentRef??'record'}:revocation-intake`},key()),extra=await reserveAttachmentFile(db,actor,extraSet.id,fileInput,key()),body=Uint8Array.from(png).buffer;
   const uploaded=await completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,body);expect(uploaded).toMatchObject({state:'quarantined',status:'scan_pending'});expect((await completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,body)).sourceId).toBe(uploaded.sourceId);
-  await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({code:'ATTACHMENT_NOT_AVAILABLE'});expect(await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId)).toBe(true);
+  if (legacyPrivateReader) {
+    await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({code:'ATTACHMENT_NOT_AVAILABLE'});
+  }
+  expect(await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId)).toBe(true);
   expect(await attachmentLinkStatus(db,actor,reserved.attachmentLinkId)).toMatchObject({sourceState:'available',linkState:'draft',bindable:true,previewAvailable:true,scan:{lastResult:'clean',lastError:null}});
   await storedEvidence(uploaded.sourceId,actor,tuple.targetType,owner.targetId,tuple.purposeKey,png);expect(await db.prepare('SELECT status,checksum_sha256,actual_bytes FROM upload_intents WHERE id=?').bind(reserved.uploadIntentId).first()).toEqual({status:'ready',checksum_sha256:checksum,actual_bytes:png.byteLength});
   const command=key(),bind=()=>owner.bindAction?owner.bindAction(set.id,command,uploaded.sourceId):bindRecordAttachmentSet(db,actor,set.id,owner.version,command);
@@ -83,14 +89,25 @@ describe('Workplace and Platform File Sources owner intake',()=>{
   if(tuple.targetType==='messaging_room')expect(await db.prepare('SELECT body FROM messaging_messages WHERE id=?').bind(`message-${command}`).first('body')).toBe('Synthetic scanned evidence attached to this real message');
   if(tuple.targetType==='customer_access_binding')expect(await db.prepare('SELECT action,status FROM customer_portal_actions WHERE binding_id=?').bind(owner.targetId).first()).toEqual({action:'request_support',status:'recorded'});
   const reloaded=await listAttachmentSets(db,actor,{targetType:tuple.targetType,targetId:owner.targetId,purposeKey:tuple.purposeKey,componentKind:tuple.componentKind});expect(reloaded.filter(row=>row.state==='bound')).toHaveLength(1);expect(reloaded.find(row=>row.id===set.id)).toMatchObject({state:'bound',links:[expect.objectContaining({id:reserved.attachmentLinkId,sourceId:uploaded.sourceId,sourceState:'available',linkState:'bound'})]});
+  // Signed Rust fixtures own private Brand, Messaging and Support byte and denial assertions.
+  if (legacyPrivateReader) {
   const original=await attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original'),preview=await attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'preview');expect(Buffer.from(await original.object.arrayBuffer())).toEqual(png);expect(preview.mediaType).toBe('image/webp');expect((await preview.object.arrayBuffer()).byteLength).toBeGreaterThan(0);
+  } else if (nativeBrandReader) {
+    await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:503,code:'BRAND_FILES_NATIVE_REQUIRED'});
+  }
   if(tuple.componentKind==='publication'){
    const publication=await createAttachmentPublication(db,env.H001_FILES,actor,{sourceLinkId:reserved.attachmentLinkId,targetType:tuple.targetType,targetId:owner.targetId,altText:'Synthetic reviewed Company identity',ordinal:0},key());expect(publication!.state).toBe('draft');await expect(publicAttachmentPublication(db,env.H001_FILES,String(publication!.id))).rejects.toMatchObject({status:404});await expect(approveAttachmentPublication(db,actor,String(publication!.id),key())).rejects.toMatchObject({code:'INDEPENDENT_PUBLICATION_REVIEW'});
    const reviewer={...actor,userId:actor.userId+'-brand-reviewer',assignmentId:key()};await db.prepare("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,scope_kind) VALUES(?,?,'holding_owner','[]',?,0,9999999999999,'holding')").bind(reviewer.assignmentId,reviewer.userId,actor.companyId).run();reviewer.iam=await loadIamAuthority(db,reviewer.companyId,reviewer.userId,reviewer.role);await approveAttachmentPublication(db,reviewer,String(publication!.id),key());const publicFile=await publicAttachmentPublication(db,env.H001_FILES,String(publication!.id));expect((await publicFile.object.arrayBuffer()).byteLength).toBeGreaterThan(0);
   }
-  expect(await listAttachmentSets(db,foreignActor,{targetType:tuple.targetType,targetId:owner.targetId})).toEqual([]);await expect(attachmentContent(db,env.H001_FILES,foreignActor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:404});await expect(reserveAttachmentFile(db,foreignActor,set.id,fileInput,key())).rejects.toMatchObject({status:404});
+  expect(await listAttachmentSets(db,foreignActor,{targetType:tuple.targetType,targetId:owner.targetId})).toEqual([]);
+  await expect(attachmentContent(db,env.H001_FILES,foreignActor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:404});
+  await expect(reserveAttachmentFile(db,foreignActor,set.id,fileInput,key())).rejects.toMatchObject({status:404});
   if(owner.revoke)await owner.revoke();else await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),actor.assignmentId).run();
-  await expect(listAttachmentSets(db,actor,{targetType:tuple.targetType,targetId:owner.targetId})).rejects.toMatchObject({status:404});await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:404});await expect(createAttachmentSet(db,actor,input,key())).rejects.toMatchObject({status:404});await expect(completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,body)).rejects.toMatchObject({status:404});await expect(completeAttachmentUpload(db,env.H001_FILES,actor,extra.uploadIntentId,body)).rejects.toMatchObject({status:404});
+  await expect(listAttachmentSets(db,actor,{targetType:tuple.targetType,targetId:owner.targetId})).rejects.toMatchObject({status:404});
+  if (legacyPrivateReader) {
+    await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:404});
+  }
+  await expect(createAttachmentSet(db,actor,input,key())).rejects.toMatchObject({status:404});await expect(completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,body)).rejects.toMatchObject({status:404});await expect(completeAttachmentUpload(db,env.H001_FILES,actor,extra.uploadIntentId,body)).rejects.toMatchObject({status:404});
   expect(await db.prepare('SELECT status,actual_bytes FROM upload_intents WHERE id=?').bind(extra.uploadIntentId).first()).toEqual({status:'pending',actual_bytes:null});const quarantine=String(await db.prepare('SELECT quarantine_key FROM upload_intents WHERE id=?').bind(extra.uploadIntentId).first('quarantine_key'));expect(await env.H001_FILES.get(quarantine)).toBeNull();expect(await attachmentBindingState(db,set.id)).toMatchObject({set_state:'bound',link_state:'bound',bound_command_id:command});
  });
 
@@ -139,8 +156,8 @@ async function foundationPrivateEvidence(target:typeof foundationTargets[number]
  const set=await createAttachmentSet(db,actor,{targetType:target,targetId:owner.targetId,purposeKey:tuple.purposeKey,componentKind:tuple.componentKind,componentRef:owner.componentRef??undefined,expectedTargetVersion:owner.version},key()),reserved=await reserveAttachmentFile(db,actor,set.id,{filename:'sanitized-foundation-evidence.png',mediaType:'image/png',bytes:png.byteLength,caption:'Reviewed synthetic Company foundation artifact.'},key()),uploaded=await completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,Uint8Array.from(png).buffer);
  await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId);
  if(requiresSanitizedEvidenceAttestation(target))await attestAttachmentSetSanitized(db,actor,set.id,{confirmed:true,note:'Reviewed actual synthetic artifact: no secrets, credentials, private keys or configuration/database dumps.'},key());
- const command=key(),bind=async(transaction:import("@erpx/server-runtime/public/runtime/types").SqlDatabase)=>{
-  if(target==='organization_change'){const {decideOrganizationNodeChange}=await import('@erpx/server-organization/public/organization');return decideOrganizationNodeChange(transaction,actor,owner.targetId,{expectedVersion:owner.version,decision:'approve',reason:'Independent original Company review of the synthetic branch',attachmentSetIds:[set.id]},command);}
+ const command=key(),bind=async(transaction:import("@erpx/platform-runtime-server/public/runtime/types").SqlDatabase)=>{
+  if(target==='organization_change'){const {decideOrganizationNodeChange}=await import('@erpx/organization-server/public/organization');return decideOrganizationNodeChange(transaction,actor,owner.targetId,{expectedVersion:owner.version,decision:'approve',reason:'Independent original Company review of the synthetic branch',attachmentSetIds:[set.id]},command);}
   return bindRecordAttachmentSet(transaction,actor,set.id,owner.version,command);
  };
  return {owner,actor,target,tuple,set,reserved,sourceId:uploaded.sourceId,linkId:reserved.attachmentLinkId,bind};
@@ -149,11 +166,11 @@ for(const target of foundationTargets){
  it(`fresh foundation private bytes preserve ${target} Company authority without products and reject late native source or IAM changes`,async()=>{
   const file=await foundationPrivateEvidence(target),{owner,actor}=file;await file.bind(db);await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(file.sourceId).run();
   const identity=owner.idColumn??'id',nativeBefore=await db.prepare(`SELECT * FROM ${owner.table} WHERE ${identity}=?`).bind(owner.targetId).first(),objectKey=String(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(file.sourceId).first('object_key'));let consumed=0;
-  const files:import("@erpx/server-runtime/public/runtime/types").FileStore={get:async(...args)=>{const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;},put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args)};
+  const files:import("@erpx/platform-runtime-server/public/runtime/types").FileStore={get:async(...args)=>{const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;},put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args)};
   const code=target.startsWith('organization_')?'ORGANIZATION_FILE_READ_CHANGED':target.startsWith('iam_')?'IAM_FILE_READ_CHANGED':target==='company_release_acceptance'?'COMPANY_RELEASE_FILE_READ_CHANGED':'COMPANY_PROVISIONING_FILE_READ_CHANGED',transactionCode=code.replace('_CHANGED','_TRANSACTION_REQUIRED');
   try{
    for(const mode of ['disabled','enforced']){
-    for(const flag of ['ERPX_WORK_PACKAGE_ENFORCEMENT','ERPX_PEOPLE_PACKAGE_ENFORCEMENT','ERPX_FINANCE_PACKAGE_ENFORCEMENT'])vi.stubEnv(flag,mode);
+    for(const flag of ['ERPX_APPS_PACKAGE_ENFORCEMENT','ERPX_PEOPLE_PACKAGE_ENFORCEMENT','ERPX_FINANCE_PACKAGE_ENFORCEMENT'])vi.stubEnv(flag,mode);
     expect(Buffer.from(await(await attachmentContent(db,files,actor,file.linkId,'original')).object.arrayBuffer())).toEqual(png);
     await expect(db.transaction(transaction=>attachmentContent(transaction,files,actor,file.linkId,'original'))).rejects.toMatchObject({code:transactionCode});
     for(const fault of ['native','iam'] as const){
@@ -170,7 +187,7 @@ for(const target of foundationTargets){
   await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();await expect(attachmentContent(db,files,actor,file.linkId,'original')).rejects.toMatchObject({status:404,code:'ATTACHMENT_TARGET_NOT_FOUND'});expect(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id=? AND outcome='denied' AND reason='ATTACHMENT_TARGET_NOT_FOUND'").bind(file.linkId).first('n')).toBe(1);expect(consumed).toBe(6);expect(await db.prepare('SELECT legal_hold,revoked_at FROM attachments WHERE id=?').bind(file.sourceId).first()).toEqual({legal_hold:1,revoked_at:null});expect(Buffer.from(await(await env.H001_FILES.get(objectKey))!.arrayBuffer())).toEqual(png);
  });
  it(`fresh foundation private bytes see actual disabled ${target} native File binding before the first source snapshot`,async()=>{
-  const file=await foundationPrivateEvidence(target),{owner,actor}=file,{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),trigger=`foundation_snapshot_${key().replaceAll('-','')}`;
+  const file=await foundationPrivateEvidence(target),{owner,actor}=file,{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),trigger=`foundation_snapshot_${key().replaceAll('-','')}`;
   await db.exec(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF(SELECT ${owner.versionColumn} FROM ${owner.table} WHERE ${owner.idColumn??'id'}='${owner.targetId}')<>${owner.version+1} THEN RAISE EXCEPTION 'FOUNDATION_FILE_STALE_FIRST_SNAPSHOT';END IF;RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${trigger} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${file.linkId}' AND NEW.outcome='allowed') EXECUTE FUNCTION ${trigger}()`);
   try{const observed=await measureReads(()=>committedSourceVisibility(db,transaction=>file.bind(transaction),()=>attachmentContent(db,env.H001_FILES,actor,file.linkId,'original')));expect(Buffer.from(await observed.result.object.arrayBuffer())).toEqual(png);expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.serializationFailures??0).toBe(0);expect(observed.metrics.transactionRetries??0).toBe(0);}finally{await db.exec(`DROP TRIGGER ${trigger} ON attachment_access_events;DROP FUNCTION ${trigger}()`);}
  });

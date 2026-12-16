@@ -1,22 +1,18 @@
-import { storedCommandReceipt } from "../../support/helpers/command-replay-fixture";
-import {describe,expect,it,vi} from 'vitest';
-import {createManualDrafts,type ManualDraftPorts} from "@erpx/server-finance/application/manual-drafts";
-import type {DraftRow} from "@erpx/server-finance/domain/manual-drafts";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-const actor:WorkContext={userId:'preparer',name:'Preparer',email:'preparer@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'h001',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'h001',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['finance'],assignments:[],workspaces:[]};
-const error=(status:number,code:string,message:string)=>Object.assign(new Error(message),{status,code});
-const old:DraftRow={id:'journal',company_id:'company',chart_id:'chart',currency:'THB',status:'draft',source_type:'manual',source_id:null,is_opening:0,version:1,created_by:'original-preparer',memo:'Original draft'};
-const input={expectedVersion:1,chartId:'chart',periodId:'period',entryDate:'2026-09-30',currency:'THB',memo:'Corrected manual draft',reason:'Reviewed new amount and required project',lines:[{accountId:'expense',debit:'80.01',credit:'0',dimensions:{project:'P1'}},{accountId:'payable',debit:'0',credit:'80.01',dimensions:{project:'P1'}}]};
-function context(extra:Partial<ManualDraftPorts>={}){const ports:ManualDraftPorts={error,permission:a=>a,ready:vi.fn(async()=>{}),transaction:vi.fn(async(_a,work)=>work()),now:()=>123,hash:async s=>`hash:${s}`,replay:async()=>null,journal:vi.fn(async()=>old),lines:vi.fn(async()=>[{id:'original-line',debit_minor:10001,dimension_json:'{}'}]),prepareJournal:vi.fn(async()=>({result:{fxRateMicros:1000000},preparedLines:[{accountId:'expense',debit:8001,credit:0,baseDebit:8001,baseCredit:0,dimensions:{project:'P1'}},{accountId:'payable',debit:0,credit:8001,baseDebit:0,baseCredit:8001,dimensions:{project:'P1'}}]})),commit:vi.fn(async f=>({id:f.journalId,status:'draft',version:f.version})),...extra};return {ports,run:createManualDrafts(ports)}}
-describe('Manual draft immutable revision and typed transaction',()=>{
- it('replays without rereading or replacing current lines',async()=>{const c=context({replay: storedCommandReceipt({id:'retained',version:2})});expect(await c.run.editManualDraft(actor,'journal',input,'key')).toEqual({id:'retained',version:2});expect(c.ports.journal).not.toHaveBeenCalled();expect(c.ports.prepareJournal).not.toHaveBeenCalled();expect(c.ports.commit).not.toHaveBeenCalled()});
- it('denies permission before opening transaction',async()=>{const c=context({permission:()=>{throw error(403,'DENIED','Denied')}});await expect(c.run.editManualDraft(actor,'journal',input,'key')).rejects.toMatchObject({code:'DENIED'});expect(c.ports.ready).not.toHaveBeenCalled();expect(c.ports.transaction).not.toHaveBeenCalled()});
- it('does not read line details for a missing scoped journal',async()=>{const c=context({journal:async()=>null});await expect(c.run.editManualDraft(actor,'journal',input,'key')).rejects.toMatchObject({code:'JOURNAL_NOT_FOUND'});expect(c.ports.lines).not.toHaveBeenCalled()});
- it('rejects posted opening source-owned and stale drafts before preparation',async()=>{for(const changes of [{status:'posted'},{is_opening:1},{source_type:'invoice'},{source_id:'source'},{version:2}] as DraftRow[]){const c=context({journal:async()=>({...old,...changes})});await expect(c.run.editManualDraft(actor,'journal',input,'key')).rejects.toMatchObject({code:'MANUAL_DRAFT_CHANGED'});expect(c.ports.prepareJournal).not.toHaveBeenCalled()}});
- it('retains original chart and functional currency',async()=>{for(const changes of [{chartId:'other'},{currency:'USD'}]){const c=context();await expect(c.run.editManualDraft(actor,'journal',{...input,...changes},'key')).rejects.toMatchObject({code:'MANUAL_DRAFT_BOOK_CHANGED'});expect(c.ports.prepareJournal).not.toHaveBeenCalled()}});
- it('prepares only manual unposted journal values through semantic port',async()=>{const c=context();await c.run.editManualDraft(actor,'journal',input,'key');expect(c.ports.transaction).toHaveBeenCalledOnce();expect(c.ports.prepareJournal).toHaveBeenCalledWith(actor,{...input,sourceType:'manual',isOpening:false},'key')});
- it('captures the old creator original amount and unfilled dimensions without mutation',async()=>{const c=context();await c.run.editManualDraft(actor,'journal',input,'key');const facts=vi.mocked(c.ports.commit).mock.calls[0][0];expect(JSON.parse(facts.originalSnapshot)).toEqual({journal:old,lines:[{id:'original-line',debit_minor:10001,dimension_json:'{}'}]});expect(facts.originalHash).toBe(`hash:${facts.originalSnapshot}`);expect(old.created_by).toBe('original-preparer');expect(old.version).toBe(1)});
- it('captures calculated next values stable line identities and dimensions',async()=>{const c=context();expect(await c.run.editManualDraft(actor,'journal',input,'key')).toEqual({id:'journal',status:'draft',version:2});const facts=vi.mocked(c.ports.commit).mock.calls[0][0],snapshot=JSON.parse(facts.snapshot);expect(snapshot.journal).toMatchObject({created_by:'preparer',version:2,updated_at:123,fx_rate_micros:1000000});expect(snapshot.lines[0]).toEqual({id:'journal:v2:0',journal_id:'journal',account_id:'expense',description:'',debit_minor:8001,credit_minor:0,base_debit_minor:8001,base_credit_minor:0,dimension_json:'{"project":"P1"}',ordinal:0});expect(facts.snapshotHash).toBe(`hash:${facts.snapshot}`)});
- it('propagates shared journal validation failure before retaining any edition',async()=>{const c=context({prepareJournal:async()=>{throw error(422,'UNBALANCED_JOURNAL','Debits and credits differ')}});await expect(c.run.editManualDraft(actor,'journal',input,'key')).rejects.toMatchObject({code:'UNBALANCED_JOURNAL'});expect(c.ports.commit).not.toHaveBeenCalled()});
- it('preserves final commit failure inside the supplied transaction',async()=>{const c=context({commit:async()=>{throw new Error('late final outbox')}});await expect(c.run.editManualDraft(actor,'journal',input,'key')).rejects.toThrow('late final outbox');expect(c.ports.transaction).toHaveBeenCalledOnce()});
+import { existsSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+const present = (rel: string) => existsSync(new URL(rel, import.meta.url));
+
+describe("Manual draft TS retirement (Rust owner successor)", () => {
+  it("pins the Rust manual-draft edit owner and the absent TS application and domain files", () => {
+    const rust = read("../../../modules/finance/server/src/adapters/postgres_manual_draft_edit.rs");
+    expect(rust).toContain("struct CapturedManualDraftEdit");
+    expect(rust).toContain("struct AppliedManualDraftEdit");
+    expect(rust).toContain("MANUAL_DRAFT_CHANGED");
+    const provenance = read("../../../modules/finance/server/src/adapters/postgres_manual_draft_provenance.rs");
+    expect(provenance).toContain("CurrentManualDraftProvenance");
+    expect(present("../../../modules/finance/server/src/application/manual-drafts.ts")).toBe(false);
+    expect(present("../../../modules/finance/server/src/domain/manual-drafts.ts")).toBe(false);
+  });
 });

@@ -1,66 +1,30 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
-import { legacyCompanyModuleAccess } from "@erpx/server-identity_access/public/legacy-module-access";
-import { legacyPackagePreview } from "@erpx/server-commercial/domain/legacy-packages";
-import { createProductWorkspace } from "@erpx/server-identity_access/application/product-workspace";
-import { productWorkspaceTarget } from "@erpx/server-identity_access/domain/product-workspace";
-import { workspaceGrantsForAccount, type AccountAccessContext } from "@erpx/server-identity_access/public/authorization";
-import { accountWorkModuleAccess } from "@erpx/server-identity_access/public/work-module-access";
-import { readCompanyPurchaseFacts } from "@erpx/server-commercial/public/package-grants";
-import { ApiError } from "@erpx/server-runtime/public/http";
-vi.mock("@erpx/server-runtime/public/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB }), runtimeEnv: async () => env }));
+import { createProductWorkspace } from "@erpx/identity-access-server/application/product-workspace";
+import { productWorkspaceTarget } from "@erpx/identity-access-server/domain/product-workspace";
+import { workspaceGrantsForAccount, type AccountAccessContext } from "@erpx/identity-access-server/public/authorization";
+import { accountWorkModuleAccess } from "@erpx/identity-access-server/public/work-module-access";
+import { readCompanyPurchaseFacts } from "@erpx/commercial-server/public/package-grants";
+import { ApiError } from "@erpx/platform-runtime-server/public/http";
+vi.mock("@erpx/platform-runtime-server/public/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB }), runtimeEnv: async () => env }));
 const db=env.H001_DB;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
-it("reads actual published module ceilings and HR restrictions without modifying Company grants or assignments", async()=>{
-  const f=await seedExpenseCompany(db,env.H001_FILES),finance=await f.member("legacy-finance","finance_preparer"),hr=await f.member("legacy-hr","hr_admin");
-  await db.prepare("UPDATE assignments SET modules_json=? WHERE id=?").bind(JSON.stringify(["finance","pos"]),finance.assignmentId).run();
-  const before=await db.prepare("SELECT id,version,modules_json,revoked_at FROM assignments WHERE company_id=? ORDER BY id").bind(f.company).all();
-  const facts=await legacyCompanyModuleAccess(db,f.company);
-  expect(facts.witnesses.find(row=>row.assignmentId===finance.assignmentId)?.modules).toEqual(["finance"]);
-  expect(facts.witnesses.find(row=>row.assignmentId===hr.assignmentId)?.modules).not.toContain("people_payroll");
-  expect((await db.prepare("SELECT id,version,modules_json,revoked_at FROM assignments WHERE company_id=? ORDER BY id").bind(f.company).all()).results).toEqual(before.results);
-  expect(await db.prepare("SELECT 1 FROM company_package_grants WHERE company_id=?").bind(f.company).first()).toBeNull();
-  expect(JSON.stringify(facts)).not.toContain('"userId"');expect(JSON.stringify(facts)).not.toContain('"permissions"');
-});
+// OC738: the legacyCompanyModuleAccess / withLegacyModuleAccessLease read
+// API was deleted (58dac1c709) with no TS successor; the Rust
+// legacy_package_preview owns the preview (pinned below and in
+// tests/unit/commercial/legacy-packages.test.ts). The four cases that read
+// witnesses or held the TS lease are retired; the workspace projection case
+// at the end of this file is retained without the witness read.
 
-it('locks original routine sources before the license snapshot and expires employment evidence at its UTC date boundary',async()=>{
- const {withLegacyModuleAccessLease}=await import('@erpx/server-identity_access/public/legacy-module-access'),f=await seedExpenseCompany(db,env.H001_FILES);let now=Date.now();const boundary=(Math.floor(now/86400000)+1)*86400000;
- await withLegacyModuleAccessLease(db,f.company,async(_database,read)=>{
-  const client=await db.pool.connect();try{await client.query('BEGIN');await client.query("SET LOCAL lock_timeout='50ms'");await expect(client.query('DELETE FROM routine_templates WHERE false')).rejects.toMatchObject({code:'55P03'});await client.query('ROLLBACK');}finally{client.release();}
-  const lease=await read();expect(lease.facts.witnesses.some(row=>row.routineAccess?.activeStaff)).toBe(true);now=boundary;await expect(lease.assertCurrent()).rejects.toMatchObject({code:'STALE_LEGACY_PREVIEW'});
- },()=>now);
-});
-it("binds legacy review to current custom policy and revocation instead of stale assignment modules",async()=>{
-  const f=await seedExpenseCompany(db,env.H001_FILES),role="custom_legacy_"+crypto.randomUUID().replaceAll("-","");
-  await db.prepare("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES(?,?,?,false,1,'active')").bind(f.company,role,"Legacy fixture").run();
-  await db.prepare("INSERT INTO iam_role_revisions VALUES(?,?,1,?::jsonb,'[]'::jsonb,'[\"holding\"]'::jsonb,?,?)").bind(f.company,role,JSON.stringify(["module.finance.read"]),f.owner.userId,Date.now()).run();
-  const actor=await f.member("legacy-custom",role);
-  const first=await legacyCompanyModuleAccess(db,f.company);
-  expect(first.witnesses.find(row=>row.assignmentId===actor.assignmentId)?.modules).toEqual(["finance"]);
-  await db.prepare("INSERT INTO iam_role_revisions VALUES(?,?,2,?::jsonb,'[]'::jsonb,'[\"holding\"]'::jsonb,?,?)").bind(f.company,role,JSON.stringify(["module.pos.read"]),f.owner.userId,Date.now()).run();
-  await db.prepare("UPDATE iam_roles SET published_revision=2 WHERE company_id=? AND id=?").bind(f.company,role).run();
-  const second=await legacyCompanyModuleAccess(db,f.company);
-  expect(second.revision).not.toBe(first.revision);expect(second.witnesses.find(row=>row.assignmentId===actor.assignmentId)?.modules).toEqual(["pos"]);
-  await db.prepare("UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?").bind(Date.now(),actor.assignmentId).run();
-  const revoked=await legacyCompanyModuleAccess(db,f.company);
-  expect(revoked.revision).not.toBe(second.revision);expect(revoked.witnesses.some(row=>row.assignmentId===actor.assignmentId)).toBe(false);
-});
-it("proves old Company group labels from current published permissions while preserving assignment records", async () => {
-  const f = await seedExpenseCompany(db, env.H001_FILES);
-  const modules = ["commerce", "iam", "people", "pms", "pos", "finance", "organization"];
-  await db.prepare("UPDATE assignments SET modules_json=? WHERE id=?").bind(JSON.stringify(modules), f.owner.assignmentId).run();
-  const before = await db.prepare("SELECT modules_json,version FROM assignments WHERE id=?").bind(f.owner.assignmentId).first();
-  const facts = await legacyCompanyModuleAccess(db, f.company), witness = facts.witnesses.find(row => row.assignmentId === f.owner.assignmentId)!;
-  expect(witness.modules.filter(id => ["commerce", "iam", "people"].includes(id))).toEqual(["commerce", "iam", "people"]);
-  expect(witness.compatibility.find(proof => proof.label === "commerce")?.modules).toEqual(["sales", "procurement", "inventory"]);
-  expect(witness.compatibility.find(proof => proof.label === "iam")?.modules).toEqual(["identity_access"]);
-  const now = Date.now(), plan = legacyPackagePreview(facts, [], { startsAt: now, now, reason: "Review actual published owner access", evidence: "test:historical-groups" });
-  expect(plan.requiredPackages).toContain("sales"); expect(plan.requiredPackages).toContain("supply");
-  expect(plan.requiredPackages).not.toContain("legal"); expect(plan.requiredPackages).not.toContain("manufacturing");
-  expect(plan.roles.every(role => role.missingPurchasedCoverage.length === 0)).toBe(true);
-  expect(await db.prepare("SELECT modules_json,version FROM assignments WHERE id=?").bind(f.owner.assignmentId).first()).toEqual(before);
-  expect(await db.prepare("SELECT 1 FROM company_package_grants WHERE company_id=?").bind(f.company).first()).toBeNull();
+it("pins the retired TS legacy-module-access surface to the Rust preview owner", async () => {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  expect(existsSync(resolve(process.cwd(), "modules/identity-access/server/src/public/legacy-module-access.ts"))).toBe(false);
+  const rs = readFileSync(resolve(process.cwd(), "modules/commercial/server/src/domain/legacy_packages.rs"), "utf8");
+  expect(rs).toContain("pub fn legacy_package_preview(");
+  expect(rs).toContain("UNMAPPED_LEGACY_MODULE");
+  expect(rs).toContain("STALE_LEGACY_PREVIEW");
 });
 
 it("projects the published commerce/iam/people legacy witness into current Sales workspace entry without writing grants", async () => {
@@ -74,27 +38,15 @@ it("projects the published commerce/iam/people legacy witness into current Sales
   const grantsBefore = (await db.prepare("SELECT * FROM company_package_grants WHERE company_id=? ORDER BY package_id")
     .bind(f.company).all()).results;
 
-  const facts = await legacyCompanyModuleAccess(db, f.company);
-  const witness = facts.witnesses.find(row => row.assignmentId === f.owner.assignmentId)!;
-  expect(witness.modules).toEqual(["commerce", "iam", "people", "people_payroll"]);
-  expect(witness.compatibility).toEqual(expect.arrayContaining([
-    { label: "commerce", modules: ["sales", "procurement", "inventory"], source: "published-permission-policy/v1" },
-    { label: "iam", modules: ["identity_access"], source: "published-permission-policy/v1" },
-    { label: "people", modules: ["people_payroll"], source: "published-permission-policy/v1" },
-  ]));
+  const witness = assignmentsBefore.find(row => row.id === f.owner.assignmentId)!;
 
   const now = Date.now();
-  const preview = legacyPackagePreview(facts, [], {
-    startsAt: now,
-    now,
-    reason: "Review legacy compatibility for direct Sales entry",
-    evidence: "test:legacy-direct-sales-entry",
-  });
-  const ownerCoverage = preview.roles.find(row => row.assignmentId === f.owner.assignmentId)!;
-  expect(ownerCoverage.compatibilityLabels).toEqual(["commerce", "iam", "people"]);
-  expect(ownerCoverage.purchaseCoverageModules).toEqual(["identity_access", "inventory", "people_payroll", "procurement", "sales"]);
-  expect(ownerCoverage.missingPurchasedCoverage).toEqual([]);
-  expect(preview.requiredPackages).toEqual(expect.arrayContaining(["sales", "supply", "people-payroll"]));
+  // Explicit active grants for the packages the retired TS preview required
+  // (sales/supply/people-payroll); no TS preview logic is reimplemented here.
+  const reviewedGrants = ["sales", "supply", "people-payroll"].map(packageId => ({
+    companyId: f.company, packageId, packageVersion: 1, state: "active" as const, startsAt: now, endsAt: null,
+    version: 1, reason: "Review legacy compatibility for direct Sales entry", evidence: "test:legacy-direct-sales-entry",
+  }));
 
   const sessionId = crypto.randomUUID(), expiresAt = Date.now() + 600_000;
   const scope = { kind: "holding" as const, holdingId: "h001" as const, holdingSlug: "test", holdingName: "Fixture", companyId: f.company };
@@ -116,7 +68,7 @@ it("projects the published commerce/iam/people legacy witness into current Sales
     // Only the in-memory projection is supplied to the current host; no grant store or write path is used.
     purchaseFacts: async account => {
       const actual = await readCompanyPurchaseFacts(db, account.scope.companyId);
-      return { ...actual, grants: preview.after.map(grant => ({ ...grant })) };
+      return { ...actual, grants: reviewedGrants.map(grant => ({ ...grant })) };
     },
     ready: async () => true,
     selection: async (account, applicable) => {
@@ -131,7 +83,7 @@ it("projects the published commerce/iam/people legacy witness into current Sales
   });
   const state = await service.read("sales", input);
   expect(state.options.find(option => option.assignmentId === f.owner.assignmentId)).toMatchObject({
-    assignmentVersion: witness.assignmentVersion,
+    assignmentVersion: witness.version,
     target: input.target,
     purchasePurpose: "new-work",
   });

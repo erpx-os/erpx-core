@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import ts from 'typescript';
-const workspaceSourcePath=value=>typeof value==='string' && !value.includes('\\') && !value.split('/').some(part=>!part||part==='.'||part==='..') && /^(?:src\/|apps\/[a-z0-9_-]+\/src\/|packages\/[a-z0-9_-]+\/src\/)/.test(value);
+const workspaceSourcePath=value=>typeof value==='string' && !value.includes('\\') && !value.split('/').some(part=>!part||part==='.'||part==='..') && /^(?:src\/|apps\/[a-z0-9_-]+\/src\/|packages\/[a-z0-9_-]+\/src\/|modules\/[a-z0-9_-]+\/(?:ui|server|iam-ui)\/src\/|products\/[a-z0-9_-]+\/ui\/src\/|platform\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)?\/src\/)/.test(value);
 const root=resolve(import.meta.dirname,'../..');
 const manifest=JSON.parse(readFileSync(resolve(root,'docs/ux-ui/standard-coverage.json'),'utf8'));
 const controls=new Set(['Button','TextInput','TextArea','Select','Field','Card','TableFrame','StatusBadge','PageHeader','Dialog','FormDrawer','FormDisclosure','ListFilters','IconButton','ActionLink','ActionAnchor','FeatureTabBar']);
@@ -52,7 +52,7 @@ for(const source of manifest.sources) {
  if(createHash('sha256').update(text).digest('hex')!==source.fingerprint)violations.push(`${source.source}: inventory is stale; regenerate coverage`);
  const ast=ts.createSourceFile(source.source,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const importedControls=new Map();
- for(const node of ast.statements) if(ts.isImportDeclaration(node)&&ts.isStringLiteral(node.moduleSpecifier)&&/^(?:@\/components\/(?:ui\/|shared\/features\/feature-page)|@erpx\/(?:ui\/components\/|feature-shared\/components\/features\/feature-page))/.test(node.moduleSpecifier.text)) {
+ for(const node of ast.statements) if(ts.isImportDeclaration(node)&&ts.isStringLiteral(node.moduleSpecifier)&&/^(?:@\/components\/(?:ui\/|shared\/features\/feature-page)|@erpx\/(?:ui\/components\/|feature-shared\/components\/features\/feature-page|platform-ui\/components\/|platform-shared-ui\/components\/features\/feature-page))/.test(node.moduleSpecifier.text)) {
   const bindings=node.importClause?.namedBindings;
   if(bindings&&ts.isNamedImports(bindings))for(const specifier of bindings.elements) {
    const original=(specifier.propertyName??specifier.name).text;if(controls.has(original))importedControls.set(specifier.name.text,original);

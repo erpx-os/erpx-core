@@ -1,0 +1,64 @@
+[package]
+name="erpx-field-service-server"
+version.workspace=true
+edition.workspace=true
+rust-version.workspace=true
+license.workspace=true
+publish.workspace=true
+autotests=false
+[features]
+contracts=["dep:ts-rs","dep:utoipa"]
+[dependencies]
+serde.workspace=true
+ts-rs={workspace=true,optional=true}
+utoipa={workspace=true,optional=true}
+erpx-platform-shared-server.workspace=true
+erpx-platform-runtime-server.workspace=true
+sqlx.workspace=true
+erpx-identity-access-server.workspace=true
+erpx-inventory-server.workspace=true
+erpx-workflow-server.workspace=true
+serde_json.workspace=true
+base64.workspace=true
+sha2.workspace=true
+time.workspace=true
+
+[[test]]
+name="parts_policy"
+path="../../../tests/unit/field_service/rust-parts-policy.test.rs"
+
+[[test]]
+name="executive_policy"
+path="../../../tests/unit/field_service/rust-executive-policy.test.rs"
+
+[[test]]
+name="final_root_projection"
+path="../../../tests/unit/field_service/rust-final-root-projection.test.rs"
+
+[[test]]
+name="final_root_consumer"
+path="../../../tests/unit/field_service/rust-final-root-consumer.test.rs"
+
+[dev-dependencies]
+tokio.workspace=true
+uuid.workspace=true
+
+[[test]]
+name="service_parts_history_postgres"
+path="../../../tests/integration/field_service/rust-service-parts-history-postgres.test.rs"
+
+[[test]]
+name = "reservation_part_postgres"
+path = "../../../tests/unit/field_service/rust-reservation-part-postgres.test.rs"
+
+[[test]]
+name = "workspace_detail_http"
+path = "tests/workspace_detail_http.rs"
+
+[[test]]
+name = "executive_http"
+path = "tests/executive_http.rs"
+
+[[test]]
+name = "record_purchases"
+path = "tests/record_purchases.rs"

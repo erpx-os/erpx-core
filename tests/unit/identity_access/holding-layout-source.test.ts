@@ -1,45 +1,47 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {cloneElement,createElement as h,isValidElement,type ComponentProps,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import type {WorkAssignment,WorkContext} from '@erpx/server-identity_access/public/authorization';
+import type {WorkAssignment,WorkContext} from '@erpx/identity-access-server/public/authorization';
 vi.mock('server-only',()=>({}));
 const state=vi.hoisted(()=>({host:'finance-dev-erpx.jesadakorn.com',path:'/holdings/acme/finance/accounting/records/journal/included/overview',language:'en' as 'en'|'th'}));
 const reads=vi.hoisted(()=>({actor:vi.fn(),access:vi.fn(),restricted:vi.fn(),navigation:vi.fn(),money:vi.fn(),companies:vi.fn(),admin:vi.fn(),executive:vi.fn(),handbook:vi.fn(),catalogue:vi.fn(),identity:vi.fn(),brand:vi.fn(),platform:vi.fn(),workspaceChoices:vi.fn(),manage:vi.fn(),products:vi.fn(),adminProducts:vi.fn(),presentation:vi.fn(),collaboration:vi.fn(),account:vi.fn(),adminAccess:vi.fn()}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:state.host,'x-erpx-page-path':state.path}),cookies:async()=>({get:(key:string)=>key==='erpx_language'?{value:state.language}:undefined})}));
 vi.mock('next/navigation',()=>({usePathname:()=>new URL(state.path,'https://entry.invalid').pathname,useSearchParams:()=>new URL(state.path,'https://entry.invalid').searchParams,useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn(),prefetch:vi.fn()}),redirect:(path:string)=>{throw Error(`REDIRECT:${path}`);},notFound:()=>{throw Error('NOT_FOUND');},unstable_rethrow:()=>{}}));
-vi.mock("@erpx/server-identity_access/public/authorization",()=>({requireWorkContext:reads.actor,publicScope:(actor:WorkContext)=>actor.scope,requirePlatformContext:reads.platform,canEnterManageErpx:reads.manage,requireAccountAccess:reads.account}));
-vi.mock("@erpx/server-identity_access/public/product-workspace",()=>({productPageAccess:reads.access}));
-vi.mock("@erpx/server-identity_access/public/admin-workspace",()=>({adminPageAccess:reads.adminAccess,adminWorkspaceTarget:vi.fn(),adminWorkRolePath:vi.fn()}));
-vi.mock("@erpx/server-work_projection/public/navigation-snapshot",()=>({workspaceNavigation:reads.navigation,restrictedWorkspaceNavigation:reads.restricted}));
-vi.mock("@erpx/server-work_projection/public/presentation-queries",()=>({workProjectionPresentationQueries:reads.presentation}));
-vi.mock("@erpx/server-collaboration/public/presentation-queries",()=>({collaborationPresentationQueries:reads.collaboration}));
-vi.mock("@erpx/server-identity_access/public/workspace-company-presentation",()=>({listWorkspaceCompanyPresentationFacts:reads.companies}));
-vi.mock("@erpx/server-finance/public/company-money",()=>({moneyContext:reads.money}));
-vi.mock("@erpx/server-finance/public/finance-presentation",()=>({financeWorkspaceV2Enabled:()=>true}));
-vi.mock("@erpx/server-runtime/public/administration",()=>({administrationAccess:reads.admin}));
-vi.mock("@erpx/server-pms/public/hospitality-rollout",()=>({companyFeatureCatalogue:reads.catalogue}));
-vi.mock("@erpx/server-organization/public/workspace-choices",()=>({workspaceChoices:reads.workspaceChoices}));
-vi.mock("@erpx/server-work_projection/public/product-launcher",()=>({productLaunchChoices:reads.products}));
-vi.mock("@erpx/server-work_projection/public/admin-launcher",()=>({adminLaunchChoices:reads.adminProducts}));
-vi.mock("@erpx/server-work_projection/public/home-cache",()=>({homeContextKey:()=> 'opaque-render-context'}));
-vi.mock("@erpx/server-work_projection/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
-vi.mock("@erpx/server-runtime/public/runtime/read-metrics",()=>({measureReadPhase:async<Result>(_name:string,read:()=>Promise<Result>)=>read()}));
-vi.mock("@erpx/server-identity_access/public/account-preference-snapshot",()=>({preferredAccountLanguage:async()=>state.language,preferredAccountAppearance:async()=> 'system'}));
-vi.mock("@erpx/feature-runtime/lib/product-hosts",()=>({productHostForHost:(host:string)=>host.startsWith('finance-')?'finance':host.startsWith('work-')?'work':host.startsWith('sales-')?'sales':host.startsWith('admin-')?'admin':null,configuredProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`,configuredProductHandoff:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com/`,configuredDevelopmentProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`}));
+vi.mock("@erpx/identity-access-server/public/authorization",()=>({requireWorkContext:reads.actor,publicScope:(actor:WorkContext)=>actor.scope,requirePlatformContext:reads.platform,canEnterManageErpx:reads.manage,requireAccountAccess:reads.account}));
+vi.mock("@erpx/identity-access-server/public/product-workspace",()=>({productPageAccess:reads.access}));
+vi.mock("@erpx/identity-access-server/public/admin-workspace",()=>({adminPageAccess:reads.adminAccess,adminWorkspaceTarget:vi.fn(),adminWorkRolePath:vi.fn()}));
+vi.mock("@erpx/work-projection-server/public/navigation-snapshot",()=>({workspaceNavigation:reads.navigation,restrictedWorkspaceNavigation:reads.restricted}));
+vi.mock("@erpx/work-projection-server/public/presentation-queries",()=>({workProjectionPresentationQueries:reads.presentation}));
+vi.mock("@erpx/collaboration-server/public/presentation-queries",()=>({collaborationPresentationQueries:reads.collaboration}));
+vi.mock("@erpx/identity-access-server/public/workspace-company-presentation",()=>({listWorkspaceCompanyPresentationFacts:reads.companies}));
+vi.mock("@erpx/finance-server/public/company-money",()=>({moneyContext:reads.money}));
+vi.mock("@erpx/finance-server/public/finance-presentation",()=>({financeWorkspaceV2Enabled:()=>true}));
+vi.mock("@erpx/platform-runtime-server/public/administration",()=>({administrationAccess:reads.admin}));
+vi.mock("@erpx/pms-server/public/hospitality-rollout",()=>({companyFeatureCatalogue:reads.catalogue}));
+vi.mock("@erpx/organization-server/public/workspace-choices",()=>({workspaceChoices:reads.workspaceChoices}));
+vi.mock("@erpx/work-projection-server/public/product-launcher",()=>({productLaunchChoices:reads.products}));
+vi.mock("@erpx/work-projection-server/public/admin-launcher",()=>({adminLaunchChoices:reads.adminProducts}));
+vi.mock("@erpx/identity-access-server/public/provider-entry",()=>({providerEntryOverview:async()=>null}));
+vi.mock("@erpx/work-projection-server/public/home-cache",()=>({homeContextKey:()=> 'opaque-render-context'}));
+vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
+vi.mock("@erpx/platform-runtime-server/public/runtime/read-metrics",()=>({measureReadPhase:async<Result>(_name:string,read:()=>Promise<Result>)=>read()}));
+vi.mock("@erpx/identity-access-server/public/account-preference-snapshot",()=>({preferredAccountLanguage:async()=>state.language,preferredAccountAppearance:async()=> 'system'}));
+vi.mock("@erpx/brand-ui/public/server/native-brand-presentation",async(importOriginal)=>({...(await importOriginal<Record<string,unknown>>()),nativeResolveWorkspaceBrand:reads.brand}));
+vi.mock("@erpx/platform-runtime-ui/lib/product-hosts",()=>({productHostForHost:(host:string)=>host.startsWith('finance-')?'finance':host.startsWith('apps-')?'apps':host.startsWith('sales-')?'sales':host.startsWith('admin-')?'admin':null,requestProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`,configuredProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`,configuredProductHandoff:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com/`,configuredDevelopmentProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`}));
 
-import WorkplaceLayout from '@erpx/workplace/routes/holdings/[holdingSlug]/layout';
-import {OfficeProductMenus} from '@erpx/workplace/components/office-product-menus';
-import {FeatureEnvironment} from '@erpx/feature-shared/components/features/feature-environment';
-import {ConsoleAccountSwitcher,ConsoleCommandSearch,ConsoleWorkplaceNavigation} from '@erpx/workplace/components/console-ui-utilities';
-import {NavigationCountsProvider} from '@erpx/workplace/components/navigation-counts';
-import {WorkspaceAssistant} from '@erpx/workplace/components/workspace-assistant';
-import {WorkspaceBreadcrumb} from '@erpx/workplace/components/workspace-breadcrumb';
-import {CurrencyProvider} from '@erpx/feature-finance/components/money/currency-provider';
-import {ContextSwitchContext} from '@erpx/workplace/components/context-switch-context';
-import {FinancePurchaseProvider} from '@erpx/feature-finance/components/purchase-context';
-import {JournalAction} from '@erpx/feature-finance/components/ledger-controls';
-import {workRoleDisplayChoices} from '@erpx/feature-identity_access/lib/work-role-display';
-import WorkspaceLink from '@erpx/workplace/components/workspace-link';
+import WorkplaceLayout from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/layout';
+import {OfficeProductMenus} from '@erpx/platform-workplace/components/office-product-menus';
+import {FeatureEnvironment} from '@erpx/platform-shared-ui/components/features/feature-environment';
+import {ConsoleAccountSwitcher,ConsoleCommandSearch,ConsoleWorkplaceNavigation} from '@erpx/platform-workplace/components/console-ui-utilities';
+import {NavigationCountsProvider} from '@erpx/platform-workplace/components/navigation-counts';
+import {WorkspaceAssistant} from '@erpx/platform-workplace/components/workspace-assistant';
+import {WorkspaceBreadcrumb} from '@erpx/platform-workplace/components/workspace-breadcrumb';
+import {CurrencyProvider} from '@erpx/finance-ui/components/money/currency-provider';
+import {ContextSwitchContext} from '@erpx/platform-workplace/components/context-switch-context';
+import {FinancePurchaseProvider} from '@erpx/finance-ui/components/purchase-context';
+import {JournalAction} from '@erpx/finance-ui/components/ledger-controls';
+import {workRoleDisplayChoices} from '@erpx/identity-access-ui/lib/work-role-display';
+import WorkspaceLink from '@erpx/platform-workplace/components/workspace-link';
 
 const privateChoice:WorkAssignment&{authority:{privateNativeSource:string};grants:string[]}={id:'assigned-role',version:4,label:'Existing source reviewer',role:'holding_owner',companyId:'company',branchId:'private-branch-marker',scopeKind:'holding',scopeNodeId:'private-scope-marker',modules:['private-module-marker'],validUntil:9999999999999,authority:{privateNativeSource:'private-native-source-marker'},grants:['private-grant-marker']};
 function actor():WorkContext{return {holdingId:'h003',holdingSlug:'acme',holdingName:'Actual Holding',userId:'current-user',name:'Source reviewer',email:'reviewer@example.test',companyId:'company',branchId:null,departmentId:null,assignmentId:'assigned-role',role:'holding_owner',assignmentScope:'holding',inherited:false,scope:{kind:'holding',holdingId:'h003',holdingSlug:'acme',holdingName:'Actual Holding',companyId:'company'},modules:['finance','private-module-marker'],assignments:[privateChoice],availableAssignments:[privateChoice],workspaces:[],authority:{sessionId:'private-session-marker',revision:8,assignmentVersion:4},iam:{identityVersion:3,roleRevision:4,permissions:['manage_erpx.access','ai.context.cross','private-permission-marker'],grantablePermissions:['private-grantable-marker'],principalId:'private-principal-marker',personId:null,freshUntil:null}};}
@@ -51,7 +53,7 @@ beforeEach(()=>{
  reads.access.mockImplementation(async()=>({sourceRecord:true,target:state.path,chooseRole:'/choose-work-role'}));
  for(const read of discoveries)read.mockImplementation(forbidDiscovery);
  reads.identity.mockResolvedValue({slug:'actual-company',display_name:'Actual Company'});reads.brand.mockResolvedValue({label:'Actual Company',initials:'AC',primaryUrl:null});
- reads.presentation.mockResolvedValue({activeCompanyIdentity:reads.identity,resolveWorkspaceBrand:reads.brand,executiveVisible:reads.executive});
+ reads.presentation.mockResolvedValue({activeCompanyIdentity:reads.identity,executiveVisible:reads.executive});
  reads.money.mockResolvedValue({companyId:'company',defaultCurrency:'THB',displayCurrency:'THB',scales:{THB:2},rates:[],currencies:[{code:'THB',name:'Thai Baht',scale:2}],canConfirmRate:false});
  vi.stubGlobal('fetch',vi.fn(()=>{throw Error('UNEXPECTED_SSR_FETCH');}));
 });
@@ -95,17 +97,17 @@ it.each([
  {name:'Sales posting setup',host:'sales',path:'customers-sales/sales/settings/posting',label:'Sales posting setup',language:'en'},
  {name:'Sales posting setup in Thai',host:'sales',path:'customers-sales/sales/settings/posting',label:'ตั้งค่าบัญชีงานขาย',language:'th'},
  {name:'included Finance journal',host:'finance',path:'finance/accounting/records/journal/included/overview',label:'Included Finance work',language:'en'},
- {name:'included Project task on Work',host:'work',path:'projects-routines/tasks/actual-project-task/overview',label:'Project task',language:'en'},
- {name:'source notification on Work',host:'work',path:'inbox/notifications',label:'Notifications',language:'en'},
- {name:'included published conversation on Work',host:'work',path:'posts/actual-source-post',label:'บทสนทนาของรายการต้นทาง',language:'th'},
- {name:'original personal request on Work',host:'work',path:'leave',label:'My requests',language:'en'},
+ {name:'included Project task on Work',host:'apps',path:'projects-routines/tasks/actual-project-task/overview',label:'Project task',language:'en'},
+ {name:'source notification on Work',host:'apps',path:'inbox/notifications',label:'Notifications',language:'en'},
+ {name:'included published conversation on Work',host:'apps',path:'posts/actual-source-post',label:'บทสนทนาของรายการต้นทาง',language:'th'},
+ {name:'original personal request on Work',host:'apps',path:'leave',label:'My requests',language:'en'},
 ] as const)('renders actual $name initial owner content without any workspace discovery, counts or Client authority snapshots',async entry=>{
  state.host=`${entry.host}-dev-erpx.jesadakorn.com`;state.path=`/holdings/acme/${entry.path}`;state.language=entry.language;
  const page=await layout();assertRestricted(page);const markup=await sourceMarkup(page);
- const recoveryLabel=entry.language==='th'?'เลือกผลิตภัณฑ์ใน Apps':'Choose a product in Apps',recovery=find<ComponentProps<typeof WorkspaceLink>>(page,WorkspaceLink,props=>props['aria-label']===recoveryLabel);
+ const recoveryLabel=entry.language==='th'?'เลือกแอปและพื้นที่ทำงาน':'Choose apps and workspace',recovery=find<ComponentProps<typeof WorkspaceLink>>(page,WorkspaceLink,props=>props['aria-label']===recoveryLabel);
  expect(recovery).toBeDefined();expect(recovery!.props.href).toBe('https://apps-dev-erpx.jesadakorn.com/');expect(markup).toContain(`aria-label="${recoveryLabel}"`);
  expect(markup).toContain('Owner record initial content');expect(markup).toContain('Original record drawer content');expect(markup).toContain(entry.label);expect(markup).toContain('Actual Company');expect(markup).toContain('https://apps-dev-erpx.jesadakorn.com/');
- for(const read of discoveries)expect(read).not.toHaveBeenCalled();expect(reads.restricted).toHaveBeenCalledExactlyOnceWith('acme');expect(reads.identity).toHaveBeenCalledExactlyOnceWith('company');expect(reads.brand).toHaveBeenCalledTimes(1);expect(reads.money).toHaveBeenCalledTimes(1);expect(fetch).not.toHaveBeenCalled();
+ for(const read of discoveries)expect(read).not.toHaveBeenCalled();expect(reads.restricted).toHaveBeenCalledExactlyOnceWith('acme');expect(reads.identity).toHaveBeenCalledExactlyOnceWith('company');expect(reads.brand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({holdingSlug:'acme',companyId:'company'}));expect(reads.money).toHaveBeenCalledTimes(1);expect(fetch).not.toHaveBeenCalled();
 });
 
 it('keeps the actual included journal posting control inside the restricted owner layout without exposing generic Finance navigation',async()=>{
@@ -130,9 +132,9 @@ it('retains the original full-workspace discovery and server seed outside source
 import {readFileSync as breadcrumbRead} from 'node:fs';
 import {createRequire as breadcrumbRequire} from 'node:module';
 import {resolve as breadcrumbResolve} from 'node:path';
-import {Button as BreadcrumbButton} from '@erpx/ui/components/foundation';
+import {Button as BreadcrumbButton} from '@erpx/platform-ui/components/foundation';
 import {ChevronRight as BreadcrumbChevron,MoreHorizontal as BreadcrumbMore} from 'lucide-react';
-import {navigationTrail as breadcrumbTrail,workplaceNavigation as breadcrumbNavigation} from '@erpx/feature-work_projection/lib/workplace-navigation';
+import {navigationTrail as breadcrumbTrail,workplaceNavigation as breadcrumbNavigation} from '@erpx/work-projection-ui/lib/workplace-navigation';
 
 const breadcrumbHolding='/holdings/acme',breadcrumbBranch=breadcrumbHolding+'/branches/north',breadcrumbDepartment=breadcrumbBranch+'/departments/design';
 function breadcrumbContext(allowed:readonly string[]=[breadcrumbHolding,breadcrumbBranch,breadcrumbDepartment]):WorkContext{
@@ -152,7 +154,7 @@ function breadcrumbAnchors(markup:string){return [...markup.matchAll(/<a\b([^>]*
 it.each([
  {host:'admin',route:'administration/technology/directory/objects',landing:'administration'},
  {host:'finance',route:'finance/accounting/journals',landing:'finance/documents'},
- {host:'work',route:'calendar/mine',landing:'home'},
+ {host:'apps',route:'calendar/mine',landing:'home'},
  {host:'console',route:'administration/technology/directory/objects',landing:'home'},
 ] as const)('keeps authorized $host ancestors in the current owner landing with document navigation',async entry=>{
  state.host=`${entry.host}-dev-erpx.jesadakorn.com`;state.path=`${breadcrumbDepartment}/${entry.route}`;const context=breadcrumbContext();useBreadcrumbWorkspace(context);
@@ -187,11 +189,11 @@ it('uses the ERPX Management root for the actual Admin management layout instead
  * Links, Button and rendered markup remain the real implementations. This is
  * a component interaction test; it does not claim visual browser coverage. */
 function expandableBreadcrumb(props:ComponentProps<typeof WorkspaceBreadcrumb>){
- const require=breadcrumbRequire(import.meta.url),ts=require('typescript') as typeof import('typescript'),source=breadcrumbRead(breadcrumbResolve('packages/workplace/src/components/workspace-breadcrumb.tsx'),'utf8'),tree=ts.createSourceFile('actual-breadcrumb.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),declarations:import('typescript').FunctionDeclaration[]=[];
+ const require=breadcrumbRequire(import.meta.url),ts=require('typescript') as typeof import('typescript'),source=breadcrumbRead(breadcrumbResolve('platform/workplace/src/components/workspace-breadcrumb.tsx'),'utf8'),tree=ts.createSourceFile('actual-breadcrumb.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),declarations:import('typescript').FunctionDeclaration[]=[];
  ts.forEachChild(tree,node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='WorkspaceBreadcrumb')declarations.push(node);});expect(declarations).toHaveLength(1);const declaration=declarations[0];if(!declaration)throw Error('Actual breadcrumb declaration missing');
- const code=ts.transpileModule(declaration.getText(tree).replace(/^export\s+/,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'breadcrumbElement'}}).outputText;
- let open=false;const evaluate=new Function('ports',`const {breadcrumbElement,Button,Link,usePathname,useSearchParams,ChevronRight,MoreHorizontal,useEffect,useRef,useState,navigationTrail,workplaceNavigation,styles}=ports;\n${code}\nreturn WorkspaceBreadcrumb;`) as (ports:Record<string,unknown>)=>typeof WorkspaceBreadcrumb;
- const component=evaluate({breadcrumbElement:h,Button:BreadcrumbButton,Link:WorkspaceLink,usePathname:()=>new URL(state.path,'https://entry.invalid').pathname,useSearchParams:()=>new URL(state.path,'https://entry.invalid').searchParams,ChevronRight:BreadcrumbChevron,MoreHorizontal:BreadcrumbMore,useEffect:()=>{},useRef:()=>({current:null}),useState:()=>[open,(next:boolean|((value:boolean)=>boolean))=>{open=typeof next==='function'?next(open):next;}],navigationTrail:breadcrumbTrail,workplaceNavigation:breadcrumbNavigation,styles:new Proxy({}, {get:(_target,key)=>String(key)})});
+ const code=ts.transpileModule(declaration.getText(tree).replace(/^export\s+/,''),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'breadcrumbElement'}}).outputText;
+ let open=false;const evaluate=new Function('ports',`const {breadcrumbElement,Button,Link,useProductPathname,useProductNavigationScope,productNavigationHref,workspacePathParts,useSearchParams,ChevronRight,MoreHorizontal,useEffect,useRef,useState,navigationTrail,workplaceNavigation,styles}=ports;\n${code}\nreturn WorkspaceBreadcrumb;`) as (ports:Record<string,unknown>)=>typeof WorkspaceBreadcrumb;
+ const component=evaluate({breadcrumbElement:h,Button:BreadcrumbButton,Link:WorkspaceLink,useProductNavigationScope:()=>({audience:null}),productNavigationHref:(href:string)=>({href,handoff:false}),workspacePathParts:()=>null,useProductPathname:()=>new URL(state.path,'https://entry.invalid').pathname,useSearchParams:()=>new URL(state.path,'https://entry.invalid').searchParams,ChevronRight:BreadcrumbChevron,MoreHorizontal:BreadcrumbMore,useEffect:()=>{},useRef:()=>({current:null}),useState:()=>[open,(next:boolean|((value:boolean)=>boolean))=>{open=typeof next==='function'?next(open):next;}],navigationTrail:breadcrumbTrail,workplaceNavigation:breadcrumbNavigation,styles:new Proxy({}, {get:(_target,key)=>String(key)})});
  return {render:()=>component(props),open(){const trigger=find<{onClick:()=>void;'aria-label'?:string}>(component(props),BreadcrumbButton,value=>value['aria-label']==='Show breadcrumb path');expect(trigger).toBeDefined();if(!trigger)throw Error('Actual breadcrumb overflow trigger missing');trigger.props.onClick();}};
 }
 it('renders the authorized product ancestor as a full navigation anchor in both desktop and opened overflow breadcrumbs',async()=>{
@@ -203,15 +205,15 @@ it('renders the authorized product ancestor as a full navigation anchor in both 
 });
 
 
-import {WorkContextBoundary as InitialContextBoundary} from '@erpx/workplace/components/work-context-boundary';
+import {WorkContextBoundary as InitialContextBoundary} from '@erpx/platform-workplace/components/work-context-boundary';
 it.each([true,false])('passes only the current public SSR identity to the actual layout boundary (source-only=%s)',async sourceOnly=>{
  const started=Date.now(),context=actor();reads.access.mockImplementation(async()=>({sourceRecord:sourceOnly,target:state.path,chooseRole:'/choose-work-role'}));
  if(!sourceOnly)useBreadcrumbWorkspace(context);
- const page=await layout(),boundary=find<ComponentProps<typeof InitialContextBoundary>>(page,InitialContextBoundary);expect(boundary).toBeDefined();const initial=boundary!.props.initialCurrent;expect(initial).toEqual({version:1,base:'/holdings/acme',userId:context.userId,companyId:context.companyId,assignmentId:context.assignmentId,revision:context.authority!.revision,checkedAt:expect.any(Number)});expect(initial!.checkedAt).toBeGreaterThanOrEqual(started);expect(initial!.checkedAt).toBeLessThanOrEqual(Date.now());expect(Object.keys(initial!).sort()).toEqual(['assignmentId','base','checkedAt','companyId','revision','userId','version']);expect(JSON.stringify(initial)).not.toContain('private-session-marker');expect(JSON.stringify(initial)).not.toContain('private-permission-marker');expect(fetch).not.toHaveBeenCalled();
+ const page=await layout(),boundary=find<ComponentProps<typeof InitialContextBoundary>>(page,InitialContextBoundary);expect(boundary).toBeDefined();const initial=boundary!.props.initialCurrent;expect(initial).toEqual({version:2,base:'/holdings/acme',userId:context.userId,companyId:context.companyId,assignmentId:context.assignmentId,revision:context.authority!.revision,assignmentVersion:context.authority!.assignmentVersion,checkedAt:expect.any(Number)});expect(initial!.checkedAt).toBeGreaterThanOrEqual(started);expect(initial!.checkedAt).toBeLessThanOrEqual(Date.now());expect(Object.keys(initial!).sort()).toEqual(['assignmentId','assignmentVersion','base','checkedAt','companyId','revision','userId','version']);expect(JSON.stringify(initial)).not.toContain('private-session-marker');expect(JSON.stringify(initial)).not.toContain('private-permission-marker');expect(fetch).not.toHaveBeenCalled();
 });
 
 
-import {AdminWorkspaceMenus as QuerySafeAdminMenus} from '@erpx/workplace/components/admin-workspace-menus';
+import {AdminWorkspaceMenus as QuerySafeAdminMenus} from '@erpx/platform-workplace/components/admin-workspace-menus';
 it('keeps an ordinary Admin ancestor landing when its untouched query contains an ERPX Management return path',async()=>{
  state.host='admin-dev-erpx.jesadakorn.com';state.path=breadcrumbDepartment+'/administration/technology/directory/objects?returnTo=/erpx-management#keep';const context=breadcrumbContext();useBreadcrumbWorkspace(context);
  const page=await layout(),props=layoutBreadcrumb(page);expect(props.ancestors).toEqual([{label:'Actual Holding',href:breadcrumbHolding+'/administration',fullNavigation:true},{label:'North Branch',href:breadcrumbBranch+'/administration',fullNavigation:true},{label:'Design Department',href:breadcrumbDepartment+'/administration',fullNavigation:false}]);

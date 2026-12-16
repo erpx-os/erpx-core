@@ -1,0 +1,3 @@
+{
+  "ppRdRound4ByProjectionIdCompany": "SELECT {projection} FROM {table} WHERE id=? AND company_id=?"
+}

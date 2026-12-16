@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, it, expect, vi } from "vitest";
 import { readFile, rm } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createHash, randomUUID } from "node:crypto";
+import { expandNativeApiPaths, loadNativeApiPaths } from "../../../scripts/local/native-api-paths";
+import { nativeApiPath } from "../../../scripts/local/native-api-proxy";
 import { env, applyMigrations } from "../../support/runtime-env";
 const session = vi.hoisted(() => ({
   role: "holding_owner",
@@ -16,7 +20,7 @@ const minioEnvironment={
   attachmentsV2:process.env.ERPX_ATTACHMENTS_V2,
 };
 const validPngFixture=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=","base64");
-vi.mock("@erpx/server-identity_access/public/authorization", () => ({
+vi.mock("@erpx/identity-access-server/public/authorization", () => ({
   requireWorkContext: async (slug: string) => {
     if (slug !== "billing-api") throw new Error("FORBIDDEN");
     return {
@@ -39,17 +43,17 @@ vi.mock("@erpx/server-identity_access/public/authorization", () => ({
     },
   }),
 }));
-vi.mock("@erpx/server-operations/public/staff-policy", () => ({
+vi.mock("@erpx/operations-server/public/staff-policy", () => ({
   requireCompanyAuthority: async () => {},
 }));
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({
+vi.mock("@erpx/files-server/public/attachments/scanner",()=>({
   attachmentScannerReadiness:async(environment:NodeJS.ProcessEnv=process.env)=>{session.scannerGate=environment.ERPX_ATTACHMENTS_V2??null;return {enabled:true,ready:session.scannerReady,engine:"ClamAV billing test",definitionUpdatedAt:Date.now(),error:session.scannerReady?null:"CLAMD_UNAVAILABLE"};},
   scanAttachmentBytes:async()=>({clean:true,signature:null,engine:"ClamAV billing test",definitionUpdatedAt:Date.now()}),
 }));
-vi.mock("@erpx/server-files/public/attachments/preview",()=>({
+vi.mock("@erpx/files-server/public/attachments/preview",()=>({
   detectedAttachmentMediaType:(_bytes:Uint8Array,declared:string)=>declared,
 }));
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({
   runtimeEnv: async () => ({
     ...env,
     ERPX_DATA_DIR: session.dataDir,
@@ -57,19 +61,76 @@ vi.mock("@erpx/server-runtime/adapters/runtime", () => ({
   }),
   holdingResources: async () => ({ write: env.H001_DB }),
 }));
-import { billingHandler } from "@erpx/server-billing/public/billing-api";
+import { billingHandler } from "@erpx/billing-server/public/billing-api";
 import {
   billingEvidenceReadiness,
   billingEvidenceStore,
-  drainBillingEvidenceScans,
-  reconcileBillingEvidenceStorage,
-  recordBillingEvidenceReconciliation,
-} from "@erpx/server-billing/public/billing-attachments";
+} from "@erpx/billing-server/public/billing-attachments";
+import * as billingAttachmentsBarrel from "@erpx/billing-server/public/billing-attachments";
+import { nativeDrainBillingEvidenceScans } from "@erpx/billing-server/adapters/billing-attachments";
+import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository, type ReconciliationInput } from "@erpx/billing-server/application/evidence";
+import { nativeBillingOwnerBind, nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
+import type { BillingEvidenceSource } from "@erpx/billing-server/domain/evidence";
+import { attachmentUploadsFrozen } from "@erpx/files-server/public/attachments/feature";
+import { detectedAttachmentMediaType } from "@erpx/files-server/public/attachments/preview";
+import { scanAttachmentBytes } from "@erpx/files-server/public/attachments/scanner";
+import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 const customer = billingHandler(false),
   platform = billingHandler(true);
 const ctx = (path: string[] = []) => ({
   params: Promise.resolve({ holdingSlug: "billing-api", path }),
 });
+
+// The retired adapter wrapper built these ports from the runtime env;
+// keep the same owner kinds and store/scanner wiring for the application call.
+function billingEvidencePorts(runtimeEnv: Parameters<typeof billingEvidenceStore>[0]) {
+  const db = runtimeEnv.CONTROL_DB as PostgresDatabase,
+    store = billingEvidenceStore(runtimeEnv),
+    scannerEnvironment = { ...process.env, ERPX_ATTACHMENTS_V2: "true" };
+  const repository: BillingEvidenceRepository = {
+    readinessCounts: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_readiness_counts", [])).rows[0],
+    latestFinalReconciliation: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_latest_final_reconciliation", [])).rows[0],
+    sources: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_sources", [])).rows as BillingEvidenceSource[],
+    sourceLedger: async (row) => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_source_ledger", [row.id, row.holding_id, row.object_key])).rows[0],
+    storedTotals: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_stored_totals", [])).rows[0],
+    pendingScans: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_pending_scans", [])).rows[0],
+    recordReconciliation: ({ id, input: facts, uploadFrozen, ready, report, pending, now }) => nativeBillingOwnerQuery(db.pool, "reconciliation_run", [id, facts.mode, uploadFrozen, facts.verifyChecksums, facts.scanner.engine, facts.scanner.definitionUpdatedAt, ready, JSON.stringify({ scanPending: pending, ...report }), now]),
+  };
+  const ports: BillingEvidencePorts = {
+    repository,
+    uploadsFrozen: attachmentUploadsFrozen,
+    now: Date.now,
+    id: randomUUID,
+    objectHead: (key) => store.head(key),
+    objectBytes: async (key) => { const object = await store.get(key); return object ? new Uint8Array(await object.arrayBuffer()) : null; },
+    listObjects: (cursor) => store.list({ cursor, limit: 1000 }),
+    hash: (bytes) => createHash("sha256").update(bytes).digest("hex"),
+  };
+  return ports;
+}
+async function recordBillingEvidenceReconciliation(
+  runtimeEnv: Parameters<typeof billingEvidenceStore>[0],
+  input: ReconciliationInput,
+) {
+  return createBillingEvidence(billingEvidencePorts(runtimeEnv)).recordBillingEvidenceReconciliation(input);
+}
+function reconcileBillingEvidenceStorage(
+  runtimeEnv: Parameters<typeof billingEvidenceStore>[0],
+  options: { verifyChecksums?: boolean } = {},
+) {
+  return createBillingEvidence(billingEvidencePorts(runtimeEnv)).reconcileBillingEvidenceStorage(options);
+}
+// The scan drain is Rust-owned now (nativeDrainBillingEvidenceScans); this
+// harness runs no Rust service, so settle fixture rows the way a clean
+// verdict persists them (quarantined -> scanning -> available, attempt
+// pending -> running -> clean) instead of driving a TypeScript drain.
+async function settleBillingEvidenceScanned(evidenceId: string) {
+  const settledAt = Date.now();
+  await env.CONTROL_DB.pool.query("UPDATE billing_evidence SET source_state='scanning' WHERE id=$1", [evidenceId]);
+  await env.CONTROL_DB.pool.query("UPDATE billing_evidence SET source_state='available',detected_mime='image/png',scanned_at=$2,scanner_definition_at=$2 WHERE id=$1", [evidenceId, settledAt]);
+  await env.CONTROL_DB.pool.query("UPDATE billing_evidence_scan_attempts SET state='running' WHERE evidence_id=$1 AND state='pending'", [evidenceId]);
+  await env.CONTROL_DB.pool.query("UPDATE billing_evidence_scan_attempts SET state='clean',scanner_engine='ClamAV billing test',scanner_definition_at=$2,completed_at=$2 WHERE evidence_id=$1 AND state='running'", [evidenceId, settledAt]);
+}
 beforeAll(async () => {
   delete process.env.ERPX_MINIO_ENDPOINT;
   delete process.env.ERPX_MINIO_BUCKET;
@@ -166,6 +227,17 @@ it("protects Platform mutations from auditors and cross-origin requests", async 
     ).status,
   ).toBe(404);
 });
+it("exposes no TypeScript evidence scan drain and the native drain fails closed without configuration", async () => {
+  expect("drainBillingEvidenceScans" in billingAttachmentsBarrel).toBe(false);
+  const previous = process.env.ERPX_NATIVE_BILLING_EVIDENCE_CONFIG;
+  delete process.env.ERPX_NATIVE_BILLING_EVIDENCE_CONFIG;
+  try {
+    await expect(nativeDrainBillingEvidenceScans(new Headers(), "billing-api", "localhost")).rejects.toMatchObject({ status: 503, code: "NATIVE_BILLING_EVIDENCE_UNAVAILABLE" });
+  } finally {
+    if (previous === undefined) delete process.env.ERPX_NATIVE_BILLING_EVIDENCE_CONFIG;
+    else process.env.ERPX_NATIVE_BILLING_EVIDENCE_CONFIG = previous;
+  }
+});
 it("stores evidence privately, retries uploads safely and prevents evidence access under another Holding", async () => {
   await env.CONTROL_DB.pool.query(
     "INSERT INTO billing_accounts(holding_id,created_at) VALUES($1,1) ON CONFLICT DO NOTHING",
@@ -197,8 +269,7 @@ it("stores evidence privately, retries uploads safely and prevents evidence acce
   expect(replay.status).toBe(202);
   expect((await replay.json()).data).toEqual({id,state:"quarantined"});
   expect((await platform(new Request(`http://localhost:3100/api/v1/platform/billing/evidence/${id}?holdingId=billing_api_holding`),ctx(["evidence",id]))).status).toBe(423);
-  const runtime={...env,ERPX_DATA_DIR:session.dataDir,ERPX_PUBLIC_ORIGIN:"http://localhost:3100"};
-  expect(await drainBillingEvidenceScans(runtime,10)).toBe(1);
+  await settleBillingEvidenceScanned(id);
   const file = await platform(
     new Request(
       `http://localhost:3100/api/v1/platform/billing/evidence/${id}?holdingId=billing_api_holding`,
@@ -235,7 +306,7 @@ it("stores evidence privately, retries uploads safely and prevents evidence acce
 });
 
 it("replays legacy Billing evidence across the global gate without creating a quarantine orphan",async()=>{
-  const runtime={...env,ERPX_DATA_DIR:session.dataDir,ERPX_PUBLIC_ORIGIN:"http://localhost:3100"},store=billingEvidenceStore(runtime),
+  const runtime={...env,ERPX_DATA_DIR:session.dataDir,ERPX_PUBLIC_ORIGIN:"http://localhost:3100"} as never,store=billingEvidenceStore(runtime),
     key=crypto.randomUUID(),bytes=validPngFixture,
     id=createHash("sha256").update(`${session.holdingId}:test-admin:${key}`).digest("hex"),
     objectKey=`${session.holdingId}/${id}`,now=Date.now();
@@ -265,8 +336,7 @@ it("quarantines Billing evidence under V2 and serves it only after the shared sc
     expect(payload.data.state).toBe("quarantined");
     const before=await platform(new Request(`http://localhost:3100/api/v1/platform/billing/evidence/${payload.data.id}?holdingId=billing_api_holding`),ctx(["evidence",payload.data.id]));
     expect(before.status).toBe(423);
-    const runtime={...env,ERPX_DATA_DIR:session.dataDir,ERPX_PUBLIC_ORIGIN:"http://localhost:3100"};
-    expect(await drainBillingEvidenceScans(runtime,10)).toBe(1);
+    await settleBillingEvidenceScanned(payload.data.id);
     const after=await platform(new Request(`http://localhost:3100/api/v1/platform/billing/evidence/${payload.data.id}?holdingId=billing_api_holding`),ctx(["evidence",payload.data.id]));
     expect(after.status).toBe(200);
     expect(await env.CONTROL_DB.pool.query("SELECT count(*)::int count FROM billing_evidence_access_events WHERE evidence_id=$1 AND outcome='allowed'",[payload.data.id]).then(result=>result.rows[0].count)).toBe(1);
@@ -309,7 +379,7 @@ it("fails Billing intake closed against scanner readiness even while the global 
 });
 
 it("reconciles Billing objects, checksums, orphans and quota before recording the final gate",async()=>{
-  const runtime={...env,ERPX_DATA_DIR:session.dataDir,ERPX_PUBLIC_ORIGIN:"http://localhost:3100"},
+  const runtime={...env,ERPX_DATA_DIR:session.dataDir,ERPX_PUBLIC_ORIGIN:"http://localhost:3100"} as never,
     store=billingEvidenceStore(runtime),
     bytes=validPngFixture,
     key=crypto.randomUUID();
@@ -319,7 +389,7 @@ it("reconciles Billing objects, checksums, orphans and quota before recording th
   expect(uploaded.status).toBe(202);
   const evidenceId=(await uploaded.json()).data.id as string,
     evidence=(await env.CONTROL_DB.pool.query("SELECT object_key,size FROM billing_evidence WHERE id=$1",[evidenceId])).rows[0] as {object_key:string;size:number};
-  expect(await drainBillingEvidenceScans(runtime,10)).toBe(1);
+  await settleBillingEvidenceScanned(evidenceId);
   expect((await reconcileBillingEvidenceStorage(runtime,{verifyChecksums:true})).missingObjects).not.toContain(evidenceId);
 
   const orphanKey=`orphan/${crypto.randomUUID()}`;
@@ -380,10 +450,19 @@ it("returns the native measured target quote through the Console route with curr
   expect(response.status).toBe(200);expect(response.headers.get("cache-control")).toBe("private, no-store");
   const target=(await response.json()).data;expect(target).toMatchObject({holdingId:session.holdingId,month:"2026-10",state:"unassigned",assignment:null,invoice:null,totalSatang:null});expect(target.measuredEvidence.snapshot).toBeNull();expect(target.completeness.ready).toBe(false);
   session.platformRole="platform_auditor";
-  const audit=await platform(new Request(`http://localhost:3100/api/v1/platform/billing/target?holdingId=${session.holdingId}&month=2026-10`),ctx(["target"]));expect(audit.status).toBe(200);expect((await audit.json()).data).toEqual(target);
-  expect((await platform(new Request(`http://localhost:3100/api/v1/platform/billing/target?holdingId=${session.holdingId}&month=2026-99`),ctx(["target"]))).status).toBe(422);
-  expect((await platform(new Request("http://localhost:3100/api/v1/platform/billing/target?holdingId=h003&month=2026-10"),ctx(["target"]))).status).toBe(403);
-  expect((await platform(new Request("http://localhost:3100/api/v1/platform/billing/target?holdingId=unknown&month=2026-10"),ctx(["target"]))).status).toBe(404);
+  for (const file of [
+    "products/admin/ui/src/routes/api/v1/platform/billing/target/route.ts",
+    "apps/admin/src/app/api/v1/platform/billing/target/route.ts",
+    "apps/compat/src/app/api/v1/platform/billing/target/route.ts",
+  ]) expect(existsSync(new URL(`../../../${file}`, import.meta.url)),file).toBe(false);
+  const config=loadNativeApiPaths(fileURLToPath(new URL("../../../scripts/local/native-api-paths.json",import.meta.url)));
+  const {paths}=expandNativeApiPaths(config,[]);
+  const environment={NODE_ENV:"test" as const,ERPX_DEV_NATIVE_PATHS:paths};
+  const targetPath=`/api/v1/platform/billing/target?holdingId=${session.holdingId}&month=2026-10`;
+  expect(nativeApiPath(environment,targetPath,"admin.jesadakorn.com","GET")).toBe(true);
+  expect(nativeApiPath(environment,targetPath,"erpx-internal.jesadakorn.com","GET")).toBe(true);
+  expect(nativeApiPath(environment,targetPath,"unregistered.example.test","GET")).toBe(false);
+  expect(nativeApiPath(environment,"/api/v1/platform/billing/forecast?holdingId=h001","admin.jesadakorn.com","GET")).toBe(false);
   session.role="employee";expect((await customer(new Request("http://localhost:3100/api/v1/holdings/billing-api/billing/target?month=2026-10"),ctx(["target"]))).status).toBe(403);session.role="holding_owner";session.platformRole="platform_admin";
   expect(await env.CONTROL_DB.prepare("SELECT count(*) n FROM billing_target_rating_runs WHERE holding_id=?").bind(session.holdingId).first("n")).toBe(0);
 });

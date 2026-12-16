@@ -1,24 +1,26 @@
 import {createEngineeringBrowserContext} from "../../support/browser/engineering-browser-evidence";
 import {test,expect,type BrowserContext,type Page,type APIResponse,type Locator} from '@playwright/test';
 import {readFile,writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createHmac} from 'node:crypto';
+import {expandNativeApiPaths,loadNativeApiPaths} from '../../../scripts/local/native-api-paths';
+import {nativeApiPath} from '../../../scripts/local/native-api-proxy';
 import type {WorkplacePlatformUatUser} from "../../../fixtures/shared/builders/engineering-workplace-platform-browser";
-import type {operationsWorkspace,operationsExceptionDetail} from "@erpx/server-operations/public/operations-exceptions";
-import type {agentWorkspace} from "@erpx/server-agent/public/agent-governance";
-import type {brandIdentityWorkspace} from "@erpx/server-brand/public/brand-identity";
-import type {GuidedIntakeResult} from "@erpx/feature-shared/lib/ai/guided-intake";
-import type {TargetBillingPeriodView} from "@erpx/server-billing/public/billing-target";
-import type {connectionInput} from "@erpx/server-identity_access/public/iam-directories";
+import type {operationsWorkspace,operationsExceptionDetail} from "@erpx/operations-server/public/operations-exceptions";
+import type {agentWorkspace} from "@erpx/agent-server/public/agent-governance";
+import type {NativeBrandIdentityWorkspace} from "@erpx/brand-ui/lib/native-brand-identity";
+import type {TargetBillingPeriodView} from "@erpx/billing-server/domain/target";
+import type {connectionInput} from "@erpx/identity-access-server/domain/directories";
 import type {z} from 'zod';
 
 type Credentials={run:string;password:string;users:WorkplacePlatformUatUser[]};
-type Guide={run:string;companyId:string;realmCompanyId:string;task:{id:string;version:number};agent:{id:string;versionId:string;assignmentId:string;prompt:string};proposal:{id:string;input:{message:string;contextPath:string};result:GuidedIntakeResult;sessionId:string;approvedPromptUsed:boolean};deadLetter:{id:string;holdingId:string;attempts:number;lastError:string};targetMonth:string;iam:{connectionId:string;connectionInput:z.infer<typeof connectionInput>;campaignId:string;itemCount:number;subjectUserId:string;subjectAssignmentId:string;provider:string};marketing:{formId:string;formVersion:number;contentId:string;contentVersion:number;publicationId:string;creativeSetId:string;draftId:string;provider:string}};
+type Guide={run:string;companyId:string;realmCompanyId:string;task:{id:string;version:number};agent:{id:string;versionId:string;assignmentId:string;prompt:string};deadLetter:{id:string;holdingId:string;attempts:number;lastError:string};targetMonth:string;iam:{connectionId:string;connectionInput:z.infer<typeof connectionInput>;campaignId:string;itemCount:number;subjectUserId:string;subjectAssignmentId:string;provider:string};marketing:{formId:string;formVersion:number;contentId:string;contentVersion:number;publicationId:string;creativeSetId:string;draftId:string;provider:string}};
 type Created={id:string;version:number;status?:string};
 type WorkData=Awaited<ReturnType<typeof operationsWorkspace>>;
 type ExceptionData=Awaited<ReturnType<typeof operationsExceptionDetail>>;
 type AgentData=Awaited<ReturnType<typeof agentWorkspace>>;
-type BrandData=Awaited<ReturnType<typeof brandIdentityWorkspace>>;
+type BrandData=NativeBrandIdentityWorkspace;
 type IamData={connections:{id:string;name:string;status:string;version:number;health:string;last_error:string|null;tested_version:number|null;config:{secretProfile:string;authority:string}}[];previews:{connection_id:string}[];reviews:{kind:string;payload:{id?:string}}[];accessReviewCampaigns:{id:string;status:string;version:number;created_by:string}[];accessReviewItems:{id:string;campaign_id:string;assignment_id:string;assignment_version:number;user_id:string;role:string;scope_kind:string;source:string;valid_until:number;decision:string;decided_by:string|null;decision_reason:string|null}[];assignments:{id:string;revoked_at:number|null;version:number}[]};
 type MarketingData={assets:{id:string;status:string;version:number}[];formReadiness:{id:string;ready:boolean;blockers:string[]}[]};
 type MarketingDetail={candidate:{id:string;form_id:string;form_version:number;status:string;version:number;contact_name:string;contact_detail:string;consent_evidence:string;attribution_json:string;brief:string;crm_lead_id:string|null;reviewed_by:string|null};history:{version:number;event_type:string;evidence:string}[]};
@@ -103,21 +105,6 @@ test('isolated Agents independently approve immutable prompt policy and refuse d
  }finally{await Promise.all(contexts.map(context=>context.close()));}
 });
 
-test('isolated reviewed field proposal needs human correction and preserves private evidence after hold and expiry',async({browser},testInfo)=>{
- test.setTimeout(180000);const {credentials,guide}=await fixture(),context=await createEngineeringBrowserContext(browser,testInfo);
- try{
-  const page=await context.newPage(),user=await signIn(context,page,credentials,'operator',`${base}/staff-tasks/${guide.proposal.input.contextPath.split('/').at(-1)}`);
-  const proposal=await command<GuidedIntakeResult>(page,`/api/v1${base}/assistant/intake`,guide.proposal.input,guide.proposal.id);expect(proposal).toEqual(guide.proposal.result);expect(guide.proposal.approvedPromptUsed).toBe(true);expect(proposal.draft).toEqual({title:'Fictional proposal task',description:'Human review required; no command was submitted'});expect(proposal.sources.some(source=>source.path===guide.proposal.input.contextPath)).toBe(true);
-  const before=await checked<{id:string;title:string}[]>(await page.request.get(`/api/v1${base}/staff-tasks`));expect(before.some(task=>task.title===proposal.draft.title)).toBe(false);
-  await page.evaluate(({user,draft,base})=>sessionStorage.setItem(`erpx:guided-intake:${JSON.stringify([user.companyId,user.userId,user.assignmentId,base,'task'])}`,JSON.stringify({savedAt:Date.now(),fields:draft})),{user,draft:proposal.draft,base});
-  await page.goto(`${base}/staff-tasks/new`);await expect(page.locator('#workspace-content:visible').getByLabel('Title',{exact:true})).toHaveValue('');await page.locator('#workspace-content:visible').getByRole('button',{name:'Use prepared details',exact:true}).click();await expect(page.locator('#workspace-content:visible').getByLabel('Title',{exact:true})).toHaveValue(proposal.draft.title);const corrected=`Human-reviewed correction ${key()}`;await page.locator('#workspace-content:visible').getByLabel('Title',{exact:true}).fill(corrected);await page.getByRole('combobox',{name:'Accountable assignee',exact:true}).selectOption(user.userId);const created=await ui(page,page.getByRole('button',{name:'Create task',exact:true}),`/api/v1${base}/staff-tasks`);await page.reload();
-  const task=await checked<{task:{id:string;title:string;creator_user_id:string;assignee_user_id:string;description:string}}>(await page.request.get(`/api/v1${base}/staff-tasks/${created.id}`));expect(task.task).toMatchObject({id:created.id,title:corrected,creator_user_id:user.userId,assignee_user_id:user.userId,description:proposal.draft.description});
-  await page.goto(`${base}/agents`);const session=page.getByRole('article').filter({hasText:`intake:${guide.proposal.input.contextPath}`});await session.locator('[name=action]').selectOption('hold');await session.locator('[name=reason]').fill('Preserve the exact reviewed proposal evidence');await ui(page,session.getByRole('button',{name:'Apply session action',exact:true}),`/api/v1${base}/agents`);await page.reload();
-  await session.locator('[name=action]').selectOption('expire');await session.locator('[name=reason]').fill('Start a separate private conversation');await ui(page,session.getByRole('button',{name:'Apply session action',exact:true}),`/api/v1${base}/agents`);await page.reload();const workspace=await checked<AgentData>(await page.request.get(`/api/v1${base}/agents`));expect(workspace.sessions.find(row=>row.id===guide.proposal.sessionId)).toMatchObject({status:'expired',effective_status:'expired',legal_hold:true,version:3});
-  const stale=await request(page,`/api/v1${base}/assistant/intake`,guide.proposal.input,guide.proposal.id);expect(stale.status()).toBe(409);expect((await stale.json()).error.code).toBe('AI_REQUEST_EXISTS');expect(workspace.invocations.some(row=>row.turn_id===guide.proposal.id&&row.outcome==='succeeded')).toBe(true);await expect(session).toContainText('evidence held');await page.screenshot({path:testInfo.outputPath('private-held-expired-proposal.png'),fullPage:true});
- }finally{await context.close();}
-});
-
 test('isolated Brand publishes independently, locks the approved category and restores an earlier identity with retained history',async({browser},testInfo)=>{
  test.setTimeout(180000);const {credentials}=await fixture(),contexts=await Promise.all([1,2].map(()=>createEngineeringBrowserContext(browser,testInfo)));
  try{
@@ -174,7 +161,11 @@ test('isolated Commercial Console rates measured monthly shadow usage and preser
  test.setTimeout(180000);const {credentials,guide}=await fixture(),contexts=await Promise.all([1,2].map(()=>createEngineeringBrowserContext(browser,testInfo)));
  try{
   const [author,auditor]=await Promise.all(contexts.map(context=>context.newPage()));await signIn(contexts[0],author,credentials,'platform-author','/holdings/erpx/manage-erpx/billing?holdingId=h001');await signIn(contexts[1],auditor,credentials,'platform-auditor','/holdings/erpx/manage-erpx/billing?holdingId=h001');
-  const endpoint=`/api/v1/platform/billing/target?holdingId=h001&month=${guide.targetMonth}`,before=await checked<TargetBillingPeriodView>(await author.request.get(endpoint));expect(before.state).toBe('unassigned');expect(before.measuredEvidence.snapshot).toBeTruthy();expect(before.measuredEvidence.seats.activeNow.status).toBe('measured');expect(before.measuredEvidence.seats.activeNow.count).toBeGreaterThan(0);
+  const endpoint=`/api/v1/platform/billing/target?holdingId=h001&month=${guide.targetMonth}`;
+  expect(existsSync(resolve('products/admin/ui/src/routes/api/v1/platform/billing/target/route.ts')),'retired Next platform billing target handler').toBe(false);
+  const nativePaths=expandNativeApiPaths(loadNativeApiPaths(resolve('scripts/local/native-api-paths.json')),[]).paths;
+  expect(nativeApiPath({NODE_ENV:'test',ERPX_DEV_NATIVE_PATHS:nativePaths},'/api/v1/platform/billing/target','admin.jesadakorn.com','GET'),'native platform billing target gateway entry').toBe(true);
+  const before=await checked<TargetBillingPeriodView>(await author.request.get(endpoint));expect(before.state).toBe('unassigned');expect(before.measuredEvidence.snapshot).toBeTruthy();expect(before.measuredEvidence.seats.activeNow.status).toBe('measured');expect(before.measuredEvidence.seats.activeNow.count).toBeGreaterThan(0);
   await author.locator('#workspace-content:visible').getByLabel('Action reason (saved in history)',{exact:true}).fill('Native monthly meter shadow review; fictional cohort only');await author.getByRole('combobox',{name:'Target mode',exact:true}).selectOption('shadow');await ui(author,author.getByRole('button',{name:'Assign target mode',exact:true}),'/api/v1/platform/billing');await author.reload();
   const assigned=await checked<TargetBillingPeriodView>(await author.request.get(endpoint));expect(assigned.assignment).toMatchObject({mode:'shadow',effectiveMonth:guide.targetMonth});expect(assigned.approval.blockers).toContain('shadow_only');
   await author.locator('#workspace-content:visible').getByLabel('Action reason (saved in history)',{exact:true}).fill('Record the current source-based quote and its missing evidence');await ui(author,author.getByRole('button',{name:'Record rating review',exact:true}),'/api/v1/platform/billing');await author.reload();

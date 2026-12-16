@@ -1,0 +1,4 @@
+{
+  "ppRd45EngagementProjection": "SELECT {cols} FROM hr_engagements",
+  "ppRd45CompRevisionProjection": "SELECT {cols} FROM hr_compensation_revisions"
+}

@@ -1,31 +1,27 @@
-import { ownedReleaseReadDiagnostics } from "@erpx/server-runtime/adapters/runtime/read-request";
+import {holdingRoutingEnabled,holdingHosts} from '@erpx/platform-contracts/holding-hosts';
+import { ownedReleaseReadDiagnostics } from "@erpx/platform-runtime-server/adapters/runtime/read-request";
 import {expect,it,vi} from "vitest";
-import {pmsPackageCommandAllowed} from "@erpx/feature-pms/lib/package-access";
-import {ApiError,errorResponse} from "@erpx/server-runtime/adapters/http";
+import {pmsPackageCommandAllowed} from "@erpx/pms-ui/lib/package-access";
+import {ApiError,errorResponse} from "@erpx/platform-runtime-server/adapters/http";
 
-import {createPmsReportsApplication,type PmsReportsRepository} from "@erpx/server-pms/application/reports";
-import {createGuestBookingDocument,type GuestDocumentUnit} from "@erpx/server-pms/application/guest-document";
-import {createStaffBookingChange} from "@erpx/server-pms/application/staff-booking-changes";
-import {createPmsRollout,type PmsRolloutRepository} from "@erpx/server-pms/application/hospitality-rollout";
-import {createPmsSocialProjector,type PmsSocialUnit} from "@erpx/server-pms/application/social-events";
-import {createPmsImport,type PmsImportRepository} from "@erpx/server-pms/application/import";
-import {createPmsBookingRefund,type PmsBookingRefundPorts,type PmsBookingRefundRepository} from "@erpx/server-pms/application/pms-booking-refunds";
-import {productionAccepted} from "@erpx/server-pms/application/hospitality-evidence";
-import {pmsSourceAllowed,type PmsSource} from "@erpx/server-pms/domain/source";
-import {newProperty,executePms} from "@erpx/feature-pms/lib/pms-engine";
-import {createPmsApplication,type PmsUnit} from "@erpx/server-pms/application/pms";
-import {createPmsBooking,type PmsBookingUnit,type PmsBookingRepository} from "@erpx/server-pms/application/pms-booking";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-import type {EventMessage} from "@erpx/server-workflow/public/job-projector";
+import {createGuestBookingDocument} from "@erpx/pms-server/application/guest-document";
+type GuestDocumentUnit = Parameters<Parameters<typeof createGuestBookingDocument>[0]["repository"]["transaction"]>[0];
+import {createStaffBookingChange} from "@erpx/pms-server/application/staff-booking-changes";
+import {createPmsRollout,type PmsRolloutRepository} from "@erpx/pms-server/application/hospitality-rollout";
+import {createPmsImport,type PmsImportRepository} from "@erpx/pms-server/application/import";
+import {productionAccepted} from "@erpx/pms-server/application/hospitality-evidence";
+import {pmsSourceAllowed,type PmsSource} from "@erpx/pms-server/domain/source";
+import {newProperty,executePms} from "@erpx/pms-ui/lib/pms-engine";
+import {createPmsApplication,type PmsUnit} from "@erpx/pms-server/application/pms";
+import {createPmsBooking,type PmsBookingUnit,type PmsBookingRepository} from "@erpx/pms-server/application/pms-booking";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 function repository<T extends object>(operations:Partial<T>):T{return new Proxy(operations as T,{get(target,name){if(name==="then")return undefined;if(name in target)return Reflect.get(target,name);return ()=>{throw new Error(`unexpected operation: ${String(name)}`);};}});}
 const error=(_status:number,code:string)=>new Error(code),clock={now:()=>100};
 const actor:WorkContext={userId:"reviewer",name:"Reviewer",email:"reviewer@example.test",assignmentId:"assignment",role:"holding_owner",companyId:"company",branchId:null,departmentId:null,holdingId:"H001",holdingSlug:"test",holdingName:"Test",scope:{kind:"holding",holdingId:"H001",holdingSlug:"test",holdingName:"Test",companyId:"company"},assignmentScope:"holding",inherited:false,modules:["pms"],assignments:[],workspaces:[]};
 const snapshot=()=>newProperty("hotel","company","branch","Hotel","2026-10-05");
-const reports=createPmsReportsApplication({clock:{isoNow:()=>"2026-10-09T00:00:00.000Z"},require:()=>{},error});
-const reportInput={propertyId:"hotel",from:"2026-10-01",to:"2026-10-02"};
 it("the actual PMS endpoint rejects a Finance reservation command before acquiring the Holding database and retains the unchanged transfer command",async()=>{
  const command=vi.fn(async()=>({id:"transfer",version:2})),resources=vi.fn(async()=>({write:{}}));
- const modules=["@erpx/server-pms/public/pms","@erpx/server-identity_access/public/authorization","@erpx/server-runtime/public/runtime","@erpx/server-runtime/public/runtime/types","@erpx/server-manage_erpx/public/public-origin","@erpx/server-runtime/public/runtime/read-request","@erpx/server-runtime/public/runtime/read-metrics"];
+ const modules=["@erpx/pms-server/public/pms","@erpx/identity-access-server/public/authorization","@erpx/platform-runtime-server/public/runtime","@erpx/platform-runtime-server/public/runtime/types","@erpx/manage-erpx-server/public/public-origin","@erpx/platform-runtime-server/public/runtime/read-request","@erpx/platform-runtime-server/public/runtime/read-metrics"];
  vi.stubEnv("ERPX_PRODUCT_ROUTING","enabled");vi.stubEnv("ERPX_PRODUCT_SSO","enabled");vi.stubEnv("ERPX_PRODUCT_ENVIRONMENT","development");vi.stubEnv("ERPX_ENVIRONMENT","local");
  vi.doMock(modules[0],()=>({pmsCommand:command,pmsWorkspace:vi.fn()}));
  vi.doMock(modules[1],()=>({requireWorkContext:async()=>actor}));
@@ -35,7 +31,7 @@ it("the actual PMS endpoint rejects a Finance reservation command before acquiri
  vi.doMock(modules[5],()=>({measureReadRequest:async(_name:string,read:()=>Promise<unknown>)=>read()}));
  vi.doMock(modules[6],()=>({measureReadPhase:async(_name:string,read:()=>Promise<unknown>)=>read()}));
  try{
-  const {POST}=await import("@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/pms/route");
+  const {POST}=await import("@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/pms/route");
   const request=(body:unknown)=>new Request("https://finance-dev-erpx.jesadakorn.com/api/v1/holdings/test/pms",{method:"POST",headers:{host:"finance-dev-erpx.jesadakorn.com",origin:"https://finance-dev-erpx.jesadakorn.com","Content-Type":"application/json","Idempotency-Key":"same-native-key"},body:JSON.stringify(body)});
   const denied=await POST(request({operation:"reservation.check_in",propertyId:"hotel",input:{id:"reservation"}}),{params:Promise.resolve({holdingSlug:"test"})});
   expect(denied.status).toBe(404);expect(await denied.json()).toMatchObject({error:{code:"NOT_FOUND"}});expect(resources).not.toHaveBeenCalled();expect(command).not.toHaveBeenCalled();
@@ -44,11 +40,6 @@ it("the actual PMS endpoint rejects a Finance reservation command before acquiri
   expect(accepted.status).toBe(200);expect(resources).toHaveBeenCalledOnce();expect(command).toHaveBeenCalledWith({},actor,body,"same-native-key");
  }finally{for(const mockedModule of modules)vi.doUnmock(mockedModule);vi.unstubAllEnvs();}
 });
-it("a PMS report rejects a range over ninety-three days before any owner facts",async()=>{await expect(reports.pmsRangeReport(repository<PmsReportsRepository>({}),actor,{...reportInput,to:"2027-10-01"})).rejects.toThrow();});
-it("a PMS report conceals another branch before reading its money and metrics",async()=>{const r=repository<PmsReportsRepository>({property:async()=>({branch_id:"other",config_json:"{}"})});await expect(reports.pmsRangeReport(r,{...actor,branchId:"branch"},reportInput)).rejects.toThrow("PMS_NOT_FOUND");});
-it("PMS report permission withdrawal prevents all repository reads",async()=>{const app=createPmsReportsApplication({clock:{isoNow:()=>"2026-10-09T00:00:00.000Z"},require:()=>{throw error(403,"REVOKED");},error});await expect(app.pmsRangeReport(repository<PmsReportsRepository>({}),actor,reportInput)).rejects.toThrow("REVOKED");});
-it("PMS report aggregates integer revenue, occupancy and liability signs from provided facts",async()=>{const s=snapshot();s.property.config.accounts.receivable="ar";s.property.config.accounts.advance="advance";s.property.config.accounts.deposit="deposit";const r=repository<PmsReportsRepository>({property:async()=>({branch_id:"branch",config_json:JSON.stringify(s.property.config)}),pace:async()=>({results:[]}),channels:async()=>({results:[]}),days:async()=>({results:[{date:"2026-10-01",capacity:10,sold:4,room_revenue:10000,net_revenue:9000,tax:1000,refunds:200,cancellations:1,no_shows:1}]}),balances:async()=>({results:[{account_id:"ar",balance:4000},{account_id:"advance",balance:-3000},{account_id:"deposit",balance:-500}]})});expect(await reports.pmsRangeReport(r,actor,reportInput)).toMatchObject({occupancy:0.4,adr:2500,revpar:1000,balances:{receivable:4000,advance:3000,deposit:500}});});
-it("PMS report pagination keeps exactly fifty rows and signals the next page",async()=>{const r=repository<PmsReportsRepository>({property:async()=>({branch_id:"branch",config_json:"{}"}),entries:async facts=>{expect(facts.offset).toBe(50);return {results:Array.from({length:51},(_,i)=>({id:String(i),data_json:JSON.stringify({total:i})}))};}});const result=await reports.pmsReportEntries(r,actor,"hotel","2026-10-05",2);expect(result.rows).toHaveLength(50);expect(result.hasNext).toBe(true);});
 it("guest document lookup is bound to the authorized hotel and booking",async()=>{const unit=repository<GuestDocumentUnit>({authorized:async(token,now)=>{expect([token,now]).toEqual(["management",100]);return {s:snapshot(),id:"booking"};},document:async(id,property,reservation)=>{expect([id,property,reservation]).toEqual(["doc","hotel","booking"]);return null;}});const app=createGuestBookingDocument({repository:{transaction:async work=>work(unit)},clock,error});await expect(app("management",{id:"doc"})).rejects.toThrow("PMS_DOCUMENT_NOT_FOUND");});
 it("guest document preserves its issued amounts and excludes Finance and personal identifiers",async()=>{const unit=repository<GuestDocumentUnit>({authorized:async()=>({s:snapshot(),id:"booking"}),document:async()=>({kind:"invoice",created_at:1,snapshot_json:JSON.stringify({property:{name:"Issued Hotel",currency:"THB",chartId:"private"},guest:{name:"Guest",identityNumber:"private"},guestAccount:{name:"Room",due:77,partyId:"private"},amount:123,businessDate:"2026-10-01",issuedBy:"private",entries:[{data:{date:"2026-10-01",description:"Room",net:100,service:10,tax:13,total:123,actorId:"private"}}]})})});const result=await createGuestBookingDocument({repository:{transaction:async work=>work(unit)},clock,error})("management",{id:"doc"});expect(result).toMatchObject({hotel:"Issued Hotel",amount:123,dueAtIssue:77,entries:[{total:123}]});expect(JSON.stringify(result)).not.toContain("private");});
 it("staff booking quotes retain the trimmed reason and injected time",async()=>{const app=createStaffBookingChange({clock,environment:async()=>"environment",quote:async(env,authority,kind,items,now)=>({env,authority,kind,items,now}),confirm:async()=>{throw new Error("unexpected confirmation");}});expect(await app(actor,"test",{action:"cancel-quote",reservationId:"booking",reason:"  Verified reason  ",items:[{stayId:"stay"}]},"key")).toMatchObject({env:"environment",kind:"cancel",now:100,authority:{actor,reason:"Verified reason",override:false}});});
@@ -62,11 +53,26 @@ it("production activation denies a command when no current owner rollout is enab
 it("rollout mutation requires company scope before loading persistence",async()=>{await expect(rollout().changeCompanyFeatureRollout({...actor,branchId:"branch"},{},"key")).rejects.toThrow("FEATURE_COMPANY_REQUIRED");});
 it("formal delivery acceptance requires all four retained evidence gates",()=>{for(const missing of ["automated","browser","provider","production"]as const)expect(productionAccepted({automated:true,browser:true,provider:true,production:true,[missing]:false})).toBe(false);expect(productionAccepted(undefined)).toBe(false);expect(productionAccepted({automated:true,browser:true,provider:true,production:true})).toBe(true);});
 it("PMS source rules keep housekeeping away from guest account and refund money",()=>{const source: PmsSource={id:"source",property_id:"hotel",company_id:"company",branch_id:"branch",property_name:"Hotel",business_date:"2026-10-05",kind:"task",data:{},version:1,updated_at:100};const housekeeper={...actor,role:"pms_housekeeping"};expect(pmsSourceAllowed(housekeeper,source)).toBe(true);for(const kind of ["guest_account","refund","transfer"])expect(pmsSourceAllowed(housekeeper,{...source,kind})).toBe(false);});
-it("unrelated outbox events never open a PMS projection transaction",async()=>{const app=createPmsSocialProjector({transaction:async()=>{throw new Error("unexpected transaction");},clock,hash:()=>"digest"});await expect(app.projectPmsSocialEvent(repository<EventMessage>({eventType:"other.event"}))).resolves.toBeUndefined();});
-it("a retained PMS event receipt stops feed and notification writes",async()=>{const row:PmsSource={id:"reservation",property_id:"hotel",company_id:"company",branch_id:"branch",property_name:"Hotel",business_date:"2026-10-05",kind:"reservation",data:{state:"confirmed"},version:1,updated_at:100};const unit=repository<PmsSocialUnit>({original:async()=>({command_id:"command",created_at:100,actor_id:"creator",result_json:JSON.stringify({id:"reservation",propertyId:"hotel"})}),source:async()=>row,lock:async()=>null,received:async()=>({id:"receipt"})});const app=createPmsSocialProjector({transaction:async work=>work(unit),clock,hash:()=>"digest"});await expect(app.projectPmsSocialEvent(repository<EventMessage>({id:"event",eventType:"pms.reservation.create",aggregateId:"hotel",payload:{id:"hotel",version:1,companyId:"company",branchId:"branch",departmentId:null}}))).resolves.toBeUndefined();});
 it("PMS import permission withdrawal prevents preview validation and unit-of-work acquisition",async()=>{const app=createPmsImport<never>({clock,hash:()=>"digest",require:()=>{throw error(403,"REVOKED");},error,isBusinessError:(_e):_e is Error&{code:string}=>{void _e;return false;}});await expect(app.previewPmsImport(repository<PmsImportRepository<never>>({}),actor,{},"key")).rejects.toThrow("REVOKED");});
-it("PMS refund approval checks operational permission before querying the payment",async()=>{const permissions:string[]=[];const ports=repository<PmsBookingRefundPorts>({clock,require:(_actor,permission)=>{permissions.push(permission);throw error(403,"REVOKED");},error});const app=createPmsBookingRefund(ports);await expect(app.approveBookingRefund(repository<PmsBookingRefundRepository>({}),{...actor,branchId:"branch"},"payment")).rejects.toThrow("REVOKED");expect(permissions).toEqual(["pms.approve"]);});
-it("Finance receipt recovery requires an owner reason before consulting Stripe",async()=>{const app=createPmsBookingRefund(repository<PmsBookingRefundPorts>({clock,require:()=>{},error}));await expect(app.recoverBookingReceipt(repository<PmsBookingRefundRepository>({}),actor,"refund","no")).rejects.toThrow("PMS_RECEIPT_RECOVERY_INPUT");});
+it("PMS import apply performs one native applied call and no TypeScript persist or per-link writes",async()=>{
+ const s=snapshot();s.property.state="open";s.property.config.approvedBy="reviewer";
+ const definition={propertyId:"hotel",expectedVersion:1,cutoverDate:"2026-10-05",source:"legacy",currency:"THB",roomTypes:[],rooms:[],rates:[],guests:[],reservations:[]};
+ const batch={id:"batch-1",property_id:"hotel",cutover_date:"2026-10-05",property_version:1,definition_json:JSON.stringify(definition),report_json:"{}",state:"approved",created_by:"maker",approved_by:"reviewer",opening_journal_id:null,version:2,created_at:1};
+ const applied={id:"batch-1",state:"applied",version:3,propertyId:"hotel",propertyVersion:2};
+ const appliedNative=vi.fn(async(_facts:unknown)=>applied),execute=vi.fn(async(..._args:unknown[])=>applied);
+ // The proxy unit throws on any operation not listed, so a TS persist,
+ // party, payment, balance or document write would fail this test.
+ const tx=repository<PmsImportRepository<never>>({replay:async()=>null,batch:async()=>batch,snapshot:async()=>s,appliedNative,execute} as never);
+ const db=repository<PmsImportRepository<never>>({transaction:async work=>work(tx)});
+ const app=createPmsImport<never>({clock,hash:()=>"digest",require:()=>{},error,isBusinessError:(_e):_e is Error&{code:string}=>{void _e;return false;}});
+ await expect(app.applyPmsImport(db,actor,{id:"batch-1",expectedVersion:2},"key")).resolves.toEqual(applied);
+ expect(appliedNative).toHaveBeenCalledOnce();
+ expect(appliedNative).toHaveBeenCalledWith({now:100,id:"batch-1",expectedVersion:2});
+ expect(execute).toHaveBeenCalledOnce();
+ expect(execute.mock.calls[0]?.[5]).toBe(3);
+ expect(execute.mock.calls[0]?.[6]).toEqual(applied);
+ expect(execute.mock.calls[0]?.[7]).toEqual([]);
+});
 const main=(overrides:Partial<Parameters<typeof createPmsApplication<never>>[0]>={})=>createPmsApplication<never>(repository<Parameters<typeof createPmsApplication<never>>[0]>({clock,uuid:()=>"00000000-0000-4000-8000-000000000001",hash:()=>"digest",require:()=>{},error,isBusinessError:(value):value is Error&{code:string}=>{void value;return false;},environment:()=>"development",...overrides}));
 it("a PMS command cannot consume a partial list snapshot as authoritative state",async()=>{await expect(main().loadPms(repository<PmsUnit<never>>({}),actor,"hotel",true,{view:"dashboard"})).rejects.toThrow("PMS_COMMAND_REQUIRES_COMPLETE_STATE");});
 it("PMS rejects restaurant imports outside the POS owner transaction before permission or repository access",async()=>{await expect(main({require:()=>{throw new Error("unexpected authorization");}}).pmsCommand(repository<PmsUnit<never>>({}),actor,{operation:"charge.import_pos",input:{}},"key")).rejects.toThrow("PMS_INTERNAL_COMMAND");});
@@ -98,13 +104,11 @@ for(const [databaseCode,expected] of [['40001','PMS_RETRYABLE_CONFLICT'],['40P01
   const db=repository<PmsUnit<never>>({transaction:async()=>{throw Object.assign(new Error('database fixture'),{code:databaseCode});}});
   await expect(versionApp().pmsCommand(db,actor,{propertyId:'hotel',expectedVersion:1,operation:'guest.save',input:{name:'Guest'}},'key')).rejects.toMatchObject({status:409,code:expected});
  });
-const bookingPorts=(overrides:Partial<Parameters<typeof createPmsBooking<never>>[0]>={})=>repository<Parameters<typeof createPmsBooking<never>>[0]>({clock,uuid:()=>"00000000-0000-4000-8000-000000000001",hash:()=>"digest",error,require:()=>{},isBusinessError:(value):value is Error&{code:string}=>{void value;return false;},liveEnabled:()=>undefined,...overrides});
+const bookingPorts=(overrides:Partial<Parameters<typeof createPmsBooking<never>>[0]>={})=>repository<Parameters<typeof createPmsBooking<never>>[0]>({clock,uuid:()=>"00000000-0000-4000-8000-000000000001",hash:()=>"digest",error,require:()=>{},isBusinessError:(value):value is Error&{code:string}=>{void value;return false;},...overrides});
 it("booking access rejects oversized private tokens before hashing or owner reads",async()=>{await expect(createPmsBooking(bookingPorts()).authorizedBooking(repository<PmsBookingUnit<never>>({}),"x".repeat(201),100)).rejects.toThrow("PMS_LINK_EXPIRED");});
 it("payment access rejects invalid signatures before consulting the provider or receipt",async()=>{const app=createPmsBooking(bookingPorts({sign:()=>"expected",same:(a,b)=>a===b}));await expect(app.bookingPaymentStatus(repository<PmsBookingRepository<never>>({}),"payment.invalid",{secret:"fixture",origin:"https://fictional.example.test"},100)).rejects.toThrow("PMS_PAYMENT_TOKEN");});
-it("booking recovery gives the same non-enumerating response when no guest matches",async()=>{const unit=repository<PmsBookingUnit<never>>({readPmsRecords3:async()=>[]}),repo=repository<PmsBookingRepository<never>>({transaction:async work=>work(unit)});expect(await createPmsBooking(bookingPorts()).recoverBooking(repo,"test",{number:"fictional",email:"guest@example.test"},{secret:"fixture",origin:"https://fictional.example.test"},100)).toEqual({message:"If these details match a booking, an access link will be emailed to you"});});
 it("disabled booking mail does not lease messages or prepare provider delivery",async()=>{await expect(createPmsBooking(bookingPorts()).deliverBookingEmails(repository<PmsBookingRepository<never>>({}),{secret:"fixture",origin:"https://fictional.example.test"},fetch,100)).resolves.toBeUndefined();});
 it("booking throttling binds the injected clock bucket and conceals the original key",async()=>{const unit=repository<PmsBookingUnit<never>>({readPmsBookingLimits1:async facts=>{expect(facts).toEqual({fact0:"private-digest",bucket:2});return {count:31};}});await expect(createPmsBooking(bookingPorts({clock:{now:()=>120001},hash:value=>{expect(value).toBe("sensitive-client-key");return "private-digest";}})).bookingRateLimit(unit,"sensitive-client-key")).rejects.toThrow("PMS_RATE_LIMIT");});
-it("staff booking permission withdrawal happens before reading Holding facts",async()=>{await expect(createPmsBooking(bookingPorts({require:()=>{throw error(403,"REVOKED");}})).staffBookingSearch(actor,"hotel","availability",{})).rejects.toThrow("REVOKED");});
 
 it('release timing diagnostics require an exact owned local cohort and cannot enable installed services',()=>{
  const directory='/workspace/.runtime/browser/abcdef123456';
@@ -135,8 +139,10 @@ for(const operation of ['charge','reverse'] as const)it(`stale POS ${operation} 
  await expect(promise).rejects.toMatchObject({code:'PMS_VERSION_CONFLICT',details:{currentVersion:2}});
 });
 
-import { availability, groupPickupCount, stayTypeOnDate } from "@erpx/feature-pms/lib/pms-inventory-domain";
-import { record, records, type DataMap, type Kind, type Snapshot } from "@erpx/server-pms/public/rules/pms";
+import { availability, groupPickupCount, stayTypeOnDate } from "@erpx/pms-server/public/rules/pms-inventory";
+import { bookingQuote } from "@erpx/pms-server/public/rules/pms-booking";
+import { defaultConfig, pmsAccountKeys } from "@erpx/pms-server/public/rules/pms-model";
+import { record, records, type DataMap, type Kind, type Snapshot } from "@erpx/pms-server/public/rules/pms";
 it("inactive Hotel controls retain frozen-mail retry without permitting new booking or settlement",()=>{
  const purchases={"pms.reservations":{newWork:false,settleExisting:false,history:true}};
  expect(pmsPackageCommandAllowed(purchases,"booking.retry_email",{id:"existing-failed-mail"})).toBe(true);
@@ -278,11 +284,11 @@ it('keeps a quota-only revision claim from consuming physical room capacity twic
   expect(availability(s, 'standard', '2026-09-04')).toMatchObject({ occupied: 1, held: 0, available: 0 });
 });
 
-import {createPmsHomeApi,type PmsHomeApiRepository} from '@erpx/server-pms/application/home-api';
+import {createPmsHomeApi,type PmsHomeApiRepository} from '@erpx/pms-server/application/home-api';
 function handoverApi(r:Partial<PmsHomeApiRepository>){return createPmsHomeApi({repository:async()=>repository<PmsHomeApiRepository>(r),require:()=>{},error,postDraft:()=>{throw Error('unused');},mentions:()=>[],pmsHotelSources:async()=>{throw Error('unused');},pmsWorkspace:async()=>{throw Error('unused');},pmsHome:async()=>{throw Error('unused');}});}
-it('PMS keeps headerless handover compatibility while the versioned path uses exactly the originally displayed version and key after native scope authorization',async()=>{
- const calls:unknown[][]=[],post:Awaited<ReturnType<PmsHomeApiRepository['readablePost']>>={id:'post',kind:'team',company_id:actor.companyId,branch_id:null,department_id:null,author_id:'author',author_name:'Author',body:'Actual read handover',mentions_json:'[]',content_json:null,rich_content_json:null,audience_kind:'participants',audience_id:null,purpose:'handover',edited_at:null,retracted_at:null,version:4,state:'published',linked_module:null,created_at:1},app=handoverApi({readablePost:async()=>{calls.push(['scope']);return post;},acknowledgeHandover:async(...args)=>{calls.push(['legacy',...args]);return {postId:'post',postVersion:4,acknowledged:true,canAcknowledge:true,acknowledgedCount:1,recipientCount:1};},acknowledgeHandoverVersion:async(...args)=>{calls.push(['versioned',...args]);return {postId:'post',postVersion:3,acknowledged:true};}});
- expect(await app.pmsHomeWrite(actor,['handover','post','acknowledgement'],{},'legacy-key')).toMatchObject({postVersion:4});expect(await app.pmsHomeWrite(actor,['handover','post','acknowledgement'],{},'original-key',3)).toEqual({postId:'post',postVersion:3,acknowledged:true});expect(calls).toEqual([['scope'],['legacy',actor,'post','legacy-key'],['scope'],['versioned',actor,'post','original-key',3]]);
+it('PMS keeps headerless handover compatibility while the versioned path forwards exactly the displayed version and key to the native writer after native scope authorization',async()=>{
+ const calls:unknown[][]=[],post:Awaited<ReturnType<PmsHomeApiRepository['readablePost']>>={id:'post',kind:'team',company_id:actor.companyId,branch_id:null,department_id:null,author_id:'author',author_name:'Author',body:'Actual read handover',mentions_json:'[]',content_json:null,rich_content_json:null,audience_kind:'participants',audience_id:null,purpose:'handover',edited_at:null,retracted_at:null,version:4,state:'published',linked_module:null,created_at:1},app=handoverApi({readablePost:async()=>{calls.push(['scope']);return post;},acknowledgeHandoverNative:async(...args)=>{calls.push(['native',...args]);const version=args[3];return version===undefined?{postId:'post',postVersion:4,acknowledged:true,canAcknowledge:true,acknowledgedCount:1,recipientCount:1}:{postId:'post',postVersion:version,acknowledged:true};}});
+ expect(await app.pmsHomeWrite(actor,['handover','post','acknowledgement'],{},'legacy-key')).toMatchObject({postVersion:4});expect(await app.pmsHomeWrite(actor,['handover','post','acknowledgement'],{},'original-key',3)).toEqual({postId:'post',postVersion:3,acknowledged:true});expect(calls).toEqual([['scope'],['native',actor,'post','legacy-key',undefined],['scope'],['native',actor,'post','original-key',3]]);
 });
 it('PMS current native post scope failure precedes every handover confirmation including exact version retry',async()=>{
  const app=handoverApi({readablePost:async()=>{throw Error('POST_NOT_FOUND');}});await expect(app.pmsHomeWrite(actor,['handover','post','acknowledgement'],{},'original-key',3)).rejects.toThrow('POST_NOT_FOUND');
@@ -293,14 +299,14 @@ it('PMS current native post scope failure precedes every handover confirmation i
 import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {PathnameContext,SearchParamsContext} from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import {StandardPmsToday as PmsToday} from '@erpx/feature-pms/components/standard-pms-today';
-import {PmsHotelSources} from '@erpx/feature-records/components/pms-hotel-sources';
-import {CollectionRecordLink} from '@erpx/feature-records/components/record-collection';
-import {CurrencyProvider} from '@erpx/feature-finance/components/money/currency-provider';
-import type {PmsHome} from '@erpx/server-pms/public/pms/home';
+import {StandardPmsToday as PmsToday} from '@erpx/pms-ui/components/standard-pms-today';
+import {PmsHotelSources} from '@erpx/records-ui/components/pms-hotel-sources';
+import {CollectionRecordLink} from '@erpx/records-ui/components/record-collection';
+import {CurrencyProvider} from '@erpx/finance-ui/components/money/currency-provider';
+import type {PmsHome} from '@erpx/pms-server/public/pms/home';
 const hotelDrawer=vi.hoisted(()=>({reads:[] as Array<{kind:string;endpoint:string}>}));
-vi.mock("@erpx/feature-records/components/record-collection",async importOriginal=>{
- const actual=await importOriginal<typeof import("@erpx/feature-records/components/record-collection")>();
+vi.mock("@erpx/records-ui/components/record-collection",async importOriginal=>{
+ const actual=await importOriginal<typeof import("@erpx/records-ui/components/record-collection")>();
  return {...actual,RecordCollectionDrawer:(props:Parameters<typeof actual.RecordCollectionDrawer>[0])=>{hotelDrawer.reads.push({kind:props.kind,endpoint:props.endpoint});return null;}};
 });
 const sourceHotel:PmsHome['hotels'][number]={id:'original-hotel',name:'Original source hotel',branchId:'branch',businessDate:'2026-10-16',state:'open',currency:'THB',capacity:10,sold:2,inspected:8,roomCount:10,arrivals:1,departures:0,occupancy:0.2,roomRevenue:20000,adr:10000,revpar:2000,receivable:0,advance:0,deposit:0};
@@ -355,19 +361,20 @@ it('keeps malformed canonical metric and date rejected by the original owner API
 
 
 it("the actual PMS worker uses Booking for newly reconciled guest mail while preserving isolated origins and disabled routing",async()=>{
- const {readFileSync}=await import('node:fs'),ts=await import('typescript'),{applicationOrigin}=await import('@erpx/feature-runtime/lib/application-origins');
- const source=readFileSync('packages/server-runtime/src/adapters/runtime/jobs.ts','utf8'),file=ts.createSourceFile('jobs.ts',source,ts.ScriptTarget.Latest,true),declaration=file.statements.find((node):node is import('typescript').FunctionDeclaration=>ts.isFunctionDeclaration(node)&&node.name?.text==='pmsWork');
+ const {readFileSync}=await import('node:fs'),ts=await import('typescript'),{applicationOrigin}=await import('@erpx/platform-runtime-ui/lib/application-origins');
+ const source=readFileSync('platform/runtime/server/src/adapters/runtime/jobs.ts','utf8'),file=ts.createSourceFile('jobs.ts',source,ts.ScriptTarget.Latest,true),declaration=file.statements.find((node):node is import('typescript').FunctionDeclaration=>ts.isFunctionDeclaration(node)&&node.name?.text==='pmsWork');
  if(!declaration)throw Error('The original PMS worker is required');
  const code=ts.transpileModule(declaration.getText(file).replace(/^export\s+/,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/import\(/g,'modules(');
  const db={},payment=vi.fn(async()=>{}),mail=vi.fn(async()=>{}),drain=vi.fn(async()=>{}),stripe=vi.fn(async()=>{}),send=vi.fn();
  const modules=async(name:string)=>{
-  if(name.endsWith('/pms-booking'))return {drainBookingPayments:payment,deliverBookingEmails:mail};
+  if(name.endsWith('/native-public-booking-command'))return {nativeDrainBookingPaymentsCommand:payment};
+  if(name.endsWith('/pms-booking'))return {deliverBookingEmails:mail};
   if(name.endsWith('/simulation-email'))return {simulationBookingEmailProvider:()=>send};
   if(name.endsWith('/pms-stripe'))return {drainPmsStripePayments:stripe};
   if(name.endsWith('/pms'))return {drainPms:drain};
   throw Error('Unexpected worker module: '+name);
  };
- const run=new Function('activeSlots','registeredResources','applicationOrigin','modules',code+';return pmsWork;')(async()=>[{id:'H001',beta:false}],()=>({write:db}),applicationOrigin,modules) as (env:Record<string,unknown>)=>Promise<void>;
+ const run=new Function('activeSlots','registeredResources','applicationOrigin','holdingRoutingEnabled','activeHoldingHosts','modules','withHolding','isolate',code+';return pmsWork;')(async()=>[{id:'H001',beta:false}],()=>({write:db}),applicationOrigin,holdingRoutingEnabled,()=>holdingHosts,modules,<T>(_holdingId:string,work:()=>T):T=>work(),async(_event:string,_holdingId:string|undefined,task:()=>Promise<unknown>)=>{await task();}) as (env:Record<string,unknown>)=>Promise<void>;
  const legacy='https://console-dev-erpx.jesadakorn.com';
  try{
   vi.stubEnv('ERPX_PUBLIC_ORIGIN',legacy);vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');
@@ -376,7 +383,7 @@ it("the actual PMS worker uses Booking for newly reconciled guest mail while pre
    vi.stubEnv('ERPX_PRODUCT_ROUTING',enabled?'enabled':'disabled');payment.mockClear();mail.mockClear();
    await run({...base,ERPX_PUBLIC_ORIGIN:origin});
    const forwarded={secret:base.BETTER_AUTH_SECRET,origin:expected,apiKey:base.RESEND_API_KEY,from:base.RESEND_FROM};
-   expect(payment).toHaveBeenCalledExactlyOnceWith(db,forwarded);expect(mail).toHaveBeenCalledExactlyOnceWith(db,forwarded,send);
+   expect(payment).toHaveBeenCalledExactlyOnceWith(expect.any(Headers),'H001');expect(mail).toHaveBeenCalledExactlyOnceWith(db,forwarded,send);
   }
   expect(drain).toHaveBeenCalledTimes(4);expect(stripe).toHaveBeenCalledTimes(4);expect(send).not.toHaveBeenCalled();
  }finally{vi.unstubAllEnvs();}
@@ -384,7 +391,7 @@ it("the actual PMS worker uses Booking for newly reconciled guest mail while pre
 
 
 it("delivers queued legacy Booking links on Booking without replacing their token, tenant, query or unrelated destinations",async()=>{
- const {bookingEmailDeliveryPayload}=await import('@erpx/server-pms/adapters/booking-email-delivery');
+ const {bookingEmailDeliveryPayload}=await import('@erpx/pms-server/adapters/booking-email-delivery');
  const old='https://console-dev-erpx.jesadakorn.com/book/tenant%20one/manage?lang=th#token=original%2Ftoken',other='https://outside.example.test/book/tenant/manage#token=foreign',input=JSON.stringify({from:'hotel@example.test',to:['guest@example.test'],subject:'Original confirmation',text:`Original policy\n${old}\n${other}\nExpires in seven days.`});
  try{
   vi.stubEnv('ERPX_PUBLIC_ORIGIN','https://console-dev-erpx.jesadakorn.com');vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');
@@ -406,7 +413,7 @@ function correctedReceiptFixture(){
  return {s,run,shift,bill:stay.data.guestAccountId};
 }
 it('a paid native charge correction releases only its consumed original receipt and never funds a second refund',async()=>{
- const {availableReceiptSources}=await import('@erpx/feature-pms/lib/pms-receipt-funding');
+ const {availableReceiptSources}=await import('@erpx/pms-ui/lib/pms-receipt-funding');
  const {s,run,shift,bill}=correctedReceiptFixture(),charge=run('charge.add',{guestAccountId:bill,price:1000,description:'Original paid service'}).id,receipt=run('payment.receive',{guestAccountId:bill,amount:1000,method:'cash',shiftId:shift}).id;
  const original=JSON.stringify(records(s,'entry'));expect(availableReceiptSources(s,bill,'advance')).toEqual([]);
  run('charge.reverse',{id:charge,reason:'Independently corrected original service'},'reviewer');expect(availableReceiptSources(s,bill,'advance')).toEqual([{entryId:receipt,amount:1000}]);expect(JSON.stringify(records(s,'entry').slice(0,JSON.parse(original).length))).toBe(original);
@@ -416,13 +423,13 @@ it('a paid native charge correction releases only its consumed original receipt 
  const last=refund(800);expect(record(s,'entry',last).data.funding).toEqual([{entryId:receipt,amount:800}]);expect(availableReceiptSources(s,bill,'advance')).toEqual([]);expect(record(s,'guest_account',bill).data.advance).toBe(0);expect(()=>refund(1)).toThrow();
 });
 it('a partial paid correction releases only its actual credit, retaining unrelated consumed source and refund holds',async()=>{
- const {availableReceiptSources}=await import('@erpx/feature-pms/lib/pms-receipt-funding');const {s,run,shift,bill}=correctedReceiptFixture();
+ const {availableReceiptSources}=await import('@erpx/pms-ui/lib/pms-receipt-funding');const {s,run,shift,bill}=correctedReceiptFixture();
  const corrected=run('charge.add',{guestAccountId:bill,price:1000,description:'Partially refundable service'}).id;run('charge.add',{guestAccountId:bill,price:1000,description:'Unchanged actual service'});const receipt=run('payment.receive',{guestAccountId:bill,amount:1500,method:'cash',shiftId:shift}).id;
  const outcome=run('charge.reverse',{id:corrected,reason:'Independent partial credit'},'reviewer');expect(outcome.effects.postings.find(row=>row.source===`${outcome.id}:credit-balance`)?.lines).toEqual([{account:'receivable',debit:500,credit:0},{account:'advance',debit:0,credit:500}]);expect(availableReceiptSources(s,bill,'advance')).toEqual([{entryId:receipt,amount:500}]);
  record(s,'guest_account',bill).data.refundHolds=[{entryId:receipt,amount:200,pocket:'advance'}];expect(availableReceiptSources(s,bill,'advance')).toEqual([{entryId:receipt,amount:300}]);expect(availableReceiptSources(s,bill,'advance',false)).toEqual([{entryId:receipt,amount:500}]);expect(availableReceiptSources(s,bill,'deposit')).toEqual([]);
 });
 it('a cloned legacy correction needs exact owned credit evidence and cannot release another bill or allocation twice',async()=>{
- const {availableReceiptSources,captureReceiptAllocationCredit}=await import('@erpx/feature-pms/lib/pms-receipt-funding');const {s,run,shift,bill}=correctedReceiptFixture(),charge=run('charge.add',{guestAccountId:bill,price:1000,description:'Historical paid charge'}).id,receipt=run('payment.receive',{guestAccountId:bill,amount:1000,method:'cash',shiftId:shift}).id,correction=run('charge.reverse',{id:charge,reason:'Historical independently corrected charge'},'reviewer').id;
+ const {availableReceiptSources,captureReceiptAllocationCredit}=await import('@erpx/pms-ui/lib/pms-receipt-funding');const {s,run,shift,bill}=correctedReceiptFixture(),charge=run('charge.add',{guestAccountId:bill,price:1000,description:'Historical paid charge'}).id,receipt=run('payment.receive',{guestAccountId:bill,amount:1000,method:'cash',shiftId:shift}).id,correction=run('charge.reverse',{id:charge,reason:'Historical independently corrected charge'},'reviewer').id;
  const restored=structuredClone(s),before=JSON.stringify(restored);expect(availableReceiptSources(restored,bill,'advance')).toEqual([]);expect(availableReceiptSources(s,bill,'advance')).toEqual([{entryId:receipt,amount:1000}]);
  captureReceiptAllocationCredit(restored,correction,1000);captureReceiptAllocationCredit(restored,correction,1000);expect(availableReceiptSources(restored,bill,'advance')).toEqual([{entryId:receipt,amount:1000}]);expect(JSON.stringify(restored)).toBe(before);expect(()=>captureReceiptAllocationCredit(restored,correction,1001)).toThrow('PMS_RECEIPT_CREDIT_CHANGED');
  const wrongBill=structuredClone(s);record(wrongBill,'entry',correction).data.guestAccountId='other-bill';captureReceiptAllocationCredit(wrongBill,correction,1000);expect(availableReceiptSources(wrongBill,bill,'advance')).toEqual([]);expect(availableReceiptSources(wrongBill,'other-bill','advance')).toEqual([]);
@@ -431,14 +438,14 @@ it('a cloned legacy correction needs exact owned credit evidence and cannot rele
 });
 
 for(const lock of [false,true])it(`the actual Booking ${lock?'locked refund':'read quote'} snapshot rehydrates only native correction proof without serializing it`,async()=>{
- const {availableReceiptSources}=await import('@erpx/feature-pms/lib/pms-receipt-funding');const {s,run,shift,bill}=correctedReceiptFixture(),charge=run('charge.add',{guestAccountId:bill,price:1000,description:'Actual prior corrected charge'}).id,receipt=run('payment.receive',{guestAccountId:bill,amount:1000,method:'cash',shiftId:shift}).id,credit=run('charge.reverse',{id:charge,reason:'Prior independent correction'},'reviewer').id;
+ const {availableReceiptSources}=await import('@erpx/pms-ui/lib/pms-receipt-funding');const {s,run,shift,bill}=correctedReceiptFixture(),charge=run('charge.add',{guestAccountId:bill,price:1000,description:'Actual prior corrected charge'}).id,receipt=run('payment.receive',{guestAccountId:bill,amount:1000,method:'cash',shiftId:shift}).id,credit=run('charge.reverse',{id:charge,reason:'Prior independent correction'},'reviewer').id;
  const native=vi.fn(async(facts:Parameters<PmsUnit<never>['readReceiptAllocationCredits']>[0])=>{expect(facts).toEqual({companyId:s.property.companyId,propertyId:s.property.id,branchId:s.property.branchId,chartId:s.property.config.chartId,currency:s.property.config.currency,receivableAccountId:s.property.config.accounts.receivable,advanceAccountId:s.property.config.accounts.advance,entries:[{id:credit,date:s.property.businessDate}]});return [{entryId:credit,amount:1000}];});
  const owner=main(),db=repository<PmsBookingUnit<never>>({readPmsProperties1:async facts=>{expect(facts).toEqual({propertyId:s.property.id,lock});const p=s.property;return {id:p.id,company_id:p.companyId,branch_id:p.branchId,name:p.name,business_date:p.businessDate,state:p.state,version:p.version,config_json:JSON.stringify(p.config)};},readPmsRecords2:async()=>s.records.map(row=>({id:row.id,kind:row.kind,data_json:JSON.stringify(row.data),version:row.version,updated_at:row.updatedAt})),hydrateReceiptAllocationCredits:async snapshot=>owner.hydrateReceiptAllocationCredits(repository<PmsUnit<never>>({readReceiptAllocationCredits:native}),snapshot)});
  const loaded=await createPmsBooking(bookingPorts()).bookingSnapshot(db,s.property.id,undefined,lock);expect(native).toHaveBeenCalledOnce();expect(loaded).not.toBe(s);expect(availableReceiptSources(loaded,bill,'advance')).toEqual([{entryId:receipt,amount:1000}]);expect(availableReceiptSources(JSON.parse(JSON.stringify(loaded)),bill,'advance')).toEqual([]);expect(Object.keys(loaded)).toEqual(['property','records']);
 });
 
-import {StandardPmsHomeEditor} from '@erpx/feature-pms/components/standard-pms-today';
-import {DraftFormDrawer} from '@erpx/ui/components/draft-form-drawer';
+import {StandardPmsHomeEditor} from '@erpx/pms-ui/components/standard-pms-today';
+import {DraftFormDrawer} from '@erpx/platform-ui/components/draft-form-drawer';
 import {Children,isValidElement,type ComponentProps} from 'react';
 it.each([{busy:true,pending:false},{busy:false,pending:true}])('actual standard PMS Home editor retains its native draft/recovery and refuses dismissal for %j',state=>{
  const close=vi.fn(),fields=createElement('textarea',{defaultValue:'Newer unsent handover text'}),recovery=createElement('button',{type:'button'},'Retry original request');
@@ -458,4 +465,28 @@ it('actual standard PMS Today keeps native hotel sources and handover work selec
   const html=renderHotelRoute('/holdings/test/pms/dashboard?homeView=handover',createElement(CurrencyProvider,money));
   expect(html).toContain('ui-page-header');expect(html).toContain('data-appearance="standard"');expect(html).toContain('id="pms-work"');expect(html).toContain('id="pms-handover"');expect(html).toContain('Prepare handover');expect(html).toContain('Original source hotel');expect(html).not.toContain('name="recipientIds"');expect(network).not.toHaveBeenCalled();
  }finally{network.mockRestore();}
+});
+
+const quoteRec=(id:string,kind:string,data:unknown)=>({id,kind,version:1,updatedAt:0,data});
+function quoteSnapshot(withPolicy:boolean,withBooking:boolean){
+  const config={...defaultConfig,taxBps:700,serviceBps:0,accounts:Object.fromEntries(pmsAccountKeys.map(k=>[k,"acct"])) as typeof defaultConfig.accounts,...(withBooking?{booking:{published:true,description:"d",address:"a",contactEmail:"a@example.test",contactPhone:"1",cancellationDays:1,cancellationTime:"12:00",roomContent:[],rateIds:["rate-1"]}}:{})};
+  return {property:{id:"prop-1",companyId:"co-1",branchId:"br-1",name:"Hotel",businessDate:"2026-01-01",state:"open",version:1,config},asOf:0,records:[
+    quoteRec("type-1","room_type",{name:"Std",capacity:4,amenities:""}),
+    quoteRec("room-1","room",{number:"101",typeId:"type-1",building:"",floor:"",active:true,cleanliness:"inspected",dnd:false,observedOccupied:null}),
+    quoteRec("rate-1","rate",{name:"Base",typeId:"type-1",from:"2026-01-01",to:"2026-12-31",price:100000,extraAdult:10000,includedGuests:2,minNights:1,maxNights:30,stopSell:false,closedArrival:false,closedDeparture:false,market:"public",partyId:"",package:"",active:true,...(withPolicy?{collection:{method:"deposit",depositPercent:30,changesAllowed:true,cancellationsAllowed:true,cancellationDays:1,cancellationTime:"23:59",cancellationFeePercent:20}}:{})}),
+  ]} as never;
+}
+const quoteSelection=[{typeId:"type-1",rateId:"rate-1",arrival:"2026-01-02",departure:"2026-01-05",adults:2,childAges:[],quantity:1}];
+it("server quote matches the captured golden JSON with a server policy payload",()=>{
+  expect(JSON.stringify(bookingQuote(quoteSnapshot(true,true),quoteSelection))).toBe(`{"propertyId":"prop-1","currency":"THB","lines":[{"typeId":"type-1","rateId":"rate-1","arrival":"2026-01-02","departure":"2026-01-05","adults":2,"childAges":[],"quantity":1,"roomName":"Std","rateName":"Base","inclusions":"","policy":{"deadline":1767286740000,"timezone":"Asia/Bangkok","payment":"online","collection":{"method":"deposit","depositPercent":30,"changesAllowed":true,"cancellationsAllowed":true,"cancellationDays":1,"cancellationTime":"23:59","cancellationFeePercent":20},"feeTaxBps":700,"text":"Cancellation fee 20% of the accepted stay total until 2026-01-01 23:59 (Asia/Bangkok). After this deadline, contact the hotel. Pay the amount due now online; the remaining balance is due at the hotel. Room advances are separate from damage deposits."},"nights":[{"date":"2026-01-02","net":100000,"service":0,"tax":7000,"total":107000},{"date":"2026-01-03","net":100000,"service":0,"tax":7000,"total":107000},{"date":"2026-01-04","net":100000,"service":0,"tax":7000,"total":107000}],"total":321000,"dueNow":96300,"dueAtHotel":224700,"collection":{"method":"deposit","depositPercent":30,"changesAllowed":true,"cancellationsAllowed":true,"cancellationDays":1,"cancellationTime":"23:59","cancellationFeePercent":20}}],"total":321000,"dueNow":96300,"dueAtHotel":224700,"policy":{"deadline":1767286740000,"timezone":"Asia/Bangkok","payment":"online","collection":{"method":"deposit","depositPercent":30,"changesAllowed":true,"cancellationsAllowed":true,"cancellationDays":1,"cancellationTime":"23:59","cancellationFeePercent":20},"feeTaxBps":700,"text":"Cancellation fee 20% of the accepted stay total until 2026-01-01 23:59 (Asia/Bangkok). After this deadline, contact the hotel. Pay the amount due now online; the remaining balance is due at the hotel. Room advances are separate from damage deposits."}}`);
+});
+it("server quote without a policy payload renders pay-at-hotel with nothing due now",()=>{
+  const quote=bookingQuote(quoteSnapshot(false,false),quoteSelection);
+  expect(quote.dueNow).toBe(0);
+  expect(JSON.stringify(quote)).toBe(`{"propertyId":"prop-1","currency":"THB","lines":[{"typeId":"type-1","rateId":"rate-1","arrival":"2026-01-02","departure":"2026-01-05","adults":2,"childAges":[],"quantity":1,"roomName":"Std","rateName":"Base","inclusions":"","nights":[{"date":"2026-01-02","net":100000,"service":0,"tax":7000,"total":107000},{"date":"2026-01-03","net":100000,"service":0,"tax":7000,"total":107000},{"date":"2026-01-04","net":100000,"service":0,"tax":7000,"total":107000}],"total":321000,"dueNow":0,"dueAtHotel":321000,"collection":{"method":"pay_at_hotel","depositPercent":30,"changesAllowed":true}}],"total":321000,"dueNow":0,"dueAtHotel":321000}`);
+});
+it("the UI preview surface exports no quote function",async()=>{
+  const preview=await import("@erpx/pms-ui/lib/pms-booking") as Record<string,unknown>;
+  expect(preview.bookingQuote).toBeUndefined();
+  expect(preview.bookingOffers).toBeUndefined();
 });

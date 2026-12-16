@@ -1,0 +1,7 @@
+{
+  "pos_lock_attachment_read_sources": "LOCK TABLE pos_sales,pos_refunds,pos_shifts IN SHARE ROW EXCLUSIVE MODE",
+  "pos_lock_commerce_attachment_sources": "LOCK TABLE pos_catalog,pos_register_catalog,pos_registers IN SHARE ROW EXCLUSIVE MODE",
+  "pos_lock_finance_record_sources": "LOCK TABLE pos_sales,pos_postings,pos_settlements,pos_payments IN SHARE ROW EXCLUSIVE MODE",
+  "pos_lock_initial_physical_stock_accounting": "LOCK TABLE pos_settings,pos_registers,pos_receipts,pos_audit IN SHARE MODE",
+  "pos_lock_startup_sources": "LOCK TABLE pos_settings,pos_registers,pos_catalog,pos_register_catalog,pos_sales,pos_shifts,pos_payments,pos_refunds,pos_postings IN SHARE MODE"
+}

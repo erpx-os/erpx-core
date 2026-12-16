@@ -1,0 +1,91 @@
+[package]
+name = "erpx-manufacturing-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+erpx-commercial-server.workspace = true
+erpx-identity-access-server.workspace = true
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "manufacturing_lots"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-lots.test.rs"
+
+[[test]]
+name = "manufacturing_bom"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-bom.test.rs"
+
+[[test]]
+name = "manufacturing_bom_http"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-bom-http.test.rs"
+
+[[test]]
+name = "manufacturing_bom_postgres"
+path = "../../../tests/integration/manufacturing/rust-manufacturing-bom-postgres.test.rs"
+
+[[test]]
+name = "manufacturing_work"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-work.test.rs"
+
+[[test]]
+name = "manufacturing_work_postgres"
+path = "../../../tests/integration/manufacturing/rust-manufacturing-work-postgres.test.rs"
+
+[[test]]
+name = "manufacturing_specification"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-specification.test.rs"
+
+[[test]]
+name = "manufacturing_specification_http"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-specification-http.test.rs"
+
+[[test]]
+name = "manufacturing_specification_postgres"
+path = "../../../tests/integration/manufacturing/rust-manufacturing-specification-postgres.test.rs"
+
+[[test]]
+name = "manufacturing_read_parity_postgres"
+path = "../../../tests/integration/manufacturing/rust-native-read-parity-postgres.test.rs"
+
+[[test]]
+name = "production_profiles_http"
+path = "../../../tests/unit/manufacturing/rust-production-profiles-http.test.rs"
+
+[[test]]
+name = "manufacturing_finance_record_sources"
+path = "../../../tests/unit/manufacturing/rust-manufacturing-finance-record-sources.test.rs"
+
+[[test]]
+name = "manufacturing_order_events_http"
+path = "../../../tests/unit/manufacturing/rust-order-events-http.test.rs"
+
+[[test]]
+name = "manufacturing_production_subtrees_http"
+path = "../../../tests/unit/manufacturing/rust-production-subtrees-http.test.rs"
+
+[[test]]
+name = "manufacturing_posting_setup_http"
+path = "tests/rust-posting-setup-http.test.rs"
+
+[[test]]
+name = "manufacturing_production_order_command_http"
+path = "tests/rust-production-order-command-http.test.rs"

@@ -1,0 +1,3 @@
+{
+  "platformPosSettings": "SELECT \"company_id\",\"currency\" FROM pos_settings"
+}

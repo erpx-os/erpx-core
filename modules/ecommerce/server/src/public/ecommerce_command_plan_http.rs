@@ -1,0 +1,9 @@
+//! Owner-local command-plan ingress for the Ecommerce listing-evidence and
+//! purchase-boundary reads and guards.
+//! The caller supplies only a closed kind and positional binds; the exact
+//! frozen statement is resolved in Rust and returned for execution on the
+//! caller's open unit.
+pub use crate::adapters::ecommerce_command_plan_http::{
+    ATTACHMENT_VERSION_STEP, EcommerceCommandPlanCommand, EcommerceCommandPlanHttpState,
+    EcommerceCommandPlanTarget, ecommerce_command_plan_router,
+};

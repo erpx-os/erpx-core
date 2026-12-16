@@ -1,0 +1,9 @@
+{
+  "pms_lock_feature_rollout": "SELECT module_id FROM company_feature_rollouts WHERE company_id=? AND module_id=? FOR SHARE",
+  "pms_lock_attachment_read_sources": "LOCK TABLE pms_properties,pms_records IN SHARE ROW EXCLUSIVE MODE",
+  "pms_lock_crm_hotel_sources": "LOCK TABLE pms_properties,pms_records IN SHARE MODE",
+  "pms_lock_social_sources": "LOCK TABLE pms_records,pms_properties,pms_transfer_requests,pms_charge_corrections IN SHARE MODE",
+  "pms_lock_social_attachment_sources": "LOCK TABLE pms_records,pms_properties,pms_transfer_requests,pms_charge_corrections IN SHARE ROW EXCLUSIVE MODE",
+  "pms_lock_finance_record_sources": "LOCK TABLE pms_properties,pms_documents,pms_postings,pms_import_batches,pms_transfer_requests,pms_import_balances IN SHARE ROW EXCLUSIVE MODE",
+  "pms_lock_crm_attachment_sources": "LOCK TABLE pms_records,pms_properties IN SHARE ROW EXCLUSIVE MODE"
+}

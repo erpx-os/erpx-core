@@ -1,0 +1,1 @@
+export {searchFinanceEvidence,readFinanceEvidence,searchExecutiveEvidence,readExecutiveEvidence} from '@erpx/platform-runtime-server/adapters/executive/evidence';

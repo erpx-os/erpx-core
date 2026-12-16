@@ -1,0 +1,1371 @@
+//! Descriptor-driven CRM identity and lead-create intake commands.
+//!
+//! One Workflow executor serves the five identity actions and lead create:
+//! the owner-frozen [`IntakeDescriptor`] supplies operation, record,
+//! purpose, capabilities, permissions, canonical input and receipt; this
+//! file owns Account session/scope resolution, authority, purchase
+//! admission, the retained owner transaction and the ledger call, exactly
+//! like the mounted lead/activity commands in `crm.rs`.
+//!
+//! Lead qualify on the intake route is intentionally NOT implemented here:
+//! it is lead decisions D1/D2 (canonical-input identity and reply
+//! envelope). The backend's `qualify_lead` fails closed until they land;
+//! the mounted `crm.lead.qualify` command in `crm.rs` is untouched.
+use crate::business_http::BusinessScopeSlugs;
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
+};
+use erpx_crm_server::public::accounts::{
+    AccountCreateInput, AccountCreatePlan, AccountLinkFinanceActor, AccountLinkFinanceInput,
+    AccountLinkFinancePlan, ContactCreateInput, ContactCreatePlan, GuestLinkInput, GuestLinkPlan,
+    GuestSharingInput, GuestSharingPlan, PgCrmAccountCreate, PgCrmIdentityFamily,
+    contact_record_id_for_key, guest_link_record_id_for_key, record_id_for_key,
+    sharing_event_id_for_key, validate_account_create, validate_account_link_finance,
+    validate_contact_create, validate_guest_link, validate_guest_sharing,
+};
+use erpx_crm_server::public::accounts_http::{
+    CrmAccountCommandHttpBackend, CrmAccountCommandHttpRequest, CrmAccountCommandHttpTarget,
+};
+use erpx_crm_server::public::commands_http::{CommandHttpFuture, CrmCommandHttpReply};
+use erpx_crm_server::public::intake::{
+    CrmPurpose, IntakeDescriptor, require_account_source, require_contact_source,
+    require_guest_link_source,
+};
+use erpx_crm_server::public::leads_intake_http::{
+    CrmLeadIntakeHttpBackend, CrmLeadIntakeHttpRequest, CrmLeadIntakeHttpTarget,
+};
+use erpx_crm_server::public::leads_native::{
+    LeadActor, LeadCreateInput, LeadCreatePlan, PgCrmLeadCommands, RetainedCrmLeadCreate,
+    lead_record_id, validate_lead_create,
+};
+use erpx_finance_server::public::field_service_customer::read_current_field_service_customer;
+use erpx_identity_access_server::public::{
+    AccountPolicy, DeviceProof, RequestAudience,
+    account_inbound_http::parse_inbound_account_request,
+    effective_authority::{
+        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        WorkAuthorizationRequest,
+    },
+    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
+};
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    IdentifierSource, RecordId,
+};
+use erpx_workflow_server::public::commands::{
+    CommandActor, CommandDisposition, CommandJson, CommandOutcome, PgCommandAuthority,
+    PgCommandLedger, PgOwnerCommandEffects, WorkflowOutput, WorkflowRequest,
+};
+use serde_json::Value;
+use sqlx::PgConnection;
+use std::sync::Arc;
+
+type Error = PgTransactionError<BusinessError>;
+
+fn scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "CRM_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "CRM_UNAVAILABLE",
+        "The CRM intake command is unavailable.",
+    )
+}
+
+fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+fn command_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "CRM_COMMAND_CHANGED",
+        "The CRM command changed. Reload and review before submitting.",
+    )
+}
+
+fn customer_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "CRM_SOURCE_CHANGED",
+        "The reviewed customer changed. Reload and review before submitting.",
+    )
+}
+
+fn source_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "CRM_SOURCE_NOT_FOUND",
+        "The original CRM source is unavailable in this workspace.",
+    )
+}
+
+fn command_request_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "CRM_COMMAND_REQUEST_INVALID",
+        "Use one bounded CRM command.",
+    )
+}
+
+/// D1/D2 are lead decisions; the intake qualify route fails closed rather
+/// than guessing a ledger identity or reply envelope.
+fn qualify_pending() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "CRM_LEAD_QUALIFY_NOT_NATIVE",
+        "The CRM lead qualification command is not native yet.",
+    )
+}
+
+#[derive(Clone)]
+pub struct CrmIntakeConfiguration {
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+impl CrmIntakeConfiguration {
+    pub fn new(holding: HoldingId, company: CompanyId) -> Self {
+        Self { holding, company }
+    }
+
+    pub fn company(&self) -> &CompanyId {
+        &self.company
+    }
+}
+
+const INTAKE_LOCK_SQL: &str = "LOCK TABLE public.crm_accounts,public.crm_contacts,\
+public.crm_guest_links,public.crm_guest_sharing_events,public.crm_leads,\
+public.crm_opportunities,public.crm_case_events,public.finance_parties,\
+public.pms_records,public.pms_properties,public.marketing_campaigns,\
+public.marketing_lead_candidates,public.marketing_assets,\
+public.marketing_asset_events,public.marketing_engagement_events IN SHARE MODE";
+
+#[derive(Clone, Copy)]
+struct CrmIntakeSources;
+
+impl HoldingWorkSourcePreparation for CrmIntakeSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_commercial_authority_sources(c).await?;
+            sqlx::query(INTAKE_LOCK_SQL).execute(&mut *c).await?;
+            Ok(())
+        })
+    }
+}
+
+fn context(current: &AuthorizedWorkContext) -> Value {
+    let selected = current.selection();
+    let workspace = selected.workspace();
+    let assignment = selected.assignment();
+    serde_json::json!({
+        "userId": current.user_id().as_str(),
+        "holdingId": current.holding_id().as_str(),
+        "companyId": workspace.company_id.as_str(),
+        "branchId": workspace.branch_id.as_ref().map(|value| value.as_str()),
+        "departmentId": workspace.department_id.as_ref().map(|value| value.as_str()),
+        "branchSlug": workspace.branch_slug,
+        "departmentSlug": workspace.department_slug,
+        "assignmentId": assignment.id.as_str(),
+        "assignmentVersion": assignment.version,
+        "revision": selected.revision(),
+        "role": assignment.role,
+        "assignmentScopeKind": match assignment.scope_kind {
+            WorkScopeKind::Holding => "holding",
+            WorkScopeKind::Branch => "branch",
+            WorkScopeKind::Department => "department",
+        },
+        "modules": current.modules(),
+        "permissions": current.command_iam_metadata().permissions,
+        "expiresAt": current.expires_at(),
+    })
+}
+
+fn actor_for(current: &AuthorizedWorkContext) -> Result<LeadActor, BusinessError> {
+    let workspace = current.selection().workspace();
+    Ok(LeadActor {
+        user_id: current.user_id().as_str().to_owned(),
+        company_id: workspace.company_id.as_str().to_owned(),
+        can_read: current.has_permission("commerce.read"),
+        can_sales: current.has_permission("commerce.sales"),
+        can_manage: current.has_permission("commerce.approve"),
+        can_pms: current.has_permission("pms.read"),
+        can_support: current.has_permission("support.read"),
+        same_person_ids: Vec::new(),
+    })
+}
+
+fn link_finance_actor(current: &AuthorizedWorkContext) -> AccountLinkFinanceActor {
+    let workspace = current.selection().workspace();
+    AccountLinkFinanceActor {
+        user_id: current.user_id().as_str().to_owned(),
+        company_id: workspace.company_id.as_str().to_owned(),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        can_review: current.has_permission("commerce.approve"),
+    }
+}
+
+fn selected_scope(current: &AuthorizedWorkContext) -> (Option<String>, Option<String>) {
+    let workspace = current.selection().workspace();
+    (
+        workspace
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        workspace
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+    )
+}
+
+fn capability_purpose(purpose: CrmPurpose) -> CapabilityPurpose {
+    match purpose {
+        CrmPurpose::NewWork => CapabilityPurpose::NewWork,
+        CrmPurpose::SettleExisting => CapabilityPurpose::SettleExisting,
+        CrmPurpose::History => CapabilityPurpose::History,
+    }
+}
+
+fn sharing_state(plan: &GuestLinkPlan) -> &'static str {
+    if plan.sharing_evidence.is_some() {
+        "granted"
+    } else {
+        "pending"
+    }
+}
+
+fn receipt_output(descriptor: &IntakeDescriptor) -> Result<WorkflowOutput, BusinessError> {
+    let text = serde_json::to_string(&descriptor.receipt()).map_err(|_| command_changed())?;
+    Ok(WorkflowOutput {
+        version: descriptor.receipt_version,
+        result: CommandJson::parse(&text)?,
+        event_scope: None,
+    })
+}
+
+#[derive(Clone)]
+pub enum CrmIntakeCommand {
+    CreateLead {
+        key: CommandKey,
+        input: LeadCreateInput,
+    },
+    CreateAccount {
+        key: CommandKey,
+        input: AccountCreateInput,
+    },
+    LinkFinance {
+        key: CommandKey,
+        input: AccountLinkFinanceInput,
+    },
+    CreateContact {
+        key: CommandKey,
+        input: ContactCreateInput,
+    },
+    LinkGuest {
+        key: CommandKey,
+        input: GuestLinkInput,
+    },
+    GuestSharing {
+        key: CommandKey,
+        input: GuestSharingInput,
+    },
+}
+
+impl CrmIntakeCommand {
+    fn key(&self) -> &CommandKey {
+        match self {
+            Self::CreateLead { key, .. }
+            | Self::CreateAccount { key, .. }
+            | Self::LinkFinance { key, .. }
+            | Self::CreateContact { key, .. }
+            | Self::LinkGuest { key, .. }
+            | Self::GuestSharing { key, .. } => key,
+        }
+    }
+
+    fn descriptor(
+        &self,
+        current: &AuthorizedWorkContext,
+    ) -> Result<IntakeDescriptor, BusinessError> {
+        Ok(match self {
+            Self::CreateLead { key, input } => IntakeDescriptor::lead_create(
+                key.as_str(),
+                &validate_lead_create(&actor_for(current)?, input)?,
+            ),
+            Self::CreateAccount { key, input } => {
+                IntakeDescriptor::create_account(key.as_str(), &validate_account_create(input)?)
+            }
+            Self::LinkFinance { input, .. } => IntakeDescriptor::link_finance(
+                &validate_account_link_finance(&link_finance_actor(current), input)?,
+            ),
+            Self::CreateContact { key, input } => {
+                IntakeDescriptor::create_contact(key.as_str(), &validate_contact_create(input)?)
+            }
+            Self::LinkGuest { key, input } => {
+                IntakeDescriptor::link_guest(key.as_str(), &validate_guest_link(input)?)
+            }
+            Self::GuestSharing { input, .. } => {
+                IntakeDescriptor::guest_sharing(&validate_guest_sharing(input)?)
+            }
+        })
+    }
+
+    fn request(&self, current: &AuthorizedWorkContext) -> Result<WorkflowRequest, BusinessError> {
+        let descriptor = self.descriptor(current)?;
+        Ok(WorkflowRequest {
+            key: self.key().as_str().to_owned(),
+            operation: descriptor.operation.clone(),
+            record_id: descriptor.record_id.clone(),
+            input: CommandJson::parse(&descriptor.canonical_input)?,
+        })
+    }
+}
+
+struct Authority<'a, G> {
+    current: &'a AuthorizedWorkContext,
+    command: &'a CrmIntakeCommand,
+    mode: PackageEnforcementMode,
+    clock: &'a G,
+    catalogue: CommercialCatalogue,
+    purchase: Option<PurchaseWitness>,
+}
+
+impl<G: Clock + Sync> Authority<'_, G> {
+    fn bind(&self, request: &WorkflowRequest) -> Result<CommandActor, BusinessError> {
+        let descriptor = self.command.descriptor(self.current)?;
+        for permission in &descriptor.permissions {
+            self.current.require_permission(permission)?;
+        }
+        let expected = self.command.request(self.current)?;
+        if !self.current.modules().iter().any(|module| module == "crm")
+            || self.clock.now().get() >= self.current.expires_at()
+            || request.key != expected.key
+            || request.operation != expected.operation
+            || request.record_id != expected.record_id
+            || request.input.as_str() != expected.input.as_str()
+        {
+            return Err(command_changed());
+        }
+        crate::maintenance_parts::command_actor(self.current)
+    }
+}
+
+impl<G: Clock + Sync> PgCommandAuthority for Authority<'_, G> {
+    async fn lock_sources(
+        &mut self,
+        c: &mut PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        lock_commercial_authority_sources(c).await
+    }
+
+    async fn authorize(
+        &mut self,
+        _: &mut PgConnection,
+        request: &WorkflowRequest,
+    ) -> Result<CommandActor, Error> {
+        Ok(self.bind(request)?)
+    }
+
+    async fn verify_command(
+        &mut self,
+        c: &mut PgConnection,
+        actor: &CommandActor,
+        request: &WorkflowRequest,
+        disposition: CommandDisposition,
+    ) -> Result<(), Error> {
+        if &self.bind(request)? != actor {
+            return Err(command_changed().into());
+        }
+        let descriptor = self.command.descriptor(self.current)?;
+        let now = self.clock.now();
+        let mut purchases = PgCompanyPurchaseReader::new(
+            self.current.holding_id().clone(),
+            actor.company_id.clone(),
+            c,
+            &self.catalogue,
+        );
+        let purpose = match disposition {
+            CommandDisposition::Execute => capability_purpose(descriptor.purpose),
+            CommandDisposition::Replay => CapabilityPurpose::History,
+        };
+        if let Some(witness) = &self.purchase {
+            purchases
+                .revalidate(witness, now)
+                .await?
+                .require_allowed()?;
+        } else {
+            self.purchase = Some(
+                purchases
+                    .inspect(
+                        &PurchaseRequest {
+                            capabilities: descriptor
+                                .capabilities
+                                .iter()
+                                .map(|capability| capability.to_string())
+                                .collect(),
+                            purpose,
+                            mode: self.mode,
+                        },
+                        now,
+                    )
+                    .await?
+                    .require_allowed()?
+                    .clone(),
+            );
+        }
+        Ok(())
+    }
+}
+
+enum Prepared {
+    LeadCreate {
+        input: LeadCreateInput,
+        plan: LeadCreatePlan,
+    },
+    CreateAccount {
+        plan: AccountCreatePlan,
+    },
+    LinkFinance {
+        actor: AccountLinkFinanceActor,
+        plan: AccountLinkFinancePlan,
+    },
+    CreateContact {
+        plan: ContactCreatePlan,
+    },
+    LinkGuest {
+        plan: GuestLinkPlan,
+    },
+    GuestSharing {
+        plan: GuestSharingPlan,
+    },
+}
+
+enum Written {
+    LeadCreate {
+        retained: RetainedCrmLeadCreate,
+    },
+    CreateAccount {
+        plan: AccountCreatePlan,
+    },
+    LinkFinance {
+        actor: AccountLinkFinanceActor,
+        plan: AccountLinkFinancePlan,
+    },
+    CreateContact {
+        plan: ContactCreatePlan,
+    },
+    LinkGuest {
+        plan: GuestLinkPlan,
+    },
+    GuestSharing {
+        plan: GuestSharingPlan,
+    },
+}
+
+struct Effects<'a, W> {
+    current: &'a AuthorizedWorkContext,
+    command: &'a CrmIntakeCommand,
+    write_clock: &'a W,
+    prepared: Option<Prepared>,
+    written: Option<Written>,
+}
+
+impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
+    async fn lock_sources(
+        &mut self,
+        c: &mut PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        lock_commercial_authority_sources(c).await?;
+        sqlx::query(INTAKE_LOCK_SQL).execute(&mut *c).await?;
+        Ok(())
+    }
+
+    async fn prepare(
+        &mut self,
+        c: &mut PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<WorkflowOutput, Error> {
+        let company = self.current.selection().workspace().company_id.clone();
+        let user_id = self.current.user_id().as_str().to_owned();
+        let (branch, department) = selected_scope(self.current);
+        match self.command {
+            CrmIntakeCommand::CreateLead { key, input } => {
+                let plan = validate_lead_create(&actor_for(self.current)?, input)?;
+                let descriptor = IntakeDescriptor::lead_create(key.as_str(), &plan);
+                PgCrmLeadCommands::new(c)
+                    .prepare_lead_create(
+                        company.as_str(),
+                        branch.as_deref(),
+                        department.as_deref(),
+                        &plan,
+                    )
+                    .await?;
+                self.prepared = Some(Prepared::LeadCreate {
+                    input: input.clone(),
+                    plan,
+                });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::CreateAccount { key, input } => {
+                let plan = validate_account_create(input)?;
+                let descriptor = IntakeDescriptor::create_account(key.as_str(), &plan);
+                self.prepared = Some(Prepared::CreateAccount { plan });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::LinkFinance { input, .. } => {
+                let actor = link_finance_actor(self.current);
+                let plan = PgCrmAccountCreate::new(c)
+                    .prepare_link_finance(&actor, input)
+                    .await?;
+                let customer = read_current_field_service_customer(
+                    c,
+                    &company,
+                    &RecordId::new(plan.customer_id.clone())?,
+                )
+                .await?
+                .ok_or_else(customer_changed)?;
+                if customer.facts().status != "active" {
+                    return Err(customer_changed().into());
+                }
+                let descriptor = IntakeDescriptor::link_finance(&plan);
+                self.prepared = Some(Prepared::LinkFinance { actor, plan });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::CreateContact { key, input } => {
+                let plan = validate_contact_create(input)?;
+                require_account_source(
+                    c,
+                    company.as_str(),
+                    &user_id,
+                    branch.as_deref(),
+                    department.as_deref(),
+                    &plan.account_id,
+                )
+                .await?;
+                let descriptor = IntakeDescriptor::create_contact(key.as_str(), &plan);
+                self.prepared = Some(Prepared::CreateContact { plan });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::LinkGuest { key, input } => {
+                let plan = validate_guest_link(input)?;
+                require_contact_source(
+                    c,
+                    company.as_str(),
+                    &user_id,
+                    branch.as_deref(),
+                    department.as_deref(),
+                    &plan.contact_id,
+                )
+                .await?;
+                let guest: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM public.pms_records guest \
+                     JOIN public.pms_properties property ON property.id=guest.property_id \
+                     AND property.id=$3 AND property.company_id=$2 \
+                     WHERE guest.id=$1 AND guest.kind='guest' \
+                     AND ($4::text IS NULL OR property.branch_id=$4))",
+                )
+                .bind(&plan.guest_id)
+                .bind(company.as_str())
+                .bind(&plan.property_id)
+                .bind(branch.as_deref())
+                .fetch_one(&mut *c)
+                .await?;
+                if !guest {
+                    return Err(source_not_found().into());
+                }
+                let descriptor = IntakeDescriptor::link_guest(key.as_str(), &plan);
+                self.prepared = Some(Prepared::LinkGuest { plan });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::GuestSharing { input, .. } => {
+                let plan = validate_guest_sharing(input)?;
+                require_guest_link_source(
+                    c,
+                    company.as_str(),
+                    &user_id,
+                    branch.as_deref(),
+                    department.as_deref(),
+                    &plan.link_id,
+                )
+                .await?;
+                let descriptor = IntakeDescriptor::guest_sharing(&plan);
+                self.prepared = Some(Prepared::GuestSharing { plan });
+                Ok(receipt_output(&descriptor)?)
+            }
+        }
+    }
+
+    async fn apply(
+        &mut self,
+        c: &mut PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        let now = self.write_clock.now().get();
+        let company = self.current.selection().workspace().company_id.clone();
+        let user_id = self.current.user_id().as_str().to_owned();
+        let (_, department) = selected_scope(self.current);
+        let key = self.command.key().as_str().to_owned();
+        match self.prepared.take().ok_or_else(command_changed)? {
+            Prepared::LeadCreate { input, plan } => {
+                let account_id = plan
+                    .account_id
+                    .clone()
+                    .unwrap_or_else(|| format!("account-{key}"));
+                let contact_id = plan
+                    .contact_id
+                    .clone()
+                    .unwrap_or_else(|| format!("contact-{key}"));
+                let retained = PgCrmLeadCommands::new(c)
+                    .apply_lead_create_retained(
+                        company.as_str(),
+                        &lead_record_id(&key),
+                        &key,
+                        &user_id,
+                        &plan,
+                        &input,
+                        &account_id,
+                        &contact_id,
+                        department.as_deref(),
+                        now,
+                    )
+                    .await?;
+                self.written = Some(Written::LeadCreate { retained });
+            }
+            Prepared::CreateAccount { plan } => {
+                PgCrmAccountCreate::new(c)
+                    .insert(
+                        company.as_str(),
+                        &record_id_for_key(&key),
+                        &user_id,
+                        &plan,
+                        now,
+                    )
+                    .await?;
+                self.written = Some(Written::CreateAccount { plan });
+            }
+            Prepared::LinkFinance { actor, plan } => {
+                PgCrmAccountCreate::new(c)
+                    .apply_link_finance(&actor, &plan, now)
+                    .await?;
+                self.written = Some(Written::LinkFinance { actor, plan });
+            }
+            Prepared::CreateContact { plan } => {
+                PgCrmIdentityFamily::new(c)
+                    .insert_contact(
+                        company.as_str(),
+                        &contact_record_id_for_key(&key),
+                        &user_id,
+                        &plan,
+                        now,
+                    )
+                    .await?;
+                self.written = Some(Written::CreateContact { plan });
+            }
+            Prepared::LinkGuest { plan } => {
+                PgCrmIdentityFamily::new(c)
+                    .link_guest(
+                        company.as_str(),
+                        &guest_link_record_id_for_key(&key),
+                        &sharing_event_id_for_key(&key),
+                        &user_id,
+                        &plan,
+                        now,
+                    )
+                    .await?;
+                self.written = Some(Written::LinkGuest { plan });
+            }
+            Prepared::GuestSharing { plan } => {
+                PgCrmIdentityFamily::new(c)
+                    .change_guest_sharing(
+                        company.as_str(),
+                        &sharing_event_id_for_key(&key),
+                        &user_id,
+                        &plan,
+                        now,
+                    )
+                    .await?;
+                self.written = Some(Written::GuestSharing { plan });
+            }
+        }
+        Ok(())
+    }
+
+    async fn retain(
+        &mut self,
+        c: &mut PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+            .execute(&mut *c)
+            .await?;
+        let company = self.current.selection().workspace().company_id.clone();
+        let user_id = self.current.user_id().as_str().to_owned();
+        let key = self.command.key().as_str().to_owned();
+        match self.written.as_ref().ok_or_else(command_changed)? {
+            Written::LeadCreate { retained } => {
+                retained.require_current(c).await?;
+            }
+            Written::CreateAccount { plan } => {
+                let loaded = PgCrmAccountCreate::new(c)
+                    .load(company.as_str(), &record_id_for_key(&key))
+                    .await?;
+                if loaded.as_ref() != Some(plan) {
+                    return Err(command_changed().into());
+                }
+            }
+            Written::LinkFinance { actor, plan } => {
+                let linked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM public.crm_accounts \
+                     WHERE id=$1 AND company_id=$2 AND finance_party_id=$3 \
+                     AND reviewed_by=$4 AND version=$5)",
+                )
+                .bind(&plan.account_id)
+                .bind(&actor.company_id)
+                .bind(&plan.customer_id)
+                .bind(&actor.user_id)
+                .bind(plan.expected_version + 1)
+                .fetch_one(&mut *c)
+                .await?;
+                if !linked {
+                    return Err(command_changed().into());
+                }
+            }
+            Written::CreateContact { plan } => {
+                let written: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM public.crm_contacts \
+                     WHERE id=$1 AND company_id=$2 AND account_id=$3 AND created_by=$4)",
+                )
+                .bind(contact_record_id_for_key(&key))
+                .bind(company.as_str())
+                .bind(&plan.account_id)
+                .bind(&user_id)
+                .fetch_one(&mut *c)
+                .await?;
+                if !written {
+                    return Err(command_changed().into());
+                }
+            }
+            Written::LinkGuest { plan } => {
+                let written: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM public.crm_guest_links \
+                     WHERE id=$1 AND company_id=$2 AND contact_id=$3 AND guest_id=$4 \
+                     AND property_id=$5 AND sharing_state=$6)",
+                )
+                .bind(guest_link_record_id_for_key(&key))
+                .bind(company.as_str())
+                .bind(&plan.contact_id)
+                .bind(&plan.guest_id)
+                .bind(&plan.property_id)
+                .bind(sharing_state(plan))
+                .fetch_one(&mut *c)
+                .await?;
+                if !written {
+                    return Err(command_changed().into());
+                }
+            }
+            Written::GuestSharing { plan } => {
+                let written: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM public.crm_guest_sharing_events \
+                     WHERE id=$1 AND link_id=$2 AND company_id=$3 AND state=$4 AND version=$5)",
+                )
+                .bind(sharing_event_id_for_key(&key))
+                .bind(&plan.link_id)
+                .bind(company.as_str())
+                .bind(&plan.state)
+                .bind(plan.version)
+                .fetch_one(&mut *c)
+                .await?;
+                if !written {
+                    return Err(command_changed().into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Execute one descriptor-driven CRM intake command in the caller's
+/// retained unit.
+pub async fn execute_crm_intake_command<W: Clock + Sync, G: Clock + Sync, I: IdentifierSource>(
+    c: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    command: &CrmIntakeCommand,
+    mode: PackageEnforcementMode,
+    write_clock: &W,
+    guard_clock: &G,
+    identifiers: &mut I,
+) -> Result<CommandOutcome, Error> {
+    let request = command.request(current)?;
+    let mut authority = Authority {
+        current,
+        command,
+        mode,
+        clock: guard_clock,
+        catalogue: current_package_catalogue()?,
+        purchase: None,
+    };
+    let mut effects = Effects {
+        current,
+        command,
+        write_clock,
+        prepared: None,
+        written: None,
+    };
+    PgCommandLedger::new(
+        current.selection().workspace().company_id.clone(),
+        c,
+        &mut authority,
+        write_clock,
+        identifiers,
+    )
+    .execute(&request, &mut effects)
+    .await
+}
+
+struct CrmIntakeIds;
+
+impl IdentifierSource for CrmIntakeIds {
+    fn next(&mut self) -> RecordId {
+        RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+pub struct CrmIntakeService<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: CrmIntakeConfiguration,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
+    pub fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: CrmIntakeConfiguration,
+        clock: Arc<C>,
+    ) -> Self {
+        Self {
+            authorizer,
+            configuration,
+            clock,
+        }
+    }
+
+    pub fn company(&self) -> &CompanyId {
+        self.configuration.company()
+    }
+
+    fn access() -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: "commerce.sales".into(),
+            module: Some("crm".into()),
+            destination: "crm".into(),
+            api: true,
+        }
+    }
+
+    fn verify(&self, selection: &HoldingWorkspaceRequest) -> Result<(), BusinessError> {
+        if selection.company_id != self.configuration.company {
+            return Err(scope());
+        }
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        mut selection: HoldingWorkspaceRequest,
+        command: CrmIntakeCommand,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.verify(&selection)?;
+        selection.mutation = true;
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                Self::access(),
+                CrmIntakeSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let mut identifiers = CrmIntakeIds;
+                        let outcome = execute_crm_intake_command(
+                            connection,
+                            current,
+                            &command,
+                            PackageEnforcementMode::Enforced,
+                            clock.as_ref(),
+                            clock.as_ref(),
+                            &mut identifiers,
+                        )
+                        .await?;
+                        let data: Value =
+                            serde_json::from_str(outcome.result.as_str()).map_err(|_| {
+                                Error::from(BusinessError::new(
+                                    FailureKind::Unavailable,
+                                    "CRM_COMMAND_RESULT_INVALID",
+                                    "The CRM command result is unavailable.",
+                                ))
+                            })?;
+                        Ok(CrmCommandHttpReply {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn create_lead(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        input: LeadCreateInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::CreateLead { key, input },
+        )
+        .await
+    }
+
+    pub async fn create_account(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        input: AccountCreateInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::CreateAccount { key, input },
+        )
+        .await
+    }
+
+    pub async fn link_finance(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        input: AccountLinkFinanceInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::LinkFinance { key, input },
+        )
+        .await
+    }
+
+    pub async fn create_contact(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        input: ContactCreateInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::CreateContact { key, input },
+        )
+        .await
+    }
+
+    pub async fn link_guest(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        input: GuestLinkInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::LinkGuest { key, input },
+        )
+        .await
+    }
+
+    pub async fn guest_sharing(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        input: GuestSharingInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::GuestSharing { key, input },
+        )
+        .await
+    }
+}
+
+pub struct CrmIntakeBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<CrmIntakeService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmIntakeBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<CrmIntakeService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn command_context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        command_context(
+            self.policy.as_ref(),
+            self.scopes.as_ref(),
+            self.service.company(),
+            headers,
+        )
+    }
+}
+
+fn command_context(
+    policy: &AccountPolicy,
+    scopes: &dyn BusinessScopeSlugs,
+    company: &CompanyId,
+    headers: &HeaderMap,
+) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    let inbound = parse_inbound_account_request(policy, headers)?;
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return Err(not_found());
+    }
+    let (branch, department) = scopes.slugs(headers)?;
+    let field = |name: &'static str| -> Result<&str, BusinessError> {
+        let mut values = headers.get_all(name).iter();
+        let first = values.next();
+        if values.next().is_some() {
+            return Err(BusinessError::invalid(
+                "CRM_CONTEXT_REQUIRED",
+                "Use one current work context.",
+            ));
+        }
+        first
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                BusinessError::invalid(
+                    "CRM_CONTEXT_REQUIRED",
+                    "Use the current work revision and assignment.",
+                )
+            })
+    };
+    let revision = field("x-erpx-context-revision")?
+        .parse::<i64>()
+        .map_err(|_| {
+            BusinessError::invalid("CRM_CONTEXT_REQUIRED", "Use the current work revision.")
+        })?;
+    if revision < 0 {
+        return Err(BusinessError::invalid(
+            "CRM_CONTEXT_REQUIRED",
+            "Use the current work revision.",
+        ));
+    }
+    let assignment_id = AssignmentId::new(field("x-erpx-context-assignment")?)?;
+    let assignment_version = field("x-erpx-context-assignment-version")?
+        .parse::<i64>()
+        .map_err(|_| {
+            BusinessError::invalid(
+                "CRM_CONTEXT_REQUIRED",
+                "Use the current assignment version.",
+            )
+        })?;
+    if assignment_version < 1 {
+        return Err(BusinessError::invalid(
+            "CRM_CONTEXT_REQUIRED",
+            "Use the current assignment version.",
+        ));
+    }
+    Ok((
+        inbound.into_proof(),
+        HoldingWorkspaceRequest {
+            company_id: company.clone(),
+            branch_slug: branch,
+            department_slug: department,
+            expected: Some(ExpectedWorkSelection {
+                revision,
+                assignment_id,
+                assignment_version,
+            }),
+            mutation: false,
+        },
+    ))
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntakeBackend<C> {
+    fn create_account<'a>(
+        &'a self,
+        request: CrmAccountCommandHttpRequest<'a>,
+    ) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: AccountCreateInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            self.service
+                .create_account(request.host, proof, selection, request.key.clone(), input)
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn link_finance<'a>(
+        &'a self,
+        request: CrmAccountCommandHttpRequest<'a>,
+    ) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: AccountLinkFinanceInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            self.service
+                .link_finance(request.host, proof, selection, request.key.clone(), input)
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn create_contact<'a>(
+        &'a self,
+        request: CrmAccountCommandHttpRequest<'a>,
+    ) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: ContactCreateInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            self.service
+                .create_contact(request.host, proof, selection, request.key.clone(), input)
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn link_guest<'a>(
+        &'a self,
+        request: CrmAccountCommandHttpRequest<'a>,
+    ) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: GuestLinkInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            self.service
+                .link_guest(request.host, proof, selection, request.key.clone(), input)
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn guest_sharing<'a>(
+        &'a self,
+        request: CrmAccountCommandHttpRequest<'a>,
+    ) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: GuestSharingInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            self.service
+                .guest_sharing(request.host, proof, selection, request.key.clone(), input)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmLeadIntakeHttpBackend for CrmIntakeBackend<C> {
+    fn create_lead<'a>(&'a self, request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: LeadCreateInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            self.service
+                .create_lead(request.host, proof, selection, request.key.clone(), input)
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn qualify_lead<'a>(&'a self, _request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
+        Box::pin(async move { Err(qualify_pending()) })
+    }
+}
+
+/// Build the owner identity command router for registered Holding targets.
+#[allow(dead_code)]
+pub fn crm_account_command_router(
+    targets: Vec<CrmAccountCommandHttpTarget>,
+) -> Result<Router, BusinessError> {
+    erpx_crm_server::public::accounts_http::crm_account_command_http_router(targets)
+}
+
+/// Build the owner lead intake router for registered Holding targets.
+#[allow(dead_code)]
+pub fn crm_lead_intake_router(
+    targets: Vec<CrmLeadIntakeHttpTarget>,
+) -> Result<Router, BusinessError> {
+    erpx_crm_server::public::leads_intake_http::crm_lead_intake_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_wrappers_reject_empty_targets() {
+        let identity = crm_account_command_router(vec![]).unwrap_err();
+        assert_eq!(identity.code, "CRM_IDENTITY_CONFIGURATION_INVALID");
+        let intake = crm_lead_intake_router(vec![]).unwrap_err();
+        assert_eq!(intake.code, "CRM_LEAD_INTAKE_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn purpose_maps_to_purchase_purpose_and_replays_to_history() {
+        assert_eq!(
+            capability_purpose(CrmPurpose::NewWork),
+            CapabilityPurpose::NewWork
+        );
+        assert_eq!(
+            capability_purpose(CrmPurpose::SettleExisting),
+            CapabilityPurpose::SettleExisting
+        );
+        assert_eq!(
+            capability_purpose(CrmPurpose::History),
+            CapabilityPurpose::History
+        );
+        assert_eq!(CrmPurpose::NewWork.replay(), CrmPurpose::History);
+        assert_eq!(CrmPurpose::SettleExisting.replay(), CrmPurpose::History);
+    }
+
+    #[test]
+    fn receipt_output_carries_descriptor_version_and_receipt() {
+        let descriptor = IntakeDescriptor::create_account(
+            "key-1",
+            &AccountCreatePlan {
+                kind: "business".into(),
+                name: "Acme Pty Ltd".into(),
+            },
+        );
+        let output = receipt_output(&descriptor).unwrap();
+        assert_eq!(output.version, 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(output.result.as_str()).unwrap(),
+            serde_json::json!({"id": "account-key-1", "version": 1})
+        );
+    }
+
+    #[test]
+    fn descriptor_permissions_and_capabilities_cover_link_guest_extras() {
+        let plan = GuestLinkPlan {
+            contact_id: "contact-1".into(),
+            guest_id: "guest-1".into(),
+            property_id: "property-1".into(),
+            evidence: "Confirmed stay".into(),
+            sharing_evidence: None,
+        };
+        let descriptor = IntakeDescriptor::link_guest("key-1", &plan);
+        assert_eq!(descriptor.operation, "crm.identity.link-guest");
+        assert_eq!(descriptor.record_id, "contact-1");
+        assert_eq!(descriptor.capabilities, ["sales.crm", "pms.reservations"]);
+        assert_eq!(
+            descriptor.permissions,
+            [
+                "commerce.read",
+                "commerce.sales",
+                "commerce.approve",
+                "pms.read"
+            ]
+        );
+        assert_eq!(sharing_state(&plan), "pending");
+        let granted = GuestLinkPlan {
+            sharing_evidence: Some("Granted".into()),
+            ..plan
+        };
+        assert_eq!(sharing_state(&granted), "granted");
+    }
+
+    #[test]
+    fn qualify_stub_fails_closed_pending_lead_decision() {
+        let error = qualify_pending();
+        assert_eq!(error.code, "CRM_LEAD_QUALIFY_NOT_NATIVE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn configuration_keeps_holding_and_company() {
+        let configuration = CrmIntakeConfiguration::new(
+            HoldingId::new("holding-1").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        );
+        assert_eq!(configuration.holding.as_str(), "holding-1");
+        assert_eq!(configuration.company().as_str(), "company-1");
+    }
+}

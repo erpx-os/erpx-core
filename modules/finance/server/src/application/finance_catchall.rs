@@ -1,0 +1,419 @@
+//! Dispatch and precedence gates for the consolidated finance
+//! catch-all. Pure transport facts over
+//! [`crate::domain::finance_catchall`]: composition resolves the
+//! session/WorkContext and `finance.read` permission, parses the JSON
+//! body where the retained handler does, and binds each served action
+//! to its owner implementation. Nothing here mints authority or runs
+//! SQL.
+//!
+//! Retained precedence encoded here (handler `route.ts`):
+//! - POST: `Origin` mismatch is 403 before every branch (line 257),
+//!   and before actor resolution.
+//! - GET: the four journal-workspace arms run before actor resolution
+//!   (lines 129-150); every other arm requires the actor, `bank`
+//!   included (line 151 precedes line 152).
+//! - POST: invoice/due-draft/period-close/revenue/opening-balance
+//!   transport arms run before actor resolution (lines 261-303);
+//!   bank/payment native arms run after it (lines 307-314).
+//! - POST: the retained `needCommand` key gate runs inside each
+//!   TS-executed branch (and at the head of the `ai` block, line 388,
+//!   before its sub-action dispatch). Transport arms carry the raw
+//!   request and own their key handling downstream, so no route-level
+//!   key gate applies to them; `expenses` answers 410 unconditionally
+//!   and `payments/export` answers its retained 503 after schema
+//!   validation, neither requiring a key at route level.
+use crate::domain::finance_catchall::{
+    Action, CatchAllError, Classification, Disposition, GetQuery, classify_get, classify_post,
+    idempotency_key_required, not_found, origin_forbidden,
+};
+
+/// A classified branch plus whether composition must resolve the
+/// WorkContext (and the `finance.read` permission) before serving it.
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    pub classification: Classification,
+    pub requires_actor: bool,
+}
+
+fn expenses_moved() -> CatchAllError {
+    CatchAllError {
+        status: 410,
+        code: "EXPENSE_API_MOVED",
+        message: "Use the /expenses workflow for employee obligations.".to_owned(),
+    }
+}
+
+fn payment_export_unavailable() -> CatchAllError {
+    CatchAllError {
+        status: 503,
+        code: "NATIVE_SERVICE_PAYMENT_ACTION_UNAVAILABLE",
+        message: "This payment action is currently unavailable. Your draft is retained.".to_owned(),
+    }
+}
+
+/// Whether the retained handler resolves the WorkContext before this
+/// GET arm. False only for the four journal-workspace readbacks.
+pub fn requires_actor_get(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::JournalEditWorkspace { .. }
+            | Action::JournalCreateWorkspace { .. }
+            | Action::JournalReverseWorkspace { .. }
+            | Action::JournalWorkspace { .. }
+    )
+}
+
+/// Whether the retained handler resolves the WorkContext before this
+/// POST arm. False for the transport-first arms (handler lines
+/// 261-303); true for bank/payment native arms and all TS arms.
+pub fn requires_actor_post(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::InvoicePost { .. }
+            | Action::InvoiceConfirmNoCharge { .. }
+            | Action::InvoiceEdit { .. }
+            | Action::InvoiceVoid { .. }
+            | Action::PeriodCloseAction { .. }
+            | Action::RevenueRecognize { .. }
+            | Action::DueDraftCreate
+            | Action::DueDraftDecide { .. }
+            | Action::OpeningBalance { .. }
+    )
+}
+
+/// Whether the retained handler applies its route-level
+/// `Idempotency-Key` gate to this POST arm (see module doc).
+pub fn route_requires_key(action: &Action) -> bool {
+    match action {
+        Action::ExpensesMoved | Action::PaymentExportReleased => false,
+        Action::InvoicePost { .. }
+        | Action::InvoiceConfirmNoCharge { .. }
+        | Action::InvoiceEdit { .. }
+        | Action::InvoiceVoid { .. }
+        | Action::PeriodCloseAction { .. }
+        | Action::RevenueRecognize { .. }
+        | Action::DueDraftCreate
+        | Action::DueDraftDecide { .. }
+        | Action::OpeningBalance { .. }
+        | Action::BankStatementsImport
+        | Action::BankGenericImport
+        | Action::BankTransactionReconcile { .. }
+        | Action::BankOther
+        | Action::ServicePaymentAction { .. }
+        | Action::PeriodCreate
+        | Action::SupplierBatchCreate
+        | Action::SupplierBatchDecide { .. }
+        | Action::SupplierBatchExport { .. }
+        | Action::SupplierInstructionResult { .. }
+        | Action::SupplierInstructionConfirm { .. } => false,
+        _ => true,
+    }
+}
+
+/// Resolve one GET request. Query facts are the decoded `has_any`,
+/// `projectId` and `kind` selectors only.
+pub fn resolve_get(segments: &[&str], query: GetQuery) -> Result<Resolved, CatchAllError> {
+    let classification = classify_get(segments, query)?;
+    Ok(Resolved {
+        requires_actor: requires_actor_get(&classification.action),
+        classification,
+    })
+}
+
+/// Resolve one POST request. `origin_mismatch` is the retained
+/// line-257 fact (Origin present and not the public origin);
+/// `has_key` is the presence of a non-empty `Idempotency-Key` header.
+pub fn resolve_post(
+    segments: &[&str],
+    origin_mismatch: bool,
+    has_key: bool,
+) -> Result<Resolved, CatchAllError> {
+    if origin_mismatch {
+        return Err(origin_forbidden());
+    }
+    // The `ai` block applies its key gate before sub-action dispatch.
+    if segments.first() == Some(&"ai") && !has_key {
+        return Err(idempotency_key_required());
+    }
+    let classification = classify_post(segments)?;
+    if route_requires_key(&classification.action) && !has_key {
+        return Err(idempotency_key_required());
+    }
+    Ok(Resolved {
+        requires_actor: requires_actor_post(&classification.action),
+        classification,
+    })
+}
+
+/// Error for a branch the consolidated router must not serve:
+/// pinned paths fail closed with the retained 404 (the gateway owns
+/// the path), `expenses` keeps its 410, the retained payment-export
+/// arm keeps its 503, and every not-yet-ported TS/cross-owner/provider
+/// branch fails closed 503 until its owner implementation is bound.
+/// `None` means serve through the bound Rust workspace or transport.
+pub fn unserved_error(classification: &Classification) -> Option<CatchAllError> {
+    match classification.action {
+        Action::ExpensesMoved => return Some(expenses_moved()),
+        Action::PaymentExportReleased => return Some(payment_export_unavailable()),
+        _ => {}
+    }
+    match classification.disposition {
+        Disposition::NativePinned => Some(not_found()),
+        Disposition::RustWorkspace | Disposition::NativeTransport => None,
+        Disposition::TsOnly | Disposition::CrossOwner | Disposition::Provider => {
+            Some(CatchAllError {
+                status: 503,
+                code: "NATIVE_FINANCE_UNAVAILABLE",
+                message: "The native Finance service is unavailable.".to_owned(),
+            })
+        }
+    }
+}
+
+/// Error when a bound native transport returns no response: the
+/// retained per-arm miss error where one exists, else the handler
+/// fallthrough 404 (bank-other, service-payment actions).
+pub fn transport_miss_error(classification: &Classification) -> CatchAllError {
+    classification
+        .action
+        .transport_unavailable()
+        .unwrap_or_else(not_found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::finance_catchall::{classify_get, classify_post};
+
+    #[test]
+    fn origin_gate_precedes_every_post_branch() {
+        let e = resolve_post(&["instruments"], true, true).unwrap_err();
+        assert_eq!((e.status, e.code), (403, "ORIGIN_FORBIDDEN"));
+        // Even an unknown path is 403 first (handler line 257).
+        assert_eq!(
+            resolve_post(&["nope"], true, false).unwrap_err().status,
+            403
+        );
+    }
+
+    #[test]
+    fn ai_key_gate_precedes_action_dispatch() {
+        let e = resolve_post(&["ai", "bogus"], false, false).unwrap_err();
+        assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        let e = resolve_post(&["ai", "bogus"], false, true).unwrap_err();
+        assert_eq!(e.message, "Finance AI action not found.");
+    }
+
+    #[test]
+    fn ts_branches_require_key_transports_do_not() {
+        let e = resolve_post(&["instruments"], false, false).unwrap_err();
+        assert_eq!((e.status, e.code), (422, "IDEMPOTENCY_KEY_REQUIRED"));
+        let r = resolve_post(&["instruments"], false, true).expect("keyed");
+        assert!(r.requires_actor);
+        // Transport-first: no route-level key, no pre-dispatch actor.
+        let r = resolve_post(&["invoices", "i1", "post"], false, false).expect("transport-first");
+        assert!(!r.requires_actor);
+        // Bank native arm: after actor, key owned downstream.
+        let r = resolve_post(&["bank", "statements", "import"], false, false).expect("bank native");
+        assert!(r.requires_actor);
+        // Terminal arms need no key.
+        assert!(resolve_post(&["expenses"], false, false).is_ok());
+        assert!(resolve_post(&["payments", "export"], false, false).is_ok());
+    }
+
+    #[test]
+    fn get_actor_precedence() {
+        let r =
+            resolve_get(&["journals", "j1", "workspace"], GetQuery::default()).expect("journal ws");
+        assert!(!r.requires_actor);
+        let r = resolve_get(&["bank"], GetQuery::default()).expect("bank");
+        assert!(r.requires_actor);
+    }
+
+    #[test]
+    fn unserved_matrix() {
+        let pinned = classify_get(&["invoices"], GetQuery::default()).unwrap();
+        assert_eq!(unserved_error(&pinned), Some(not_found()));
+        let rust = classify_get(&["instruments"], GetQuery::default()).unwrap();
+        assert_eq!(unserved_error(&rust), None);
+        let ts = classify_post(&["instruments"]).unwrap();
+        let e = unserved_error(&ts).expect("ts-only unserved");
+        assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
+        let moved = classify_post(&["expenses"]).unwrap();
+        let e = unserved_error(&moved).expect("410");
+        assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));
+        let export = classify_post(&["payments", "export"]).unwrap();
+        let e = unserved_error(&export).expect("payment export 503");
+        assert_eq!(e.code, "NATIVE_SERVICE_PAYMENT_ACTION_UNAVAILABLE");
+    }
+
+    #[test]
+    fn tax_get_workspaces_are_served() {
+        for segments in [
+            &["tax-identities"][..],
+            &["withholding"][..],
+            &["thai-documents", "d1"][..],
+            &["tax-register"][..],
+            &["tax-entries", "e1"][..],
+            &["vat-corrections", "c1"][..],
+            &["vat-packages", "p1"][..],
+        ] {
+            let resolved = resolve_get(segments, GetQuery::default()).expect("tax GET workspace");
+            assert!(resolved.requires_actor);
+            assert_eq!(
+                unserved_error(&resolved.classification),
+                None,
+                "{segments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn company_get_workspaces_are_served() {
+        for segments in [
+            &["planning"][..],
+            &["budget-revisions", "b1", "actuals"][..],
+            &["statement-packages"][..],
+            &["year-closings"][..],
+            &["statement-packages", "s1"][..],
+            &["assets"][..],
+            &["assets", "a1"][..],
+        ] {
+            let resolved =
+                resolve_get(segments, GetQuery::default()).expect("company GET workspace");
+            assert!(resolved.requires_actor);
+            assert_eq!(
+                unserved_error(&resolved.classification),
+                None,
+                "{segments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ops_get_workspaces_are_served() {
+        for segments in [
+            &["bank-match-groups"][..],
+            &["collection-cases"][..],
+            &["cash-forecast"][..],
+            &["consolidation-runs"][..],
+        ] {
+            let resolved = resolve_get(segments, GetQuery::default()).expect("ops GET workspace");
+            assert!(resolved.requires_actor);
+            assert_eq!(
+                unserved_error(&resolved.classification),
+                None,
+                "{segments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refund_get_workspaces_are_served() {
+        for segments in [
+            &["refunds"][..],
+            &["refunds", "r1"][..],
+            &["refund-instructions", "i1", "export"][..],
+        ] {
+            let resolved =
+                resolve_get(segments, GetQuery::default()).expect("refund GET workspace");
+            assert!(resolved.requires_actor);
+            assert_eq!(
+                unserved_error(&resolved.classification),
+                None,
+                "{segments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn group_edition_workspace_is_served() {
+        let resolved = resolve_get(&["group-editions"], GetQuery::default())
+            .expect("group-edition GET workspace");
+        assert!(resolved.requires_actor);
+        assert_eq!(unserved_error(&resolved.classification), None);
+    }
+
+    #[test]
+    fn accounting_profile_commands_are_servable() {
+        for segments in [
+            vec!["accounting-profiles"],
+            vec!["accounting-profiles", "profile-1", "approve"],
+            vec!["accounting-profiles", "profile-1", "reject"],
+        ] {
+            let r = resolve_post(&segments, false, true).expect("keyed profile command");
+            assert!(r.requires_actor);
+            assert!(route_requires_key(&r.classification.action));
+            assert_eq!(unserved_error(&r.classification), None);
+        }
+        let e = resolve_post(&["accounting-profiles"], false, false).unwrap_err();
+        assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn intercompany_commands_are_servable() {
+        for segments in [
+            vec!["group-entities"],
+            vec!["intercompany"],
+            vec!["intercompany", "tx-1", "match"],
+            vec!["intercompany", "tx-1", "settle"],
+            vec!["intercompany", "tx-1", "eliminate"],
+            vec!["intercompany-pairs"],
+            vec!["intercompany-pairs", "pair-1", "confirm"],
+            vec!["intercompany-pairs", "pair-1", "reverse"],
+            vec!["intercompany-pairs", "pair-1", "reject"],
+        ] {
+            let r = resolve_post(&segments, false, true).expect("keyed intercompany command");
+            assert!(r.requires_actor);
+            assert!(route_requires_key(&r.classification.action));
+            assert_eq!(unserved_error(&r.classification), None);
+        }
+        let e = resolve_post(&["intercompany"], false, false).unwrap_err();
+        assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn collection_commands_are_servable() {
+        for segments in [
+            vec!["collection-cases"],
+            vec!["collection-cases", "case-1", "revise"],
+            vec!["collection-cases", "case-1", "approve"],
+            vec!["collection-cases", "case-1", "cancel"],
+            vec!["collection-cases", "case-1", "test-deliver"],
+        ] {
+            let r = resolve_post(&segments, false, true).expect("keyed collection command");
+            assert!(r.requires_actor);
+            assert!(route_requires_key(&r.classification.action));
+            assert_eq!(unserved_error(&r.classification), None);
+        }
+        let e = resolve_post(&["collection-cases"], false, false).unwrap_err();
+        assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn bank_match_commands_are_servable() {
+        for segments in [
+            vec!["bank-csv-mappings"],
+            vec!["bank-csv-imports"],
+            vec!["bank-match-groups"],
+            vec!["bank-match-groups", "group-1", "confirm"],
+            vec!["bank-match-groups", "group-1", "reverse"],
+            vec!["bank-match-groups", "group-1", "reject"],
+        ] {
+            let r = resolve_post(&segments, false, true).expect("keyed bank-match command");
+            assert!(r.requires_actor);
+            assert!(route_requires_key(&r.classification.action));
+            assert_eq!(unserved_error(&r.classification), None);
+        }
+        let e = resolve_post(&["bank-match-groups"], false, false).unwrap_err();
+        assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn transport_miss_falls_back_to_handler_404() {
+        let other = classify_post(&["bank", "accounts"]).unwrap();
+        assert_eq!(transport_miss_error(&other), not_found());
+        let bank = classify_get(&["bank"], GetQuery::default()).unwrap();
+        assert_eq!(transport_miss_error(&bank).status, 503);
+    }
+}

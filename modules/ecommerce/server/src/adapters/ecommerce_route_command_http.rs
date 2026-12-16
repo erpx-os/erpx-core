@@ -1,0 +1,792 @@
+//! Native exact-path `POST /ecommerce` dispatch ingress.
+//!
+//! The retained TypeScript route classifies one POST body into the native
+//! listing fence (create / retitle / review) and the retained branches
+//! (channel create/review, cart create/line/abandon, checkout create and
+//! checkout actions); this router owns that dispatch at the exact path by
+//! reusing the three existing sub-path backends and their typed parsers.
+//! Checkout creation and checkout actions carry only the TypeScript
+//! schema facts, so their sales-order and fulfillment/return derivations
+//! stay composition duties behind [`EcommerceRouteCommandHttpBackend`].
+//! Session, scope, purchase admission and the serializable owner unit
+//! remain composition duties behind those backends; this router never
+//! mints an actor, reads a database or falls back to TypeScript.
+use super::ecommerce_cart_http::{
+    EcommerceCartAbandonHttpRequest, EcommerceCartCreateHttpRequest, EcommerceCartHttpBackend,
+    EcommerceCartLineHttpRequest, parse_abandon, parse_cart, parse_line,
+};
+use super::ecommerce_http::{
+    EcommerceChannelHttpRequest, EcommerceHttpBackend, EcommerceHttpResponse,
+    EcommerceReviewHttpRequest, bounded, error_response, parse_channel, parse_review,
+    unique_header, valid_command, valid_origin,
+};
+use super::ecommerce_listing_http::{
+    EcommerceListingChangeHttpRequest, EcommerceListingCreateHttpRequest,
+    EcommerceListingHttpBackend, parse_change, parse_create,
+};
+use crate::domain::command::request_invalid;
+use crate::domain::ecommerce_route_command::{EcommerceRouteCommand, ecommerce_route_command};
+use erpx_platform_runtime_server::public::http_support::{
+    HeaderMap, Path, Request, Response, Router, State, body::to_bytes, post, serde_json,
+};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
+use serde_json::Value;
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
+
+const BODY_LIMIT: usize = 8 * 1024;
+
+pub type EcommerceRouteCommandHttpFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<EcommerceHttpResponse, BusinessError>> + Send + 'a>>;
+
+pub struct EcommerceRouteCheckoutCreateHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub key: &'a str,
+    pub cart_id: &'a str,
+    pub expected_version: i64,
+    pub order_date: &'a str,
+    pub due_date: &'a str,
+    pub headers: &'a HeaderMap,
+}
+
+/// Checkout action request. `body` is the stripped TypeScript
+/// `actionSchema` subset (`action`, `expectedVersion`, `reason` plus the
+/// optional action fields); composition derives the sales-order version,
+/// fulfillment links or commerce return and then calls the existing cart
+/// backend's typed checkout action.
+pub struct EcommerceRouteCheckoutActionHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub key: &'a str,
+    pub checkout_id: &'a str,
+    pub body: &'a Value,
+    pub headers: &'a HeaderMap,
+}
+
+/// Composition-owned checkout derivation port: create the Commerce sales
+/// order (and submit it) before the checkout write, and derive the
+/// order/link/return facts checkout actions need. The router never
+/// invents a sales order, order version, fulfillment link or return id.
+pub trait EcommerceRouteCommandHttpBackend: Send + Sync {
+    fn create_checkout<'a>(
+        &'a self,
+        request: EcommerceRouteCheckoutCreateHttpRequest<'a>,
+    ) -> EcommerceRouteCommandHttpFuture<'a>;
+
+    fn checkout_action<'a>(
+        &'a self,
+        request: EcommerceRouteCheckoutActionHttpRequest<'a>,
+    ) -> EcommerceRouteCommandHttpFuture<'a>;
+}
+
+/// Exact browser-origin target carrying the three existing Ecommerce
+/// sub-path backends plus the checkout derivation port.
+pub struct EcommerceRouteCommandHttpTarget {
+    pub host: String,
+    pub holding_slug: String,
+    /// Exact browser origin for this registered Holding.
+    pub origin: String,
+    pub channel_backend: Arc<dyn EcommerceHttpBackend>,
+    pub listing_backend: Arc<dyn EcommerceListingHttpBackend>,
+    pub cart_backend: Arc<dyn EcommerceCartHttpBackend>,
+    pub route_backend: Arc<dyn EcommerceRouteCommandHttpBackend>,
+}
+
+pub struct EcommerceRouteCommandHttpState {
+    targets: BTreeMap<(String, String), EcommerceRouteCommandHttpTarget>,
+}
+
+struct ParsedTarget<'a> {
+    target: &'a EcommerceRouteCommandHttpTarget,
+    host: &'a str,
+}
+
+fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin.",
+    )
+}
+
+fn command_key_required() -> BusinessError {
+    BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
+}
+
+fn configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "ECOMMERCE_ROUTE_COMMAND_CONFIGURATION_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn receipt_invalid(message: &'static str) -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ECOMMERCE_SOURCE_INVALID",
+        message,
+    )
+}
+
+fn stripped_bytes(body: &Value) -> Result<Vec<u8>, BusinessError> {
+    serde_json::to_vec(body).map_err(|_| request_invalid())
+}
+
+fn finish(response: EcommerceHttpResponse, message: &'static str) -> Result<Value, BusinessError> {
+    if !valid_command(&response.data) || !response.context.is_object() {
+        return Err(receipt_invalid(message));
+    }
+    Ok(response.value())
+}
+
+impl EcommerceRouteCommandHttpState {
+    pub fn new(targets: Vec<EcommerceRouteCommandHttpTarget>) -> Result<Self, BusinessError> {
+        let mut configured = BTreeMap::new();
+        for target in targets {
+            if target.host.is_empty()
+                || target.holding_slug.is_empty()
+                || target.holding_slug.len() > 128
+                || !target.holding_slug.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-')
+                })
+                || !valid_origin(&target.origin)
+                || configured
+                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .is_some()
+            {
+                return Err(configuration_invalid());
+            }
+        }
+        if configured.is_empty() {
+            return Err(configuration_invalid());
+        }
+        Ok(Self {
+            targets: configured,
+        })
+    }
+
+    fn target<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        holding_slug: &str,
+    ) -> Result<ParsedTarget<'a>, BusinessError> {
+        let host = unique_header(headers, "host")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(missing)?;
+        let target = self
+            .targets
+            .get(&(host.to_owned(), holding_slug.to_owned()))
+            .ok_or_else(missing)?;
+        let origin = unique_header(headers, "origin")?;
+        if origin.is_some_and(|value| value != target.origin) {
+            return Err(origin_forbidden());
+        }
+        Ok(ParsedTarget { target, host })
+    }
+
+    fn content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
+        let content_type = unique_header(headers, "content-type")?
+            .ok_or_else(request_invalid)?
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if content_type != "application/json" {
+            return Err(request_invalid());
+        }
+        Ok(())
+    }
+
+    fn command_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
+        let key = unique_header(headers, "idempotency-key")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(command_key_required)?;
+        CommandKey::new(key)
+    }
+
+    /// Exact POST handler used by the Router and owner tests.
+    pub async fn dispatch(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+        raw: &[u8],
+    ) -> Response {
+        match self.dispatch_inner(headers, holding_slug, query, raw).await {
+            Ok(value) => bounded(value),
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn dispatch_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+        raw: &[u8],
+    ) -> Result<Value, BusinessError> {
+        if query.is_some_and(|value| !value.is_empty()) {
+            return Err(request_invalid());
+        }
+        let found = self.target(headers, holding_slug)?;
+        Self::content_type(headers)?;
+        let key = Self::command_key(headers)?;
+        if raw.len() > BODY_LIMIT {
+            return Err(request_invalid());
+        }
+        let value: Value = serde_json::from_slice(raw).map_err(|_| request_invalid())?;
+        let host = found.host;
+        let slug = &found.target.holding_slug;
+        match ecommerce_route_command(&value)? {
+            EcommerceRouteCommand::ListingCreate { body } => {
+                let listing = parse_create(&stripped_bytes(&body)?, key)?;
+                let validated = listing.validate()?;
+                let response = found
+                    .target
+                    .listing_backend
+                    .create_listing(EcommerceListingCreateHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: listing.key.as_str(),
+                        channel_id: &validated.channel_id,
+                        product_id: &validated.product_id,
+                        title: &validated.title,
+                        currency: &validated.currency,
+                        price: &listing.price,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce listing receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::ListingChange { listing_id, body } => {
+                let listing_id = RecordId::new(listing_id).map_err(|_| request_invalid())?;
+                let change = parse_change(&stripped_bytes(&body)?, key, listing_id)?;
+                let validated = change.validate()?;
+                let response = found
+                    .target
+                    .listing_backend
+                    .change_listing(EcommerceListingChangeHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: change.key.as_str(),
+                        id: &validated.id,
+                        expected_version: validated.expected_version,
+                        title: &validated.title,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce listing receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::ListingReview { body } => {
+                let review = parse_review(&stripped_bytes(&body)?, key)?;
+                let response = found
+                    .target
+                    .channel_backend
+                    .review(EcommerceReviewHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: review.key.as_str(),
+                        kind: review.kind,
+                        id: review.id.as_str(),
+                        action: review.action,
+                        expected_version: review.expected_version,
+                        reason: &review.reason,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce review receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::ChannelCreate { body } => {
+                let (name, channel_type, configuration) = parse_channel(&stripped_bytes(&body)?)?;
+                let response = found
+                    .target
+                    .channel_backend
+                    .create_channel(EcommerceChannelHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: key.as_str(),
+                        name: &name,
+                        channel_type: &channel_type,
+                        configuration: &configuration,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce channel receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::ChannelReview { body } => {
+                let review = parse_review(&stripped_bytes(&body)?, key)?;
+                let response = found
+                    .target
+                    .channel_backend
+                    .review(EcommerceReviewHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: review.key.as_str(),
+                        kind: review.kind,
+                        id: review.id.as_str(),
+                        action: review.action,
+                        expected_version: review.expected_version,
+                        reason: &review.reason,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce review receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::CartCreate { body } => {
+                let cart = parse_cart(&stripped_bytes(&body)?, key)?;
+                let validated = cart.validate()?;
+                let response = found
+                    .target
+                    .cart_backend
+                    .create_cart(EcommerceCartCreateHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: cart.key.as_str(),
+                        channel_id: &validated.channel_id,
+                        party_id: &validated.party_id,
+                        warehouse_id: &validated.warehouse_id,
+                        currency: &validated.currency,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce cart/checkout receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::CartLine { cart_id, body } => {
+                let cart_id = RecordId::new(cart_id).map_err(|_| request_invalid())?;
+                let command = parse_line(&stripped_bytes(&body)?, key, cart_id)?;
+                let validated = command.validate()?;
+                let response = found
+                    .target
+                    .cart_backend
+                    .add_cart_line(EcommerceCartLineHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: command.key.as_str(),
+                        cart_id: &validated.cart_id,
+                        listing_id: &validated.listing_id,
+                        listing_version: validated.listing_version,
+                        expected_version: validated.expected_version,
+                        quantity_milli: validated.quantity_milli,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce cart/checkout receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::CartAbandon { cart_id, body } => {
+                let cart_id = RecordId::new(cart_id).map_err(|_| request_invalid())?;
+                let command = parse_abandon(&stripped_bytes(&body)?, key, cart_id)?;
+                let validated = command.validate()?;
+                let response = found
+                    .target
+                    .cart_backend
+                    .abandon_cart(EcommerceCartAbandonHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: command.key.as_str(),
+                        cart_id: &validated.cart_id,
+                        expected_version: validated.expected_version,
+                        reason: &validated.reason,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce cart/checkout receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::CheckoutCreate {
+                cart_id,
+                expected_version,
+                order_date,
+                due_date,
+            } => {
+                let response = found
+                    .target
+                    .route_backend
+                    .create_checkout(EcommerceRouteCheckoutCreateHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: key.as_str(),
+                        cart_id,
+                        expected_version,
+                        order_date,
+                        due_date,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce cart/checkout receipt could not be read back.",
+                )
+            }
+            EcommerceRouteCommand::CheckoutAction {
+                checkout_id,
+                body: action_body,
+            } => {
+                let response = found
+                    .target
+                    .route_backend
+                    .checkout_action(EcommerceRouteCheckoutActionHttpRequest {
+                        host,
+                        holding_slug: slug,
+                        key: key.as_str(),
+                        checkout_id,
+                        body: &action_body,
+                        headers,
+                    })
+                    .await?;
+                finish(
+                    response,
+                    "The Ecommerce cart/checkout receipt could not be read back.",
+                )
+            }
+        }
+    }
+}
+
+/// Register one exact `host` + `holding_slug` dispatch target per Holding.
+pub fn ecommerce_route_command_http_router(
+    targets: Vec<EcommerceRouteCommandHttpTarget>,
+) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/ecommerce",
+            post(command_ecommerce_route),
+        )
+        .with_state(Arc::new(EcommerceRouteCommandHttpState::new(targets)?)))
+}
+
+async fn command_ecommerce_route(
+    State(state): State<Arc<EcommerceRouteCommandHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match to_bytes(body, BODY_LIMIT + 1).await {
+        Ok(body) => body,
+        Err(_) => return error_response(request_invalid()),
+    };
+    state
+        .dispatch(&parts.headers, &slug, parts.uri.query(), &body)
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::ecommerce_cart_http::{
+        EcommerceCheckoutActionHttpRequest, EcommerceCheckoutCreateHttpRequest,
+    };
+    use crate::adapters::ecommerce_http::{EcommerceCatalogHttpRequest, EcommerceHttpFuture};
+    use erpx_platform_runtime_server::public::http_support::serve;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Probe {
+        seen: Mutex<Vec<String>>,
+    }
+
+    fn ok() -> EcommerceHttpFuture<'static, EcommerceHttpResponse> {
+        Box::pin(async {
+            Ok(EcommerceHttpResponse {
+                data: json!({"id":"x-1","status":"open","version":2}),
+                context: json!({}),
+            })
+        })
+    }
+
+    impl Probe {
+        fn record(&self, label: String) {
+            self.seen.lock().unwrap().push(label);
+        }
+    }
+
+    impl EcommerceHttpBackend for Probe {
+        fn catalog<'a>(
+            &'a self,
+            _request: EcommerceCatalogHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record("catalog".into());
+            ok()
+        }
+
+        fn create_channel<'a>(
+            &'a self,
+            request: EcommerceChannelHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!(
+                "channel-create:{}:{}",
+                request.name, request.channel_type
+            ));
+            ok()
+        }
+
+        fn review<'a>(
+            &'a self,
+            request: EcommerceReviewHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!(
+                "review:{}:{}:{}",
+                request.kind.as_str(),
+                request.id,
+                request.action.as_str()
+            ));
+            ok()
+        }
+    }
+
+    impl EcommerceListingHttpBackend for Probe {
+        fn create_listing<'a>(
+            &'a self,
+            request: EcommerceListingCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!(
+                "listing-create:{}:{}:{}:{}",
+                request.channel_id, request.product_id, request.currency, request.price
+            ));
+            ok()
+        }
+
+        fn change_listing<'a>(
+            &'a self,
+            request: EcommerceListingChangeHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!("listing-change:{}:{}", request.id, request.title));
+            ok()
+        }
+    }
+
+    impl EcommerceCartHttpBackend for Probe {
+        fn create_cart<'a>(
+            &'a self,
+            request: EcommerceCartCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!(
+                "cart-create:{}:{}:{}:{}",
+                request.channel_id, request.party_id, request.warehouse_id, request.currency
+            ));
+            ok()
+        }
+
+        fn add_cart_line<'a>(
+            &'a self,
+            request: EcommerceCartLineHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!(
+                "cart-line:{}:{}:{}",
+                request.cart_id, request.listing_id, request.quantity_milli
+            ));
+            ok()
+        }
+
+        fn abandon_cart<'a>(
+            &'a self,
+            request: EcommerceCartAbandonHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record(format!(
+                "cart-abandon:{}:{}",
+                request.cart_id, request.expected_version
+            ));
+            ok()
+        }
+
+        fn create_checkout<'a>(
+            &'a self,
+            _request: EcommerceCheckoutCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record("checkout-subpath".into());
+            ok()
+        }
+
+        fn checkout_action<'a>(
+            &'a self,
+            _request: EcommerceCheckoutActionHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            self.record("checkout-action-subpath".into());
+            ok()
+        }
+    }
+
+    impl EcommerceRouteCommandHttpBackend for Probe {
+        fn create_checkout<'a>(
+            &'a self,
+            request: EcommerceRouteCheckoutCreateHttpRequest<'a>,
+        ) -> EcommerceRouteCommandHttpFuture<'a> {
+            self.record(format!(
+                "route-checkout-create:{}:{}:{}:{}",
+                request.cart_id, request.expected_version, request.order_date, request.due_date
+            ));
+            Box::pin(async {
+                Ok(EcommerceHttpResponse {
+                    data: json!({"id":"x-1","status":"open","version":2}),
+                    context: json!({}),
+                })
+            })
+        }
+
+        fn checkout_action<'a>(
+            &'a self,
+            request: EcommerceRouteCheckoutActionHttpRequest<'a>,
+        ) -> EcommerceRouteCommandHttpFuture<'a> {
+            self.record(format!(
+                "route-checkout-action:{}:{}",
+                request.checkout_id, request.body
+            ));
+            Box::pin(async {
+                Ok(EcommerceHttpResponse {
+                    data: json!({"id":"x-1","status":"open","version":2}),
+                    context: json!({}),
+                })
+            })
+        }
+    }
+
+    fn target(probe: Arc<Probe>) -> EcommerceRouteCommandHttpTarget {
+        EcommerceRouteCommandHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            channel_backend: probe.clone(),
+            listing_backend: probe.clone(),
+            cart_backend: probe.clone(),
+            route_backend: probe,
+        }
+    }
+
+    #[test]
+    fn router_requires_exact_distinct_targets() {
+        let probe = Arc::new(Probe::default());
+        assert!(ecommerce_route_command_http_router(vec![target(probe.clone())]).is_ok());
+        assert!(ecommerce_route_command_http_router(vec![]).is_err());
+        assert!(
+            ecommerce_route_command_http_router(vec![target(probe.clone()), target(probe)])
+                .is_err()
+        );
+    }
+
+    fn post(body: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/acme/ecommerce HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: key-one-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    async fn roundtrip(addr: std::net::SocketAddr, raw: String) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream.write_all(raw.as_bytes()).await.expect("write");
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.expect("read");
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .expect("status line");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn dispatch_reaches_each_existing_backend() {
+        let probe = Arc::new(Probe::default());
+        let router =
+            ecommerce_route_command_http_router(vec![target(probe.clone())]).expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+
+        for body in [
+            r#"{"entity":"listing","channelId":"channel-1","productId":"product-1","title":"Valid title","currency":"usd","price":"12.50"}"#,
+            r#"{"entity":"listing","id":"listing-1","expectedVersion":1,"title":"New title"}"#,
+            r#"{"entity":"listing","id":"listing-1","action":"publish","expectedVersion":1,"reason":"Ready to sell"}"#,
+            r#"{"entity":"channel","name":"Web shop","channelType":"web","configuration":{}}"#,
+            r#"{"entity":"channel","id":"channel-1","action":"activate","expectedVersion":1,"reason":"Approved channel"}"#,
+            r#"{"entity":"cart","channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"usd"}"#,
+            r#"{"entity":"cart-line","cartId":"cart-1","expectedVersion":1,"listingId":"listing-1","listingVersion":1,"quantity":"2"}"#,
+            r#"{"entity":"cart","id":"cart-1","action":"abandon","expectedVersion":2,"reason":"Customer cancelled"}"#,
+            r#"{"entity":"checkout","cartId":"cart-1","expectedVersion":1,"orderDate":"2026-03-01","dueDate":"2026-03-05"}"#,
+            r#"{"entity":"checkout","id":"checkout-1","action":"approve-order","expectedVersion":1,"reason":"Order approved","expiresAt":999}"#,
+        ] {
+            let (status, text) = roundtrip(addr, post(body)).await;
+            assert_eq!(status, 200, "{body} -> {text}");
+        }
+
+        let no_key = "POST /api/v1/holdings/acme/ecommerce HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (status, text) = roundtrip(addr, no_key.to_owned()).await;
+        assert_eq!(status, 422, "{text}");
+        assert!(text.contains("COMMAND_KEY_REQUIRED"), "{text}");
+
+        let (status, text) = roundtrip(
+            addr,
+            post(r#"{"entity":"listing","id":"listing-1","action":"archive","expectedVersion":1,"reason":"Nope"}"#),
+        )
+        .await;
+        assert_eq!(status, 422, "{text}");
+        assert!(
+            text.contains("NATIVE_ECOMMERCE_LISTING_REQUEST_INVALID"),
+            "{text}"
+        );
+
+        let (status, text) = roundtrip(addr, post(r#"{"entity":"mystery"}"#)).await;
+        assert_eq!(status, 422, "{text}");
+        assert!(text.contains("ECOMMERCE_ENTITY_REQUIRED"), "{text}");
+
+        server.abort();
+        let seen = probe.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 10, "{seen:?}");
+        assert_eq!(seen[0], "listing-create:channel-1:product-1:USD:12.50");
+        assert_eq!(seen[1], "listing-change:listing-1:New title");
+        assert_eq!(seen[2], "review:listing:listing-1:publish");
+        assert_eq!(seen[3], "channel-create:Web shop:web");
+        assert_eq!(seen[4], "review:channel:channel-1:activate");
+        assert_eq!(seen[5], "cart-create:channel-1:party-1:warehouse-1:USD");
+        assert_eq!(seen[6], "cart-line:cart-1:listing-1:2000");
+        assert_eq!(seen[7], "cart-abandon:cart-1:2");
+        assert_eq!(
+            seen[8],
+            "route-checkout-create:cart-1:1:2026-03-01:2026-03-05"
+        );
+        assert!(
+            seen[9].starts_with("route-checkout-action:checkout-1:"),
+            "{seen:?}"
+        );
+        assert!(seen[9].contains("\"approve-order\""), "{seen:?}");
+        assert!(!seen[9].contains("entity"), "{seen:?}");
+    }
+}

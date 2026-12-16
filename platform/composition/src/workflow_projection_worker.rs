@@ -1,0 +1,709 @@
+//! Native Workflow projection outbox handler and worker entrypoint.
+//!
+//! The native supervisor owns the projection families that are ported
+//! (task/routine, leave, overtime, payroll, the reviewed PMS social labels,
+//! customer-notification queue/retry/reconcile and `request.ai.prepare`).
+//! Every other event family stays with the retained TS supervisor through the
+//! static `owned` predicate.
+//!
+//! The outbox lease and owner sources use the Holding write database; Work
+//! projection receipts, work items and checkpoints use the separate Holding
+//! read database. PMS social effects remain write-database business rows.
+use erpx_operations_server::public::workflow_projection_source::task_projection_source;
+use erpx_people_payroll_server::public::workflow_projection_source::{
+    PeopleProjectionKind, people_projection_source,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    CUSTOMER_NOTIFICATION_QUEUE, CUSTOMER_NOTIFICATION_RECONCILE, CUSTOMER_NOTIFICATION_RETRY,
+    DatabasePool, MigrationFile, MigrationTrack, OutboxAttestation, OutboxHandlerRegistry,
+    OutboxHolding, OutboxJob, OutboxJobHandler, OutboxSupervisor, OutboxSupervisorPolicy,
+    PersistenceError, REQUEST_AI_PREPARE, WorkerFuture, WorkerOutcome, attest_outbox_holding,
+    record_outbox_attestation, run_outbox_supervisor, worker_failure,
+};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_workflow_server::public::job_projector::{
+    EventMessage, EventPayload, PMS_SOCIAL_EVENTS, PmsSocialFuture, PmsSocialNotice,
+    PmsSocialOriginal, PmsSocialPorts, PmsSocialPost, PmsSocialSource, ProjectionOwnerSources,
+    ProjectionSideEffects, ProjectionResult, ProjectionSource, ProjectionSourceFuture,
+    SideEffectFuture, project_message, project_pms_social, run_side_effects,
+};
+use sqlx::{Connection, PgConnection, PgPool};
+use std::sync::Arc;
+
+pub(crate) fn projection_family_predicate() -> String {
+    let pms_social = PMS_SOCIAL_EVENTS
+        .iter()
+        .map(|(event_type, _)| *event_type)
+        .collect::<Vec<_>>();
+    erpx_platform_runtime_server::public::postgres::projection_owned_predicate(&pms_social)
+        .expect("reviewed PMS social labels are valid static SQL literals")
+}
+
+pub(crate) fn owned_predicate() -> String {
+    let families = projection_family_predicate();
+    let quarantine = format!(
+        "({}) OR ({}) OR ({}) OR ({}) OR ({}) OR ({})",
+        erpx_field_service_server::public::field_outbox::QUARANTINE,
+        erpx_operations_server::public::field_outbox::QUARANTINE,
+        erpx_collaboration_server::public::field_outbox::QUARANTINE,
+        erpx_files_server::public::field_outbox::QUARANTINE,
+        erpx_finance_server::public::field_outbox::QUARANTINE,
+        erpx_inventory_server::public::service_count_outbox::SERVICE_COUNT_OUTBOX_QUARANTINE,
+    );
+    format!("(({families}) AND NOT (({quarantine})))")
+}
+
+struct OwnerSources<'a> {
+    write: &'a mut PgConnection,
+}
+
+fn people_fact(
+    fact: erpx_people_payroll_server::public::workflow_projection_source::PeopleProjectionSource,
+) -> ProjectionSource {
+    ProjectionSource::new(
+        fact.state,
+        fact.version,
+        fact.company_id,
+        fact.branch_id,
+        fact.department_id,
+    )
+}
+
+impl ProjectionOwnerSources for OwnerSources<'_> {
+    fn task<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
+        let connection = &mut *self.write;
+        Box::pin(async move {
+            Ok(task_projection_source(connection, id).await?.map(|fact| {
+                ProjectionSource::new(
+                    fact.state,
+                    fact.version,
+                    fact.company_id,
+                    fact.branch_id,
+                    fact.department_id,
+                )
+            }))
+        })
+    }
+
+    fn leave<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
+        let connection = &mut *self.write;
+        Box::pin(async move {
+            Ok(
+                people_projection_source(connection, PeopleProjectionKind::Leave, id)
+                    .await?
+                    .map(people_fact),
+            )
+        })
+    }
+
+    fn overtime<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
+        let connection = &mut *self.write;
+        Box::pin(async move {
+            Ok(
+                people_projection_source(connection, PeopleProjectionKind::Overtime, id)
+                    .await?
+                    .map(people_fact),
+            )
+        })
+    }
+
+    fn payroll<'a>(&'a mut self, id: &'a str) -> ProjectionSourceFuture<'a> {
+        let connection = &mut *self.write;
+        Box::pin(async move {
+            Ok(
+                people_projection_source(connection, PeopleProjectionKind::Payroll, id)
+                    .await?
+                    .map(people_fact),
+            )
+        })
+    }
+}
+
+/// Composition mount of the Workflow owner side-effect drains. Only the
+/// customer-notification queue/retry and request-ai families are claimed by
+/// the native predicate; the remaining arms fail closed (never a silent
+/// `Ok`) until their native owner drains exist and the predicate widens.
+struct CompositionEffects {
+    write: DatabasePool,
+    holding_slug: String,
+    now: i64,
+}
+
+fn effect_error(code: &'static str) -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        code,
+        "The Workflow projection owner drain failed.",
+    )
+}
+
+impl ProjectionSideEffects for CompositionEffects {
+    fn customer_notification_queue<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> SideEffectFuture<'a> {
+        Box::pin(async move {
+            // Retained `workflowCustomerNotificationId` statement: the queue
+            // event carries the fulfillment, not the notice.
+            let notification_id: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM commerce_customer_notifications WHERE fulfillment_id=$1",
+            )
+            .bind(fulfillment_id)
+            .fetch_optional(self.write.raw())
+            .await
+            .map_err(|_| effect_error("SALES_NOTIFICATION_SOURCE_UNAVAILABLE"))?;
+            if let Some(notification_id) = notification_id {
+                crate::sales_notification_worker::deliver_notification_now(
+                    self.write.clone(),
+                    &notification_id,
+                    self.now,
+                )
+                .await
+                .map_err(effect_error)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn customer_notification_retry<'a>(
+        &'a mut self,
+        notification_id: &'a str,
+    ) -> SideEffectFuture<'a> {
+        Box::pin(async move {
+            crate::sales_notification_worker::deliver_notification_now(
+                self.write.clone(),
+                notification_id,
+                self.now,
+            )
+            .await
+            .map_err(effect_error)?;
+            Ok(())
+        })
+    }
+
+    fn legal_ai<'a>(&'a mut self) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("LEGAL_AI_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn executive_generation<'a>(&'a mut self) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("EXECUTIVE_GENERATION_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn social_agent<'a>(&'a mut self, _post_id: &'a str) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("SOCIAL_AGENT_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn expense_ai<'a>(&'a mut self, _claim_id: &'a str) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("EXPENSE_AI_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn finance_ai<'a>(&'a mut self) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("FINANCE_AI_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn request_ai<'a>(&'a mut self, request_id: &'a str) -> SideEffectFuture<'a> {
+        Box::pin(async move {
+            crate::records_request_ai::drain_request_ai_for_event(
+                &self.write,
+                &self.holding_slug,
+                request_id,
+                self.now,
+            )
+            .await
+            .map_err(effect_error)?;
+            Ok(())
+        })
+    }
+}
+
+struct CompositionPmsSocialPorts;
+
+impl PmsSocialPorts for CompositionPmsSocialPorts {
+    fn original<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        event_id: &'a str,
+        event_type: &'a str,
+    ) -> PmsSocialFuture<'a, Option<PmsSocialOriginal>> {
+        Box::pin(async move {
+            erpx_workflow_server::public::job_projector::pms_social_original(
+                connection, event_id, event_type,
+            )
+            .await
+        })
+    }
+
+    fn payout_source<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        property_id: &'a str,
+    ) -> PmsSocialFuture<'a, Option<String>> {
+        Box::pin(async move {
+            erpx_pms_server::public::pms_social_event::pms_social_payout_source(
+                connection,
+                id,
+                property_id,
+            )
+            .await
+        })
+    }
+
+    fn source<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        id: Option<&'a str>,
+        company_id: &'a str,
+        property_id: &'a str,
+    ) -> PmsSocialFuture<'a, Option<PmsSocialSource>> {
+        Box::pin(async move {
+            Ok(
+                erpx_pms_server::public::pms_social_event::pms_social_source(
+                    connection,
+                    id,
+                    company_id,
+                    property_id,
+                )
+                .await?
+                .map(|source| PmsSocialSource {
+                    id: source.id,
+                    kind: source.kind,
+                    company_id: source.company_id,
+                    branch_id: source.branch_id,
+                    property_name: source.property_name,
+                    business_date: source.business_date,
+                    data_json: source.data_json,
+                    version: source.version,
+                }),
+            )
+        })
+    }
+
+    fn lock<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        post_id: &'a str,
+    ) -> PmsSocialFuture<'a, ()> {
+        Box::pin(async move {
+            erpx_collaboration_server::public::pms_social_event::pms_social_lock(
+                connection, post_id,
+            )
+            .await
+        })
+    }
+
+    fn received<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        event_id: &'a str,
+    ) -> PmsSocialFuture<'a, bool> {
+        Box::pin(async move {
+            erpx_collaboration_server::public::pms_social_event::pms_social_received(
+                connection, event_id,
+            )
+            .await
+        })
+    }
+
+    fn publish<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        post: PmsSocialPost,
+        source_id: &'a str,
+        event_id: &'a str,
+        received_at: i64,
+    ) -> PmsSocialFuture<'a, ()> {
+        Box::pin(async move {
+            erpx_collaboration_server::public::pms_social_event::pms_social_publish(
+                connection,
+                erpx_collaboration_server::public::pms_social_event::PmsSocialPost {
+                    post_id: post.post_id,
+                    company_id: post.company_id,
+                    branch_id: post.branch_id,
+                    actor_id: post.actor_id,
+                    body: post.body,
+                    command_id: post.command_id,
+                    at: post.at,
+                },
+                source_id,
+                event_id,
+                received_at,
+            )
+            .await
+        })
+    }
+
+    fn recipients<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+        actor_id: &'a str,
+        review: Option<&'a str>,
+        recipient: Option<&'a str>,
+    ) -> PmsSocialFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            erpx_identity_access_server::public::pms_social_event_recipients::pms_social_recipients(
+                connection, id, company_id, actor_id, review, recipient,
+            )
+            .await
+        })
+    }
+
+    fn version<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        post_id: &'a str,
+    ) -> PmsSocialFuture<'a, Option<i64>> {
+        Box::pin(async move {
+            erpx_collaboration_server::public::pms_social_event::pms_social_version(
+                connection, post_id,
+            )
+            .await
+        })
+    }
+
+    fn notify<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        notice: PmsSocialNotice,
+    ) -> PmsSocialFuture<'a, ()> {
+        Box::pin(async move {
+            erpx_collaboration_server::public::pms_social_event::pms_social_notify(
+                connection,
+                erpx_collaboration_server::public::pms_social_event::PmsSocialNotice {
+                    id: notice.id,
+                    company_id: notice.company_id,
+                    user_id: notice.user_id,
+                    post_id: notice.post_id,
+                    version: notice.version,
+                    body: notice.body,
+                    at: notice.at,
+                },
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct ProjectionHolding {
+    pub holding_id: String,
+    pub holding_slug: String,
+    pub write: DatabasePool,
+    pub read: DatabasePool,
+    pub attestation: OutboxAttestation,
+}
+
+struct WorkflowProjectionHandler {
+    holding_id: String,
+    holding_slug: String,
+    write: DatabasePool,
+    read: DatabasePool,
+}
+
+fn generic_projection_event(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        CUSTOMER_NOTIFICATION_QUEUE
+            | CUSTOMER_NOTIFICATION_RETRY
+            | CUSTOMER_NOTIFICATION_RECONCILE
+            | REQUEST_AI_PREPARE
+    )
+}
+
+fn projection_failure(error: sqlx::Error) -> &'static str {
+    if PersistenceError::from(error).retryable() {
+        "PROJECTION_RETRY_REQUIRED"
+    } else {
+        "PROJECTION_WRITE_FAILED"
+    }
+}
+
+/// The retained TypeScript `commitWorkflowProjection` receipt/checkpoint
+/// statements for a family with no work item. Delivery/AI side effects run
+/// before this unit so a failed effect never acknowledges the event.
+async fn project_generic(
+    connection: &mut PgConnection,
+    job: &OutboxJob,
+    now: i64,
+) -> Result<(), &'static str> {
+    sqlx::query(
+        "INSERT INTO projection_receipts(event_id,aggregate_id,aggregate_version,applied_at) \
+         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    )
+    .bind(&job.id)
+    .bind(&job.aggregate_id)
+    .bind(job.aggregate_version)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .map_err(projection_failure)?;
+    sqlx::query(
+        "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) \
+         VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET \
+         last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,\
+         updated_at=excluded.updated_at",
+    )
+    .bind(&job.id)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .map_err(projection_failure)?;
+    Ok(())
+}
+
+impl OutboxJobHandler for WorkflowProjectionHandler {
+    fn handle<'a>(&'a self, _write: &'a PgPool, job: &'a OutboxJob, now: i64) -> WorkerFuture<'a> {
+        Box::pin(async move {
+            if generic_projection_event(&job.event_type) {
+                // Effects read only event_type/aggregate_id; the strict payload
+                // parse stays on the work-projection branch below so the
+                // legacy reconcile seed (`payload_json='{}'`) still receipts.
+                let message = EventMessage {
+                    holding_id: self.holding_id.clone(),
+                    id: job.id.clone(),
+                    event_type: job.event_type.clone(),
+                    aggregate_id: job.aggregate_id.clone(),
+                    aggregate_version: job.aggregate_version,
+                    payload: EventPayload {
+                        id: job.aggregate_id.clone(),
+                        state: None,
+                        version: job.aggregate_version,
+                        company_id: String::new(),
+                        branch_id: None,
+                        department_id: None,
+                    },
+                };
+                let mut effects = CompositionEffects {
+                    write: self.write.clone(),
+                    holding_slug: self.holding_slug.clone(),
+                    now,
+                };
+                if let Err(error) = run_side_effects(
+                    &mut effects,
+                    &message,
+                    crate::sales_notification_worker::production(),
+                )
+                .await
+                {
+                    return Ok(WorkerOutcome::Fail(error.code));
+                }
+                // Projection receipts/checkpoints live in the Holding read
+                // database; the outbox claim and owner sources stay on write.
+                let mut connection = self
+                    .read
+                    .raw()
+                    .acquire()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut unit = connection
+                    .begin()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                match project_generic(&mut unit, job, now).await {
+                    Ok(()) => match unit.commit().await {
+                        Ok(()) => Ok(WorkerOutcome::Complete),
+                        Err(_) => Ok(WorkerOutcome::Fail("PROJECTION_COMMIT_FAILED")),
+                    },
+                    Err(code) => {
+                        let _ = unit.rollback().await;
+                        Ok(WorkerOutcome::Fail(code))
+                    }
+                }
+            } else {
+                let payload: EventPayload = serde_json::from_str(&job.payload_json)
+                    .map_err(|_| worker_failure("PROJECTION_PAYLOAD_INVALID"))?;
+                let message = EventMessage {
+                    holding_id: self.holding_id.clone(),
+                    id: job.id.clone(),
+                    event_type: job.event_type.clone(),
+                    aggregate_id: job.aggregate_id.clone(),
+                    aggregate_version: job.aggregate_version,
+                    payload,
+                };
+                if message.event_type.starts_with("pms.") {
+                    // PMS social posts/notices are Holding-write business
+                    // rows, unlike the Work read-model projection below.
+                    let mut pms_connection = self
+                        .write
+                        .raw()
+                        .acquire()
+                        .await
+                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                    let mut pms_unit = pms_connection
+                        .begin()
+                        .await
+                        .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                    let mut pms_ports = CompositionPmsSocialPorts;
+                    match project_pms_social(&mut pms_unit, &mut pms_ports, &message, now).await {
+                        Ok(Some(())) => {
+                            pms_unit
+                                .commit()
+                                .await
+                                .map_err(|_| worker_failure("PROJECTION_COMMIT_FAILED"))?;
+                            return Ok(WorkerOutcome::Complete);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            pms_unit
+                                .rollback()
+                                .await
+                                .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                            return Ok(WorkerOutcome::Fail(error.code));
+                        }
+                    }
+                }
+                let mut sources_connection = self
+                    .write
+                    .raw()
+                    .acquire()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut projection_connection = self
+                    .read
+                    .raw()
+                    .acquire()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut sources = OwnerSources {
+                    write: &mut sources_connection,
+                };
+                let unit = &mut *projection_connection;
+                let mut unit = unit
+                    .begin()
+                    .await
+                    .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
+                let mut effects = CompositionEffects {
+                    write: self.write.clone(),
+                    holding_slug: self.holding_slug.clone(),
+                    now,
+                };
+                match project_message(
+                    &mut unit,
+                    &mut sources,
+                    &mut effects,
+                    &message,
+                    true,
+                    crate::sales_notification_worker::production(),
+                    now,
+                )
+                .await
+                {
+                    Ok(ProjectionResult::Projected) => {
+                        unit.commit()
+                            .await
+                            .map_err(|_| worker_failure("PROJECTION_COMMIT_FAILED"))?;
+                        Ok(WorkerOutcome::Complete)
+                    }
+                    Ok(ProjectionResult::Unhandled) => {
+                        unit.rollback()
+                            .await
+                            .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                        Ok(WorkerOutcome::Fail("PROJECTION_UNHANDLED"))
+                    }
+                    Err(error) => {
+                        unit.rollback()
+                            .await
+                            .map_err(|_| worker_failure("PROJECTION_ROLLBACK_FAILED"))?;
+                        Ok(WorkerOutcome::Fail(error.code))
+                    }
+                }
+            }
+        })
+    }
+}
+
+pub(crate) fn build_workflow_projection_supervisor(
+    holdings: Vec<ProjectionHolding>,
+) -> Result<OutboxSupervisor, &'static str> {
+    let owned = owned_predicate();
+    let mut registry = OutboxHandlerRegistry::new();
+    let mut targets = Vec::new();
+    for holding in holdings {
+        registry
+            .register(
+                &holding.holding_id,
+                Arc::new(WorkflowProjectionHandler {
+                    holding_id: holding.holding_id.clone(),
+                    holding_slug: holding.holding_slug,
+                    write: holding.write.clone(),
+                    read: holding.read.clone(),
+                }),
+            )
+            .map_err(|_| "WORKFLOW_PROJECTION_HANDLER_INVALID")?;
+        targets.push(
+            OutboxHolding::new(
+                &holding.holding_id,
+                holding.write.raw().clone(),
+                &owned,
+                holding.attestation,
+            )
+            .map_err(|_| "WORKFLOW_PROJECTION_ATTESTATION_INVALID")?,
+        );
+    }
+    OutboxSupervisor::new(targets, &registry, OutboxSupervisorPolicy::default())
+        .map_err(|_| "WORKFLOW_PROJECTION_SUPERVISOR_INVALID")
+}
+
+/// One bounded projection pass for the native jobs `--once` entrypoint and
+/// PostgreSQL projection tests.
+pub async fn run_workflow_projection_once(
+    holdings: Vec<ProjectionHolding>,
+    clock: Arc<dyn Clock + Send + Sync>,
+) -> Result<erpx_platform_runtime_server::public::postgres::OutboxPassReport, &'static str> {
+    Ok(build_workflow_projection_supervisor(holdings)?
+        .run_once(clock.now().get())
+        .await)
+}
+
+/// Build and run the native projection supervisor for every registered
+/// Holding. The caller owns process supervision and restart policy.
+pub(crate) async fn run_workflow_projection_supervisor(
+    holdings: Vec<ProjectionHolding>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    shutdown: impl std::future::Future<Output = ()> + Send,
+) -> Result<(), &'static str> {
+    let supervisor = build_workflow_projection_supervisor(holdings)?;
+    run_outbox_supervisor(supervisor, clock, shutdown)
+        .await
+        .map_err(|_| "WORKFLOW_PROJECTION_WORKER_FAILED")?;
+    Ok(())
+}
+
+/// Attest one Holding writer before it can project.
+pub(crate) async fn attest_projection_holding(
+    pool: &DatabasePool,
+    holding_id: &str,
+    expected_database: Option<&str>,
+    files: &[MigrationFile],
+) -> Result<OutboxAttestation, &'static str> {
+    attest_outbox_holding(
+        pool,
+        holding_id,
+        expected_database,
+        MigrationTrack::HoldingWrite,
+        files,
+    )
+    .await
+    .map_err(|_| "WORKFLOW_PROJECTION_SCHEMA_MISMATCH")
+}
+
+/// Persist the supervisor attestation row in Control. Kept here so the worker
+/// entrypoint and production supervisor share one implementation.
+pub(crate) async fn record_projection_attestation(
+    control: &DatabasePool,
+    holdings: Vec<ProjectionHolding>,
+    clock: Arc<dyn Clock + Send + Sync>,
+) -> Result<(), &'static str> {
+    let supervisor = build_workflow_projection_supervisor(holdings)?;
+    record_outbox_attestation(
+        control.raw(),
+        "workflow-projection",
+        &supervisor,
+        clock.now().get(),
+    )
+    .await
+    .map_err(|_| "WORKFLOW_PROJECTION_ATTESTATION_FAILED")
+}

@@ -1,0 +1,44 @@
+{
+  "name": "@erpx/platform-administration-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./public/release-source-locks": "./src/public/release-source-locks.ts",
+    "./public/company-release-attachment-read": "./src/public/company-release-attachment-read.ts",
+    "./public/pms-rollout-guards": "./src/public/pms-rollout-guards.ts",
+    "./public/collaboration-reply-rollout": "./src/public/collaboration-reply-rollout.ts",
+    "./public/release-predicate": "./src/public/release-predicate.ts",
+    "./public/system-evidence": "./src/public/system-evidence.ts",
+    "./public/release-acceptance": "./src/public/release-acceptance.ts",
+    "./public/attachments-finance-facts": "./src/public/attachments-finance-facts.ts",
+    "./public/engineering-verification": "./src/public/engineering-verification.ts",
+    "./public/system-evidence-contract": "./src/public/system-evidence-contract.ts",
+    "./public/platform-operations": "./src/public/platform-operations.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/platform-catalogue": "workspace:*",
+    "@erpx/identity-access-ui": "workspace:*",
+    "@erpx/platform-runtime-ui": "workspace:*",
+    "@erpx/commerce-server": "workspace:*",
+    "@erpx/commercial-server": "workspace:*",
+    "@erpx/files-server": "workspace:*",
+    "@erpx/finance-server": "workspace:*",
+    "@erpx/identity-access-server": "workspace:*",
+    "@erpx/operations-server": "workspace:*",
+    "@erpx/organization-server": "workspace:*",
+    "@erpx/people-payroll-server": "workspace:*",
+    "@erpx/pms-server": "workspace:*",
+    "@erpx/pos-server": "workspace:*",
+    "@erpx/platform-runtime-server": "workspace:*",
+    "@erpx/platform-shared-server": "workspace:*",
+    "@erpx/workflow-server": "workspace:*",
+    "server-only": "0.0.1",
+    "zod": "4.6.7",
+    "@erpx/platform-contracts": "workspace:*"
+  }
+}

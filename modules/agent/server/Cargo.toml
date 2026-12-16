@@ -1,0 +1,81 @@
+[package]
+name = "erpx-agent-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-workflow-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ring.workspace = true
+base64.workspace = true
+sqlx.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "agent_governance"
+path = "../../../tests/unit/agent/rust-agent-governance.test.rs"
+
+[[test]]
+name = "agent_gateway"
+path = "../../../tests/unit/agent/rust-agent-gateway.test.rs"
+
+[[test]]
+name = "agent_transport"
+path = "../../../tests/unit/agent/rust-agent-transport.test.rs"
+
+[[test]]
+name = "agent_providers"
+path = "../../../tests/unit/agent/rust-agent-providers.test.rs"
+
+[[test]]
+name = "agent_quota"
+path = "../../../tests/unit/agent/rust-agent-quota.test.rs"
+
+[[test]]
+name = "agent_governance_http"
+path = "../../../tests/integration/agent/rust-agent-governance-http.test.rs"
+
+[[test]]
+name = "ai_providers_http"
+path = "../../../tests/integration/agent/rust-ai-providers-http.test.rs"
+
+[[test]]
+name = "agent_gateway_http"
+path = "../../../tests/integration/agent/rust-agent-gateway-http.test.rs"
+
+[[test]]
+name = "agent_governance_postgres"
+path = "../../../tests/integration/agent/rust-agent-governance-postgres.test.rs"
+
+[[test]]
+name = "agent_gateway_postgres"
+path = "../../../tests/integration/agent/rust-agent-gateway-postgres.test.rs"
+
+[[test]]
+name = "agent_assistant_view"
+path = "../../../tests/unit/agent/rust-agent-assistant-view.test.rs"
+
+[[test]]
+name = "assistant_ask_http"
+path = "tests/assistant-ask-http.test.rs"
+
+[[test]]
+name = "agent_guided_intake_ports"
+path = "../../../tests/unit/agent/rust-guided-intake-ports.rs"
+
+[lints]
+workspace = true

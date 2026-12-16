@@ -1,8 +1,8 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 import {Children,isValidElement,type ComponentProps} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import type {holdingBindingBySlug} from '@erpx/server-runtime/public/runtime';
-import type {marketingPresentationQueries} from '@erpx/server-marketing/public/presentation-queries';
+import type {holdingBindingBySlug} from '@erpx/platform-runtime-server/public/runtime';
+import type {marketingPresentationQueries} from '@erpx/marketing-server/public/presentation-queries';
 
 type Queries=Pick<Awaited<ReturnType<typeof marketingPresentationQueries>>,'loadPublicMarketingForm'>;
 type Reader=Queries['loadPublicMarketingForm'];
@@ -13,11 +13,11 @@ const owner=vi.hoisted(()=>({
 }));
 // Only the named owner ports are substituted. The real Page, Next notFound,
 // ApiError, standard presentation and actual public consent form execute.
-vi.mock("@erpx/server-runtime/public/runtime",()=>({holdingBindingBySlug:owner.binding}));
-vi.mock("@erpx/server-marketing/public/presentation-queries",()=>({marketingPresentationQueries:owner.queries}));
-import Page from '@erpx/feature-forms/routes/forms/[holdingSlug]/[formId]/page';
-import {PublicMarketingForm} from '@erpx/feature-marketing/components/public-marketing-form';
-import {ApiError} from '@erpx/server-runtime/public/http';
+vi.mock("@erpx/platform-runtime-server/public/runtime",()=>({holdingBindingBySlug:owner.binding}));
+vi.mock("@erpx/marketing-server/public/presentation-queries",()=>({marketingPresentationQueries:owner.queries}));
+import Page from '@erpx/product-forms-ui/routes/forms/[holdingSlug]/[formId]/page';
+import {PublicMarketingForm} from '@erpx/marketing-ui/components/public-marketing-form';
+import {ApiError} from '@erpx/platform-runtime-server/public/http';
 
 const target={holdingSlug:'original-holding',formId:'original-reviewed-form'};
 const form:Awaited<ReturnType<Reader>>={
@@ -39,7 +39,7 @@ describe('public Forms Page owner error boundary',()=>{
   const node=await page(),rendered=renderToStaticMarkup(node);
   expect(owner.binding).toHaveBeenCalledExactlyOnceWith(target.holdingSlug);
   expect(owner.queries).toHaveBeenCalledExactlyOnceWith('h001');
-  expect(owner.read).toHaveBeenCalledExactlyOnceWith(target.formId);
+  expect(owner.read).toHaveBeenCalledExactlyOnceWith(target.holdingSlug,target.formId);
   for(const value of [form.name,'Original public form headline','Approved content headline','Approved content summary','Original approved creative'])expect(rendered).toContain(value);
   expect(rendered).toContain(`/api/public/holdings/${target.holdingSlug}/media-publications/approved-publication/content`);
   expect(rendered).toContain('aria-label="Approved form content"');
@@ -77,7 +77,7 @@ describe('public Forms Page owner error boundary',()=>{
   await expect(page()).rejects.toMatchObject(missing);
   expect(owner.binding).toHaveBeenCalledExactlyOnceWith(target.holdingSlug);
   expect(owner.queries).toHaveBeenCalledExactlyOnceWith('h001');
-  expect(owner.read).toHaveBeenCalledExactlyOnceWith(target.formId);
+  expect(owner.read).toHaveBeenCalledExactlyOnceWith(target.holdingSlug,target.formId);
  });
  it.each([
   Error('Original public form database failure'),
@@ -87,6 +87,6 @@ describe('public Forms Page owner error boundary',()=>{
  ])('preserves unexpected or server-side reader failure by identity (%s)',async failure=>{
   owner.read.mockRejectedValueOnce(failure);
   await expect(page()).rejects.toBe(failure);
-  expect(owner.read).toHaveBeenCalledExactlyOnceWith(target.formId);
+  expect(owner.read).toHaveBeenCalledExactlyOnceWith(target.holdingSlug,target.formId);
  });
 });

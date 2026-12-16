@@ -1,0 +1,1 @@
+export {attachmentsV2Enabled,attachmentsV2ReadOnly,attachmentsV2Readable,attachmentUploadsFrozen,requireAttachmentsV2,requireAttachmentsV2Read,ATTACHMENT_RESERVATION_MS} from "@erpx/files-server/adapters/attachments/feature";

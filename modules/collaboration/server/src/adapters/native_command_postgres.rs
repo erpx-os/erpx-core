@@ -1,0 +1,499 @@
+//! Owner Postgres adapter for native Collaboration commands.
+//!
+//! This is the only place in the migrated path that holds executable SQL text
+//! for admitted statements. It runs each admitted statement and its positional
+//! values on the caller-owned serializable connection, then writes the
+//! receipt/audit/outbox ledger in that same unit. It never opens a transaction,
+//! never mints authority and never accepts caller SQL.
+use crate::adapters::native_command_http::{
+    NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
+    NativeCommandHttpResponse,
+};
+use crate::application::native_command::{
+    admit, execute_native_command, NativeCommandFuture, NativeCommandRepository,
+};
+use crate::domain::native_command::{self, NativeCommand};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use serde_json::{Value, json};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use std::sync::Arc;
+
+pub(crate) type Error = PgTransactionError<BusinessError>;
+
+/// Adapter bound to one caller-owned connection for the lifetime of a command.
+pub struct PgNativeCommandRepository<'a> {
+    connection: &'a mut PgConnection,
+}
+
+impl<'a> PgNativeCommandRepository<'a> {
+    pub fn new(connection: &'a mut PgConnection) -> Self {
+        Self { connection }
+    }
+}
+
+/// De-number `$n` placeholders back to the `?` template form the
+/// caller-transaction plan contract expects.
+fn plan_template(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '$' {
+            let mut digits = String::new();
+            while let Some(next) = chars.peek() {
+                if next.is_ascii_digit() {
+                    digits.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            if digits.is_empty() {
+                out.push('$');
+                out.push_str(&digits);
+            } else {
+                out.push('?');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Render owner `?` placeholders into sqlx's positional `$n` form. Only the
+/// placeholder syntax changes; the statement text itself is owner-authored.
+fn render(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut n = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            n += 1;
+            out.push('$');
+            out.push_str(&n.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
+
+fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
+    match value {
+        Value::Null => query.bind(Option::<&str>::None),
+        Value::Bool(flag) => query.bind(flag),
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) => query.bind(integer),
+            None => query.bind(number.as_f64().unwrap_or(0.0)),
+        },
+        Value::String(text) => query.bind(text),
+        Value::Array(items) => {
+            if items.iter().all(|item| matches!(item, Value::String(_))) {
+                let values: Vec<String> = items
+                    .into_iter()
+                    .map(|item| item.as_str().unwrap_or_default().to_owned())
+                    .collect();
+                query.bind(values)
+            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
+                let values: Vec<i64> = items.into_iter().filter_map(|item| item.as_i64()).collect();
+                query.bind(values)
+            } else {
+                query.bind(Value::Array(items).to_string())
+            }
+        }
+        Value::Object(_) => query.bind(value.to_string()),
+    }
+}
+
+impl NativeCommandRepository for PgNativeCommandRepository<'_> {
+    fn connection(&mut self) -> Option<&mut PgConnection> {
+        Some(&mut *self.connection)
+    }
+
+    fn execute<'a>(
+        &'a mut self,
+        sql: &'a str,
+        values: &'a [Value],
+        _key: &'a str,
+    ) -> NativeCommandFuture<'a, u64> {
+        Box::pin(async move {
+            if !self.connection.is_in_transaction() {
+                return Err(native_command::unavailable());
+            }
+            let rendered = render(sql);
+            let mut query = sqlx::query(AssertSqlSafe(rendered.as_str()));
+            for value in values {
+                query = bind(query, value.clone());
+            }
+            let result = query
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| native_command::unavailable())?;
+            Ok(result.rows_affected())
+        })
+    }
+}
+
+/// Deterministic ledger identity derived from the admitted envelope. Mirrors
+/// the People Payroll/Finance receipt shape so replay returns the exact result.
+#[derive(Clone, Debug)]
+struct Receipt {
+    operation: String,
+    record_id: String,
+    request_hash: String,
+    result_json: String,
+    authority_json: String,
+    record_version: i64,
+    record_type: String,
+}
+
+impl Receipt {
+    fn from_command(command: &NativeCommand, key: &str, rows: u64, company: &str) -> Result<Self, Error> {
+        let operation = command
+            .operation
+            .clone()
+            .unwrap_or_else(|| command.kind.clone());
+        let record_id = command
+            .record_id
+            .clone()
+            .unwrap_or_else(|| command.kind.clone());
+        let request_hash = command
+            .request_hash
+            .clone()
+            .unwrap_or_else(|| key.to_owned());
+        let result = command
+            .result
+            .clone()
+            .unwrap_or_else(|| json!({"kind": command.kind, "rows": rows}));
+        let authority = command
+            .authority
+            .clone()
+            .unwrap_or_else(|| json!({"companyId": company}));
+        let record_version = result
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 1)
+            .unwrap_or(1);
+        let record_type = operation
+            .split('.')
+            .next()
+            .unwrap_or(operation.as_str())
+            .to_owned();
+        Ok(Self {
+            operation,
+            record_id,
+            request_hash,
+            result_json: serde_json::to_string(&result).map_err(|_| invalid())?,
+            authority_json: serde_json::to_string(&authority).map_err(|_| invalid())?,
+            record_version,
+            record_type,
+        })
+    }
+}
+
+fn invalid() -> Error {
+    native_command::invalid().into()
+}
+
+fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(business) => business,
+        PgTransactionError::Persistence(_) => native_command::unavailable(),
+    }
+}
+
+/// Receipt insert shared by the executing ledger and the caller-transaction
+/// plan: upsert by command key returning the stored fingerprint so the
+/// executing caller can refuse an idempotency conflict atomically.
+const RECEIPT_SQL: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id RETURNING request_hash";
+const AUDIT_SQL: &str = "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$5,$9,(SELECT authority_json FROM command_receipts WHERE command_id=$2))";
+const OUTBOX_SQL: &str = "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)";
+
+/// Write receipt, audit and outbox with the caller key/operation/fingerprint/
+/// result/authority on the same serializable unit as the owner statements.
+pub(crate) async fn write_ledger(
+    connection: &mut PgConnection,
+    key: &str,
+    actor: &str,
+    assignment: &str,
+    company: &str,
+    now: i64,
+    command: &NativeCommand,
+    rows: u64,
+) -> Result<Value, Error> {
+    crate::adapters::command_ledger::require_serializable(
+        connection,
+        "COLLABORATION_NATIVE_UNIT_REQUIRED",
+    )
+    .await?;
+    let receipt = Receipt::from_command(command, key, rows, company)?;
+    let stored = sqlx::query_scalar::<_, String>(
+        RECEIPT_SQL,
+    )
+    .bind(key)
+    .bind(&receipt.operation)
+    .bind(actor)
+    .bind(&receipt.request_hash)
+    .bind(&receipt.record_id)
+    .bind(&receipt.result_json)
+    .bind(now)
+    .bind(&receipt.authority_json)
+    .fetch_one(&mut *connection)
+    .await?;
+    if stored != receipt.request_hash {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        )
+        .into());
+    }
+    sqlx::query(
+        AUDIT_SQL,
+    )
+    .bind(format!("collab-native-audit-{key}"))
+    .bind(key)
+    .bind(actor)
+    .bind(assignment)
+    .bind(&receipt.operation)
+    .bind(&receipt.record_type)
+    .bind(&receipt.record_id)
+    .bind(receipt.record_version)
+    .bind(now)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        OUTBOX_SQL,
+    )
+    .bind(format!("collab-native-outbox-{key}"))
+    .bind(key)
+    .bind(&receipt.operation)
+    .bind(&receipt.record_type)
+    .bind(&receipt.record_id)
+    .bind(receipt.record_version)
+    .bind(&receipt.result_json)
+    .bind(now)
+    .execute(&mut *connection)
+    .await?;
+    serde_json::from_str(&receipt.result_json).map_err(|_| invalid())
+}
+
+/// Guard that a caller Company is present before any owner write.
+pub(crate) fn require_company(company: &str) -> Result<(), BusinessError> {
+    if company.is_empty() || company.len() > 200 {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "COLLABORATION_NATIVE_COMPANY_REQUIRED",
+            "The current Company context is unavailable.",
+        ));
+    }
+    Ok(())
+}
+
+fn header<'a>(headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+}
+
+/// Self-contained backend bound to one caller Holding pool. It executes the
+/// admitted statement family and the workflow ledger in a single serializable
+/// unit: no second transaction, no TypeScript writer and no caller SQL.
+pub struct PgCollaborationNativeBackend<C> {
+    pool: DatabasePool,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> PgCollaborationNativeBackend<C> {
+    pub fn new(pool: DatabasePool, clock: Arc<C>) -> Self {
+        Self { pool, clock }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for PgCollaborationNativeBackend<C> {
+    fn execute<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let company = header(request.headers, "x-erpx-context-company")
+                .or_else(|| {
+                    request
+                        .command
+                        .authority
+                        .as_ref()
+                        .and_then(|value| value.get("companyId"))
+                        .and_then(Value::as_str)
+                })
+                .ok_or_else(native_command::context_invalid)?
+                .to_owned();
+            require_company(&company)?;
+            let actor = header(request.headers, "x-erpx-context-user")
+                .unwrap_or("system")
+                .to_owned();
+            let assignment = header(request.headers, "x-erpx-context-assignment")
+                .unwrap_or("")
+                .to_owned();
+            let command = request.command.clone();
+            let key = request.key.as_str().to_owned();
+            let now = if command.now > 0 {
+                command.now
+            } else {
+                self.clock.now().get()
+            };
+            let kind = command.kind.clone();
+            let context_company = company.clone();
+            let pool = self.pool.clone();
+            let written = PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let command = command.clone();
+                    let key = key.clone();
+                    let company = company.clone();
+                    let actor = actor.clone();
+                    let assignment = assignment.clone();
+                    Box::pin(async move {
+                        let rows = {
+                            let mut repository = PgNativeCommandRepository::new(connection);
+                            execute_native_command(&command, &key, &mut repository)
+                                .await?
+                                .rows
+                        };
+                        let result = write_ledger(
+                            connection, &key, &actor, &assignment, &company, now, &command, rows,
+                        )
+                        .await?;
+                        Ok(result)
+                    })
+                })
+                .await
+                .map_err(business)?;
+            Ok(NativeCommandHttpResponse {
+                data: written,
+                context: json!({"companyId": context_company, "kind": kind}),
+            })
+        })
+    }
+
+    /// Caller-transaction plan admission: validate the whole family and
+    /// return the business statements plus the receipt/audit/outbox
+    /// ledger statements for execution on the caller's already-open
+    /// unit. A command without a result envelope cannot be planned
+    /// (its receipt rows are only known after execution); callers fall
+    /// back to `execute` for those.
+    fn plan<'a>(
+        &'a self,
+        request: NativeCommandHttpRequest<'a>,
+    ) -> NativeCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let company = header(request.headers, "x-erpx-context-company")
+                .or_else(|| {
+                    request
+                        .command
+                        .authority
+                        .as_ref()
+                        .and_then(|value| value.get("companyId"))
+                        .and_then(Value::as_str)
+                })
+                .ok_or_else(native_command::context_invalid)?
+                .to_owned();
+            require_company(&company)?;
+            let actor = header(request.headers, "x-erpx-context-user")
+                .unwrap_or("system")
+                .to_owned();
+            let assignment = header(request.headers, "x-erpx-context-assignment")
+                .unwrap_or("")
+                .to_owned();
+            let command = request.command.clone();
+            let key = request.key.as_str().to_owned();
+            let now = if command.now > 0 {
+                command.now
+            } else {
+                self.clock.now().get()
+            };
+            if command.result.is_none() {
+                return Err(native_command::invalid());
+            }
+            let family = admit(&command)?;
+            let receipt =
+                Receipt::from_command(&command, &key, 0, &company).map_err(business)?;
+            let receipt_index = family.len();
+            // The caller-transaction plan contract is the owner's `?`
+            // template form (the TS driver binds positionally); the
+            // `$n` rendering is internal to the Rust sqlx execute path.
+            let mut statements: Vec<Value> = family
+                .iter()
+                .map(|statement| {
+                    json!({"sql": statement.sql, "values": statement.values})
+                })
+                .collect();
+            statements.push(json!({
+                "sql": plan_template(RECEIPT_SQL),
+                "values": [
+                    key,
+                    receipt.operation,
+                    actor,
+                    receipt.request_hash,
+                    receipt.record_id,
+                    receipt.result_json,
+                    now,
+                    receipt.authority_json,
+                ],
+            }));
+            let kind = command.kind.clone();
+            statements.push(json!({
+                "sql": plan_template(AUDIT_SQL),
+                "values": [
+                    format!("collab-native-audit-{key}"),
+                    key,
+                    actor,
+                    assignment,
+                    receipt.operation,
+                    receipt.record_type,
+                    receipt.record_id,
+                    receipt.record_version,
+                    now,
+                ],
+            }));
+            statements.push(json!({
+                "sql": plan_template(OUTBOX_SQL),
+                "values": [
+                    format!("collab-native-outbox-{key}"),
+                    key,
+                    receipt.operation,
+                    receipt.record_type,
+                    receipt.record_id,
+                    receipt.record_version,
+                    receipt.result_json,
+                    now,
+                ],
+            }));
+            let result: Value = serde_json::from_str(&receipt.result_json)
+                .map_err(|_| native_command::invalid())?;
+            Ok(NativeCommandHttpResponse {
+                data: json!({
+                    "kind": kind,
+                    "statements": statements,
+                    "receiptIndex": receipt_index,
+                    "result": result,
+                }),
+                context: json!({"companyId": company}),
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_converts_only_placeholders() {
+        assert_eq!(
+            render("INSERT INTO t(a,b,c) VALUES(?,?,?::jsonb)"),
+            "INSERT INTO t(a,b,c) VALUES($1,$2,$3::jsonb)"
+        );
+    }
+}

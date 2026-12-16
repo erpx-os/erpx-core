@@ -1,0 +1,63 @@
+{
+  "schema": "erpx-ezze-demo-defaults/v1",
+  "status": "demo_default_pending_restaurant_confirmation",
+  "editable": true,
+  "sourceEvidence": "fixtures/pos/ezze-catalogue.json unchanged; see its unresolved entries",
+  "provenance": "Clearly labelled demonstration defaults. Not published restaurant facts. The restaurant may edit them in POS settings.",
+  "defaults": [
+    {
+      "sku": "EZZE-APPETIZERS-FRIED-CALAMARI",
+      "field": "priceMinor",
+      "value": 1095,
+      "currency": "USD",
+      "label": "Demo default",
+      "confirmation": "pending restaurant confirmation"
+    },
+    {
+      "field": "happyHourSchedule",
+      "value": {
+        "daysOfWeek": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ],
+        "fromLocal": "15:00",
+        "untilLocal": "18:00"
+      },
+      "timezoneSource": "pos_settings.timezone",
+      "label": "Demo default",
+      "confirmation": "pending restaurant confirmation"
+    },
+    {
+      "field": "mandatoryGratuityCalculation",
+      "value": {
+        "base": "net_items_excluding_tax",
+        "rounding": "half_up",
+        "dineInOnly": true,
+        "taxBps": 0,
+        "taxInclusive": false
+      },
+      "publishedRule": "18% mandatory gratuity for parties of 6 or more, from the unchanged source fixture.",
+      "activation": "Requires a separate active Company revenue account and independent native accounting approval. Applies only to new bills.",
+      "label": "Demo application and tax rules",
+      "confirmation": "pending restaurant confirmation"
+    },
+    {
+      "field": "substitutionEligibility",
+      "value": {
+        "substitutionsEnabled": false,
+        "eligibleChoices": []
+      },
+      "publishedRule": "$2 substitutions from the unchanged source fixture.",
+      "activation": "The restaurant must explicitly enable eligible recipe menus and configure each choice with its removed base ingredients and replacement ingredients. Ordinary menu choices retain their menu prices.",
+      "label": "No substitution eligibility inferred",
+      "confirmation": "pending restaurant configuration"
+    }
+  ],
+  "unresolvedNotDefaulted": [
+    "Tuesday opening conflict remains explicit in the source fixture.",
+    "Lunch Set D $1 roll surcharge scope remains explicit in the source fixture."
+  ]
+}

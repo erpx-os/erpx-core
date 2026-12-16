@@ -1,13 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { commercialPackages, purchasedCapability, purchasedCapabilityPurpose, validateGrantChange, visiblePurchasedProducts, type CompanyPackageGrant, type CompanyPackageHistoryRight } from "@erpx/server-commercial/public/packages";
-import { effectiveCapabilityDecision, capabilityRevisionSource } from "@erpx/server-commercial/domain/capability-decision";
-import { readPackageObligations, packageObligationModules, type PackageObligationReader } from "@erpx/server-commercial/public/package-obligations";
-import type { SqlDatabase } from "@erpx/server-runtime/public/runtime/types";
-import { validatePackageDependencies } from "@erpx/server-commercial/domain/package-dependencies";
+import { commercialPackages, purchasedCapability, type CompanyPackageGrant, type CompanyPackageHistoryRight } from "@erpx/commercial-server/public/packages";
+import { purchasedCapabilityPurpose, validateGrantChange, visiblePurchasedProducts } from "@erpx/commercial-server/domain/packages";
+import { capabilityRevisionSource } from "@erpx/commercial-server/domain/capability-decision";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { readPackageObligations, packageObligationModules, type PackageObligationReader } from "@erpx/commercial-server/public/package-obligations";
+import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
+import { validatePackageDependencies } from "@erpx/commercial-server/domain/package-dependencies";
 const now = 1_000;
 const grant = (packageId: string, extra: Partial<CompanyPackageGrant> = {}): CompanyPackageGrant => ({ companyId: "c1", packageId, packageVersion: 1, state: "active", startsAt: 0, endsAt: null, version: 1, reason: "Fixture", evidence: "test:approved", ...extra });
 const retained = (packageId: string, extra: Partial<CompanyPackageHistoryRight> = {}): CompanyPackageHistoryRight => ({ companyId: "c1", packageId, packageVersion: 1, sourceGrantVersion: 1, sourceEventId: "reviewed-purchase", retainedAt: 0, ...extra });
 const decision = (grants: CompanyPackageGrant[], capability: string, purpose: "new-work" | "settle-existing" | "history" = "new-work", history: CompanyPackageHistoryRight[] = []) => purchasedCapability(grants, "c1", capability, purpose, now, history);
+it("maps immutable Work purchases to Apps without inventing a grant or changing lifecycle rights", () => {
+  expect(commercialPackages.filter(item => item.productId === "apps").map(item => [item.id, item.dependencies])).toEqual([
+    ["work", []], ["work-social", ["work"]], ["work-messages", ["work"]], ["work-routines", ["work"]],
+  ]);
+  expect(commercialPackages.some(item => item.id === "apps")).toBe(false);
+  const active = [grant("work"), grant("work-social")];
+  expect(visiblePurchasedProducts(active, "c1", now)).toEqual(["apps"]);
+  expect(decision(active, "work.social").allowed).toBe(true);
+  const draining = active.map(item => ({ ...item, state: "draining" as const }));
+  expect(visiblePurchasedProducts(draining, "c1", now)).toEqual([]);
+  expect(visiblePurchasedProducts(draining, "c1", now, "history")).toEqual(["apps"]);
+  expect(decision(draining, "work.social").code).toBe("PACKAGE_DRAINING");
+  expect(decision(draining, "work.social", "settle-existing").allowed).toBe(true);
+  const history = [retained("work"), retained("work-social")];
+  expect(visiblePurchasedProducts([], "c1", now, "history", history)).toEqual(["apps"]);
+  expect(decision([], "work.social", "history", history).allowed).toBe(true);
+  expect(decision([], "work.social", "new-work", history).allowed).toBe(false);
+  expect(visiblePurchasedProducts(active, "another-company", now, "history", history)).toEqual([]);
+});
 it("separates readable product entry from permission to start new work", () => {
   const draining=[grant('support',{state:'draining'})];
   expect(visiblePurchasedProducts(draining,'c1',now)).toEqual([]);expect(visiblePurchasedProducts(draining,'c1',now,'history')).toEqual(['support']);
@@ -18,17 +40,13 @@ it("separates readable product entry from permission to start new work", () => {
   expect(purchasedCapabilityPurpose({grants:future,history:[]},'c1','support.tickets',now)).toBeNull();
   expect(purchasedCapability(future,'c1','support.tickets','new-work',now,history).allowed).toBe(false);
 });
-it("intersects every purchase/readiness/authority/record gate without giving dependencies management authority", () => {
-  for (let bits = 0; bits < 16; bits++) {
-    const result = effectiveCapabilityDecision({ companyId: "c1", capability: "pos.sales", purpose: "new-work", now,
-      grants: bits & 1 ? [grant("pos")] : [], release: { allowed: !!(bits & 2), revision: "release-1" },
-      authority: { allowed: !!(bits & 4), revision: "authority-1" }, record: { allowed: !!(bits & 8), revision: "record-1" } });
-    expect(result.allowed, String(bits)).toBe(bits === 15);
-    expect(result.revisions).toEqual({ release: "release-1", authority: "authority-1", record: "record-1" });
-  }
-  const gate = { allowed: true, revision: "1" };
-  expect(effectiveCapabilityDecision({ companyId: "c1", capability: "finance.accounting", purpose: "new-work", now,
-    grants: [grant("pos")], release: gate, authority: gate, record: gate }).allowed).toBe(false);
+it("the TS effective capability decision is deleted; the Rust capability decision owns the gates", () => {
+  const domain = readFileSync(resolve(process.cwd(), "modules/commercial/server/src/domain/capability-decision.ts"), "utf8");
+  const barrel = readFileSync(resolve(process.cwd(), "modules/commercial/server/src/public/capability-decision.ts"), "utf8");
+  const rust = readFileSync(resolve(process.cwd(), "modules/commercial/server/src/application/capability_decision.rs"), "utf8");
+  expect(domain).not.toContain("effectiveCapabilityDecision");
+  expect(barrel).not.toContain("effectiveCapabilityDecision");
+  expect(rust).toContain("EffectiveCapabilityDecision");
 });
 it("changes capability revisions at starts, expiry and cancellation while isolating Company and row order", () => {
   const grants = [grant("pos", { endsAt: now }), grant("work", { startsAt: now })];
@@ -126,14 +144,10 @@ describe("commercial packages", () => {
 });
 
 it("retains only historical purposes across future renewal while keeping current owner gates", () => {
-  const future = [grant("support", { startsAt: now + 1 })], history = [retained("support")], gate = { allowed: true, revision: "owner" };
+  const future = [grant("support", { startsAt: now + 1 })], history = [retained("support")];
   expect(decision(future, "support.tickets", "history", history).allowed).toBe(true);
   expect(decision(future, "support.tickets", "new-work", history).allowed).toBe(false);
   expect(decision(future, "support.tickets", "settle-existing", history).allowed).toBe(false);
-  expect(effectiveCapabilityDecision({ companyId: "c1", grants: future, history, capability: "support.tickets", purpose: "history", now,
-    release: gate, authority: { allowed: false, revision: "revoked" }, record: gate }).code).toBe("AUTHORITY_REQUIRED");
-  expect(effectiveCapabilityDecision({ companyId: "c1", grants: future, history, capability: "support.tickets", purpose: "history", now,
-    release: gate, authority: gate, record: { allowed: false, revision: "record-revoked" } }).code).toBe("RECORD_DENIED");
 });
 
 it("requires scoped, started history evidence and retained dependencies without granting management", () => {

@@ -1,0 +1,43 @@
+{
+  "name": "@erpx/procurement-ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./components/use-supplier-batch-command": "./src/components/use-supplier-batch-command.ts",
+    "./components/supplier-promise-console": "./src/components/supplier-promise-console.tsx",
+    "./components/supplier-promise-console.module.css": "./src/components/supplier-promise-console.module.css",
+    "./components/supplier-batch.module.css": "./src/components/supplier-batch.module.css",
+    "./components/use-supplier-bill-command": "./src/components/use-supplier-bill-command.ts",
+    "./components/procurement-rfq-console": "./src/components/procurement-rfq-console.tsx",
+    "./components/use-procurement-command": "./src/components/use-procurement-command.ts",
+    "./components/procurement-editor": "./src/components/procurement-editor.tsx",
+    "./components/supplier-batch-console": "./src/components/supplier-batch-console.tsx",
+    "./components/supplier-bill-console": "./src/components/supplier-bill-console.tsx",
+    "./lib/supplier-bill-command": "./src/lib/supplier-bill-command.ts",
+    "./lib/supplier-batch-command": "./src/lib/supplier-batch-command.ts",
+    "./lib/supplier-batch-owner-command": "./src/lib/supplier-batch-owner-command.ts",
+    "./lib/command": "./src/lib/command.ts",
+    "./public/native-supplier-promise-history-owned": "./src/public/native-supplier-promise-history-owned.ts",
+    "./public/native-supplier-bill-command-owned": "./src/public/native-supplier-bill-command-owned.ts",
+    "./public/native-supplier-bill-detail-owned": "./src/public/native-supplier-bill-detail-owned.ts",
+    "./adapters/server/native-procurement-command": "./src/adapters/server/native-procurement-command.ts",
+    "./public/native/native-procurement-command": "./src/public/native/native-procurement-command.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/files-ui": "workspace:*",
+    "@erpx/finance-ui": "workspace:*",
+    "@erpx/records-ui": "workspace:*",
+    "@erpx/platform-shared-ui": "workspace:*",
+    "@erpx/work-projection-ui": "workspace:*",
+    "@erpx/commerce-server": "workspace:*",
+    "@erpx/procurement-server": "workspace:*",
+    "@erpx/platform-ui": "workspace:*",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  }
+}

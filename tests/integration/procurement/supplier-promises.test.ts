@@ -1,34 +1,62 @@
-import {beforeAll,beforeEach,afterEach,it,expect,vi} from 'vitest';
-import {applyMigrations,env} from "../../support/runtime-env";
-import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
-import {fulfillOrder,orderSchema,saveMaster,saveOrder,transitionOrder} from '@erpx/server-commerce/public/commerce';
-import {getOrder} from '@erpx/server-commerce/public/commerce-order-read';
-import {recordSupplierPromise,supplierPromiseDetail,supplierPromiseWork} from "@erpx/server-procurement/public/supplier-promises";
-import {attachmentBindingState,enableAttachmentV2ForTest,seedAttachmentSet} from "../../support/helpers/attachment-v2";
-import {packageGrantStore,readCompanyPackageGrants} from "@erpx/server-commercial/public/package-grants";
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
-let f:Awaited<ReturnType<typeof expenseFixture>>,warehouse:string,product:string,party:string;
-beforeAll(async()=>{enableAttachmentV2ForTest();await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
-afterEach(()=>vi.unstubAllEnvs());
-beforeEach(async()=>{f=await expenseFixture();f.head.role='purchasing_manager';f.head.branchId=null;f.head.departmentId=null;f.head.assignmentId=await f.grant(f.head,'purchasing_manager');warehouse=String((await saveMaster(f.owner,'warehouses',null,{branchId:f.branch,code:key(),name:'Promise receiving'},key())).id);product=String((await saveMaster(f.owner,'products',null,{sku:key(),name:'Promised product',price:'10'},key())).id);party=String((await saveMaster(f.owner,'parties',null,{kind:'supplier',code:key(),name:'Promise supplier'},key())).id);});
-async function order(approve=true){const created=await saveOrder(f.owner,null,orderSchema.parse({kind:'purchase',partyId:party,warehouseId:warehouse,orderDate:'2026-09-02',dueDate:'2026-09-05',lines:[{productId:product,quantity:'3',price:'10',taxBps:0}]}),key()),id=String(created.id);if(approve){await transitionOrder(f.owner,id,{action:'submit',expectedVersion:1},key());await transitionOrder(f.head,id,{action:'approve',expectedVersion:2},key());}return getOrder(f.owner,id);}
-const input=(lineId:string,expectedVersion=3)=>({expectedVersion,kind:'confirmed',confirmationDate:'2026-09-03',supplierReference:'SUPPLIER-EMAIL-001',evidence:'Supplier email confirms two delivery dates',lines:[{orderLineId:lineId,quantity:'1',promisedDate:'2026-09-04'},{orderLineId:lineId,quantity:'2',promisedDate:'2026-09-06'}]});
-it('records immutable split commitments, binds supplier evidence atomically, allocates partial receipts in date order and keeps stock under its owner',async()=>{const o=await order(),id=String(o.order.id),line=String(o.lines[0].id),files=await seedAttachmentSet(db,f.owner,{targetType:'purchase_order',targetId:id,purposeKey:'supplier_promise',componentRef:'supplier-promise',expectedTargetVersion:3});const command=key(),recorded=await recordSupplierPromise(f.owner,id,{...input(line),attachmentSetIds:[files.setId]},command);expect(await attachmentBindingState(db,files.setId)).toMatchObject({set_state:'bound',link_state:'bound',binding_type:'supplier_promise',binding_id:recorded.promiseId});let d=await supplierPromiseDetail(f.head,id);expect(d.open.map(p=>p.remaining_milli)).toEqual([1000,2000]);expect(d.lines[0].unconfirmed_milli).toBe(0);expect(await db.prepare('SELECT count(*) n FROM commerce_stock WHERE warehouse_id=?').bind(warehouse).first('n')).toBe(0);await fulfillOrder(f.owner,id,{expectedVersion:4,date:'2026-09-04',lines:[{lineId:line,quantity:'1.5'}]},key());d=await supplierPromiseDetail(f.head,id);expect(d.open.map(p=>p.remaining_milli)).toEqual([0,1500]);expect(d.lines[0].outstanding_milli).toBe(1500);expect((await supplierPromiseWork(f.owner)).find(w=>w.id===id)?.dueAt).toBe(Date.parse('2026-09-06T00:00:00Z'));await expect(db.prepare('UPDATE procurement_delivery_promises SET evidence=? WHERE order_id=?').bind('overwrite',id).run()).rejects.toThrow('SUPPLIER_PROMISE_IMMUTABLE');await expect(db.prepare('DELETE FROM procurement_delivery_promise_lines WHERE promise_id=?').bind(d.history[0].id).run()).rejects.toThrow('SUPPLIER_PROMISE_IMMUTABLE');});
-it('rejects a purchase-order document staged under the wrong action context',async()=>{const o=await order(),id=String(o.order.id),line=String(o.lines[0].id),wrong=await seedAttachmentSet(db,f.owner,{targetType:'purchase_order',targetId:id,purposeKey:'order_document',componentKind:'record',componentRef:'supplier-promise',expectedTargetVersion:3});await expect(recordSupplierPromise(f.owner,id,{...input(line),attachmentSetIds:[wrong.setId]},key())).rejects.toMatchObject({code:'SUPPLIER_PROMISE_ATTACHMENT_PURPOSE'});expect(await attachmentBindingState(db,wrong.setId)).toMatchObject({set_state:'draft',link_state:'draft'});});
-it('retains unconfirmed shortfalls, replacements and withdrawal without changing purchase required date or receipts',async()=>{const o=await order(),id=String(o.order.id),line=String(o.lines[0].id);const first=input(line);first.lines=[first.lines[0]];await recordSupplierPromise(f.owner,id,first,key());expect((await supplierPromiseDetail(f.owner,id)).lines[0].unconfirmed_milli).toBe(2000);expect((await supplierPromiseWork(f.owner)).find(w=>w.id===id)?.status).toBe('awaiting_supplier_confirmation');await fulfillOrder(f.owner,id,{expectedVersion:4,date:'2026-09-04',lines:[{lineId:line,quantity:'1'}]},key());await recordSupplierPromise(f.owner,id,{...input(line,5),lines:[{orderLineId:line,quantity:'2',promisedDate:'2026-09-08'}]},key());let d=await supplierPromiseDetail(f.head,id);expect(d.history).toHaveLength(2);expect(d.open[0].fulfilled_snapshot_milli).toBe(1000);expect(d.open[0].remaining_milli).toBe(2000);expect(d.order.due_date).toBe('2026-09-05');await recordSupplierPromise(f.owner,id,{...input(line,6),kind:'withdrawn',lines:[],evidence:'Supplier withdrew all remaining dates; buyer must find alternative'},key());d=await supplierPromiseDetail(f.head,id);expect(d.open).toHaveLength(0);expect(d.lines[0].unconfirmed_milli).toBe(2000);expect(d.lines[0].fulfilled_milli).toBe(1000);});
-it('enforces replay, source versions and one winner under concurrent schedule changes',async()=>{const o=await order(),id=String(o.order.id),i=input(String(o.lines[0].id)),k=key(),first=await recordSupplierPromise(f.owner,id,i,k);expect(await recordSupplierPromise(f.owner,id,i,k)).toEqual(first);await expect(recordSupplierPromise(f.owner,id,{...i,evidence:'Different supplier evidence'},k)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});await expect(recordSupplierPromise(f.owner,id,i,key())).rejects.toMatchObject({code:'CONFLICT'});const results=await Promise.allSettled([recordSupplierPromise(f.owner,id,{...i,expectedVersion:4},key()),recordSupplierPromise(f.owner,id,{...i,expectedVersion:4},key())]);expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);expect((await supplierPromiseDetail(f.owner,id)).history).toHaveLength(2);});
-it('rejects invalid quantities, foreign lines, cancelled/unapproved sources, scope and revoked authority',async()=>{const draft=await order(false);await expect(recordSupplierPromise(f.owner,String(draft.order.id),input(String(draft.lines[0].id),1),key())).rejects.toMatchObject({code:'APPROVED_PURCHASE_REQUIRED'});const o=await order(),id=String(o.order.id),i=input(String(o.lines[0].id));await expect(recordSupplierPromise(f.owner,id,{...i,lines:[{...i.lines[0],quantity:'4'}]},key())).rejects.toMatchObject({code:'PROMISE_QUANTITY_EXCEEDED'});await expect(recordSupplierPromise(f.owner,id,{...i,lines:[{...i.lines[0],orderLineId:draft.lines[0].id}]},key())).rejects.toMatchObject({code:'PROMISE_LINE_INVALID'});await expect(supplierPromiseDetail({...f.owner,branchId:'foreign'},id)).rejects.toMatchObject({status:404});await expect(supplierPromiseDetail({...f.owner,companyId:'foreign'},id)).rejects.toMatchObject({status:404});await db.prepare('UPDATE assignments SET revoked_at=? WHERE id=?').bind(Date.now(),f.head.assignmentId).run();await expect(recordSupplierPromise(f.head,id,i,key())).rejects.toMatchObject({code:'CONFLICT'});f.manager.role='purchasing_manager';f.manager.branchId=null;f.manager.departmentId=null;f.manager.assignmentId=await f.grant(f.manager,'purchasing_manager');await transitionOrder(f.manager,id,{action:'cancel',expectedVersion:3},key());await expect(recordSupplierPromise(f.owner,id,{...i,expectedVersion:4},key())).rejects.toMatchObject({code:'APPROVED_PURCHASE_REQUIRED'});expect((await supplierPromiseWork(f.owner)).some(w=>w.id===id)).toBe(false);});
-it('completes source receiving and retires follow-up while retaining supplier evidence',async()=>{const o=await order(),id=String(o.order.id),line=String(o.lines[0].id);await recordSupplierPromise(f.owner,id,input(line),key());await fulfillOrder(f.owner,id,{expectedVersion:4,date:'2026-09-04',lines:[{lineId:line,quantity:'3'}]},key());const d=await supplierPromiseDetail(f.owner,id);expect(d.order.state).toBe('fulfilled');expect(d.lines[0].outstanding_milli).toBe(0);expect(d.open).toHaveLength(0);expect(d.history).toHaveLength(1);expect(d.canRecord).toBe(false);expect((await supplierPromiseWork(f.owner)).some(w=>w.id===id)).toBe(false);});
-it('recomputes against concurrent receiving instead of allowing a stale overcommitment',async()=>{const o=await order(),id=String(o.order.id),line=String(o.lines[0].id);const results=await Promise.allSettled([recordSupplierPromise(f.owner,id,input(line),key()),fulfillOrder(f.owner,id,{expectedVersion:3,date:'2026-09-04',lines:[{lineId:line,quantity:'2'}]},key())]);expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);const d=await supplierPromiseDetail(f.owner,id);if(d.history.length){expect(d.lines[0].fulfilled_milli).toBe(0);expect(d.open.reduce((n,p)=>n+Number(p.remaining_milli),0)).toBe(3000);}else{expect(d.lines[0].fulfilled_milli).toBe(2000);expect(d.lines[0].unconfirmed_milli).toBe(1000);}});
-it('routes supplier updates to authorized Work, Inbox and Calendar without leaking another branch',async()=>{const o=await order(),id=String(o.order.id),line=String(o.lines[0].id);await recordSupplierPromise(f.owner,id,input(line),key());const {listStaffNotifications}=await import("@erpx/server-collaboration/public/staff-notifications");expect((await listStaffNotifications(db,f.head)).some(n=>n.record_type==='supplier_promise'&&n.record_id===id)).toBe(true);expect((await listStaffNotifications(db,{...f.head,branchId:'foreign'})).some(n=>n.record_type==='supplier_promise'&&n.record_id===id)).toBe(false);const {calendarData}=await import("@erpx/server-work_projection/public/calendar/index");const calendar=await calendarData(db,f.owner,{view:'month',date:'2026-09-03',layers:'supplier_promises',timezone:'Asia/Bangkok',mode:'team'});expect(calendar.items.filter(i=>i.sourceId===id).map(i=>i.startDate).sort()).toEqual(['2026-09-04','2026-09-06']);expect((await supplierPromiseWork({...f.head,branchId:'foreign'})).some(w=>w.id===id)).toBe(false);});
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
 
-it('keeps Supply-only existing promises and actual partial receiving while draining, with final source and current-authority rollback before exact replay',async()=>{
- const original=await order(),id=String(original.order.id),line=String(original.lines[0].id);vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');await expect(supplierPromiseDetail(f.owner,id)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});expect(await supplierPromiseWork(f.owner)).toEqual([]);
- const store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-promise-provider'}),obligations:async()=>{throw new Error('No supplier promise inactive witness is invented');}}),grant={companyId:f.company,packageId:'supply',packageVersion:1,state:'active' as const,startsAt:0,endsAt:null,version:1,reason:'Actual Supply-only supplier commitment',evidence:'test:supplier-promise-purchase'};
- await store.apply({expectedVersion:0,idempotencyKey:key(),grant});await store.apply({expectedVersion:1,idempotencyKey:key(),grant:{...grant,state:'draining',version:2}});expect((await readCompanyPackageGrants(db,f.company)).map(row=>row.packageId)).toEqual(['supply']);expect((await supplierPromiseDetail(f.owner,id)).purchase).toMatchObject({newWork:false,settleExisting:true,history:true});
- const command=key(),body=input(line),fault=`promise_late_source_${key().replaceAll('-','')}`,tables=['commerce_orders','commerce_order_lines','procurement_delivery_promises','procurement_delivery_promise_lines','command_receipts','audit_events','outbox_events','staff_notifications'],snapshot=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT row_to_json(t)::text row FROM ${table} t ORDER BY row_to_json(t)::text`).all()).results)),before=await snapshot();
- await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE commerce_orders SET due_date='2026-09-09' WHERE id='${id}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
- try{let failure:unknown;try{await recordSupplierPromise(f.owner,id,body,command);}catch(error){failure=error;}expect(failure).toBeInstanceOf(Error);expect(failure).toMatchObject({status:409,code:'PROCUREMENT_SOURCE_CHANGED'});expect((failure as {cause?:unknown}).cause??failure).toMatchObject({code:'23514',detail:expect.stringContaining('procurement-source')});expect(await snapshot()).toEqual(before);}finally{await db.exec(`DROP TRIGGER ${fault} ON audit_events;DROP FUNCTION ${fault}()`);}
- const recorded=await recordSupplierPromise(f.owner,id,body,command);expect(await recordSupplierPromise(f.owner,id,body,command)).toEqual(recorded);await fulfillOrder(f.owner,id,{expectedVersion:4,date:'2026-09-04',lines:[{lineId:line,quantity:'1.5'}]},key());const detail=await supplierPromiseDetail(f.head,id);expect(detail.lines[0].outstanding_milli).toBe(1500);expect(detail.open.map(row=>row.remaining_milli)).toEqual([0,1500]);expect(detail.canRecord).toBe(true);
- await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(f.owner.assignmentId).run();await expect(recordSupplierPromise(f.owner,id,body,command)).rejects.toMatchObject({code:'PROCUREMENT_ACCESS_CHANGED'});
+/**
+ * W216 route-gone pins for the supplier-promise write path.
+ *
+ * The TypeScript writer (`recordSupplierPromise`) is deleted. The mutation
+ * executes only in the native Rust command route
+ * (`supplier_promise_command_http`, POST
+ * `/api/v1/holdings/{holding_slug}/supplier-promises/{order_id}`), reached
+ * from TypeScript only through the native transport client
+ * (`native-supplier-promise-history.ts`). There is no live native-server
+ * harness in this TS integration lane, so writer behaviour is covered by
+ * the Rust PostgreSQL suites
+ * (`rust-supplier-promise-command-postgres.test.rs`,
+ * `rust-supplier-promise-staged-composition-postgres.test.rs`,
+ * `rust-supplier-promise-detail-postgres.test.rs`) and the transport unit
+ * tests (`native-supplier-promise-history-transport.test.ts`,
+ * `supplier-promises-route-gone.test.ts`). Retained TS reads
+ * (`supplierPromiseDetail`/`supplierPromiseWork`) stay read-only.
+ */
+const root = resolve(__dirname, '../../..');
+const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
+const suffix = 'api/v1/holdings/[holdingSlug]/supplier-promises/[id]/route.ts';
+
+describe('supplier-promises write path is retired to the native POST route', () => {
+  it('exports no TypeScript promise writer', () => {
+    const pub = read('modules/procurement/server/src/public/supplier-promises.ts');
+    expect(pub).not.toContain('recordSupplierPromise');
+    expect(pub).toContain('supplierPromiseDetail');
+    expect(pub).toContain('supplierPromiseWork');
+    expect(read('modules/procurement/server/src/adapters/supplier-promises.ts')).not.toContain('export const recordSupplierPromise');
+    expect(read('modules/procurement/server/src/application/supplier-promises.ts')).not.toContain('async record(');
+    expect(read('modules/procurement/server/src/domain/supplier-promises.ts')).not.toContain('supplierPromiseSchema');
+    expect(read('modules/procurement/server/src/domain/supplier-promises.ts')).not.toContain('preparePromiseLines');
+  });
+
+  it('has no Next supplier-promises route', () => {
+    for (const file of [
+      `products/supply/ui/src/routes/${suffix}`,
+      `apps/supply/src/app/${suffix}`,
+    ]) expect(existsSync(resolve(root, file)), file).toBe(false);
+  });
+
+  it('serves the write only from the mounted native command router', () => {
+    const http = read('modules/procurement/server/src/adapters/supplier_promise_command_http.rs');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/supplier-promises/{order_id}"');
+    expect(http).toContain('get(read_detail).post(record_promise)');
+    expect(http).toContain('"COMMAND_KEY_REQUIRED"');
+    expect(read('platform/composition/src/private_development_api.rs')).toContain(
+      'supplier_promise_command_http_router(procurement_command_targets)',
+    );
+  });
+
+  it('reaches the native POST route only through the native transport client', () => {
+    const transport = read('modules/procurement/ui/src/public/native-supplier-promise-history.ts');
+    expect(transport).toContain('supplier-promises/${encodeURIComponent(orderId)}');
+    expect(transport).toContain('idempotency-key');
+    expect(transport).toContain('supplier-promise-${key}');
+  });
 });

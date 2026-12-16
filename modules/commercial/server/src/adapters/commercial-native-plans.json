@@ -1,0 +1,15 @@
+{
+  "locks": {
+    "writerFence": "LOCK TABLE company_package_grants IN ROW EXCLUSIVE MODE",
+    "settlementSources": "LOCK TABLE company_package_grants IN SHARE ROW EXCLUSIVE MODE",
+    "companyFence": "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+    "holdingSweep": "SELECT pg_advisory_xact_lock(hashtextextended('commercial.package:company:'||company_id,0)) FROM (SELECT DISTINCT company_id FROM company_package_grants ORDER BY company_id) companies",
+    "companyGrantIds": "SELECT package_id FROM company_package_grants WHERE company_id=? ORDER BY package_id FOR SHARE",
+    "holdingGrantPairs": "SELECT company_id,package_id FROM company_package_grants ORDER BY company_id,package_id FOR SHARE"
+  },
+  "fragments": {
+    "purchaseAssertion": "WITH purchase_scope AS MATERIALIZED (SELECT ?::text company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now) SELECT CASE WHEN ${predicate} THEN 1 ELSE 0 END ok FROM purchase_scope",
+    "purchaseObservation": "WITH purchase_scope AS MATERIALIZED (SELECT ?::text company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now) SELECT true commercial_purchase_observation,purchase_scope.company_id,?::text capability,?::text purpose,${predicate} allowed,purchase_scope.now observed_at,\n    COALESCE((SELECT jsonb_agg(jsonb_build_object('companyId',g.company_id,'packageId',g.package_id,'packageVersion',g.package_version,'state',g.state,'startsAt',g.starts_at,'endsAt',g.ends_at,'version',g.version)) FROM company_package_grants g WHERE g.company_id=purchase_scope.company_id),'[]'::jsonb) grants,\n    COALESCE((SELECT jsonb_agg(jsonb_build_object('companyId',h.company_id,'packageId',h.package_id,'packageVersion',h.package_version,'sourceGrantVersion',h.source_grant_version,'sourceEventId',h.source_event_id,'retainedAt',h.retained_at)) FROM company_package_history_rights h WHERE h.company_id=purchase_scope.company_id),'[]'::jsonb) history FROM purchase_scope",
+    "principalEvents": "SELECT id,user_id,status,effective_at FROM billing_principal_status_events WHERE effective_at<? AND user_id IN (${ids})\n    ORDER BY user_id,effective_at,id"
+  }
+}

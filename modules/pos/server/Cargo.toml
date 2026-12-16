@@ -1,0 +1,153 @@
+[package]
+name="erpx-pos-server"
+version.workspace=true
+edition.workspace=true
+rust-version.workspace=true
+license.workspace=true
+publish.workspace=true
+autotests=false
+[dependencies]
+erpx-platform-shared-server.workspace=true
+erpx-platform-runtime-server.workspace=true
+erpx-workflow-server.workspace=true
+sha2.workspace=true
+sqlx.workspace=true
+serde.workspace=true
+serde_json.workspace=true
+reqwest.workspace=true
+ring.workspace=true
+rustls.workspace=true
+webpki-roots.workspace=true
+[dev-dependencies]
+tokio.workspace=true
+tower.workspace=true
+[[test]]
+name = "cash_movement"
+path = "../../../tests/unit/pos/rust-cash-movement.test.rs"
+
+[[test]]
+name = "cash_movement_http"
+path = "../../../tests/unit/pos/rust-pos-cash-http.test.rs"
+
+[[test]]
+name = "cash_movement_postgres"
+path = "../../../tests/integration/pos/rust-cash-movement-postgres.test.rs"
+
+[[test]]
+name = "pos_commands"
+path = "../../../tests/unit/pos/rust-pos-commands.test.rs"
+
+[[test]]
+name = "pos_command_http"
+path = "../../../tests/unit/pos/rust-pos-command-http.test.rs"
+
+[[test]]
+name = "pos_commands_postgres"
+path = "../../../tests/integration/pos/rust-pos-commands-postgres.test.rs"
+
+[[test]]
+name = "pos_workspace"
+path = "../../../tests/unit/pos/rust-pos-workspace.test.rs"
+
+[[test]]
+name = "pos_workspace_http"
+path = "../../../tests/unit/pos/rust-pos-workspace-http.test.rs"
+
+[[test]]
+name = "pos_workspace_modes"
+path = "tests/workspace_modes.rs"
+
+[[test]]
+name = "pos_workspace_postgres"
+path = "../../../tests/integration/pos/rust-pos-workspace-postgres.test.rs"
+
+[[test]]
+name = "pos_work_reads_postgres"
+path = "../../../tests/integration/pos/rust-pos-work-reads-postgres.test.rs"
+
+[[test]]
+name = "pos_work_reads_transport"
+path = "../../../tests/unit/pos/native-pos-work-reads-transport.test.rs"
+
+[[test]]
+name = "pos_obligation_reads_postgres"
+path = "../../../tests/integration/pos/rust-pos-obligation-reads-postgres.test.rs"
+
+[[test]]
+name = "pos_daycontrol_reads_postgres"
+path = "../../../tests/integration/pos/rust-pos-daycontrol-reads-postgres.test.rs"
+
+[[test]]
+name = "pos_boundary_reads_postgres"
+path = "../../../tests/integration/pos/rust-pos-boundary-reads-postgres.test.rs"
+
+[[test]]
+name = "pos_core_reads_postgres"
+path = "../../../tests/integration/pos/rust-pos-core-reads-postgres.test.rs"
+
+[lints]
+workspace=true
+
+[[test]]
+name = "pos_room_charges"
+path = "../../../tests/unit/pos/rust-pos-room-charges.test.rs"
+
+[[test]]
+name = "pos_customer_search"
+path = "../../../tests/unit/pos/rust-pos-customer-search.test.rs"
+
+[[test]]
+name = "pos_missing_routes_http"
+path = "tests/missing_routes_http.rs"
+
+[[test]]
+name = "pos_exact_http"
+path = "tests/exact_pos_http.rs"
+
+[[test]]
+name = "pos_exception_commands"
+path = "tests/exception_commands.rs"
+
+[[test]]
+name = "pos_settlement_refresh"
+path = "tests/settlement_refresh.rs"
+
+[[test]]
+name = "pos_settlement_map_match"
+path = "tests/settlement_map_match.rs"
+
+[[test]]
+name = "pos_room_charge_commands"
+path = "tests/room_charge_commands.rs"
+
+[[test]]
+name = "pos_stripe"
+path = "../../../tests/unit/pos/rust-pos-stripe.test.rs"
+
+[[test]]
+name = "pos_stripe_http"
+path = "../../../tests/unit/pos/rust-pos-stripe-http.test.rs"
+
+[[test]]
+name = "pos_stripe_postgres"
+path = "../../../tests/integration/pos/rust-pos-stripe-postgres.test.rs"
+
+[[test]]
+name = "pos_startup_http"
+path = "../../../tests/unit/pos/rust-pos-startup-http.test.rs"
+
+[[test]]
+name = "pos_startup_commands_http"
+path = "tests/startup_commands_http.rs"
+
+[[test]]
+name = "pos_initial_stock_http"
+path = "../../../tests/unit/pos/rust-pos-initial-stock-http.test.rs"
+
+[[test]]
+name = "pos_stripe_oauth_http"
+path = "../../../tests/unit/pos/rust-pos-stripe-oauth-http.test.rs"
+
+[[test]]
+name = "pos_images_pg"
+path = "../../../tests/unit/pos/rust-pos-images-pg.test.rs"

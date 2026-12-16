@@ -6,10 +6,22 @@ import { join } from 'node:path';
 import { createServer, request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { connect } from 'node:net';
 import { expect, it } from 'vitest';
-import { appDefinition, appIds } from '@erpx/contracts/apps';
+import { appDefinition, appIds } from '@erpx/platform-contracts/apps';
 import { consoleWorkspaceCutoverBlockers } from '../../../scripts/local/console-workspace-cutover';
-import { startWorkspaceGateway, developmentApplicationBudget } from '../../../scripts/local/workspace-gateway-runtime';
+import { directHoldingResourceRoute } from '../../../scripts/local/native-cutover-routes';
+import { startWorkspaceGateway, developmentApplicationBudget, developmentApplicationBundler } from '../../../scripts/local/workspace-gateway-runtime';
 
+it('bounds the qualified contributor compiler without changing public or other application settings',()=>{
+ const contributor:NodeJS.ProcessEnv={NODE_ENV:'development',NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE:'container-localhost'};
+ for(const id of ['account','apps','service']){
+  expect(developmentApplicationBundler(id,'turbopack',contributor)).toBe('webpack');
+  expect(developmentApplicationBundler(id,'turbopack',{NODE_ENV:'development'})).toBe('turbopack');
+ }
+ expect(developmentApplicationBundler('service','turbopack',{...contributor,NODE_ENV:'production'})).toBe('turbopack');
+ expect(developmentApplicationBundler('finance','turbopack',contributor)).toBe('turbopack');
+ expect(developmentApplicationBundler('service','webpack',{NODE_ENV:'development'})).toBe('webpack');
+ expect(()=>developmentApplicationBundler('service','unknown',contributor)).toThrow('INVALID_APP_BUNDLER');
+});
 it('validates local process budgets without silently increasing resource limits',()=>{
  expect(developmentApplicationBudget(4,undefined)).toBe(4);expect(developmentApplicationBudget(4,'6')).toBe(6);
  for(const value of ['', '0','13','04','6.0','+6',' 6','NaN'])expect(()=>developmentApplicationBudget(4,value)).toThrow('INVALID_DEVELOPMENT_APP_BUDGET');
@@ -20,10 +32,10 @@ it('requires every app mapping and the exact development environment before Cons
   const environment = { ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_PUBLIC_ORIGIN: 'https://console-dev-erpx.jesadakorn.com', ERPX_PRODUCT_ROUTING: 'enabled', ERPX_PRODUCT_SSO: 'enabled' };
   expect(consoleWorkspaceCutoverBlockers(appIds, environment)).toEqual([]);
   const partial = consoleWorkspaceCutoverBlockers(['account', 'apps', 'learn', 'admin'], environment);
-  expect(partial).toHaveLength(18);
-  expect(partial).toContain('Application still uses compatibility mapping: work');
+  expect(partial).toHaveLength(17);
+  expect(partial).toContain('Application still uses compatibility mapping: people');
   expect(consoleWorkspaceCutoverBlockers([...appIds, 'compat'], environment)).toContain('Unknown application mapping: compat');
-  expect(consoleWorkspaceCutoverBlockers([...appIds, 'work'], environment)).toContain('Duplicate active application mappings');
+  expect(consoleWorkspaceCutoverBlockers([...appIds, 'apps'], environment)).toContain('Duplicate active application mappings');
   for (const patch of [{ ERPX_ENVIRONMENT: 'production' }, { ERPX_PRODUCT_ENVIRONMENT: 'production' }, { ERPX_PUBLIC_ORIGIN: 'https://foreign.invalid' }, { ERPX_PUBLIC_ORIGIN: 'https://console-dev-erpx.jesadakorn.com/other' }, { ERPX_PRODUCT_ROUTING: 'disabled' }, { ERPX_PRODUCT_SSO: 'disabled' }])
     expect(consoleWorkspaceCutoverBlockers(appIds, { ...environment, ...patch }).length).toBeGreaterThan(0);
 });
@@ -45,9 +57,9 @@ async function free(port: number) {
     socket.once('error', () => { socket.destroy(); done(); });
   });
 }
-function get(port: number, host: string, path = '/') {
+function get(port: number, host: string, path = '/', headers: Record<string, string> = {}) {
   return new Promise<{ status: number; body: string }>((done, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, headers: { Host: host }, agent: false }, res => {
+    const req = request({ host: '127.0.0.1', port, path, headers: { ...headers, Host: host }, agent: false }, res => {
       let body = ''; res.on('data', chunk => body += chunk); res.once('end', () => done({ status: res.statusCode!, body }));
     }); req.once('error', reject); req.end();
   });
@@ -66,19 +78,19 @@ async function upgradeEcho(host: string) {
     const timeout=setTimeout(()=>finish(new Error('UPGRADE_ECHO_TIMEOUT')),5000);
     function finish(error?:Error,result?:{headers:string;body:Buffer}){if(finished)return;finished=true;clearTimeout(timeout);socket.destroy();if(error)reject(error);else done(result!);}
     socket.once('error',error=>finish(error));
-    socket.once('connect',()=>{socket.write(Buffer.concat([Buffer.from(`GET /socket HTTP/1.1\r\nHost: ${host}\r\nOrigin: https://${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`),head]));setTimeout(()=>{if(!finished)socket.write(tail);},20);});
+    socket.once('connect',()=>{socket.write(Buffer.concat([Buffer.from(`GET /socket HTTP/1.1\r\nHost: ${host}\r\nOrigin: https://${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${Buffer.from('the sample nonce').toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`),head]));setTimeout(()=>{if(!finished)socket.write(tail);},20);});
     socket.on('data',chunk=>{bytes=Buffer.concat([bytes,typeof chunk==='string'?Buffer.from(chunk):chunk]);const end=bytes.indexOf('\r\n\r\n');if(end>=0&&bytes.length-end-4>=expected.length)finish(undefined,{headers:bytes.subarray(0,end).toString(),body:bytes.subarray(end+4)});});
   });
 }
 
-async function prewarmHost(host: string, id: string) {
+async function prewarmHost(host: string, id: string, options: {profile?:string;nodeEnv?:'development'|'production'|'test';path?:string} = {}) {
   return await new Promise<{code:number|null;stdout:string;stderr:string}>((done,reject)=>{
-    const child=spawn(process.execPath,[fileURLToPath(new URL('../../../scripts/local/prewarm-apps.mjs',import.meta.url))],{stdio:['pipe','pipe','pipe']});
+    const child=spawn(process.execPath,[fileURLToPath(new URL('../../../scripts/local/prewarm-apps.mjs',import.meta.url))],{stdio:['pipe','pipe','pipe'],env:{...process.env,NODE_ENV:options.nodeEnv??process.env.NODE_ENV,NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE:options.profile}});
     let stdout='',stderr='';const timeout=setTimeout(()=>{child.kill('SIGTERM');reject(Error('PREWARM_FIXTURE_TIMEOUT'));},5000);
     child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
     child.once('error',error=>{clearTimeout(timeout);reject(error);});
     child.once('close',code=>{clearTimeout(timeout);done({code,stdout,stderr});});
-    child.stdin.end(JSON.stringify({version:1,port:3104,token:null,apps:[{id,host}]}));
+    child.stdin.end(JSON.stringify({version:1,port:3104,token:null,apps:[{id,host,...(options.path?{path:options.path}:{})}]}));
   });
 }
 
@@ -92,6 +104,19 @@ it('launches the stable Apps host and process identity from its launcher directo
     await writeFile(join(root,'node_modules/next/package.json'),JSON.stringify({name:'next',type:'commonjs'}));
     await writeFile(join(root,'node_modules/next/dist/bin/next'),`const{createServer}=require('node:http'),{join}=require('node:path'),{existsSync}=require('node:fs');if(process.env.ERPX_APP_ID!=='apps'||process.argv[3]!==join(process.cwd(),'apps/launcher')||!existsSync(process.argv[3]))process.exit(2);createServer((req,res)=>{res.setHeader('X-ERPX-App','apps');res.end('apps');}).listen(Number(process.env.ERPX_APP_PORT),'127.0.0.1');`);
     gateway=await startWorkspaceGateway({root,node:process.execPath,port:3104,preview:false,fallback:null,appPorts:new Map([['apps',3292]]),environment:{NODE_ENV:'development',PATH:process.env.PATH},settings:()=>({version:1,activeApps:['apps'],maxApps:1,idleMinutes:10,bundlers:{},defaultBundler:'turbopack'})});
+    // Rejection precedes both application startup and compatibility fallback.
+    for (const host of ['work-dev-erpx.jesadakorn.com', 'work-dev-erpx.jesadakorn.com.', 'work-dev-erpx.jesadakorn.com:443', 'WORK-dev-erpx.jesadakorn.com', 'unknown-dev-erpx.jesadakorn.com']) {
+      expect(await get(3104, host)).toEqual({ status: 404, body: 'Not Found\n' });
+      const upgrade = await new Promise<string>((done, reject) => {
+        const socket = connect(3104, '127.0.0.1'); let body = '';
+        socket.on('connect', () => socket.write(`GET /_next/hmr HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`));
+        socket.on('data', chunk => body += chunk); socket.on('end', () => done(body)); socket.on('error', reject);
+      });
+      expect(upgrade).toContain('HTTP/1.1 404 Not Found');
+    }
+    expect(JSON.parse(await readFile(gateway.leasePath, 'utf8')).apps).toEqual([]);
+    expect(appDefinition('apps').port).toBe(3216);
+    expect(() => appDefinition('work')).toThrow('UNKNOWN_APP:work');
     expect(await get(3104,new URL(appDefinition('apps').origin).host)).toEqual({status:200,body:'apps'});
     const lease=JSON.parse(await readFile(gateway.leasePath,'utf8'));expect(lease.apps[0].id).toBe('apps');expect(lease.apps[0].identity.command).toContain(root+'/apps/launcher ');
   }finally{await gateway?.close();await rm(root,{recursive:true,force:true});}
@@ -213,9 +238,140 @@ server.on('upgrade',(req,socket,head)=>{if(req.url==='/cancelled-upgrade')append
 function compiledRouting(){
  return{schema:'erpx-compiled-routing/v1' as const,hosts:Object.fromEntries(appIds.map(id=>[`${id}.fixture.invalid`,id])),ports:Object.fromEntries(appIds.map((id,index)=>[id,id==='finance'?3298:3200+index]))};
 }
+
+it('routes operator readiness through the Rust loopback authority in both gateways', async () => {
+  const { startCompiledWorkspaceGateway } = await import('../../../scripts/local/compiled-workspace-gateway');
+  for (const port of [3104, 3299]) await free(port);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-operator-readiness-')));
+  const seen: Array<Pick<IncomingMessage, 'url' | 'method' | 'headers'>> = [];
+  const native = createServer((req, res) => {
+    seen.push({ url: req.url, method: req.method, headers: req.headers });
+    const status = seen.length === 1 ? 200 : 503;
+    res.writeHead(status, { 'Cache-Control': 'private, no-store' });
+    res.end(JSON.stringify({ status: status === 200 ? 'ready' : 'unavailable' }));
+  });
+  let gateway: { close(): Promise<void> } | undefined;
+  const check = (host: string, method: string) => new Promise<{ status: number; body: string; cache?: string; allow?: string }>((resolve, reject) => {
+    const req = request({
+      host: '127.0.0.1', port: 3104, path: '/api/ready?arbitrary=1', method,
+      headers: { Host: host, Cookie: 'private=1', 'X-Forwarded-Host': 'foreign.invalid' },
+      agent: false,
+    }, res => {
+      let body = '';
+      res.on('data', chunk => body += chunk);
+      res.on('end', () => resolve({ status: res.statusCode!, body, cache: res.headers['cache-control'], allow: res.headers.allow }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    native.once('error', reject);
+    native.listen(3299, '127.0.0.1', resolve);
+  });
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+    gateway = await startWorkspaceGateway({
+      root, node: process.execPath, port: 3104, preview: false, fallback: null,
+      environment: {
+        NODE_ENV: 'development', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development',
+        ERPX_PUBLIC_ORIGIN: 'https://console-dev-erpx.jesadakorn.com', ERPX_PRODUCT_ROUTING: 'enabled',
+        ERPX_PRODUCT_SSO: 'enabled', ERPX_CONSOLE_RETIRED: 'enabled',
+        ERPX_DEV_NATIVE_API: 'http://localhost:3299', ERPX_DEV_NATIVE_PATHS: '/api/ready',
+      },
+      settings: () => ({ version: 1, activeApps: appIds, maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }),
+    });
+    expect(await check('console-dev-erpx.jesadakorn.com', 'GET')).toMatchObject({
+      status: 200, body: '{"status":"ready"}', cache: 'no-store',
+    });
+    expect(await check('127.0.0.1:3104', 'HEAD')).toMatchObject({ status: 503, body: '', cache: 'no-store' });
+    expect((await check('console-dev-erpx.jesadakorn.com', 'OPTIONS')).status).toBe(404);
+    await gateway.close();
+    gateway = undefined;
+
+    gateway = await startCompiledWorkspaceGateway({ ...compiledRouting(), api: 3299 }, 3104);
+    expect(await check('finance.fixture.invalid', 'GET')).toMatchObject({
+      status: 503, body: '{"status":"unavailable"}', cache: 'no-store',
+    });
+    expect(await check('finance.fixture.invalid', 'OPTIONS')).toMatchObject({ status: 204, allow: 'GET, HEAD, OPTIONS' });
+    expect(await check('finance.fixture.invalid', 'POST')).toMatchObject({ status: 405 });
+    expect(await check('unknown.fixture.invalid', 'GET')).toMatchObject({ status: 421 });
+    expect(seen.map(entry => [entry.method, entry.url, entry.headers.host])).toEqual([
+      ['GET', '/internal/operator-readiness', '127.0.0.1:3299'],
+      ['HEAD', '/internal/operator-readiness', '127.0.0.1:3299'],
+      ['GET', '/internal/operator-readiness', '127.0.0.1:3299'],
+    ]);
+    for (const entry of seen) {
+      expect(entry.headers.cookie).toBeUndefined();
+      expect(entry.headers['x-forwarded-host']).toBeUndefined();
+    }
+  } finally {
+    await gateway?.close();
+    await new Promise<void>(resolve => native.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('routes only the OASIS walkthrough APIs to Rust and rejects foreign hosts, tenants and methods', async () => {
+  const {oasisDemoRouting, isOasisDemoRouting, selectOasisDemoTarget} = await import('../../../scripts/local/compiled-workspace-gateway');
+  const holding = 'oasisdreamhouse-demo.jesadakorn.com', account = 'account-oasisdreamhouse-demo.jesadakorn.com';
+  const base = '/api/v1/holdings/oasis-demo';
+  const target = (path: string, method = 'GET', host = holding) => selectOasisDemoTarget(host, path, method);
+  expect(isOasisDemoRouting({schema:oasisDemoRouting.schema})).toBe(true);
+  expect(isOasisDemoRouting({schema:oasisDemoRouting.schema, api:3101})).toBe(false);
+  expect(target('/')).toMatchObject({port:3289, native:false, path:'/'});
+  expect(target('/applications')).toMatchObject({port:3289, native:false, path:'/applications'});
+  expect(target('/sales/sales/documents/quote')).toMatchObject({port:3288, native:false});
+  expect(target('/__erpx/sales/_next/static/chunks/app.js')).toMatchObject({port:3288, native:false});
+  expect(target('/launch?app=sales')).toMatchObject({port:3288, native:false});
+  expect(target('/apps/work/actions')).toMatchObject({port:3289, native:false});
+  expect(target('/login', 'GET', account)).toMatchObject({port:3287, native:false});
+  for (const [host, method, path] of [
+    [account, 'POST', '/api/auth/sign-in/email'], [account, 'GET', '/sso/authorize'], [holding, 'GET', '/sso/start'],
+    [account, 'GET', '/api/v1/account/time-preference'], [holding, 'GET', '/api/v1/account/time-preference'],
+    [holding, 'PATCH', '/api/v1/account/time-preference'],
+    [holding, 'GET', '/sso/callback'], [holding, 'POST', `${base}/assignments/active`], [holding, 'POST', `${base}/companies/active`],
+    [holding, 'POST', `${base}/crm/activities`], [holding, 'POST', `${base}/crm/activities/activity-1/changes`],
+    [holding, 'POST', `${base}/crm/leads/lead-1/changes`], [holding, 'POST', `${base}/crm/leads/lead-1/opportunity/changes`],
+    [holding, 'POST', `${base}/commerce/orders`], [holding, 'POST', `${base}/commerce/orders/order-1`],
+    [holding, 'GET', `${base}/commerce/pending-quotations`],
+    [holding, 'GET', `${base}/commerce/orders/order-1`], [holding, 'POST', `${base}/commerce/orders/order-1/transition`],
+    [holding, 'GET', `${base}/reports/sales-crm`],
+    [holding, 'GET', `${base}/feed`], [holding, 'POST', `${base}/feed`],
+    [holding, 'GET', `${base}/posts/post-1/comments`], [holding, 'POST', `${base}/posts/post-1/comments`],
+  ]) expect(target(path!, method, host)).toMatchObject({port:3382, native:true, path});
+  expect(target('/__erpx/apps/api/v1/workspace-preference', 'POST')).toMatchObject({
+    port:3382, native:true, path:`${base}/workspace-preference`, workspacePreference:true,
+  });
+  expect(target('/api/v1/workspace-preference')).toEqual({status:405, allow:'POST'});
+  expect(target('/api/v1/workspace-preference', 'POST', account)).toEqual({status:404});
+  expect(target(`${base}/workspace-preference`, 'POST')).toEqual({status:404});
+  expect(target(`/__erpx/sales${base}/branches/phuket/departments/sales/crm/activities?x=a%2Fb`, 'POST')).toEqual({
+    port:3382, native:true, path:`${base}/crm/activities?x=a%2Fb`, workspace:{branch:'phuket', department:'sales'}, workContext:true,
+  });
+  expect(target(`/__erpx/apps${base}/branches/phuket/commerce/pending-quotations`)).toMatchObject({
+    port:3382, native:true, path:`${base}/commerce/pending-quotations`, workspace:{branch:'phuket'}, workContext:true,
+  });
+  expect(target(`${base}/commerce/pending-quotations`, 'POST')).toEqual({status:405, allow:'GET, HEAD'});
+  expect(target(`${base}/commerce/pending-quotations`, 'GET', account)).toEqual({status:404});
+  expect(target(`${base}/commerce/orders/order-1`, 'PATCH')).toEqual({status:405, allow:'GET, HEAD, POST'});
+  for (const suffix of ['', '/price-list-1', '/price-list-1/edit']) {
+    expect(target(`/__erpx/sales${base}/commerce/pricing${suffix}`, 'POST')).toMatchObject({
+      port:3382, native:true, path:`${base}/sales/pricing${suffix}`, workContext:true,
+    });
+  }
+  expect(target(`${base}/commerce/pricing`)).toEqual({status:405, allow:'POST'});
+  expect(target(`${base}/commerce/pricing/price-list-1/unexpected`, 'POST')).toEqual({status:404});
+  expect(target(`${base}/sales/price-list-workspace`)).toEqual({status:404});
+  expect(target(`${base}/people-payroll/leave-policy-history`)).toEqual({status:404});
+  for (const path of ['/api/auth/sign-up/email', '/sso/authorize', '/api/v1/holdings/acme/crm/activities', `${base}/crm`,
+    `${base}/reports/crm-marketing`, `${base}/commerce/orders/order-1/fulfill`, `${base}/crm/leads/%2F/changes`,
+    '/internal/session-context', '/admin', '/__erpx/admin/_next/static/chunks/app.js', '/launch?app=admin']) expect(target(path)).toEqual({status:404});
+  expect(target('/sso/start', 'GET', account)).toEqual({status:404});
+  expect(target('/sales', 'GET', `${holding}.invalid`)).toEqual({status:421});
+});
 it('requires complete unique compiled app routing and rejects reserved ports before listening',async()=>{
  const {validateCompiledRouting,startCompiledWorkspaceGateway}=await import('../../../scripts/local/compiled-workspace-gateway');
- const routing=compiledRouting();expect(Object.keys(validateCompiledRouting(routing).ports)).toHaveLength(22);
+ const routing=compiledRouting();expect(Object.keys(validateCompiledRouting(routing).ports)).toHaveLength(21);
  expect(()=>validateCompiledRouting({...routing,ports:{...routing.ports,finance:3000}})).toThrow('INVALID_COMPILED_APP_PORT');
  expect(()=>validateCompiledRouting({...routing,hosts:{...routing.hosts,'outside.invalid':'compat'}})).toThrow('INVALID_COMPILED_HOST');
  expect(()=>validateCompiledRouting({...routing,hosts:{}})).toThrow('EXACT_COMPILED_ROUTING_REQUIRED');
@@ -275,3 +431,1220 @@ it('compiled gateway preserves streaming, cookies, mutation bytes and upgraded h
   expect(observed.at(-1)?.url).toBe('/hmr?key=a%2Fb');expect(observed.at(-1)?.origin).toBe('https://finance.fixture.invalid');
  }finally{releaseStream();await gateway.close();await new Promise<void>(done=>upstream.close(()=>done()));}
 },20000);
+
+
+it('expands checked-in native cutover paths for dev holding hosts',async()=>{
+ const {expandNativeApiPaths}=await import('../../../scripts/local/native-api-paths');
+ const expanded=expandNativeApiPaths({holdingPrefixes:['field-service','pms/reports'],holdingPaths:[{method:'GET',path:'customers'}],platform:[{host:'admin.example.test',method:'GET',path:'/api/v1/platform/operations'}],platformPrefixes:[{host:'admin.example.test',path:'/api/v1/platform/billing/ai-gateway'}],rewrites:['/records/search=/records/native-search']},[{hostname:'acme.example.test',holdingSlug:'acme'}]);
+ expect(expanded.paths).toBe('acme.example.test|/api/v1/holdings/acme/field-service,acme.example.test|/api/v1/holdings/acme/pms/reports,acme.example.test|GET|/api/v1/holdings/acme/customers,admin.example.test|GET|/api/v1/platform/operations,admin.example.test|/api/v1/platform/billing/ai-gateway');
+ expect(expanded.rewrites).toBe('/records/search=/records/native-search');
+});
+
+it('routes /api to the native service, strips browser context and resolves session context',async()=>{
+ await free(3104);await free(3298);await free(3299);
+ const {startCompiledWorkspaceGateway}=await import('../../../scripts/local/compiled-workspace-gateway');
+ const {stripInternalHeaders,nativeApiPath}=await import('../../../scripts/local/native-api-proxy');
+ expect(stripInternalHeaders({host:'finance.fixture.invalid',cookie:'a=1','x-erpx-context-company':'evil','x-forwarded-for':'1.2.3.4','x-keep':'ok'})).toEqual({host:'finance.fixture.invalid',cookie:'a=1','x-keep':'ok'});
+ expect(nativeApiPath({NODE_ENV:'test',ERPX_DEV_NATIVE_PATHS:'finance.fixture.invalid|/api/a,/api/b'},'/api/a/x','finance.fixture.invalid')).toBe(true);
+ expect(nativeApiPath({NODE_ENV:'test',ERPX_DEV_NATIVE_PATHS:'finance.fixture.invalid|/api/a,/api/b'},'/api/a/x','other.fixture.invalid')).toBe(false);
+ expect(nativeApiPath({NODE_ENV:'test',ERPX_DEV_NATIVE_PATHS:'finance.fixture.invalid|/api/a,/api/b'},'/api/b','other.fixture.invalid')).toBe(true);
+ const routeEnv = {NODE_ENV:'test' as const, ERPX_DEV_NATIVE_PATHS:'finance.fixture.invalid|GET|/api/v1/holdings/{holding}/records/{module}'};
+ const nativePath = '/api/v1/holdings/acme/records/case';
+ expect(nativeApiPath(routeEnv, `${nativePath}?q=a%2Fb`, 'finance.fixture.invalid', 'GET')).toBe(true);
+ expect(nativeApiPath(routeEnv, nativePath, 'finance.fixture.invalid', 'POST')).toBe(false);
+ expect(nativeApiPath(routeEnv, nativePath, 'other.fixture.invalid', 'GET')).toBe(false);
+ expect(nativeApiPath(routeEnv, `${nativePath}/suggestions`, 'finance.fixture.invalid', 'GET')).toBe(false);
+ expect(nativeApiPath(routeEnv, `${nativePath}%2Fsuggestions`, 'finance.fixture.invalid', 'GET')).toBe(false);
+ const seen:Array<{path:string;company:string|undefined;user:string|undefined;modules:string|undefined;requested:string|undefined;transport:string|undefined}>=[];
+ const api=createServer((req,res)=>{
+  if((req.url??'').startsWith('/internal/session-context')){
+   if(req.headers.origin!=='http://127.0.0.1:3299'){res.statusCode=403;res.end('non-loopback');return;}
+   res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:{companyId:'native-company',userId:'native-user',modules:['finance.read','work.read']}}));return;
+  }
+  seen.push({path:req.url!,company:req.headers['x-erpx-context-company'] as string|undefined,user:req.headers['x-erpx-context-user'] as string|undefined,modules:req.headers['x-erpx-context-modules'] as string|undefined,requested:req.headers['x-erpx-requested-company'] as string|undefined,transport:req.headers['x-erpx-api-transport'] as string|undefined});
+  res.setHeader('Content-Type','application/json');res.end(JSON.stringify({native:true}));
+ });
+ const app=createServer((_,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({app:true}));});
+ await new Promise<void>((done,reject)=>{api.once('error',reject);api.listen(3299,'127.0.0.1',()=>done());});
+ await new Promise<void>((done,reject)=>{app.once('error',reject);app.listen(3298,'127.0.0.1',()=>done());});
+ const gateway=await startCompiledWorkspaceGateway({...compiledRouting(),api:3299},3104);
+ try{
+  const response=await new Promise<{status:number;body:string}>((done,reject)=>{
+   const req=request({host:'127.0.0.1',port:3104,path:'/api/v1/holdings/acme/finance/journals',headers:{Host:'finance.fixture.invalid',Cookie:'erpx_session=1','x-erpx-context-company':'spoofed','x-erpx-requested-company':'selected','x-erpx-api-transport':'spoofed'},agent:false},res=>{
+    const chunks:Buffer[]=[];res.on('data',chunk=>chunks.push(Buffer.from(chunk)));res.once('end',()=>done({status:res.statusCode??0,body:Buffer.concat(chunks).toString()}));
+   });req.once('error',reject);req.end();
+  });
+  expect(response).toEqual({status:200,body:'{"native":true}'});
+  expect(seen).toEqual([{path:'/api/v1/holdings/acme/finance/journals',company:'native-company',user:'native-user',modules:'finance.read,work.read',requested:undefined,transport:'public'}]);
+  const quality = '/api/v1/holdings/acme/quality';
+  expect((await get(3104, 'finance.fixture.invalid', quality)).status).toBe(401);
+  expect(await get(3104, 'finance.fixture.invalid', quality, {Cookie: 'erpx_session=fixture'}))
+    .toEqual({status:200, body:'{"native":true}'});
+  expect(seen.at(-1)).toMatchObject({path: quality, company: 'native-company', transport: 'public'});
+  expect(await get(3104, 'finance.fixture.invalid', '/__erpx/finance/api/v1/account/time-preference', {
+    Cookie:'erpx_session=fixture', 'x-erpx-context-user':'forged',
+  })).toEqual({status:200, body:'{"native":true}'});
+  expect(seen.at(-1)).toMatchObject({path:'/api/v1/account/time-preference',user:undefined,transport:'public'});
+  expect((await get(3104, 'finance.fixture.invalid', '/__erpx/sales/api/v1/account/time-preference')).status).toBe(404);
+  const page=await new Promise<{status:number;body:string}>((done,reject)=>{
+   const req=request({host:'127.0.0.1',port:3104,path:'/page',headers:{Host:'finance.fixture.invalid'},agent:false},res=>{
+    const chunks:Buffer[]=[];res.on('data',chunk=>chunks.push(Buffer.from(chunk)));res.once('end',()=>done({status:res.statusCode??0,body:Buffer.concat(chunks).toString()}));
+   });req.once('error',reject);req.end();
+  });
+  expect(page).toEqual({status:200,body:'{"app":true}'});
+ }finally{await gateway.close();await new Promise<void>(done=>api.close(()=>done()));await new Promise<void>(done=>app.close(()=>done()));}
+},20000);
+
+it('proxies Handover, Social, supplier bill policy, Guided Intake and Portal with their native authority', async () => {
+  await free(3104);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-native-handover-')));
+  const host = 'acme.jesadakorn.com';
+  const path = '/api/v1/holdings/acme/handover/post-1/acknowledgement';
+  const origin = `https://${host}`;
+  const cookie = 'erpx_session=fixture';
+  const seen: Array<{ method?: string; url?: string; headers: import('node:http').IncomingHttpHeaders }> = [];
+  const socialBodies: string[] = [];
+  const socialRoutes = ['follow', 'reaction'].map(action => `/api/v1/holdings/acme/posts/post-1/${action}`);
+  const socialResponse = '{"data":{"active":true}}';
+  const policyPath = '/api/v1/holdings/acme/supplier-bills/policy';
+  const policyBodies: string[] = [];
+  const policyResponse = '{"data":{"id":"company","version":2,"matchingMode":"required"}}';
+  const calendarPath = '/api/v1/holdings/acme/leave/calendar';
+  const directoryPath = '/api/v1/holdings/acme/people-public-directory';
+  const salesReviewsPath = '/api/v1/holdings/acme/customer-reviews/counts';
+  const withdrawalPath = '/api/v1/holdings/acme/attachment-links/evidence%201/withdraw';
+  const withdrawalBody = '{"reason":"Duplicate evidence"}';
+  const withdrawalReply = '{"data":{"id":"evidence 1","status":"withdrawn"}}';
+  const agentPath = '/api/v1/holdings/acme/agents';
+  const staffPath = '/api/v1/holdings/acme/staff-tasks';
+  const staffCommand = '{"action":"start","expectedVersion":3}';
+  const staffResponse = '{"data":{"id":"task 1"}}';
+  const staffBodies: string[] = [];
+  const agentCommand = '{"entity":"agent","action":"retire","id":"agent-1"}';
+  const agentBodies: string[] = [];
+  const agentEvidence = '{"data":{"now":1764648000000,"invocations":[],"sessions":[]}}';
+  const financeRootPath = '/api/v1/holdings/acme/finance';
+  const financeCostSourcesPath = financeRootPath + '/project-cost-sources';
+  const financeCostSourcesAlias = financeCostSourcesPath + '/browser-ingress';
+  const financeCostSourcesResponse = '{"data":[{"id":"journal-line-1"}]}';
+  const financeRootResponse = '{"data":{"charts":[],"journals":[],"invoices":[],"payments":[],"report":{}}}';
+  const assetsPath = '/api/v1/holdings/acme/assets';
+  const customerAccessPath = '/api/v1/holdings/acme/customer-access';
+  const customerBrowserPath = customerAccessPath + '/browser-ingress/root';
+  const customerAccessSources = '{"data":{"sources":[{"id":"order-1","number":"SO-1","name":"Customer","version":1}]}}';
+  const customerAccessReply = '{"data":{"id":"binding-1","status":"pending","version":1}}';
+  const customerAccessCommand = '{"orderId":"order-1","sourceVersion":1}';
+  const customerAccessBodies: string[] = [];
+  const assetCommand = '{"id":"asset-1","action":"place","expectedVersion":1}';
+  const assetResponse = '{"data":{"id":"asset-1","version":2,"status":"placed"}}';
+  const assetBodies: string[] = [];
+  const maintenancePath = '/api/v1/holdings/acme/maintenance';
+  const plansPath = maintenancePath + '/plans';
+  const workCommand = '{"id":"work-1","action":"start","expectedVersion":1}';
+  const workResponse = '{"data":{"id":"work-1","version":2,"status":"in_progress"}}';
+  const planCommand = '{"id":"plan-1","action":"approve","expectedVersion":1}';
+  const planResponse = '{"data":{"id":"plan-1","version":2,"status":"active"}}';
+  const maintenanceBodies: string[] = [];
+  const salesReviewsResponse = '{"data":{"reviews":[{"kind":"identity","count":0},{"kind":"duplicates","count":3},{"kind":"access","count":2}]}}';
+  let calendarContextRequests = 0;
+  const portalPath = '/api/customer-portal/acme/tickets/ticket-123/acknowledgements';
+  const portalBody = '{"responseId":"response-123","expectedBindingVersion":2,"responseVersion":1}';
+  const portalResponse = '{"data":{"status":"acknowledged"}}';
+  let portalContextRequests = 0;
+  const profilePath = '/api/v1/holdings/acme/profiles/me';
+  const profileBody = '{"bio":"Fixture","links":[],"version":0}';
+  const intakePath = '/api/v1/holdings/acme/assistant/intake';
+  const intakeBody = '{"message":"Prepare a guided request"}';
+  const intakeResponse = '{"data":{"enabled":true}}';
+  const intakeBodies: string[] = [];
+  const upstream = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/internal/session-context?holding=acme') {
+      if (req.headers.cookie === 'erpx_session=portal-fixture') portalContextRequests++;
+      if (req.headers.cookie === 'erpx_session=leave-fixture') calendarContextRequests++;
+      if (req.headers.host !== host || req.headers.cookie !== cookie) {
+        res.writeHead(401);
+        res.end('{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}');
+        return;
+      }
+      const companyId = req.headers['x-erpx-requested-company'] === 'alternate-company'
+        ? 'alternate-company' : 'company';
+      res.end(JSON.stringify({data: {companyId, userId:'reader', assignmentId:'assignment',
+        revision:3, assignmentVersion:2, modules:['operations','procurement']}}));
+      return;
+    }
+    seen.push({method: req.method, url: req.url, headers: req.headers});
+    if (req.method === 'PUT' && socialRoutes.includes(req.url ?? '')) {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        socialBodies.push(body);
+        res.end(socialResponse);
+      });
+      return;
+    }
+    if (req.method === 'POST' && req.url === policyPath) {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        policyBodies.push(body);
+        res.end(policyResponse);
+      });
+      return;
+    }
+    if (req.url === withdrawalPath && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => res.end(body === withdrawalBody ? withdrawalReply : '{}'));
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === staffPath || req.url === staffPath + '/task%201/transition') {
+      if (req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => body += chunk);
+        req.on('end', () => {
+          staffBodies.push(body);
+          res.end(staffResponse);
+        });
+        return;
+      }
+      res.end(staffResponse);
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === agentPath) {
+      if (req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => body += chunk);
+        req.on('end', () => {
+          agentBodies.push(body);
+          res.end('{"data":{"id":"agent-1","state":"retired"}}');
+        });
+      } else res.end(agentEvidence);
+      return;
+    }
+    if (req.method === 'POST' && req.url?.split('?', 1)[0] === financeCostSourcesPath) {
+      res.statusCode = 404;
+      res.end('{"error":{"code":"NOT_FOUND","message":"Finance resource not found."}}');
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === financeCostSourcesAlias) {
+      res.end(financeCostSourcesResponse);
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === financeRootPath) {
+      res.end(financeRootResponse);
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === customerBrowserPath) {
+      if (req.method === 'POST') {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => body += chunk);
+        req.on('end', () => {
+          customerAccessBodies.push(body);
+          res.end(customerAccessReply);
+        });
+      } else if (new URL(req.url!, origin).searchParams.size !== 0) {
+        res.writeHead(422);
+        res.end('{"error":{"code":"CUSTOMER_ACCESS_SOURCES_REQUEST_INVALID"}}');
+      } else {
+        res.end(customerAccessSources);
+      }
+      return;
+    }
+    if (req.url === assetsPath && req.method === 'POST') {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        assetBodies.push(body);
+        res.end(assetResponse);
+      });
+      return;
+    }
+    const maintenanceRoute = req.url?.split('?',1)[0];
+    if (maintenanceRoute === maintenancePath || maintenanceRoute === plansPath) {
+      if (req.method !== 'POST') {
+        res.end(JSON.stringify({data:{path:req.url}}));
+        return;
+      }
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        maintenanceBodies.push(body);
+        res.end(maintenanceRoute === plansPath ? planResponse : workResponse);
+      });
+      return;
+    }
+    if (req.url === salesReviewsPath) {
+      res.end(salesReviewsResponse);
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === directoryPath) {
+      res.end('{"data":{"companies":[],"people":[]}}');
+      return;
+    }
+    if (req.url?.split('?', 1)[0] === calendarPath) {
+      if (!req.url.includes('?month=')) res.writeHead(422);
+      res.end('{"data":{"month":"2026-12","requests":[],"holidays":[]}}');
+      return;
+    }
+    if (req.method === 'POST' && req.url?.split('?', 1)[0] === portalPath) {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        if (body !== portalBody) res.writeHead(422);
+        res.end(portalResponse);
+      });
+      return;
+    }
+    if (req.method === 'PATCH' && req.url === profilePath) {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => res.end(body === profileBody ? '{"data":{"version":1}}' : '{}'));
+      return;
+    }
+    if (req.url === intakePath) {
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => body += chunk);
+      req.on('end', () => {
+        intakeBodies.push(body);
+        res.end(intakeResponse);
+      });
+      return;
+    }
+    res.end('{"data":{"acknowledged":true}}');
+  });
+  const call = (method: string, target: string, headers: Record<string, string> = {}, body?: string) =>
+    new Promise<{status: number; allow?: string; body?: string}>((resolve, reject) => {
+      const req = request({host:'127.0.0.1', port:3104, method, path:target,
+        headers:{Host:host, ...headers}, agent:false}, res => {
+        let received = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => received += chunk);
+        res.on('end', () => resolve({status:res.statusCode!, allow:res.headers.allow,
+          ...(body === undefined ? {} : {body: received})}));
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+  const verify = async (nativePolicyRead: boolean, compiled = false) => {
+    seen.length = 0;
+    staffBodies.length = 0;
+    expect((await call('GET', path)).status).toBe(401);
+    expect((await call('GET', path, {Cookie:cookie, 'x-erpx-context-user':'forged'})).status).toBe(200);
+    expect((await call('HEAD', path, {Cookie:cookie})).status).toBe(200);
+    const version = '3';
+    expect((await call('POST', '/__erpx/apps' + path, {
+      Cookie:cookie, Origin:origin, 'Idempotency-Key':'handover-key-001',
+      'x-erpx-context-user':'forged', 'x-erpx-handover-version':version, 'x-erpx-private':'forged',
+    })).status).toBe(200);
+    expect((await call('POST', path, {Cookie:cookie, 'x-erpx-context-company':'forged'})).status).toBe(409);
+    expect(await call('OPTIONS', path)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+    expect((await call('DELETE', path, {Cookie:cookie})).status).toBe(405);
+    expect((await call('GET', '/__erpx/sales' + path, {Cookie:cookie})).status).toBe(404);
+    expect((await call('GET', path.replace('/acme/', '/northstar/'), {Cookie:cookie})).status).toBe(404);
+    expect(seen.map(({method,url}) => ({method,url}))).toEqual(
+      ['GET','HEAD','POST'].map(method => ({method,url:path})),
+    );
+    for (const { headers } of seen) {
+      expect(headers['x-erpx-context-company']).toBe('company');
+      expect(headers['x-erpx-context-user']).toBe('reader');
+      expect(headers['x-erpx-private']).toBeUndefined();
+    }
+    expect(seen[0]?.headers['x-erpx-handover-version']).toBeUndefined();
+    expect(seen[2]?.headers).toMatchObject({
+      origin, 'idempotency-key':'handover-key-001', 'x-erpx-handover-version':version,
+    });
+
+    seen.length = 0;
+    socialBodies.length = 0;
+    const body = '{"active":true}';
+    const commandHeaders = {Cookie:cookie, Origin:origin, 'Content-Type':'application/json',
+      'Idempotency-Key':'social-key-001', 'x-erpx-context-user':'forged'};
+    for (const route of socialRoutes) {
+      expect(await call('OPTIONS', route)).toEqual({status:204, allow:'OPTIONS, PUT'});
+      expect(await call('GET', '/__erpx/apps' + route)).toEqual({status:405, allow:undefined});
+      expect((await call('PUT', '/__erpx/sales' + route, commandHeaders, body)).status).toBe(404);
+      expect((await call('PUT', route.replace('/acme/', '/northstar/'), commandHeaders, body)).status).toBe(404);
+    }
+    expect((await call('PUT', socialRoutes[0]!, {}, body)).status).toBe(401);
+    expect((await call('PUT', socialRoutes[0]!, {
+      ...commandHeaders, 'x-erpx-context-company':'forged',
+    }, body)).status).toBe(409);
+    expect(await call('PUT', socialRoutes[0]!, commandHeaders, body))
+      .toEqual({status:200, allow:undefined, body:socialResponse});
+    expect(await call('PUT', '/__erpx/apps' + socialRoutes[1]!, commandHeaders, body))
+      .toEqual({status:200, allow:undefined, body:socialResponse});
+    expect(socialBodies).toEqual([body, body]);
+    expect(seen.map(({method,url}) => ({method,url}))).toEqual(socialRoutes.map(url => ({method:'PUT',url})));
+    for (const {headers} of seen) {
+      expect(headers).toMatchObject({origin, 'idempotency-key':'social-key-001',
+        'x-erpx-context-company':'company', 'x-erpx-context-user':'reader', 'x-erpx-api-transport':'public'});
+    }
+
+    seen.length = 0;
+    policyBodies.length = 0;
+    const policyBody = '{"expectedVersion":1,"matchingMode":"required","reason":"Require receipt matching"}';
+    const policyHeaders = {Cookie:cookie, Origin:origin, 'Idempotency-Key':'supplier-policy-001',
+      'Content-Type':'application/json', 'x-erpx-context-user':'forged'};
+    expect(await call('OPTIONS', policyPath)).toEqual({status:204, allow:'OPTIONS, POST'});
+    expect((await call('PUT', policyPath, policyHeaders, policyBody)).status).toBe(405);
+    for (const method of ['GET', 'HEAD']) {
+      expect((await call(method, policyPath)).status).toBe(nativePolicyRead ? 200 : 405);
+    }
+    expect(seen.map(({method,url}) => ({method,url}))).toEqual(nativePolicyRead
+      ? ['GET', 'HEAD'].map(method => ({method,url:policyPath}))
+      : []);
+    seen.length = 0;
+    expect((await call('POST', policyPath, {}, policyBody)).status).toBe(422);
+    expect((await call('POST', policyPath, {...policyHeaders, Origin:'https://foreign.example.test'}, policyBody)).status).toBe(403);
+    expect((await call('POST', policyPath, {...policyHeaders, Cookie:''}, policyBody)).status).toBe(401);
+    expect((await call('POST', policyPath, {...policyHeaders, 'x-erpx-context-company':'stale'}, policyBody)).status).toBe(409);
+    expect((await call('POST', '/__erpx/apps' + policyPath, policyHeaders, policyBody)).status).toBe(404);
+    expect((await call('POST', policyPath.replace('/acme/', '/northstar/'), policyHeaders, policyBody)).status).toBe(404);
+    const scopedPolicy = policyPath.replace('/acme/', '/acme/branches/bangkok/departments/ops/');
+    for (const url of [policyPath, '/__erpx/supply' + policyPath, '/__erpx/supply' + scopedPolicy]) {
+      expect(await call('POST', url, policyHeaders, policyBody))
+        .toEqual({status:200, allow:undefined, body:policyResponse});
+    }
+    expect(policyBodies).toEqual([policyBody, policyBody, policyBody]);
+    expect(seen.map(({method,url}) => ({method,url}))).toEqual(
+      Array.from({length:3}, () => ({method:'POST',url:policyPath})),
+    );
+    for (const {headers} of seen) {
+      expect(headers).toMatchObject({origin, 'idempotency-key':'supplier-policy-001',
+        'x-erpx-context-company':'company', 'x-erpx-context-user':'reader', 'x-erpx-context-assignment':'assignment',
+        'x-erpx-context-revision':'3', 'x-erpx-context-assignment-version':'2',
+        'x-erpx-context-modules':'operations,procurement', 'x-erpx-api-transport':'public'});
+    }
+    expect(seen[2]?.headers).toMatchObject({
+      'x-erpx-workspace-branch':'bangkok', 'x-erpx-workspace-department':'ops',
+    });
+
+    seen.length = 0;
+    const calendarCookie = 'erpx_session=leave-fixture';
+    const calendarSelection = {
+      'x-erpx-context-company':'company',
+      'x-erpx-context-assignment':'assignment',
+      'x-erpx-context-revision':'8',
+      'x-erpx-context-assignment-version':'2',
+      'x-erpx-requested-company':'company',
+    };
+    const scopedCalendar = calendarPath.replace('/acme/', '/acme/branches/bangkok/departments/people/');
+    const calendarQuery = '?month=2026%2D12&month=unused';
+    const calendarHeaders = { Cookie:calendarCookie, ...calendarSelection, 'x-erpx-private':'forged',
+      'x-erpx-workspace-branch':'forged', 'x-erpx-workspace-department':'forged' };
+    expect((await call('OPTIONS', calendarPath)).status).toBe(404);
+    expect((await call('GET', '/__erpx/sales' + calendarPath, calendarHeaders)).status).toBe(404);
+    expect((await call('GET', calendarPath.replace('/acme/', '/northstar/'), calendarHeaders)).status).toBe(404);
+    expect((await call('GET', calendarPath)).status).toBe(422);
+    expect((await call('GET', '/__erpx/people' + scopedCalendar + calendarQuery, calendarHeaders)).status).toBe(200);
+    expect((await call('HEAD', '/__erpx/apps' + calendarPath + '/' + calendarQuery, calendarHeaders)).status).toBe(200);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET', calendarPath], ['GET', calendarPath + calendarQuery], ['HEAD', calendarPath + calendarQuery],
+    ]);
+    expect(seen[1]?.headers).toMatchObject({host, cookie:calendarCookie, ...calendarSelection,
+      'x-erpx-workspace-branch':'bangkok', 'x-erpx-workspace-department':'people', 'x-erpx-api-transport':'public'});
+    expect(seen[1]?.headers['x-erpx-private']).toBeUndefined();
+    expect(seen[2]?.headers['x-erpx-workspace-branch']).toBeUndefined();
+    expect(calendarContextRequests).toBe(0);
+    seen.length = 0;
+
+    const scopedDirectory = directoryPath.replace('/acme/', '/acme/branches/bangkok/departments/people/');
+    const directoryQuery = '?legacy=ignored';
+    expect(await call('OPTIONS', directoryPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS'});
+    expect((await call('POST', directoryPath, calendarHeaders)).status).toBe(405);
+    expect((await call('GET', '/__erpx/pms' + directoryPath, calendarHeaders)).status).toBe(404);
+    expect((await call('GET', directoryPath.replace('/acme/', '/northstar/'), calendarHeaders)).status).toBe(404);
+    expect((await call('GET', '/__erpx/sales' + scopedDirectory + directoryQuery, calendarHeaders)).status).toBe(200);
+    expect((await call('HEAD', directoryPath + '/' + directoryQuery, calendarHeaders)).status).toBe(200);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET', directoryPath + directoryQuery], ['HEAD', directoryPath + directoryQuery],
+    ]);
+    expect(seen[0]?.headers).toMatchObject({host, cookie:calendarCookie, ...calendarSelection,
+      'x-erpx-workspace-branch':'bangkok', 'x-erpx-workspace-department':'people', 'x-erpx-api-transport':'public'});
+    expect(seen[0]?.headers['x-erpx-private']).toBeUndefined();
+    expect(seen[1]?.headers['x-erpx-workspace-branch']).toBeUndefined();
+    expect(calendarContextRequests).toBe(0);
+    seen.length = 0;
+
+    const scopedSalesReviews = salesReviewsPath.replace('/acme/', '/acme/branches/bangkok/departments/sales-ops/');
+    const salesReviewsHeaders = { Cookie:cookie, Origin:origin, 'x-erpx-requested-company':'alternate-company' };
+    expect(await call('OPTIONS', salesReviewsPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS'});
+    expect((await call('POST', salesReviewsPath, salesReviewsHeaders)).status).toBe(405);
+    expect((await call('GET', '/__erpx/apps' + salesReviewsPath, salesReviewsHeaders)).status).toBe(404);
+    expect((await call('GET', salesReviewsPath.replace('/acme/', '/northstar/'), salesReviewsHeaders)).status).toBe(404);
+    expect((await call('GET', salesReviewsPath + '?branch=forged')).status).toBe(401);
+    expect((await call('GET', salesReviewsPath + '?branch=forged', salesReviewsHeaders)).status).toBe(422);
+    expect((await call('GET', salesReviewsPath, {...salesReviewsHeaders, 'x-erpx-context-company':'forged'})).status).toBe(409);
+    expect(await call('GET', '/__erpx/sales' + scopedSalesReviews, salesReviewsHeaders, '')).toEqual({
+      status:200, allow:undefined, body:salesReviewsResponse,
+    });
+    expect((await call('HEAD', salesReviewsPath, salesReviewsHeaders)).status).toBe(200);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([['GET', salesReviewsPath], ['HEAD', salesReviewsPath]]);
+    expect(seen[0]?.headers).toMatchObject({host, cookie, origin,
+      'x-erpx-context-company':'alternate-company', 'x-erpx-context-user':'reader',
+      'x-erpx-context-assignment':'assignment', 'x-erpx-context-revision':'3',
+      'x-erpx-context-assignment-version':'2', 'x-erpx-workspace-branch':'bangkok',
+      'x-erpx-workspace-department':'sales-ops', 'x-erpx-api-transport':'public'});
+    expect(seen[0]?.headers['x-erpx-requested-company']).toBeUndefined();
+    seen.length = 0;
+
+    const financeQuery = '?chartId=book%2D2&chartId=other&future=keep';
+    const financeHeaders = { Cookie:cookie, Origin:origin, 'x-erpx-requested-company':'alternate-company' };
+    const scopedFinance = financeRootPath.replace('/acme/', '/acme/branches/bangkok/departments/finance-ops/');
+    expect(await call('OPTIONS', financeRootPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS'});
+    expect((await call('POST', financeRootPath, financeHeaders)).status).toBe(405);
+    expect((await call('GET', '/__erpx/sales' + financeRootPath, financeHeaders)).status).toBe(404);
+    expect((await call('GET', financeRootPath.replace('/acme/', '/northstar/'), financeHeaders)).status).toBe(404);
+    expect((await call('GET', financeRootPath + financeQuery)).status).toBe(401);
+    expect((await call('GET', financeRootPath, {...financeHeaders, 'x-erpx-context-company':'forged'})).status).toBe(409);
+    expect(await call('GET', '/__erpx/finance' + scopedFinance + financeQuery, financeHeaders, '')).toEqual({
+      status:200, allow:undefined, body:financeRootResponse,
+    });
+    expect((await call('HEAD', '/__erpx/finance' + financeRootPath + '/' + financeQuery, financeHeaders)).status).toBe(200);
+    expect((await call('GET', financeRootPath, financeHeaders)).status).toBe(200);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET', financeRootPath + financeQuery], ['HEAD', financeRootPath + financeQuery], ['GET', financeRootPath],
+    ]);
+    expect(seen[0]?.headers).toMatchObject({host, cookie, origin,
+      'x-erpx-context-company':'alternate-company', 'x-erpx-context-user':'reader',
+      'x-erpx-context-assignment':'assignment', 'x-erpx-context-revision':'3',
+      'x-erpx-context-assignment-version':'2', 'x-erpx-workspace-branch':'bangkok',
+      'x-erpx-workspace-department':'finance-ops', 'x-erpx-api-transport':'public'});
+    expect(seen[0]?.headers['x-erpx-requested-company']).toBeUndefined();
+    expect(seen[1]?.headers['x-erpx-workspace-branch']).toBeUndefined();
+    seen.length = 0;
+
+    const costSourcesQuery = '?%70rojectId=project%2Fone+two&projectId=ignored&future=keep';
+    const scopedCostSources = financeCostSourcesPath.replace('/acme/', '/acme/branches/bangkok/departments/finance-ops/');
+    expect(await call('OPTIONS', financeCostSourcesPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+    expect((await call('PATCH', financeCostSourcesPath, financeHeaders)).status).toBe(405);
+    expect(directHoldingResourceRoute(financeCostSourcesPath + costSourcesQuery, 'POST')).toBeUndefined();
+    expect((await call('GET', financeCostSourcesPath + costSourcesQuery)).status).toBe(401);
+    expect((await call('GET', financeCostSourcesPath.replace('/acme/', '/northstar/'), financeHeaders)).status).toBe(404);
+    expect((await call('GET', '/__erpx/apps' + financeCostSourcesPath, financeHeaders)).status).toBe(404);
+    for (const method of ['GET', 'POST', 'OPTIONS']) {
+      expect((await call(method, financeCostSourcesAlias, financeHeaders)).status).toBe(404);
+      expect((await call(method, '/__erpx/sales' + financeCostSourcesPath + '/%62rowser-ingress', financeHeaders)).status).toBe(404);
+    }
+    const expectedCostSources = {status:200, allow:undefined, body:financeCostSourcesResponse};
+    expect((await call('GET', '/__erpx/finance' + scopedCostSources + costSourcesQuery,
+      {...financeHeaders, 'x-erpx-workspace-branch':'forged'})).status).toBe(409);
+    expect(await call('GET', '/__erpx/finance' + scopedCostSources + costSourcesQuery,
+      {...financeHeaders, 'x-erpx-api-transport':'forged'}, ''))
+      .toEqual(expectedCostSources);
+    expect(await call('GET', '/__erpx/sales' + financeCostSourcesPath + '/legacy-tail' + costSourcesQuery, financeHeaders, ''))
+      .toEqual(expectedCostSources);
+    expect(await call('HEAD', '/__erpx/finance' + financeCostSourcesPath + '/' + costSourcesQuery, financeHeaders, ''))
+      .toEqual({status:200, allow:undefined, body:''});
+    expect(await call('GET', financeCostSourcesPath, {Cookie:cookie}, '')).toEqual(expectedCostSources);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET', financeCostSourcesAlias + costSourcesQuery], ['GET', financeCostSourcesAlias + costSourcesQuery],
+      ['HEAD', financeCostSourcesAlias + costSourcesQuery], ['GET', financeCostSourcesAlias],
+    ]);
+    expect(seen[0]?.headers).toMatchObject({host, cookie,
+      'x-erpx-context-company':'alternate-company', 'x-erpx-context-user':'reader',
+      'x-erpx-context-assignment':'assignment', 'x-erpx-context-revision':'3',
+      'x-erpx-context-assignment-version':'2', 'x-erpx-workspace-branch':'bangkok',
+      'x-erpx-workspace-department':'finance-ops', 'x-erpx-api-transport':'public'});
+    expect(seen[1]?.headers['x-erpx-workspace-branch']).toBeUndefined();
+    expect(seen[3]?.headers.origin).toBeUndefined();
+    seen.length = 0;
+    if (compiled) {
+      expect((await call('POST', financeCostSourcesPath + costSourcesQuery, financeHeaders, '{}')).status).toBe(404);
+      expect(seen.map(({method,url}) => [method,url])).toEqual([['POST', financeCostSourcesPath + costSourcesQuery]]);
+      seen.length = 0;
+    }
+
+    customerAccessBodies.length = 0;
+    const customerReadHeaders = {Cookie:cookie, 'x-erpx-requested-company':'alternate-company'};
+    const customerCommandHeaders = {...customerReadHeaders, Origin:origin,
+      'Idempotency-Key':'customer-access-001','Content-Type':'text/plain'};
+    const scopedCustomerAccess = customerAccessPath.replace('/acme/', '/acme/branches/bangkok/departments/sales-ops/');
+    expect(await call('OPTIONS', customerAccessPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+    expect(await call('PATCH', customerAccessPath)).toEqual({status:405, allow:undefined});
+    expect((await call('GET', '/__erpx/finance' + customerAccessPath, customerReadHeaders)).status).toBe(404);
+    expect((await call('GET', customerAccessPath.replace('/acme/', '/northstar/'), customerReadHeaders)).status).toBe(404);
+    for (const privatePath of [customerBrowserPath, customerAccessPath + '/sources',
+      customerAccessPath + '/binding-1/detail-history', customerAccessPath + '/binding-1/invitations',
+      customerAccessPath + '/command-plan']) {
+      expect((await call('GET', privatePath, customerReadHeaders)).status).toBe(404);
+      expect((await call('POST', '/__erpx/sales' + privatePath, customerCommandHeaders, customerAccessCommand)).status).toBe(404);
+    }
+    expect(await call('POST', customerAccessPath, {}, customerAccessCommand))
+      .toEqual({status:403, allow:undefined, body:'{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}'});
+    expect((await call('POST', customerAccessPath, {...customerCommandHeaders, Origin:'https://foreign.example.test'}, customerAccessCommand)).status).toBe(403);
+    expect(await call('POST', customerAccessPath, {Origin:origin}, customerAccessCommand))
+      .toEqual({status:422, allow:undefined, body:'{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}'});
+    expect((await call('POST', customerAccessPath, {Origin:origin, 'Idempotency-Key':'customer-access-001'}, customerAccessCommand)).status).toBe(401);
+    expect((await call('GET', customerAccessPath + '?invalid=1')).status).toBe(401);
+    expect((await call('POST', customerAccessPath, {...customerCommandHeaders, 'x-erpx-context-company':'forged'}, customerAccessCommand)).status).toBe(409);
+    expect(seen).toHaveLength(0);
+    expect(await call('GET', '/__erpx/sales' + scopedCustomerAccess,
+      {...customerReadHeaders, 'x-erpx-api-transport':'forged', 'x-erpx-private':'forged'}, ''))
+      .toEqual({status:200, allow:undefined, body:customerAccessSources});
+    expect(await call('HEAD', '/__erpx/sales' + customerAccessPath + '/', customerReadHeaders, ''))
+      .toEqual({status:200, allow:undefined, body:''});
+    expect(await call('GET', customerAccessPath + '?invalid=%31', customerReadHeaders, ''))
+      .toEqual({status:422, allow:undefined, body:'{"error":{"code":"CUSTOMER_ACCESS_SOURCES_REQUEST_INVALID"}}'});
+    expect(await call('POST', customerAccessPath + '?ignored=1', customerCommandHeaders, customerAccessCommand))
+      .toEqual({status:200, allow:undefined, body:customerAccessReply});
+    expect(customerAccessBodies).toEqual([customerAccessCommand]);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET',customerBrowserPath], ['HEAD',customerBrowserPath],
+      ['GET',customerBrowserPath + '?invalid=%31'], ['POST',customerBrowserPath],
+    ]);
+    for (const {headers} of seen) {
+      expect(headers).toMatchObject({host,cookie,'x-erpx-context-company':'alternate-company',
+        'x-erpx-context-user':'reader','x-erpx-context-assignment':'assignment',
+        'x-erpx-context-revision':'3','x-erpx-context-assignment-version':'2','x-erpx-api-transport':'public'});
+      expect(headers['x-erpx-private']).toBeUndefined();
+      expect(headers['x-erpx-requested-company']).toBeUndefined();
+    }
+    expect(seen[0]?.headers).toMatchObject({'x-erpx-workspace-branch':'bangkok','x-erpx-workspace-department':'sales-ops'});
+    expect(seen[3]?.headers).toMatchObject({origin,'content-type':'application/json','idempotency-key':'customer-access-001'});
+    seen.length = 0;
+
+    assetBodies.length = 0;
+    const assetHeaders = {Cookie:cookie, 'Idempotency-Key':'asset-place-001',
+      'Content-Type':'text/plain', 'x-erpx-requested-company':'alternate-company'};
+    const scopedAssets = assetsPath.replace('/acme/', '/acme/branches/bangkok/departments/asset-ops/');
+    expect(await call('OPTIONS', assetsPath)).toEqual({status:204, allow:'OPTIONS, POST'});
+    for (const method of ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE']) {
+      expect(await call(method, assetsPath, assetHeaders)).toEqual({status:405, allow:undefined});
+    }
+    expect(await call('POST', '/__erpx/finance' + assetsPath, assetHeaders, assetCommand))
+      .toMatchObject({status:404});
+    expect(await call('POST', assetsPath.replace('/acme/', '/northstar/'), assetHeaders, assetCommand))
+      .toMatchObject({status:404});
+    expect(await call('POST', assetsPath, {...assetHeaders, Origin:'https://unregistered.example'}, assetCommand))
+      .toEqual({status:403, allow:undefined, body:'{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}'});
+    expect(await call('POST', assetsPath, {}, assetCommand))
+      .toEqual({status:422, allow:undefined, body:'{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}'});
+    expect(await call('POST', assetsPath, {'Idempotency-Key':'asset-place-001'}, assetCommand))
+      .toEqual({status:401, allow:undefined, body:'{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}'});
+    expect(await call('POST', assetsPath, {...assetHeaders, 'x-erpx-context-assignment':'stale'}, assetCommand))
+      .toMatchObject({status:409});
+    expect(seen).toHaveLength(0);
+    expect(await call('POST', '/__erpx/assets' + scopedAssets + '?legacy=ignored',
+      {...assetHeaders, Origin:origin, 'x-erpx-private':'forged', 'x-erpx-api-transport':'private'}, assetCommand))
+      .toEqual({status:200, allow:undefined, body:assetResponse});
+    expect(await call('POST', '/__erpx/assets' + assetsPath + '/', assetHeaders, assetCommand))
+      .toEqual({status:200, allow:undefined, body:assetResponse});
+    expect(await call('POST', assetsPath, assetHeaders, assetCommand))
+      .toEqual({status:200, allow:undefined, body:assetResponse});
+    expect(assetBodies).toEqual([assetCommand, assetCommand, assetCommand]);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['POST', assetsPath], ['POST', assetsPath], ['POST', assetsPath],
+    ]);
+    expect(seen[0]?.headers).toMatchObject({host,cookie,origin,
+      'idempotency-key':'asset-place-001', 'content-type':'application/json',
+      'x-erpx-context-company':'alternate-company', 'x-erpx-context-user':'reader',
+      'x-erpx-context-assignment':'assignment', 'x-erpx-context-revision':'3',
+      'x-erpx-context-assignment-version':'2', 'x-erpx-workspace-branch':'bangkok',
+      'x-erpx-workspace-department':'asset-ops', 'x-erpx-api-transport':'public'});
+    expect(seen[0]?.headers['x-erpx-private']).toBeUndefined();
+    expect(seen[0]?.headers['x-erpx-requested-company']).toBeUndefined();
+    expect(seen[1]?.headers.origin).toBeUndefined();
+    expect(seen[1]?.headers['x-erpx-workspace-branch']).toBeUndefined();
+    seen.length = 0;
+
+    for (const [route, command, reply] of [
+      [maintenancePath,workCommand,workResponse], [plansPath,planCommand,planResponse],
+    ]) {
+      maintenanceBodies.length = 0;
+      const readHeaders = {Cookie:cookie, 'x-erpx-requested-company':'alternate-company'};
+      const commandHeaders = {...readHeaders, 'Idempotency-Key':'maintenance-command-001', 'Content-Type':'text/plain'};
+      const scoped = route!.replace('/acme/', '/acme/branches/bangkok/departments/asset-ops/');
+      const direct = route!;
+      const selected = direct + '?id=one%2Btwo%20three';
+      expect(await call('GET', '/__erpx/assets' + scoped + '?ignored=1&%69d=one%2Btwo+three&id=second',
+        {...readHeaders, 'x-erpx-maintenance-presentation':'forged'}, ''))
+        .toEqual({status:200, allow:undefined, body:JSON.stringify({data:{path:selected}})});
+      expect(await call('HEAD', '/__erpx/assets' + direct + '/?id=&id=second', readHeaders, ''))
+        .toEqual({status:200, allow:undefined, body:''});
+      expect(await call('OPTIONS', direct)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+      expect(await call('PATCH', direct)).toEqual({status:405, allow:undefined});
+      expect(await call('GET', '/__erpx/finance' + direct, readHeaders)).toMatchObject({status:404});
+      expect(await call('POST', direct.replace('/acme/', '/northstar/'), commandHeaders, command)).toMatchObject({status:404});
+      expect(await call('GET', direct)).toMatchObject({status:401});
+      expect(await call('POST', direct, {Origin:'https://unregistered.example'}, command))
+        .toEqual({status:403, allow:undefined, body:'{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}'});
+      expect(await call('POST', direct, {}, command))
+        .toEqual({status:422, allow:undefined, body:'{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}'});
+      expect(await call('POST', direct, {'Idempotency-Key':'maintenance-command-001'}, command))
+        .toEqual({status:401, allow:undefined, body:'{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}'});
+      expect(await call('POST', direct, {...commandHeaders, 'x-erpx-context-assignment':'stale'}, command))
+        .toMatchObject({status:409});
+      expect(seen.map(({method,url}) => [method,url])).toEqual([['GET',selected], ['HEAD',direct]]);
+      expect(await call('POST', '/__erpx/assets' + scoped + '?legacy=ignored',
+        {...commandHeaders, Origin:origin, 'x-erpx-private':'forged', 'x-erpx-api-transport':'private'}, command))
+        .toEqual({status:200, allow:undefined, body:reply});
+      expect(await call('POST', '/__erpx/assets' + direct + '/', commandHeaders, command))
+        .toEqual({status:200, allow:undefined, body:reply});
+      expect(maintenanceBodies).toEqual([command, command]);
+      expect(seen.map(({method,url}) => [method,url])).toEqual([
+        ['GET',selected], ['HEAD',direct], ['POST',direct], ['POST',direct],
+      ]);
+      for (const {headers} of seen) {
+        expect(headers).toMatchObject({host,cookie,'x-erpx-context-company':'alternate-company',
+          'x-erpx-context-user':'reader','x-erpx-context-assignment':'assignment',
+          'x-erpx-context-revision':'3','x-erpx-context-assignment-version':'2',
+          'x-erpx-api-transport':'public'});
+        expect(headers['x-erpx-private']).toBeUndefined();
+        expect(headers['x-erpx-maintenance-presentation']).toBeUndefined();
+      }
+      for (const {headers} of seen.slice(2)) {
+        expect(headers).toMatchObject({origin,'idempotency-key':'maintenance-command-001',
+          'content-type':'application/json'});
+      }
+      for(const index of [0,2]) {
+        expect(seen[index]?.headers).toMatchObject({
+          'x-erpx-workspace-branch':'bangkok','x-erpx-workspace-department':'asset-ops',
+        });
+      }
+      expect(seen[1]?.headers['x-erpx-workspace-branch']).toBeUndefined();
+      seen.length = 0;
+    }
+
+    agentBodies.length = 0;
+    const agentQuery = '?view=%65vidence&view=workspace&future=keep';
+    const agentHeaders = { Cookie:cookie, Origin:origin, 'x-erpx-requested-company':'alternate-company' };
+    const scopedAgent = agentPath.replace('/acme/', '/acme/branches/bangkok/departments/admin-ops/');
+    const agentPostHeaders = {...agentHeaders, 'Idempotency-Key':'agent-key-001', 'Content-Type':'application/json'};
+    expect(await call('OPTIONS', agentPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+    expect((await call('DELETE', agentPath, agentHeaders)).status).toBe(405);
+    expect((await call('GET', '/__erpx/sales' + agentPath, agentHeaders)).status).toBe(404);
+    expect((await call('GET', agentPath.replace('/acme/', '/northstar/'), agentHeaders)).status).toBe(404);
+    expect((await call('GET', agentPath + agentQuery)).status).toBe(401);
+    expect((await call('POST', agentPath, {...agentPostHeaders, Origin:'https://unregistered.example'}, agentCommand)).status).toBe(403);
+    expect((await call('POST', agentPath, agentHeaders, agentCommand)).status).toBe(422);
+    expect((await call('POST', agentPath, {...agentPostHeaders, 'x-erpx-context-company':'forged'}, agentCommand)).status).toBe(409);
+    expect(await call('GET', '/__erpx/admin' + scopedAgent + agentQuery, agentHeaders, '')).toEqual({
+      status:200, allow:undefined, body:agentEvidence,
+    });
+    expect((await call('HEAD', '/__erpx/admin' + agentPath + '/' + agentQuery, agentHeaders)).status).toBe(200);
+    expect(await call('POST', agentPath, agentPostHeaders, agentCommand)).toEqual({
+      status:200, allow:undefined, body:'{"data":{"id":"agent-1","state":"retired"}}',
+    });
+    expect(agentBodies).toEqual([agentCommand]);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET', agentPath + agentQuery], ['HEAD', agentPath + agentQuery], ['POST', agentPath],
+    ]);
+    expect(seen[0]?.headers).toMatchObject({host, cookie, origin,
+      'x-erpx-context-company':'alternate-company', 'x-erpx-context-user':'reader',
+      'x-erpx-context-assignment':'assignment', 'x-erpx-context-revision':'3',
+      'x-erpx-context-assignment-version':'2', 'x-erpx-workspace-branch':'bangkok',
+      'x-erpx-workspace-department':'admin-ops', 'x-erpx-api-transport':'public'});
+    expect(seen[2]?.headers).toMatchObject({host, cookie, origin, 'idempotency-key':'agent-key-001'});
+    expect(seen[2]?.headers['x-erpx-requested-company']).toBeUndefined();
+    seen.length = 0;
+
+    const staffHeaders = {Cookie:cookie, Origin:origin, 'x-erpx-requested-company':'alternate-company'};
+    const scopedStaff = staffPath.replace('/acme/', '/acme/branches/bangkok/departments/admin-ops/');
+    expect(await call('OPTIONS', staffPath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+    expect((await call('DELETE', staffPath, staffHeaders)).status).toBe(405);
+    expect((await call('GET', '/__erpx/finance' + staffPath, staffHeaders)).status).toBe(404);
+    expect((await call('GET', staffPath.replace('/acme/', '/northstar/'), staffHeaders)).status).toBe(404);
+    expect((await call('GET', staffPath)).status).toBe(401);
+    expect((await call('GET', staffPath, {...staffHeaders, 'x-erpx-context-revision':'2'})).status).toBe(409);
+    expect((await call('POST', staffPath + '/%61pproval/task-1/reroute', staffHeaders, staffCommand)).status).toBe(404);
+    expect(await call('GET', '/__erpx/projects' + scopedStaff + '?id=ignored&%70rojectId=one+two&projectId=ignored',
+      {...staffHeaders, 'x-erpx-api-transport':'private'}, '')).toEqual({status:200, allow:undefined, body:staffResponse});
+    expect((await call('HEAD', '/__erpx/projects' + staffPath + '?projectId=&projectId=ignored', staffHeaders)).status).toBe(200);
+    expect(await call('POST', '/__erpx/apps' + scopedStaff + '/task%201/transition?projectId=ignored',
+      {...staffHeaders, 'Content-Type':'text/plain', 'Idempotency-Key':'staff-transition-001'}, staffCommand)).toEqual({
+      status:200, allow:undefined, body:staffResponse,
+    });
+    expect(staffBodies).toEqual([staffCommand]);
+    expect(seen.map(({method,url}) => [method,url])).toEqual([
+      ['GET', staffPath + '?projectId=one%20two'], ['HEAD', staffPath], ['POST', staffPath + '/task%201/transition'],
+    ]);
+    expect(seen[0]?.headers).toMatchObject({host, cookie, origin,
+      'x-erpx-context-company':'alternate-company', 'x-erpx-context-assignment':'assignment',
+      'x-erpx-context-revision':'3', 'x-erpx-context-assignment-version':'2',
+      'x-erpx-workspace-branch':'bangkok', 'x-erpx-workspace-department':'admin-ops', 'x-erpx-api-transport':'public'});
+    expect(seen[2]?.headers).toMatchObject({'content-type':'application/json', 'idempotency-key':'staff-transition-001'});
+    seen.length = 0;
+
+    const withdrawHeaders = {Cookie:cookie, Origin:origin, 'Content-Type':'application/json',
+      'Idempotency-Key':'files-withdraw:001', 'x-erpx-requested-company':'alternate-company'};
+    const scopedWithdrawal = withdrawalPath.replace('/acme/', '/acme/branches/bangkok/departments/admin-ops/');
+    expect(await call('OPTIONS', withdrawalPath)).toEqual({status:204, allow:'OPTIONS, POST'});
+    expect((await call('GET', withdrawalPath)).status).toBe(405);
+    expect((await call('POST', withdrawalPath, {Cookie:cookie}, withdrawalBody)).status).toBe(422);
+    expect((await call('POST', withdrawalPath, {...withdrawHeaders, Origin:'https://unregistered.example'}, withdrawalBody)).status).toBe(403);
+    expect((await call('POST', withdrawalPath, {'Idempotency-Key':'files-withdraw:001'}, withdrawalBody)).status).toBe(401);
+    expect((await call('POST', '/__erpx/booking' + withdrawalPath, withdrawHeaders, withdrawalBody)).status).toBe(404);
+    expect((await call('POST', withdrawalPath.replace('/acme/', '/northstar/'), withdrawHeaders, withdrawalBody)).status).toBe(404);
+    expect((await call('POST', withdrawalPath, {...withdrawHeaders, 'x-erpx-context-company':'forged'}, withdrawalBody)).status).toBe(409);
+    expect(await call('POST', '/__erpx/pms' + scopedWithdrawal + '?ignored=1',
+      {...withdrawHeaders, 'Content-Type':'text/plain', 'x-erpx-withdraw-rendered':'1'}, withdrawalBody)).toEqual({
+      status:200, allow:undefined, body:withdrawalReply,
+    });
+    expect(await call('POST', '/__erpx/pms' + scopedWithdrawal, {...withdrawHeaders,
+      'x-erpx-context-company':'alternate-company','x-erpx-context-assignment':'assignment',
+      'x-erpx-context-revision':'3','x-erpx-context-assignment-version':'2'}, withdrawalBody)).toEqual({
+      status:200, allow:undefined, body:withdrawalReply,
+    });
+    expect(seen.map(({method,url}) => [method,url])).toEqual([['POST', withdrawalPath],['POST', withdrawalPath]]);
+    expect(seen[0]?.headers['x-erpx-withdraw-rendered']).toBeUndefined();
+    expect(seen[1]?.headers['x-erpx-withdraw-rendered']).toBe('1');
+    expect(seen[0]?.headers).toMatchObject({host,cookie,origin,
+      'idempotency-key':'files-withdraw:001','content-type':'application/json',
+      'x-erpx-context-company':'alternate-company',
+      'x-erpx-workspace-branch':'bangkok','x-erpx-workspace-department':'admin-ops','x-erpx-api-transport':'public'});
+    seen.length = 0;
+
+    const portalCookie = 'erpx_session=portal-fixture';
+    const portalHeaders = { Cookie:portalCookie, Origin:origin, 'Idempotency-Key':'portal-ack-0001',
+      'Content-Type':'application/json', 'x-erpx-context-user':'forged' };
+    expect(await call('OPTIONS', portalPath)).toEqual({status:404, allow:undefined});
+    expect((await call('GET', portalPath)).status).toBe(404);
+    expect((await call('POST', '/__erpx/sales' + portalPath, portalHeaders, portalBody)).status).toBe(404);
+    expect((await call('POST', portalPath.replace('/acme/', '/northstar/'), portalHeaders, portalBody)).status).toBe(404);
+    expect(await call('POST', '/__erpx/portal' + portalPath + '?preserve=1', portalHeaders, portalBody))
+      .toEqual({status:200, allow:undefined, body:portalResponse});
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({url:portalPath + '?preserve=1', method:'POST', headers:{
+      host, origin, cookie:portalCookie, 'idempotency-key':'portal-ack-0001', 'x-erpx-api-transport':'public',
+    }});
+    expect(seen[0]?.headers['x-erpx-context-user']).toBeUndefined();
+    expect(portalContextRequests).toBe(0);
+
+    seen.length = 0;
+    const profileHeaders = { Cookie: cookie, 'Idempotency-Key': 'profile-change-01', 'Content-Type': 'application/json',
+      'x-erpx-context-user': 'forged' };
+    expect(await call('OPTIONS', profilePath)).toEqual({status:204, allow:'OPTIONS, PATCH'});
+    expect((await call('PUT', profilePath, profileHeaders, profileBody)).status).toBe(405);
+    expect((await call('PATCH', profilePath, {...profileHeaders, Origin:'https://foreign.example.test'}, profileBody)).status).toBe(403);
+    expect((await call('PATCH', profilePath, {...profileHeaders, 'x-erpx-context-company':'stale'}, profileBody)).status).toBe(409);
+    expect((await call('PATCH', '/__erpx/sales' + profilePath + '?legacy=ignored', profileHeaders, profileBody)).body)
+      .toBe('{"data":{"version":1}}');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({url:profilePath, method:'PATCH', headers:{
+      'idempotency-key':'profile-change-01', 'x-erpx-api-transport':'public', 'x-erpx-context-user':'reader',
+      'x-erpx-context-company':'company', 'x-erpx-context-revision':'3', 'x-erpx-context-assignment-version':'2',
+    }});
+
+    seen.length = 0;
+    intakeBodies.length = 0;
+    const selection = {'x-erpx-context-company':'company', 'x-erpx-context-assignment':'assignment',
+      'x-erpx-context-revision':'3', 'x-erpx-context-assignment-version':'2'};
+    const intakeHeaders = {Cookie:cookie, Origin:origin, ...selection, 'x-erpx-context-user':'forged'};
+    expect(await call('OPTIONS', intakePath)).toEqual({status:204, allow:'GET, HEAD, OPTIONS, POST'});
+    expect((await call('PUT', intakePath, intakeHeaders)).status).toBe(405);
+    expect((await call('GET', intakePath, {...intakeHeaders, Origin:''})).status).toBe(403);
+    expect((await call('HEAD', intakePath, {...intakeHeaders, Origin:'https://foreign.example.test'})).status).toBe(403);
+    expect((await call('GET', intakePath, {...intakeHeaders, Cookie:''})).status).toBe(401);
+    for (const name of Object.keys(selection)) {
+      const omitted: Record<string,string> = {...intakeHeaders};
+      delete omitted[name];
+      expect((await call('GET', intakePath, omitted)).status).toBe(409);
+    }
+    expect((await call('HEAD', intakePath, {...intakeHeaders, 'x-erpx-context-revision':'2'})).status).toBe(409);
+    expect((await call('POST', intakePath, intakeHeaders, intakeBody)).status).toBe(422);
+    expect((await call('POST', intakePath, {...intakeHeaders, Cookie:'x'.repeat(8193),
+      'Idempotency-Key':'guided-intake-001'}, intakeBody)).status).toBe(431);
+    expect((await call('GET', '/__erpx/booking' + intakePath, intakeHeaders)).status).toBe(404);
+    expect((await call('GET', intakePath.replace('/acme/', '/northstar/'), intakeHeaders)).status).toBe(404);
+    expect((await call('GET', intakePath + '?unused=' + 'x'.repeat(2800), intakeHeaders)).status).toBe(200);
+    expect((await call('HEAD', '/__erpx/apps' + intakePath, intakeHeaders)).status).toBe(200);
+    const scopedIntake = intakePath.replace('/acme/', '/acme/branches/bangkok/departments/ops/');
+    expect(await call('POST', '/__erpx/supply' + scopedIntake + '?ignored=true',
+      {...intakeHeaders, 'Idempotency-Key':'guided-intake-001'}, intakeBody))
+      .toEqual({status:200, allow:undefined, body:intakeResponse});
+    expect(intakeBodies).toEqual(['', '', intakeBody]);
+    expect(seen.map(({method,url}) => ({method,url}))).toEqual(
+      ['GET', 'HEAD', 'POST'].map(method => ({method,url:intakePath})),
+    );
+    for (const {headers} of seen) {
+      expect(headers).toMatchObject({...selection, origin, cookie,
+        'x-erpx-context-user':'reader', 'x-erpx-api-transport':'public'});
+    }
+    expect(seen[2]?.headers).toMatchObject({'idempotency-key':'guided-intake-001',
+      'x-erpx-workspace-branch':'bangkok', 'x-erpx-workspace-department':'ops'});
+  };
+
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({name:'erpx'}));
+    await new Promise<void>((resolve, reject) => {
+      upstream.once('error', reject);
+      upstream.listen(0, '127.0.0.1', resolve);
+    });
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('FIXTURE_LISTENER_MISSING');
+    const developmentOptions = {
+      root, node:process.execPath, port:3104, preview:false, fallback:null,
+      environment:{NODE_ENV:'development', ERPX_ENVIRONMENT:'local', ERPX_PRODUCT_ENVIRONMENT:'development',
+        ERPX_HOLDING_ROUTING:'enabled', ERPX_DEV_NATIVE_API:`http://127.0.0.1:${address.port}`},
+      settings:() => ({version:1, activeApps:['apps','sales','supply'], maxApps:1, idleMinutes:10,
+        bundlers:{}, defaultBundler:'webpack'}),
+    } satisfies Parameters<typeof startWorkspaceGateway>[0];
+    const development = await startWorkspaceGateway(developmentOptions);
+    try { await verify(false); } finally { await development.close(); }
+    const readRoot = join(root, 'native-policy-read');
+    await mkdir(readRoot);
+    await writeFile(join(readRoot, 'package.json'), JSON.stringify({name:'erpx'}));
+    const developmentWithRead = await startWorkspaceGateway({
+      ...developmentOptions, root:readRoot,
+      environment:{...developmentOptions.environment, ERPX_DEV_NATIVE_PATHS:
+        ['GET', 'HEAD'].map(method => `${host}|${method}|${policyPath}`).join(',')},
+    });
+    try { await verify(true); } finally { await developmentWithRead.close(); }
+    const { startCompiledWorkspaceGateway } = await import('../../../scripts/local/compiled-workspace-gateway');
+    const config = compiledRouting();
+    const release = await startCompiledWorkspaceGateway({
+      ...config, hosts:{...config.hosts, [host]:'apps'}, api:address.port,
+    }, 3104);
+    try { await verify(true, true); } finally { await release.close(); }
+  } finally {
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    await rm(root, {recursive:true, force:true});
+  }
+}, 20000);
+
+it('routes retired Holding entries and their transport aliases directly to Axum', async () => {
+  await free(3104);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-native-selector-')));
+  const timePreference = '/api/v1/account/time-preference';
+  const workspacePreference = '/api/v1/workspace-preference';
+  const upstream = createServer((req, res) => {
+    if (req.url === workspacePreference) {
+      res.end(JSON.stringify({
+        path: req.url, company: req.headers['x-erpx-context-company'], revision: req.headers['x-erpx-context-revision'],
+        user: req.headers['x-erpx-context-user'], branch: req.headers['x-erpx-workspace-branch'],
+      }));
+      return;
+    }
+    if (req.url?.startsWith('/internal/session-context?')) {
+      if (req.headers['x-erpx-workspace-branch'] === 'bangkok' && req.headers['x-erpx-workspace-department'] === 'ops') {
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({data: {companyId: 'company', assignmentId: 'holding-assignment', revision: 3, assignmentVersion: 2}}));
+        return;
+      }
+      res.writeHead(403, {'Content-Type': 'application/json'});
+      res.end('{"error":{"code":"FORBIDDEN","message":"Unavailable to the current role."}}');
+      return;
+    }
+    if (req.headers['x-erpx-workspace-branch'] || req.headers['x-erpx-workspace-department']) {
+      res.end(JSON.stringify({path: req.url, branch: req.headers['x-erpx-workspace-branch'], department: req.headers['x-erpx-workspace-department']}));
+      return;
+    }
+    res.end(req.url);
+  });
+  let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+    await new Promise<void>(done => upstream.listen(0, '127.0.0.1', done));
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('FIXTURE_LISTENER_MISSING');
+    const host = 'acme.jesadakorn.com';
+    gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+      environment: { NODE_ENV: 'development', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${address.port}` },
+      settings: () => ({ version: 1, activeApps: ['apps', 'supply'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }),
+    });
+    expect(await get(3104, host, '/__erpx/apps' + timePreference)).toEqual({status:200, body:timePreference});
+    expect(await get(3104, 'account-dev-erpx.jesadakorn.com', timePreference)).toEqual({status:200, body:timePreference});
+    expect((await get(3104, host, '/__erpx/account' + timePreference)).status).toBe(404);
+    expect((await get(3104, host, '/__erpx/sales' + timePreference)).status).toBe(404);
+    expect((await get(3104, 'account-dev-erpx.jesadakorn.com', workspacePreference)).status).toBe(404);
+    expect((await get(3104, host, workspacePreference)).status).toBe(405);
+    const preference = await new Promise<{status:number;body:string}>((done,reject) => {
+      const req = request({host:'127.0.0.1', port:3104, path:'/__erpx/apps' + workspacePreference, method:'POST',
+        headers:{Host:host, Cookie:'erpx_session=fixture', 'x-erpx-context-company':'captured-company',
+          'x-erpx-context-revision':'2', 'x-erpx-context-user':'forged', 'x-erpx-workspace-branch':'forged'}}, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => body += chunk);
+        res.once('end', () => done({status:res.statusCode!, body}));
+      });
+      req.once('error', reject);
+      req.end('{}');
+    });
+    expect(preference.status).toBe(200);
+    expect(JSON.parse(preference.body)).toEqual({path:workspacePreference, company:'captured-company', revision:'2'});
+    const path = '/api/v1/holdings/acme/records/case?cursor=a%2Fb';
+    expect(await get(3104, host, path)).toEqual({ status: 200, body: path });
+    expect(await get(3104, host, `/__erpx/apps${path}`)).toEqual({ status: 200, body: path });
+    const record = '/api/v1/holdings/acme/records/support/rec%3Asupport';
+    expect(await get(3104, host, `/__erpx/apps${record}?view=mention`)).toEqual({ status: 200, body: record });
+    expect((await get(3104, host, `/__erpx/sales${path}`)).status).toBe(404);
+    expect((await get(3104, host, path.replace('/acme/', '/northstar/'))).status).toBe(404);
+    const scoped = record.replace('/acme/', '/acme/branches/bangkok/departments/ops/');
+    const scopedResponse = await new Promise<{status: number; body: string}>((done, reject) => {
+      const req = request({host: '127.0.0.1', port: 3104, path: `/__erpx/apps${scoped}`,
+        headers: {Host: host, Cookie: 'erpx_session=fixture', 'x-erpx-workspace-branch': 'forged'}}, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => body += chunk);
+        res.once('end', () => done({status: res.statusCode ?? 0, body}));
+      });
+      req.once('error', reject);
+      req.end();
+    });
+    expect(scopedResponse.status).toBe(200);
+    expect(JSON.parse(scopedResponse.body)).toEqual({path: record, branch: 'bangkok', department: 'ops'});
+    const navigation = '/api/v1/holdings/acme/branches/bangkok/departments/ops/navigation';
+    const headers = {'x-erpx-context-company': 'company', 'x-erpx-context-assignment': 'holding-assignment',
+      'x-erpx-context-revision': '3', 'x-erpx-context-assignment-version': '2'};
+    const markRead = (selection: Record<string, string>) => new Promise<{status: number; body: string}>((done, reject) => {
+      const req = request({host: '127.0.0.1', port: 3104, path: '/__erpx/apps' + navigation, method: 'POST',
+        headers: {Host: host, Cookie: 'erpx_session=fixture', ...selection}}, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => body += chunk);
+        res.once('end', () => done({status: res.statusCode!, body}));
+      });
+      req.once('error', reject);
+      req.end('{"action":"read-home"}');
+    });
+    expect(await markRead(headers)).toEqual({
+      status: 200,
+      body: JSON.stringify({path: '/api/v1/holdings/acme/navigation', branch: 'bangkok', department: 'ops'}),
+    });
+    for (const selection of [{}, {...headers, 'x-erpx-context-revision': '2'}, {...headers, 'x-erpx-workspace-branch': 'forged'}]) {
+      const rejected = await markRead(selection);
+      expect(rejected.status).toBe(409);
+      expect(JSON.parse(rejected.body)).toMatchObject({error: {code: 'WORK_CONTEXT_CHANGED'}});
+    }
+    const quotationSummary = '/api/v1/holdings/acme/branches/bangkok/departments/ops/commerce/pending-quotations';
+    const tileRequest = `/__erpx/apps${quotationSummary}`;
+    expect((await get(3104, host, tileRequest)).status).toBe(401);
+    expect(await get(3104, host, tileRequest, {Cookie: 'erpx_session=fixture', ...headers})).toEqual({
+      status: 200,
+      body: JSON.stringify({path:'/api/v1/holdings/acme/commerce/pending-quotations', branch:'bangkok', department:'ops'}),
+    });
+    const staleTile = await get(3104, host, tileRequest, {Cookie:'erpx_session=fixture', ...headers, 'x-erpx-context-revision':'2'});
+    expect(staleTile.status).toBe(409);
+    expect(JSON.parse(staleTile.body)).toMatchObject({error:{code:'WORK_CONTEXT_CHANGED'}});
+    const routines = '/api/v1/holdings/acme/routine-templates';
+    expect((await get(3104, host, routines)).status).toBe(401);
+    const denied = await new Promise<{status: number; body: string}>((done, reject) => {
+      const req = request({host: '127.0.0.1', port: 3104, path: `${routines}/template-1`,
+        headers: {Host: host, Cookie: 'erpx_session=denied', 'x-erpx-context-user': 'spoofed'}}, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => body += chunk);
+        res.once('end', () => done({status: res.statusCode ?? 0, body}));
+      });
+      req.once('error', reject);
+      req.end();
+    });
+    expect(denied.status).toBe(403);
+    expect(JSON.parse(denied.body)).toMatchObject({error: {code: 'FORBIDDEN'}});
+    const schedules = '/api/v1/holdings/acme/routine-schedules/schedule-1';
+    expect((await get(3104, host, schedules)).status).toBe(401);
+    const {holdingNativeCutoverPath, normalizeHoldingNativePath} = await import('../../../scripts/local/native-cutover-routes');
+    const policy = '/api/v1/holdings/acme/supplier-bills/policy';
+    expect(holdingNativeCutoverPath(policy, 'acme', 'POST')).toBe('supplier-bill-policy');
+    for (const method of ['GET', 'HEAD', 'OPTIONS', 'PATCH'])
+      expect(holdingNativeCutoverPath(policy, 'acme', method)).toBeUndefined();
+    expect(holdingNativeCutoverPath(policy + '/next', 'acme', 'POST')).toBeUndefined();
+    for (const action of ['follow', 'reaction']) {
+      const path = `/api/v1/holdings/acme/posts/post-1/${action}`;
+      expect(holdingNativeCutoverPath(path + '?ignored=1', 'acme', 'PUT')).toBe('social');
+      expect(holdingNativeCutoverPath(path + '/more', 'acme', 'PUT')).toBeUndefined();
+      expect(holdingNativeCutoverPath(path.replace('post-1', '%2F'), 'acme', 'PUT')).toBeUndefined();
+      expect(holdingNativeCutoverPath(path, 'northstar', 'PUT')).toBeUndefined();
+      expect(holdingNativeCutoverPath(path, 'acme', 'POST')).toBeUndefined();
+    }
+    const navigationRead = '/api/v1/holdings/acme/branches/bangkok/navigation';
+    for (const path of [navigationRead, `${navigationRead}?include=attention`]) {
+      const scoped = normalizeHoldingNativePath(path, 'acme');
+      for (const method of ['GET', 'HEAD', 'POST'])
+        expect(holdingNativeCutoverPath(scoped.url, 'acme', method)).toBe('navigation-command');
+      for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+        expect(holdingNativeCutoverPath(scoped.url, 'acme', method)).toBeUndefined();
+    }
+    // GET ingress is exact like POST: session and rendered-selection fences
+    // apply, and the fixture echo proves the normalized native path crossed.
+    const navigationGet = '/api/v1/holdings/acme/branches/bangkok/departments/ops/navigation';
+    expect((await get(3104, host, `/__erpx/apps${navigationGet}`)).status).toBe(401);
+    expect(await get(3104, host, `/__erpx/apps${navigationGet}?include=attention`, {Cookie: 'erpx_session=fixture', ...headers})).toEqual({
+      status: 200,
+      body: JSON.stringify({path: '/api/v1/holdings/acme/navigation?include=attention', branch: 'bangkok', department: 'ops'}),
+    });
+    const staleRead = await get(3104, host, `/__erpx/apps${navigationGet}`, {Cookie: 'erpx_session=fixture', ...headers, 'x-erpx-context-revision': '2'});
+    expect(staleRead.status).toBe(409);
+    expect(JSON.parse(staleRead.body)).toMatchObject({error: {code: 'WORK_CONTEXT_CHANGED'}});
+    expect((await get(3104, host, navigationGet.replace('/acme/', '/northstar/'), {Cookie: 'erpx_session=fixture', ...headers})).status).toBe(404);
+    const headRead = await new Promise<{status: number}>((done, reject) => {
+      const req = request({host: '127.0.0.1', port: 3104, path: '/__erpx/apps' + navigationGet, method: 'HEAD',
+        headers: {Host: host, Cookie: 'erpx_session=fixture', ...headers}}, res => {
+        res.resume(); res.once('end', () => done({status: res.statusCode!}));
+      });
+      req.once('error', reject); req.end();
+    });
+    expect(headRead.status).toBe(200);
+    const editor = '/api/v1/holdings/acme/routine-template-editor-context';
+    expect((await get(3104, host, editor)).status).toBe(404);
+    expect((await get(3104, host, '/__erpx/apps' + editor)).status).toBe(404);
+    expect(holdingNativeCutoverPath(editor + '/unrelated', 'acme', 'GET')).toBeUndefined();
+    expect(holdingNativeCutoverPath(routines, 'acme', 'HEAD')).toBe('routine-templates');
+    for (const suffix of ['', '/template-1', '/template-1/clone', '/template-1/run', '/template-1/schedules', '/template-1/schedules/schedule-1'])
+      expect(holdingNativeCutoverPath(routines + suffix, 'acme', 'POST')).toBe('routine-command');
+    expect(holdingNativeCutoverPath(routines + '/template-1/unknown', 'acme', 'POST')).toBe('routine-command');
+    expect(holdingNativeCutoverPath(routines + '/template-1/schedules/%2F', 'acme', 'POST')).toBeUndefined();
+    expect(holdingNativeCutoverPath(`${routines}/template-1/schedules`, 'acme', 'GET')).toBe('routine-templates');
+    const quality = '/api/v1/holdings/acme/quality';
+    expect(holdingNativeCutoverPath(quality + '/alert-1/acknowledge', 'acme', 'POST')).toBe('quality-command');
+    for (const suffix of ['', '/specifications', '/specifications/spec-1', '/hold-1/cancel', '/hold-1/inspect', '/hold-1/release', '/hold-1/disposition'])
+      expect(holdingNativeCutoverPath(quality + suffix, 'acme', 'POST')).toBe('quality-command');
+    const encodedSpec = normalizeHoldingNativePath(quality + '/%73pecifications/spec-1?view=draft', 'acme');
+    expect(encodedSpec.url).toBe(quality + '/specifications/spec-1?view=draft');
+    expect(holdingNativeCutoverPath(encodedSpec.url, 'acme', 'POST')).toBe('quality-command');
+    const encodedRelease = normalizeHoldingNativePath(quality + '/hold-1/%72elease', 'acme');
+    expect(encodedRelease.url).toBe(quality + '/hold-1/release');
+    expect(holdingNativeCutoverPath(encodedRelease.url, 'acme', 'POST')).toBe('quality-command');
+    for (const suffix of ['/alert-1/acknowledge/extra', '/%2F/acknowledge', '/specifications/%2F', '/specifications/spec-1/extra'])
+      expect(holdingNativeCutoverPath(quality + suffix, 'acme', 'POST')).toBeUndefined();
+    for (const suffix of ['', '/hold-1', '/hold-1/cancellations', '/alerts', '/read-plan', '/specifications']) {
+      for (const method of ['GET', 'HEAD'])
+        expect(holdingNativeCutoverPath(`${quality}${suffix}?view=workspace`, 'acme', method)).toBe('quality-read');
+      for (const method of ['DELETE', 'OPTIONS'])
+        expect(holdingNativeCutoverPath(quality + suffix, 'acme', method)).toBeUndefined();
+    }
+    expect(holdingNativeCutoverPath(quality + '/hold-1/detail-core', 'acme', 'GET')).toBe('quality-missing');
+    expect(holdingNativeCutoverPath(quality + '/read-plan', 'acme', 'POST')).toBe('quality-missing');
+    expect(holdingNativeCutoverPath(quality + '/%2f/cancellations', 'acme', 'GET')).toBeUndefined();
+    for (const [method, status, allow] of [['OPTIONS', 204, 'GET, HEAD, OPTIONS, POST'], ['DELETE', 405, undefined]] as const) {
+      const response = await new Promise<{status: number; allow?: string}>((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port: 3104, path: '/__erpx/supply' + quality + '/hold-1/cancel', method, headers: { Host: host }, agent: false }, res => {
+          res.resume();
+          res.once('end', () => resolve({ status: res.statusCode!, allow: res.headers.allow }));
+        });
+        req.once('error', reject);
+        req.end();
+      });
+      expect(response).toEqual({ status, allow });
+    }
+    expect((await get(3104, host, quality)).status).toBe(401);
+    const scopedQuality = quality.replace('/acme/', '/acme/branches/bangkok/departments/ops/');
+    const qualityHeaders = { Cookie: 'erpx_session=fixture', 'x-erpx-workspace-branch': 'forged' };
+    const privateQuality = await get(3104, host, `/__erpx/supply${scopedQuality}/hold-1/detail-core`, qualityHeaders);
+    expect(privateQuality.status).toBe(404);
+    expect(JSON.parse(privateQuality.body)).toMatchObject({error: {code: 'NOT_FOUND'}});
+    expect(await get(3104, host, `/__erpx/supply${scopedQuality}`, qualityHeaders)).toEqual({
+      status: 200, body: JSON.stringify({ path: quality, branch: 'bangkok', department: 'ops' }),
+    });
+    const historySuffix = '/hold-1/cancellations?revision=qch1%3Aabcdef';
+    expect(await get(3104, host, `/__erpx/supply${scopedQuality}${historySuffix}`, qualityHeaders)).toEqual({
+      status: 200, body: JSON.stringify({ path: quality + historySuffix, branch: 'bangkok', department: 'ops' }),
+    });
+    expect(await get(3104, host, `/__erpx/supply${scopedQuality}${historySuffix.replace('/cancellations', '/%63ancellations')}`, qualityHeaders)).toEqual({
+      status: 200, body: JSON.stringify({ path: quality + historySuffix, branch: 'bangkok', department: 'ops' }),
+    });
+    for (const [method, tail] of [
+      ['GET', 'support/record'],
+      ['HEAD', 'support/record'],
+      ['PATCH', 'support/record'],
+      ['DELETE', 'support/record'],
+      ['POST', 'support/record/references'],
+      ['POST', 'support/record/transition'],
+      ['POST', 'support/record/mentions'],
+      ['POST', 'support/record/suggestions'],
+      ['POST', 'support/record/suggestions/suggestion-1'],
+    ] as const)
+      expect(holdingNativeCutoverPath(`/api/v1/holdings/acme/records/${tail}`, 'acme', method)).toBe('record-action');
+    for (const tail of ['search', 'native-search', '%73earch', 'support%2Frecord', 'support/%2F',
+      'support/record/suggestions/%2F', 'support/record/suggestions/suggestion-1/extra',
+      'support/record/references/extra', 'support/record/detail'])
+      expect(holdingNativeCutoverPath(`/api/v1/holdings/acme/records/${tail}`, 'acme', 'GET')).toBeUndefined();
+    await new Promise<void>(done => upstream.close(() => done()));
+    const unavailablePreference = await get(3104, host, timePreference);
+    expect(unavailablePreference.status).toBe(503);
+    expect(JSON.parse(unavailablePreference.body).error.code).toBe('NATIVE_PREFERENCES_UNAVAILABLE');
+    const qualityUnavailable = await get(3104, host, quality, qualityHeaders);
+    expect(qualityUnavailable.status).toBe(503);
+    expect(JSON.parse(qualityUnavailable.body)).toMatchObject({error: {code: 'NATIVE_QUALITY_UNAVAILABLE'}});
+    const suggestions = '/api/v1/holdings/acme/records/support/record/suggestions';
+    for (const [app, path, code] of [
+      ['apps', `${schedules}/pause`, 'NATIVE_ROUTINES_UNAVAILABLE'],
+      ['apps', suggestions, 'NATIVE_RECORD_REGISTRY_UNAVAILABLE'],
+      ['apps', `${suggestions}/suggestion-1`, 'NATIVE_RECORD_REGISTRY_UNAVAILABLE'],
+      ['supply', `${quality}/alert-1/acknowledge`, 'NATIVE_QUALITY_UNAVAILABLE'],
+      ['supply', quality, 'NATIVE_QUALITY_UNAVAILABLE'],
+      ['supply', `${quality}/hold-1/cancel`, 'NATIVE_QUALITY_UNAVAILABLE'],
+      ['supply', `${quality}/hold-1/inspect`, 'NATIVE_QUALITY_UNAVAILABLE'],
+      ['supply', `${quality}/hold-1/release`, 'NATIVE_QUALITY_UNAVAILABLE'],
+      ['supply', `${quality}/hold-1/disposition`, 'NATIVE_QUALITY_UNAVAILABLE'],
+    ] as const) {
+      const unavailable = await new Promise<{status: number; body: string}>((done, reject) => {
+        const req = request({host: '127.0.0.1', port: 3104, path: `/__erpx/${app}${path}`,
+          method: 'POST', headers: {Host: host, Cookie: 'erpx_session=fixture'}}, res => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', chunk => body += chunk);
+          res.once('end', () => done({status: res.statusCode ?? 0, body}));
+        });
+        req.once('error', reject);
+        req.end();
+      });
+      expect(unavailable.status).toBe(503);
+      expect(JSON.parse(unavailable.body)).toMatchObject({error: {code}});
+    }
+  } finally {
+    await gateway?.close();
+    await new Promise<void>(done => upstream.close(() => done()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('prewarms only exact contributor authorities and declared app health paths',async()=>{
+  await free(3104);const seen:{host:string|undefined;path:string|undefined}[]=[];
+  const server=createServer((req,res)=>{seen.push({host:req.headers.host,path:req.url});res.setHeader('X-ERPX-App','finance');res.end('ready');});
+  await new Promise<void>(done=>server.listen(3104,'127.0.0.1',done));
+  try{
+    const profile={profile:'container-localhost',nodeEnv:'development' as const,path:'/__erpx/finance/api/health'};
+    for(const host of ['account.erpx.localhost:3443','acme.erpx.localhost:3443','northstar.erpx.localhost:3443','erpx-internal.erpx.localhost:3443'])expect((await prewarmHost(host,'finance',profile)).code).toBe(0);
+    expect(seen).toHaveLength(4);expect(seen.every(row=>row.path===profile.path)).toBe(true);
+    for(const host of ['acme.erpx.localhost','acme.erpx.localhost:443','evil.erpx.localhost:3443','acme.erpx.localhost:3443.evil.invalid','acme.jesadakorn.com'])expect((await prewarmHost(host,'finance',profile)).stderr).toContain('EXPLICIT_GATEWAY_PREWARM_REQUIRED');
+    expect((await prewarmHost('acme.erpx.localhost:3443','finance',{...profile,nodeEnv:'production'})).stderr).toContain('EXPLICIT_GATEWAY_PREWARM_REQUIRED');
+    expect((await prewarmHost('acme.erpx.localhost:3443','finance',{...profile,path:'/__erpx/apps/api/health'})).stderr).toContain('INVALID_PREWARM_PATH');
+    expect(seen).toHaveLength(4);
+  }finally{await new Promise<void>((done,reject)=>server.close(error=>error?reject(error):done()));}
+});
+
+it('cuts over only the exact Holding Company selection POST', async () => {
+  const { holdingNativeCutoverPath, isHoldingCompanySelectionPath, respondToPostOnlyMethod } =
+    await import('../../../scripts/local/native-cutover-routes');
+  const path = '/api/v1/holdings/acme/companies/active';
+  expect(holdingNativeCutoverPath(path, 'acme', 'POST')).toBe('company-selection');
+  expect(holdingNativeCutoverPath(path, 'northstar', 'POST')).toBeUndefined();
+  expect(holdingNativeCutoverPath(path + '/other', 'acme', 'POST')).toBeUndefined();
+  expect(holdingNativeCutoverPath(path, 'acme', 'GET')).toBeUndefined();
+  expect(isHoldingCompanySelectionPath(path, 'acme')).toBe(true);
+  const seen: Array<[number, string]> = [];
+  const response = {
+    writeHead: (status: number, headers: { Allow: string }) => seen.push([status, headers.Allow]),
+    end: () => {},
+  } as unknown as import('node:http').ServerResponse;
+  expect(respondToPostOnlyMethod(response, 'POST')).toBe(false);
+  expect(respondToPostOnlyMethod(response, 'OPTIONS')).toBe(true);
+  expect(respondToPostOnlyMethod(response, 'GET')).toBe(true);
+  expect(seen).toEqual([[204, 'POST, OPTIONS'], [405, 'POST, OPTIONS']]);
+  const assignments = '/api/v1/holdings/acme/assignments/active';
+  for (const method of ['GET', 'HEAD', 'POST']) {
+    expect(holdingNativeCutoverPath(assignments, 'acme', method)).toBe('assignment-selection');
+  }
+  expect(holdingNativeCutoverPath(assignments, 'northstar', 'POST')).toBeUndefined();
+  expect(holdingNativeCutoverPath(assignments, 'acme', 'PATCH')).toBeUndefined();
+  const requestPreview = '/api/v1/holdings/acme/requests/preview';
+  expect(holdingNativeCutoverPath(requestPreview, 'acme', 'POST')).toBe('request-preview');
+  expect(holdingNativeCutoverPath(requestPreview, 'acme', 'GET')).toBeUndefined();
+  expect(holdingNativeCutoverPath(requestPreview, 'acme', 'OPTIONS')).toBeUndefined();
+  expect(holdingNativeCutoverPath(requestPreview, 'northstar', 'POST')).toBeUndefined();
+  expect(holdingNativeCutoverPath(requestPreview + '/other', 'acme', 'POST')).toBeUndefined();
+});

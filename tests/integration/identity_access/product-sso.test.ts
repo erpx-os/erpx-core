@@ -1,20 +1,28 @@
-import {productNavigationHref} from "@erpx/feature-work_projection/lib/product-navigation";
+import {productNavigationHref} from "@erpx/work-projection-ui/lib/product-navigation";
 import { beforeAll, expect, it } from "vitest";
 import { env, applyMigrations } from "../../support/runtime-env";
-import { productSsoStore, ssoHash } from "@erpx/server-identity_access/adapters/product-sso-store";
-import { randomUUID } from "node:crypto";
+import { productSsoFixture, ssoHash } from "../../support/product-sso-store-oracle";
+import { revokeSsoFamily } from "./sso-family-oracle";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const db = env.CONTROL_DB;
 const origins = { pms:"https://pms-dev-erpx.jesadakorn.com", account: "https://account-dev-erpx.jesadakorn.com", finance: "https://finance-dev-erpx.jesadakorn.com", people: "https://people-dev-erpx.jesadakorn.com" };
 let instant = 1_800_000_000_000;
-const store = productSsoStore(db, "development", origins, () => instant);
+const store = productSsoFixture(db, "development", origins, () => instant);
 beforeAll(async () => { await applyMigrations(db, env.CONTROL_TEST_MIGRATIONS); });
 async function parent(register = true) {
   const id = randomUUID(), user = randomUUID();
   const createdAt = new Date(instant - 60_000), expiresAt = new Date(instant + 3_600_000);
   await db.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,1,?,?)').bind(user, "Fictional employee", `${user}@example.test`, createdAt.getTime(), createdAt.getTime()).run();
   await db.prepare('INSERT INTO session(id,token,"userId","createdAt","updatedAt","expiresAt") VALUES(?,?,?,?,?,?)').bind(id, randomUUID(), user, createdAt.toISOString(), createdAt.toISOString(), expiresAt.toISOString()).run();
-  if (register) await store.registerCentral({ id, createdAt, expiresAt });
+  if (register) {
+    await store.registerCentral({ id, createdAt, expiresAt });
+    // Native adoption owns pre-migration parents; a normal parent already has
+    // the selected device row this retained oracle reads.
+    const browser = randomUUID();
+    await db.prepare("INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES(?,?,1,?)").bind(browser, id, instant).run();
+    await db.prepare("INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES(?,?,?)").bind(id, browser, randomUUID()).run();
+  }
   return { id, user, createdAt, expiresAt };
 }
 async function flow(parentId: string, audience = "finance") {
@@ -38,6 +46,24 @@ it("mints a host-bound child with original authentication time, hashed token and
   expect(await store.session(child.token, "people")).toBeNull();
   expect(await store.session(child.token, "account")).toBeNull();
   expect((await db.prepare('SELECT token,"createdAt" FROM session WHERE id=?').bind(child.sessionId).first<{ token: string; createdAt: string }>())!).toEqual({ token: ssoHash(child.token), createdAt: p.createdAt.toISOString() });
+});
+it("resolves a Rust-native child through the retained TS reader and rejects tampered or missing wires", async () => {
+  const p = await parent();
+  // Independently computed native stored form: labelled SHA-256 hex
+  // (`account_crypto.rs` Session purpose) of a hex64 wire.
+  const wire = randomBytes(32).toString("hex");
+  const digest = createHash("sha256").update("erpx-account-v1\0session\0").update(wire).digest("hex");
+  const childId = randomUUID();
+  await db.prepare('INSERT INTO session(id,token,"userId","createdAt","updatedAt","expiresAt") VALUES(?,?,?,?,?,?)').bind(childId, digest, p.user, p.createdAt.toISOString(), new Date(instant).toISOString(), p.expiresAt.toISOString()).run();
+  await db.prepare("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES(?,?,?,?,?,?)").bind(childId, "finance", "development", p.id, p.createdAt.getTime(), p.expiresAt.getTime()).run();
+  expect((await store.session(wire, "finance"))?.session.id).toBe(childId);
+  expect((await store.session(wire, "finance"))?.user.id).toBe(p.user);
+  expect(await store.session(wire, "people")).toBeNull();
+  const tampered = wire.slice(0, -1) + (wire.endsWith("0") ? "1" : "0");
+  expect(await store.session(tampered, "finance")).toBeNull();
+  expect(await store.session(randomBytes(32).toString("hex"), "finance")).toBeNull();
+  expect(await store.session("", "finance")).toBeNull();
+  expect(await store.session("not-a-wire", "finance")).toBeNull();
 });
 it("atomically consumes both browser transaction and authorization grant under concurrency", async () => {
   const p = await parent(), f = await flow(p.id);
@@ -74,7 +100,7 @@ it("revokes a login family across apps without revoking an independent login", a
   const finance = await store.consume((await flow(p.id)).input), people = await store.consume((await flow(p.id, "people")).input);
   const otherFinance = await store.consume((await flow(other.id)).input);
   const waiting = await flow(p.id);
-  await store.revokeFamily(people.sessionId);
+  await revokeSsoFamily(db, people.sessionId);
   expect(await store.session(finance.token, "finance")).toBeNull();
   expect(await store.session(people.token, "people")).toBeNull();
   expect(await store.session(otherFinance.token, "finance")).not.toBeNull();
@@ -82,7 +108,7 @@ it("revokes a login family across apps without revoking an independent login", a
 });
 it("does not retain a child after family sign-out races its callback", async () => {
   const p = await parent(), f = await flow(p.id);
-  const results = await Promise.allSettled([store.consume(f.input), store.revokeFamily(p.id)]);
+  const results = await Promise.allSettled([store.consume(f.input), revokeSsoFamily(db, p.id)]);
   expect(results[1].status).toBe("fulfilled");
   if (results[0].status === "fulfilled") expect(await store.session(results[0].value.token, "finance")).toBeNull();
   expect(await store.centralIsCurrent(p.id)).toBe(false);

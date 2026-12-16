@@ -1,0 +1,4703 @@
+{
+  "version": 1,
+  "currency": "USD",
+  "timezone": "America/Los_Angeles",
+  "sources": {
+    "1": "https://ezzesushi.com/img/menu/menu_1.jpg",
+    "2": "https://ezzesushi.com/img/menu/menu_2.jpg",
+    "3": "https://ezzesushi.com/img/menu/menu_3.jpg",
+    "4": "https://ezzesushi.com/img/menu/menu_4.jpg"
+  },
+  "items": [
+    {
+      "sku": "EZZE-APPETIZERS-SHRIMP-TEMPURA-1-PC",
+      "name": "Shrimp Tempura (1 pc)",
+      "category": "Appetizers",
+      "priceMinor": 215,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-JAPANESE-POTATO-FRIES",
+      "name": "Japanese Potato Fries",
+      "category": "Appetizers",
+      "priceMinor": 425,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-EDAMAME",
+      "name": "Edamame",
+      "category": "Appetizers",
+      "priceMinor": 525,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-SPICY-EDAMAME",
+      "name": "Spicy Edamame",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-SPICY-TUNA-CRISPY-RICE",
+      "name": "Spicy Tuna Crispy Rice",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-GYOZA-5-PCS",
+      "name": "Gyoza (5 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 720,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-AGEDASHI-TOFU-4-PCS",
+      "name": "Agedashi Tofu (4 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-EGG-ROLLS-3-PCS",
+      "name": "Egg Rolls (3 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-CHICKEN-KARAAGE",
+      "name": "Chicken Karaage",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-FIRE-CRACKER-2-PCS",
+      "name": "Fire Cracker (2 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-SPICY-SALMON-CRISPY-RICE",
+      "name": "Spicy Salmon Crispy Rice",
+      "category": "Appetizers",
+      "priceMinor": 750,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-ONION-BOMB",
+      "name": "Onion Bomb",
+      "category": "Appetizers",
+      "priceMinor": 850,
+      "sourcePage": 1,
+      "imageId": "ezze-onion-bomb"
+    },
+    {
+      "sku": "EZZE-APPETIZERS-BRUSSELS-SPROUTS",
+      "name": "Brussels Sprouts",
+      "category": "Appetizers",
+      "priceMinor": 850,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-BAKED-MUSSELS-4-PCS",
+      "name": "Baked Mussels (4 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 950,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-WHITE-FISH-TEMPURA-5-PCS",
+      "name": "White Fish Tempura (5 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 950,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-MIXED-TEMPURA",
+      "name": "Mixed Tempura",
+      "category": "Appetizers",
+      "priceMinor": 950,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-VEGETABLE-TEMPURA",
+      "name": "Vegetable Tempura",
+      "category": "Appetizers",
+      "priceMinor": 1050,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-TORPEDO-2-PCS",
+      "name": "Torpedo (2 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 890,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-EZZE-ANIMAL-FRIES",
+      "name": "Ezze Animal Fries",
+      "category": "Appetizers",
+      "priceMinor": 890,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-SALMON-COLLAR",
+      "name": "Salmon Collar",
+      "category": "Appetizers",
+      "priceMinor": 890,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-YELLOWTAIL-COLLAR",
+      "name": "Yellowtail Collar",
+      "category": "Appetizers",
+      "priceMinor": 1150,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-ROAD-TO-OSAKA-2-PCS",
+      "name": "Road to Osaka (2 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 990,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-CREAM-CHEESE-WONTON-5-PCS",
+      "name": "Cream Cheese Wonton (5 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 1050,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-DYNAMITE-WINGS-5-PCS",
+      "name": "Dynamite Wings (5 pcs)",
+      "category": "Appetizers",
+      "priceMinor": 1150,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-FRIED-CALAMARI",
+      "name": "Fried Calamari",
+      "category": "Appetizers",
+      "priceMinor": null,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-APPETIZERS-DEEP-FRIED-SOFT-SHELL-CRAB-1-PC",
+      "name": "Deep Fried Soft Shell Crab (1 pc)",
+      "category": "Appetizers",
+      "priceMinor": 1150,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-CUCUMBER-SALAD",
+      "name": "Cucumber Salad",
+      "category": "Salads",
+      "priceMinor": 550,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-SEAWEED-SALAD",
+      "name": "Seaweed Salad",
+      "category": "Salads",
+      "priceMinor": 550,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-TOFU-SALAD",
+      "name": "Tofu Salad",
+      "category": "Salads",
+      "priceMinor": 1050,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-HOUSE-SALAD",
+      "name": "House Salad",
+      "category": "Salads",
+      "priceMinor": 550,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-CALAMARI-SALAD",
+      "name": "Calamari Salad",
+      "category": "Salads",
+      "priceMinor": 590,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-AVOCADO-SALAD",
+      "name": "Avocado Salad",
+      "category": "Salads",
+      "priceMinor": 1050,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-SALMON-SKIN-SALAD",
+      "name": "Salmon Skin Salad",
+      "category": "Salads",
+      "priceMinor": 1095,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-SASHIMI-SALAD",
+      "name": "Sashimi Salad",
+      "category": "Salads",
+      "priceMinor": 1450,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-MANGO-SALAD",
+      "name": "Mango Salad",
+      "category": "Salads",
+      "priceMinor": 1450,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-SPICY-SALMON-SALAD",
+      "name": "Spicy Salmon Salad",
+      "category": "Salads",
+      "priceMinor": 1450,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SALADS-SPICY-OCTOPUS-SALAD",
+      "name": "Spicy Octopus Salad",
+      "category": "Salads",
+      "priceMinor": 1550,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-ALBACORE",
+      "name": "Albacore",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-FIRE-ALBACORE",
+      "name": "Fire Albacore",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-HALIBUT",
+      "name": "Halibut",
+      "category": "Sashimi Plates",
+      "priceMinor": 1995,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-OCTOPUS-JALAPENO",
+      "name": "Octopus Jalapeno",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-REFRESHING",
+      "name": "Refreshing",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-SALMON-WASACCIO",
+      "name": "Salmon Wasaccio",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1,
+      "imageId": "ezze-salmon-wasaccio"
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-SEARED-TUNA-BLUE-FIN",
+      "name": "Seared Tuna (Blue Fin)",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-ESCOLAR-JALA",
+      "name": "Escolar Jala",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-SEARED-SALMON",
+      "name": "Seared Salmon",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-SASHIMI-PLATE-12-PCS-NO-SUBSTITUTIONS",
+      "name": "Sashimi Plate (12 pcs, no substitutions)",
+      "category": "Sashimi Plates",
+      "priceMinor": 2795,
+      "sourcePage": 1,
+      "substitutionsAllowed": false
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-TUNA-CARPACCIO-BLUE-FIN",
+      "name": "Tuna Carpaccio (Blue Fin)",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-TWIN-SISTERS",
+      "name": "Twin Sisters",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-YELLOWTAIL-JALAPENO",
+      "name": "Yellowtail Jalapeno",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-HAMACHI-CHILI",
+      "name": "Hamachi Chili",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-FRUIT-LOOP",
+      "name": "Fruit Loop",
+      "category": "Sashimi Plates",
+      "priceMinor": 1895,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-FIRE-HALIBUT",
+      "name": "Fire Halibut",
+      "category": "Sashimi Plates",
+      "priceMinor": 1995,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SASHIMI-PLATES-OCTOPUS-CARPACCIO",
+      "name": "Octopus Carpaccio",
+      "category": "Sashimi Plates",
+      "priceMinor": 1995,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-SPICY-TUNA-BOWL",
+      "name": "Spicy Tuna Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1395,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-SPICY-SALMON-BOWL",
+      "name": "Spicy Salmon Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1395,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-KARAAGE-BOWL",
+      "name": "Karaage Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1295,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-CHICKEN-TERIYAKI-BOWL",
+      "name": "Chicken Teriyaki Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1395,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-SALMON-TERIYAKI-BOWL",
+      "name": "Salmon Teriyaki Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1495,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-BEEF-TERIYAKI-BOWL",
+      "name": "Beef Teriyaki Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1495,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-UNAGI-BOWL",
+      "name": "Unagi Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1595,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-CHIRASHI-BOWL",
+      "name": "Chirashi Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1995,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-RICE-BOWLS-SALMON-IKURA-BOWL",
+      "name": "Salmon Ikura Bowl",
+      "category": "Rice Bowls",
+      "priceMinor": 1895,
+      "sourcePage": 1,
+      "included": "Miso soup"
+    },
+    {
+      "sku": "EZZE-NOODLES-UDON-NOODLE",
+      "name": "Udon Noodle",
+      "category": "Noodles",
+      "priceMinor": 995,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-NOODLES-UDON-NOODLE-WITH-SHRIMP-TEMPURA",
+      "name": "Udon Noodle with Shrimp Tempura",
+      "category": "Noodles",
+      "priceMinor": 1095,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-NOODLES-RAMEN-PORK-BROTH",
+      "name": "Ramen (Pork Broth)",
+      "category": "Noodles",
+      "priceMinor": 1495,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-SUSHI-RICE",
+      "name": "Sushi Rice",
+      "category": "Side Orders",
+      "priceMinor": 245,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-BROWN-RICE",
+      "name": "Brown Rice",
+      "category": "Side Orders",
+      "priceMinor": 245,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-WHITE-RICE",
+      "name": "White Rice",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-SOY-PAPER",
+      "name": "Soy Paper",
+      "category": "Side Orders",
+      "priceMinor": 100,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-AVOCADO",
+      "name": "Avocado",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-FRESH-WASABI",
+      "name": "Fresh Wasabi",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-GINGER",
+      "name": "Ginger",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-MASAGO",
+      "name": "Masago",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-GOBO-ROOT-5-PCS",
+      "name": "Gobo Root (5 pcs)",
+      "category": "Side Orders",
+      "priceMinor": 295,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-MISO-SOUP",
+      "name": "Miso Soup",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-FRIED-KALE",
+      "name": "Fried Kale",
+      "category": "Side Orders",
+      "priceMinor": 395,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-FRIED-ONION",
+      "name": "Fried Onion",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-SOFT-TOFU",
+      "name": "Soft Tofu",
+      "category": "Side Orders",
+      "priceMinor": 395,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-NORI-3-PCS",
+      "name": "Nori (3 pcs)",
+      "category": "Side Orders",
+      "priceMinor": 195,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-SIDE-ORDERS-EXTRA-DRESSING-1-OZ",
+      "name": "Extra Dressing (1 oz)",
+      "category": "Side Orders",
+      "priceMinor": 100,
+      "sourcePage": 1
+    },
+    {
+      "sku": "EZZE-POKE-POKE-EZZE",
+      "name": "Poke Ezze",
+      "category": "Poke",
+      "priceMinor": 1595,
+      "sourcePage": 1,
+      "optionGroups": [
+        {
+          "id": "base",
+          "name": "Base",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white-rice",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown-rice",
+              "name": "Brown Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "mix-salad",
+              "name": "Mix Salad",
+              "priceMinor": 200
+            }
+          ]
+        },
+        {
+          "id": "fish",
+          "name": "Fish",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "tuna",
+              "name": "Tuna",
+              "priceMinor": 0
+            },
+            {
+              "id": "salmon",
+              "name": "Salmon",
+              "priceMinor": 0
+            },
+            {
+              "id": "yellowtail",
+              "name": "Yellowtail",
+              "priceMinor": 0
+            }
+          ]
+        },
+        {
+          "id": "extra-fish",
+          "name": "Extra Fish",
+          "minSelections": 0,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "extra-tuna",
+              "name": "Extra Tuna",
+              "priceMinor": 300
+            },
+            {
+              "id": "extra-salmon",
+              "name": "Extra Salmon",
+              "priceMinor": 300
+            },
+            {
+              "id": "extra-yellowtail",
+              "name": "Extra Yellowtail",
+              "priceMinor": 300
+            }
+          ]
+        },
+        {
+          "id": "toppings",
+          "name": "Toppings",
+          "minSelections": 0,
+          "maxSelections": 5,
+          "choices": [
+            {
+              "id": "mango",
+              "name": "Mango",
+              "priceMinor": 200
+            },
+            {
+              "id": "jalapeno",
+              "name": "Jalapeno",
+              "priceMinor": 200
+            },
+            {
+              "id": "avocado",
+              "name": "Avocado",
+              "priceMinor": 200
+            },
+            {
+              "id": "fried-onions",
+              "name": "Fried Onions",
+              "priceMinor": 200
+            },
+            {
+              "id": "edamame",
+              "name": "Edamame",
+              "priceMinor": 200
+            }
+          ]
+        },
+        {
+          "id": "sauce",
+          "name": "Sauce & Style",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "aloha",
+              "name": "Aloha",
+              "priceMinor": 0
+            },
+            {
+              "id": "pololi-huh",
+              "name": "Pololi Huh",
+              "priceMinor": 0
+            },
+            {
+              "id": "hula-hoop",
+              "name": "Hula Hoop",
+              "priceMinor": 0
+            },
+            {
+              "id": "sweet-heat",
+              "name": "Sweet Heat",
+              "priceMinor": 0
+            },
+            {
+              "id": "kupuna-mother",
+              "name": "Kupuna Mother",
+              "priceMinor": 0
+            },
+            {
+              "id": "wiki-wiki",
+              "name": "Wiki Wiki",
+              "priceMinor": 0
+            },
+            {
+              "id": "mahalo-boss",
+              "name": "Mahalo Boss",
+              "priceMinor": 0
+            }
+          ]
+        }
+      ],
+      "included": "Crab salad, seaweed salad, avocado, cucumber and edamame",
+      "imageId": "ezze-poke-ezze"
+    },
+    {
+      "sku": "EZZE-SUSHI-INARI-2-PCS",
+      "name": "Inari (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-TAMAGO-2-PCS",
+      "name": "Tamago (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-SABA-2-PCS",
+      "name": "Saba (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-SHRIMP-2-PCS",
+      "name": "Shrimp (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-ALBACORE-2-PCS",
+      "name": "Albacore (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-HALIBUT-2-PCS",
+      "name": "Halibut (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 895,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-HOTATE-2-PCS",
+      "name": "Hotate (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 895,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-IKURA-2-PCS",
+      "name": "Ikura (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 895,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-MASAGO-2-PCS",
+      "name": "Masago (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-OCTOPUS-2-PCS",
+      "name": "Octopus (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-SALMON-2-PCS",
+      "name": "Salmon (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-SEARED-SALMON-2-PCS",
+      "name": "Seared Salmon (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-SEARED-TUNA-2-PCS",
+      "name": "Seared Tuna (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-TUNA-2-PCS",
+      "name": "Tuna (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-UNAGI-2-PCS",
+      "name": "Unagi (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-YELLOWTAIL-2-PCS",
+      "name": "Yellowtail (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-AMAEBI-1-PC",
+      "name": "Amaebi (1 pc)",
+      "category": "Sushi",
+      "priceMinor": 795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SUSHI-UNI-2-PCS",
+      "name": "Uni (2 pcs)",
+      "category": "Sushi",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-SABA-5-PCS",
+      "name": "Saba (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 995,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-SHRIMP-5-PCS",
+      "name": "Shrimp (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 995,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-ALBACORE-5-PCS",
+      "name": "Albacore (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-HALIBUT-5-PCS",
+      "name": "Halibut (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-HOTATE-5-PCS",
+      "name": "Hotate (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-OCTOPUS-5-PCS",
+      "name": "Octopus (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-SALMON-5-PCS",
+      "name": "Salmon (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-SEARED-SALMON-5-PCS",
+      "name": "Seared Salmon (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-SEARED-TUNA-5-PCS",
+      "name": "Seared Tuna (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-TUNA-5-PCS",
+      "name": "Tuna (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-UNAGI-5-PCS",
+      "name": "Unagi (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-YELLOWTAIL-5-PCS",
+      "name": "Yellowtail (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SASHIMI-UNI-5-PCS",
+      "name": "Uni (5 pcs)",
+      "category": "Sashimi",
+      "priceMinor": 2195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-AVOCADO-HAND-ROLL",
+      "name": "Avocado Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-CUCUMBER-HAND-ROLL",
+      "name": "Cucumber Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-VEGETABLE-HAND-ROLL",
+      "name": "Vegetable Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-CALIFORNIA-HAND-ROLL",
+      "name": "California Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 445,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SHRIMP-TEMPURA-HAND-ROLL",
+      "name": "Shrimp Tempura Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-WHITE-FISH-TEMPURA-HAND-ROLL",
+      "name": "White Fish Tempura Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SALMON-TEMPURA-HAND-ROLL",
+      "name": "Salmon Tempura Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-TUNA-HAND-ROLL",
+      "name": "Tuna Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-PHILLY-HAND-ROLL",
+      "name": "Philly Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SPICY-ALBACORE-HAND-ROLL",
+      "name": "Spicy Albacore Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SPICY-SALMON-HAND-ROLL",
+      "name": "Spicy Salmon Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SPICY-SCALLOP-HAND-ROLL",
+      "name": "Spicy Scallop Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SPICY-SHRIMP-CRAB-HAND-ROLL",
+      "name": "Spicy Shrimp + Crab Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SALMON-SKIN-HAND-ROLL",
+      "name": "Salmon Skin Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SPICY-TUNA-HAND-ROLL",
+      "name": "Spicy Tuna Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-SPICY-YELLOWTAIL-HAND-ROLL",
+      "name": "Spicy Yellowtail Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 545,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-ROCK-ROLL-HAND-ROLL",
+      "name": "Rock & Roll Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-GEISHA-HAND-ROLL",
+      "name": "Geisha Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-PACIFIC-HAND-ROLL",
+      "name": "Pacific Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-THOUSAND-OAKS-HAND-ROLL",
+      "name": "Thousand Oaks Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-ALASKAN-HAND-ROLL",
+      "name": "Alaskan Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-THREE-AMIGOS-HAND-ROLL",
+      "name": "Three Amigos Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-EEL-CUCUMBER-AVO-HAND-ROLL",
+      "name": "Eel / Cucumber / Avo Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-BLUE-CRAB-HAND-ROLL",
+      "name": "Blue Crab Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-HAND-ROLLS-BABY-LOBSTERS-HAND-ROLL",
+      "name": "Baby Lobsters Hand Roll",
+      "category": "Hand Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-AVOCADO-CUT-ROLL",
+      "name": "Avocado Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-CUCUMBER-CUT-ROLL",
+      "name": "Cucumber Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-VEGETABLE-CUT-ROLL",
+      "name": "Vegetable Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-CALIFORNIA-CUT-ROLL",
+      "name": "California Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SHRIMP-TEMPURA-CUT-ROLL",
+      "name": "Shrimp Tempura Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-WHITE-FISH-TEMPURA-CUT-ROLL",
+      "name": "White Fish Tempura Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SALMON-TEMPURA-CUT-ROLL",
+      "name": "Salmon Tempura Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-TUNA-CUT-ROLL",
+      "name": "Tuna Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-PHILLY-CUT-ROLL",
+      "name": "Philly Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SPICY-ALBACORE-CUT-ROLL",
+      "name": "Spicy Albacore Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SPICY-SALMON-CUT-ROLL",
+      "name": "Spicy Salmon Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SPICY-SCALLOP-CUT-ROLL",
+      "name": "Spicy Scallop Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SPICY-SHRIMP-CRAB-CUT-ROLL",
+      "name": "Spicy Shrimp + Crab Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SALMON-SKIN-CUT-ROLL",
+      "name": "Salmon Skin Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SPICY-TUNA-CUT-ROLL",
+      "name": "Spicy Tuna Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-SPICY-YELLOWTAIL-CUT-ROLL",
+      "name": "Spicy Yellowtail Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 645,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-ROCK-ROLL-CUT-ROLL",
+      "name": "Rock & Roll Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-GEISHA-CUT-ROLL",
+      "name": "Geisha Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-PACIFIC-CUT-ROLL",
+      "name": "Pacific Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-THOUSAND-OAKS-CUT-ROLL",
+      "name": "Thousand Oaks Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-ALASKAN-CUT-ROLL",
+      "name": "Alaskan Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-THREE-AMIGOS-CUT-ROLL",
+      "name": "Three Amigos Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-EEL-CUCUMBER-AVO-CUT-ROLL",
+      "name": "Eel / Cucumber / Avo Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-BLUE-CRAB-CUT-ROLL",
+      "name": "Blue Crab Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 750,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-CUT-ROLLS-BABY-LOBSTERS-CUT-ROLL",
+      "name": "Baby Lobsters Cut Roll",
+      "category": "Cut Rolls",
+      "priceMinor": 850,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-5-GUYS",
+      "name": "5 Guys",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-911",
+      "name": "911",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-AWAKEN",
+      "name": "Awaken",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-BLUE-SKY",
+      "name": "Blue Sky",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-BSC",
+      "name": "BSC",
+      "category": "Special Rolls",
+      "priceMinor": 1595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-CALIFORNIA-CRUNCH",
+      "name": "California Crunch",
+      "category": "Special Rolls",
+      "priceMinor": 1095,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-CATERPILLAR",
+      "name": "Caterpillar",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-CHARLIE-BROWN",
+      "name": "Charlie Brown",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-CRISPY-EEL",
+      "name": "Crispy Eel",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-CRUNCHY",
+      "name": "Crunchy",
+      "category": "Special Rolls",
+      "priceMinor": 1150,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-CRUNCHY-VEGGIES",
+      "name": "Crunchy Veggies",
+      "category": "Special Rolls",
+      "priceMinor": 1150,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-DEVIL",
+      "name": "Devil",
+      "category": "Special Rolls",
+      "priceMinor": 1595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-DOUBLE-TUNA",
+      "name": "Double Tuna",
+      "category": "Special Rolls",
+      "priceMinor": 1450,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-DRAGON",
+      "name": "Dragon",
+      "category": "Special Rolls",
+      "priceMinor": 1595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-DON-T-ASK-ME-WHY-NO-RICE",
+      "name": "Don't Ask Me Why (No Rice)",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-EZZE-SOUTH-SIDE",
+      "name": "Ezze South Side",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-FIVE-O",
+      "name": "Five O",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-FOOTHILL",
+      "name": "Foothill",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-GLENDORA",
+      "name": "Glendora",
+      "category": "Special Rolls",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-GREENIE",
+      "name": "Greenie",
+      "category": "Special Rolls",
+      "priceMinor": 1295,
+      "sourcePage": 2,
+      "imageId": "ezze-greenie"
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-HAIRGRASS",
+      "name": "Hairgrass",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-HANDLEBAR",
+      "name": "Handlebar",
+      "category": "Special Rolls",
+      "priceMinor": 1795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-HOT-ROD",
+      "name": "Hot Rod",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-HOT-NIGHT",
+      "name": "Hot Night",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2,
+      "imageId": "ezze-hot-night"
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-I-DON-T-KNOW-HOW-NO-RICE",
+      "name": "I Don't Know How (No Rice)",
+      "category": "Special Rolls",
+      "priceMinor": 1625,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-I-HATE-MONDAY",
+      "name": "I Hate Monday",
+      "category": "Special Rolls",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-LAY-ME-DOWN",
+      "name": "Lay Me Down",
+      "category": "Special Rolls",
+      "priceMinor": 1595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-LOBSTER",
+      "name": "Lobster",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-MARINA-HARBOR",
+      "name": "Marina Harbor",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-MID-9",
+      "name": "Mid 9",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-MUSTANG-NO-RICE",
+      "name": "Mustang (No Rice)",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-MONSTERS-INC",
+      "name": "Monsters Inc.",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-MR-MRS-WONG",
+      "name": "Mr & Mrs Wong",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-ROOM-ALONE-605",
+      "name": "Room Alone 605",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-RAINBOW",
+      "name": "Rainbow",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-RED-CRUNCHY",
+      "name": "Red Crunchy",
+      "category": "Special Rolls",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-ROUTE-66",
+      "name": "Route 66",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SEXY-EZZE",
+      "name": "Sexy Ezze",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2,
+      "imageId": "ezze-sexy-ezze"
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SPIDER",
+      "name": "Spider",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SALMON-FANTASIA",
+      "name": "Salmon Fantasia",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SALMON-LOVERS",
+      "name": "Salmon Lovers",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SUPER-CALIFORNIA",
+      "name": "Super California",
+      "category": "Special Rolls",
+      "priceMinor": 1295,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SUNRISE-ON-GRAND",
+      "name": "Sunrise on Grand",
+      "category": "Special Rolls",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SUPER-CUT",
+      "name": "Super Cut",
+      "category": "Special Rolls",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SUPER-RAINBOW",
+      "name": "Super Rainbow",
+      "category": "Special Rolls",
+      "priceMinor": 1595,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-SORRY-TEACHER",
+      "name": "Sorry Teacher",
+      "category": "Special Rolls",
+      "priceMinor": 1395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-THE-GIFTED-NO-RICE",
+      "name": "The Gifted (No Rice)",
+      "category": "Special Rolls",
+      "priceMinor": 1795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-WAKE-ME-UP",
+      "name": "Wake Me Up",
+      "category": "Special Rolls",
+      "priceMinor": 1695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SPECIAL-ROLLS-ZUMBA",
+      "name": "Zumba",
+      "category": "Special Rolls",
+      "priceMinor": 1795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-ENTREES-MIXED-TEMPURA",
+      "name": "Mixed Tempura",
+      "category": "Entrees",
+      "priceMinor": 1395,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-ENTREES-CHICKEN-TERIYAKI",
+      "name": "Chicken Teriyaki",
+      "category": "Entrees",
+      "priceMinor": 1495,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-ENTREES-SALMON-TERIYAKI",
+      "name": "Salmon Teriyaki",
+      "category": "Entrees",
+      "priceMinor": 1595,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-ENTREES-BEEF-TERIYAKI",
+      "name": "Beef Teriyaki",
+      "category": "Entrees",
+      "priceMinor": 1595,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-COMBINATIONS-CHICKEN-TERIYAKI-COMBINATION",
+      "name": "Chicken Teriyaki Combination",
+      "category": "Combinations",
+      "priceMinor": 1595,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "side",
+          "name": "Choose one side",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll (8 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "gyoza",
+              "name": "Gyoza (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "egg-roll",
+              "name": "Egg Roll (2 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "white-fish",
+              "name": "White Fish Tempura (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "mixed-tempura",
+              "name": "Mixed Tempura (1 shrimp, 3 vegetables)",
+              "priceMinor": 0
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll (6 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll (6 pcs)",
+              "priceMinor": 0
+            }
+          ]
+        },
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-COMBINATIONS-BEEF-TERIYAKI-COMBINATION",
+      "name": "Beef Teriyaki Combination",
+      "category": "Combinations",
+      "priceMinor": 1695,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "side",
+          "name": "Choose one side",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll (8 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "gyoza",
+              "name": "Gyoza (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "egg-roll",
+              "name": "Egg Roll (2 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "white-fish",
+              "name": "White Fish Tempura (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "mixed-tempura",
+              "name": "Mixed Tempura (1 shrimp, 3 vegetables)",
+              "priceMinor": 0
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll (6 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll (6 pcs)",
+              "priceMinor": 0
+            }
+          ]
+        },
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-COMBINATIONS-SALMON-TERIYAKI-COMBINATION",
+      "name": "Salmon Teriyaki Combination",
+      "category": "Combinations",
+      "priceMinor": 1695,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "side",
+          "name": "Choose one side",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll (8 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "gyoza",
+              "name": "Gyoza (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "egg-roll",
+              "name": "Egg Roll (2 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "white-fish",
+              "name": "White Fish Tempura (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "mixed-tempura",
+              "name": "Mixed Tempura (1 shrimp, 3 vegetables)",
+              "priceMinor": 0
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll (6 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll (6 pcs)",
+              "priceMinor": 0
+            }
+          ]
+        },
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-COMBINATIONS-MIXED-TEMPURA-COMBINATION",
+      "name": "Mixed Tempura Combination",
+      "category": "Combinations",
+      "priceMinor": 1595,
+      "sourcePage": 2,
+      "included": "Miso soup, salad and white rice",
+      "optionGroups": [
+        {
+          "id": "side",
+          "name": "Choose one side",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll (8 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "gyoza",
+              "name": "Gyoza (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "egg-roll",
+              "name": "Egg Roll (2 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "white-fish",
+              "name": "White Fish Tempura (3 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "mixed-tempura",
+              "name": "Mixed Tempura (1 shrimp, 3 vegetables)",
+              "priceMinor": 0
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll (6 pcs)",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll (6 pcs)",
+              "priceMinor": 0
+            }
+          ]
+        },
+        {
+          "id": "rice",
+          "name": "Rice",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "white",
+              "name": "White Rice",
+              "priceMinor": 0
+            },
+            {
+              "id": "brown",
+              "name": "Brown Rice",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-BEVERAGES-SODA-REFILLABLE",
+      "name": "Soda (refillable)",
+      "category": "Beverages",
+      "priceMinor": 295,
+      "sourcePage": 2,
+      "optionGroups": [
+        {
+          "id": "togo-cup",
+          "name": "To-go Cup",
+          "minSelections": 0,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "cup",
+              "name": "To-go Cup",
+              "priceMinor": 50
+            }
+          ]
+        },
+        {
+          "id": "soda",
+          "name": "Soda",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "pepsi",
+              "name": "Pepsi",
+              "priceMinor": 0
+            },
+            {
+              "id": "diet-pepsi",
+              "name": "Diet Pepsi",
+              "priceMinor": 0
+            },
+            {
+              "id": "sierra-mist",
+              "name": "Sierra Mist",
+              "priceMinor": 0
+            },
+            {
+              "id": "lemonade",
+              "name": "Lemonade",
+              "priceMinor": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-BEVERAGES-HOT-TEA-REFILLABLE",
+      "name": "Hot Tea (refillable)",
+      "category": "Beverages",
+      "priceMinor": 145,
+      "sourcePage": 2,
+      "optionGroups": [
+        {
+          "id": "togo-cup",
+          "name": "To-go Cup",
+          "minSelections": 0,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "cup",
+              "name": "To-go Cup",
+              "priceMinor": 50
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-BEVERAGES-REGULAR-ICED-TEA-REFILLABLE",
+      "name": "Regular Iced Tea (refillable)",
+      "category": "Beverages",
+      "priceMinor": 245,
+      "sourcePage": 2,
+      "optionGroups": [
+        {
+          "id": "togo-cup",
+          "name": "To-go Cup",
+          "minSelections": 0,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "cup",
+              "name": "To-go Cup",
+              "priceMinor": 50
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-BEVERAGES-ICED-GREEN-TEA-REFILLABLE",
+      "name": "Iced Green Tea (refillable)",
+      "category": "Beverages",
+      "priceMinor": 245,
+      "sourcePage": 2,
+      "optionGroups": [
+        {
+          "id": "togo-cup",
+          "name": "To-go Cup",
+          "minSelections": 0,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "cup",
+              "name": "To-go Cup",
+              "priceMinor": 50
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "sku": "EZZE-BEVERAGES-MANGO-GREEN-TEA",
+      "name": "Mango Green Tea",
+      "category": "Beverages",
+      "priceMinor": 395,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEVERAGES-THAI-ICED-TEA",
+      "name": "Thai Iced Tea",
+      "category": "Beverages",
+      "priceMinor": 345,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEVERAGES-GREEN-MILK-TEA",
+      "name": "Green Milk Tea",
+      "category": "Beverages",
+      "priceMinor": 345,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SAKE-HOT-SAKE-HOT-OR-COLD",
+      "name": "Hot Sake (Hot or Cold)",
+      "category": "Sake",
+      "priceMinor": 850,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SAKE-KIKISUI",
+      "name": "Kikisui",
+      "category": "Sake",
+      "priceMinor": 1795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SAKE-JUNMAI-DAI-GINGO-REI",
+      "name": "Junmai Dai Gingo (REI)",
+      "category": "Sake",
+      "priceMinor": 1895,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SAKE-ALADDIN-YUZU-SAKE",
+      "name": "Aladdin Yuzu Sake",
+      "category": "Sake",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SAKE-NIGORI",
+      "name": "Nigori",
+      "category": "Sake",
+      "priceMinor": 1195,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-SAKE-SPARKLING-SAKE-MIO",
+      "name": "Sparkling Sake (MIO)",
+      "category": "Sake",
+      "priceMinor": 1495,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-DRAFT-BEER-GLASS",
+      "name": "Draft Beer Glass",
+      "category": "Beer",
+      "priceMinor": 650,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-DRAFT-BEER-PITCHER",
+      "name": "Draft Beer Pitcher",
+      "category": "Beer",
+      "priceMinor": 1995,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-SAPPORO",
+      "name": "Sapporo",
+      "category": "Beer",
+      "priceMinor": 950,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-KIRIN-LIGHT",
+      "name": "Kirin Light",
+      "category": "Beer",
+      "priceMinor": 950,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-ASAHI",
+      "name": "Asahi",
+      "category": "Beer",
+      "priceMinor": 950,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-ORION",
+      "name": "Orion",
+      "category": "Beer",
+      "priceMinor": 1050,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-MACHA-IPA",
+      "name": "Macha IPA",
+      "category": "Beer",
+      "priceMinor": 850,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-BEER-ECHIGO",
+      "name": "Echigo",
+      "category": "Beer",
+      "priceMinor": 695,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-WINE-RED-CABERNET-6-OZ",
+      "name": "Red Cabernet (6 oz)",
+      "category": "Wine",
+      "priceMinor": 795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-WINE-WHITE-CABERNET-6-OZ",
+      "name": "White Cabernet (6 oz)",
+      "category": "Wine",
+      "priceMinor": 795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-WINE-PLUM-WINE-6-OZ",
+      "name": "Plum Wine (6 oz)",
+      "category": "Wine",
+      "priceMinor": 795,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-DESSERTS-GREEN-TEA-ICE-CREAM",
+      "name": "Green Tea Ice Cream",
+      "category": "Desserts",
+      "priceMinor": 345,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-DESSERTS-STRAWBERRY-ICE-CREAM",
+      "name": "Strawberry Ice Cream",
+      "category": "Desserts",
+      "priceMinor": 345,
+      "sourcePage": 2
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-A",
+      "name": "Set A",
+      "category": "Lunch",
+      "priceMinor": 1350,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "cut-rolls",
+          "name": "Cut Rolls",
+          "minSelections": 2,
+          "maxSelections": 2,
+          "choices": [
+            {
+              "id": "EZZE-CUT-ROLLS-AVOCADO-CUT-ROLL",
+              "name": "Avocado Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-AVOCADO-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-CUCUMBER-CUT-ROLL",
+              "name": "Cucumber Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-CUCUMBER-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-VEGETABLE-CUT-ROLL",
+              "name": "Vegetable Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-VEGETABLE-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-CALIFORNIA-CUT-ROLL",
+              "name": "California Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-CALIFORNIA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SHRIMP-TEMPURA-CUT-ROLL",
+              "name": "Shrimp Tempura Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SHRIMP-TEMPURA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-WHITE-FISH-TEMPURA-CUT-ROLL",
+              "name": "White Fish Tempura Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-WHITE-FISH-TEMPURA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SALMON-TEMPURA-CUT-ROLL",
+              "name": "Salmon Tempura Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SALMON-TEMPURA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-TUNA-CUT-ROLL",
+              "name": "Tuna Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-TUNA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-PHILLY-CUT-ROLL",
+              "name": "Philly Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-PHILLY-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-ALBACORE-CUT-ROLL",
+              "name": "Spicy Albacore Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-ALBACORE-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-SALMON-CUT-ROLL",
+              "name": "Spicy Salmon Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-SALMON-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-SCALLOP-CUT-ROLL",
+              "name": "Spicy Scallop Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-SCALLOP-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-SHRIMP-CRAB-CUT-ROLL",
+              "name": "Spicy Shrimp + Crab Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-SHRIMP-CRAB-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SALMON-SKIN-CUT-ROLL",
+              "name": "Salmon Skin Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SALMON-SKIN-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-TUNA-CUT-ROLL",
+              "name": "Spicy Tuna Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-TUNA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-YELLOWTAIL-CUT-ROLL",
+              "name": "Spicy Yellowtail Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-YELLOWTAIL-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-ROCK-ROLL-CUT-ROLL",
+              "name": "Rock & Roll Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-ROCK-ROLL-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-GEISHA-CUT-ROLL",
+              "name": "Geisha Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-GEISHA-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-PACIFIC-CUT-ROLL",
+              "name": "Pacific Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-PACIFIC-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-THOUSAND-OAKS-CUT-ROLL",
+              "name": "Thousand Oaks Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-THOUSAND-OAKS-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-ALASKAN-CUT-ROLL",
+              "name": "Alaskan Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-ALASKAN-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-THREE-AMIGOS-CUT-ROLL",
+              "name": "Three Amigos Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-THREE-AMIGOS-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-EEL-CUCUMBER-AVO-CUT-ROLL",
+              "name": "Eel / Cucumber / Avo Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-EEL-CUCUMBER-AVO-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-BLUE-CRAB-CUT-ROLL",
+              "name": "Blue Crab Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-BLUE-CRAB-CUT-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-BABY-LOBSTERS-CUT-ROLL",
+              "name": "Baby Lobsters Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-BABY-LOBSTERS-CUT-ROLL",
+              "maximumQuantity": 2
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-B",
+      "name": "Set B",
+      "category": "Lunch",
+      "priceMinor": 1350,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "hand-rolls",
+          "name": "Hand Rolls",
+          "minSelections": 3,
+          "maxSelections": 3,
+          "choices": [
+            {
+              "id": "EZZE-HAND-ROLLS-AVOCADO-HAND-ROLL",
+              "name": "Avocado Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-AVOCADO-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-CUCUMBER-HAND-ROLL",
+              "name": "Cucumber Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-CUCUMBER-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-VEGETABLE-HAND-ROLL",
+              "name": "Vegetable Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-VEGETABLE-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-CALIFORNIA-HAND-ROLL",
+              "name": "California Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-CALIFORNIA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SHRIMP-TEMPURA-HAND-ROLL",
+              "name": "Shrimp Tempura Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SHRIMP-TEMPURA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-WHITE-FISH-TEMPURA-HAND-ROLL",
+              "name": "White Fish Tempura Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-WHITE-FISH-TEMPURA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SALMON-TEMPURA-HAND-ROLL",
+              "name": "Salmon Tempura Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SALMON-TEMPURA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-TUNA-HAND-ROLL",
+              "name": "Tuna Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-TUNA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-PHILLY-HAND-ROLL",
+              "name": "Philly Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-PHILLY-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-ALBACORE-HAND-ROLL",
+              "name": "Spicy Albacore Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-ALBACORE-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-SALMON-HAND-ROLL",
+              "name": "Spicy Salmon Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-SALMON-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-SCALLOP-HAND-ROLL",
+              "name": "Spicy Scallop Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-SCALLOP-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-SHRIMP-CRAB-HAND-ROLL",
+              "name": "Spicy Shrimp + Crab Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-SHRIMP-CRAB-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SALMON-SKIN-HAND-ROLL",
+              "name": "Salmon Skin Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SALMON-SKIN-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-TUNA-HAND-ROLL",
+              "name": "Spicy Tuna Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-TUNA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-YELLOWTAIL-HAND-ROLL",
+              "name": "Spicy Yellowtail Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-YELLOWTAIL-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-ROCK-ROLL-HAND-ROLL",
+              "name": "Rock & Roll Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-ROCK-ROLL-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-GEISHA-HAND-ROLL",
+              "name": "Geisha Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-GEISHA-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-PACIFIC-HAND-ROLL",
+              "name": "Pacific Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-PACIFIC-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-THOUSAND-OAKS-HAND-ROLL",
+              "name": "Thousand Oaks Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-THOUSAND-OAKS-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-ALASKAN-HAND-ROLL",
+              "name": "Alaskan Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-ALASKAN-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-THREE-AMIGOS-HAND-ROLL",
+              "name": "Three Amigos Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-THREE-AMIGOS-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-EEL-CUCUMBER-AVO-HAND-ROLL",
+              "name": "Eel / Cucumber / Avo Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-EEL-CUCUMBER-AVO-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-BLUE-CRAB-HAND-ROLL",
+              "name": "Blue Crab Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-BLUE-CRAB-HAND-ROLL",
+              "maximumQuantity": 3
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-BABY-LOBSTERS-HAND-ROLL",
+              "name": "Baby Lobsters Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-BABY-LOBSTERS-HAND-ROLL",
+              "maximumQuantity": 3
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-C",
+      "name": "Set C",
+      "category": "Lunch",
+      "priceMinor": 1395,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "cut-rolls",
+          "name": "Cut Rolls",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "EZZE-CUT-ROLLS-AVOCADO-CUT-ROLL",
+              "name": "Avocado Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-AVOCADO-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-CUCUMBER-CUT-ROLL",
+              "name": "Cucumber Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-CUCUMBER-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-VEGETABLE-CUT-ROLL",
+              "name": "Vegetable Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-VEGETABLE-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-CALIFORNIA-CUT-ROLL",
+              "name": "California Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-CALIFORNIA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SHRIMP-TEMPURA-CUT-ROLL",
+              "name": "Shrimp Tempura Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SHRIMP-TEMPURA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-WHITE-FISH-TEMPURA-CUT-ROLL",
+              "name": "White Fish Tempura Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-WHITE-FISH-TEMPURA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SALMON-TEMPURA-CUT-ROLL",
+              "name": "Salmon Tempura Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SALMON-TEMPURA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-TUNA-CUT-ROLL",
+              "name": "Tuna Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-TUNA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-PHILLY-CUT-ROLL",
+              "name": "Philly Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-PHILLY-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-ALBACORE-CUT-ROLL",
+              "name": "Spicy Albacore Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-ALBACORE-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-SALMON-CUT-ROLL",
+              "name": "Spicy Salmon Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-SALMON-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-SCALLOP-CUT-ROLL",
+              "name": "Spicy Scallop Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-SCALLOP-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-SHRIMP-CRAB-CUT-ROLL",
+              "name": "Spicy Shrimp + Crab Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-SHRIMP-CRAB-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SALMON-SKIN-CUT-ROLL",
+              "name": "Salmon Skin Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SALMON-SKIN-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-TUNA-CUT-ROLL",
+              "name": "Spicy Tuna Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-TUNA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-SPICY-YELLOWTAIL-CUT-ROLL",
+              "name": "Spicy Yellowtail Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-SPICY-YELLOWTAIL-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-ROCK-ROLL-CUT-ROLL",
+              "name": "Rock & Roll Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-ROCK-ROLL-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-GEISHA-CUT-ROLL",
+              "name": "Geisha Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-GEISHA-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-PACIFIC-CUT-ROLL",
+              "name": "Pacific Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-PACIFIC-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-THOUSAND-OAKS-CUT-ROLL",
+              "name": "Thousand Oaks Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-THOUSAND-OAKS-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-ALASKAN-CUT-ROLL",
+              "name": "Alaskan Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-ALASKAN-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-THREE-AMIGOS-CUT-ROLL",
+              "name": "Three Amigos Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-THREE-AMIGOS-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-EEL-CUCUMBER-AVO-CUT-ROLL",
+              "name": "Eel / Cucumber / Avo Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-EEL-CUCUMBER-AVO-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-BLUE-CRAB-CUT-ROLL",
+              "name": "Blue Crab Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-BLUE-CRAB-CUT-ROLL",
+              "maximumQuantity": 1
+            },
+            {
+              "id": "EZZE-CUT-ROLLS-BABY-LOBSTERS-CUT-ROLL",
+              "name": "Baby Lobsters Cut Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-CUT-ROLLS-BABY-LOBSTERS-CUT-ROLL",
+              "maximumQuantity": 1
+            }
+          ]
+        },
+        {
+          "id": "hand-rolls",
+          "name": "Hand Rolls",
+          "minSelections": 2,
+          "maxSelections": 2,
+          "choices": [
+            {
+              "id": "EZZE-HAND-ROLLS-AVOCADO-HAND-ROLL",
+              "name": "Avocado Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-AVOCADO-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-CUCUMBER-HAND-ROLL",
+              "name": "Cucumber Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-CUCUMBER-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-VEGETABLE-HAND-ROLL",
+              "name": "Vegetable Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-VEGETABLE-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-CALIFORNIA-HAND-ROLL",
+              "name": "California Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-CALIFORNIA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SHRIMP-TEMPURA-HAND-ROLL",
+              "name": "Shrimp Tempura Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SHRIMP-TEMPURA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-WHITE-FISH-TEMPURA-HAND-ROLL",
+              "name": "White Fish Tempura Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-WHITE-FISH-TEMPURA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SALMON-TEMPURA-HAND-ROLL",
+              "name": "Salmon Tempura Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SALMON-TEMPURA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-TUNA-HAND-ROLL",
+              "name": "Tuna Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-TUNA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-PHILLY-HAND-ROLL",
+              "name": "Philly Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-PHILLY-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-ALBACORE-HAND-ROLL",
+              "name": "Spicy Albacore Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-ALBACORE-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-SALMON-HAND-ROLL",
+              "name": "Spicy Salmon Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-SALMON-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-SCALLOP-HAND-ROLL",
+              "name": "Spicy Scallop Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-SCALLOP-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-SHRIMP-CRAB-HAND-ROLL",
+              "name": "Spicy Shrimp + Crab Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-SHRIMP-CRAB-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SALMON-SKIN-HAND-ROLL",
+              "name": "Salmon Skin Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SALMON-SKIN-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-TUNA-HAND-ROLL",
+              "name": "Spicy Tuna Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-TUNA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-SPICY-YELLOWTAIL-HAND-ROLL",
+              "name": "Spicy Yellowtail Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-SPICY-YELLOWTAIL-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-ROCK-ROLL-HAND-ROLL",
+              "name": "Rock & Roll Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-ROCK-ROLL-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-GEISHA-HAND-ROLL",
+              "name": "Geisha Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-GEISHA-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-PACIFIC-HAND-ROLL",
+              "name": "Pacific Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-PACIFIC-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-THOUSAND-OAKS-HAND-ROLL",
+              "name": "Thousand Oaks Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-THOUSAND-OAKS-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-ALASKAN-HAND-ROLL",
+              "name": "Alaskan Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-ALASKAN-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-THREE-AMIGOS-HAND-ROLL",
+              "name": "Three Amigos Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-THREE-AMIGOS-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-EEL-CUCUMBER-AVO-HAND-ROLL",
+              "name": "Eel / Cucumber / Avo Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-EEL-CUCUMBER-AVO-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-BLUE-CRAB-HAND-ROLL",
+              "name": "Blue Crab Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-BLUE-CRAB-HAND-ROLL",
+              "maximumQuantity": 2
+            },
+            {
+              "id": "EZZE-HAND-ROLLS-BABY-LOBSTERS-HAND-ROLL",
+              "name": "Baby Lobsters Hand Roll",
+              "priceMinor": 0,
+              "productSku": "EZZE-HAND-ROLLS-BABY-LOBSTERS-HAND-ROLL",
+              "maximumQuantity": 2
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-D",
+      "name": "Set D",
+      "category": "Lunch",
+      "priceMinor": 1395,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad and 6 pieces of sushi (Salmon, Tuna, Albacore, Yellowtail, Saba)",
+      "optionGroups": [
+        {
+          "id": "roll-side",
+          "name": "Roll",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll",
+              "priceMinor": 100
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll",
+              "priceMinor": 100
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-E",
+      "name": "Set E",
+      "category": "Lunch",
+      "priceMinor": 1595,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad, Salmon/Tuna/Albacore 2 pcs each, Yellowtail/Saba 1 pc each",
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-F",
+      "name": "Set F",
+      "category": "Lunch",
+      "priceMinor": 1350,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "roll-side",
+          "name": "Roll",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll",
+              "priceMinor": 100
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-G",
+      "name": "Set G",
+      "category": "Lunch",
+      "priceMinor": 1350,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "roll-side",
+          "name": "Roll",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll",
+              "priceMinor": 100
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-H",
+      "name": "Set H",
+      "category": "Lunch",
+      "priceMinor": 1350,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "roll-side",
+          "name": "Roll",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll",
+              "priceMinor": 100
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-I",
+      "name": "Set I",
+      "category": "Lunch",
+      "priceMinor": 1350,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad",
+      "optionGroups": [
+        {
+          "id": "roll-side",
+          "name": "Roll",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "california",
+              "name": "California Roll",
+              "priceMinor": 0
+            },
+            {
+              "id": "crunchy",
+              "name": "Crunchy Roll",
+              "priceMinor": 100
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-LUNCH-EZZE-SET",
+      "name": "Ezze Set",
+      "category": "Lunch",
+      "priceMinor": 1750,
+      "sourcePage": 4,
+      "availability": {
+        "endsAtLocal": "15:00",
+        "timezone": "America/Los_Angeles"
+      },
+      "included": "Salad, 3 pieces sushi and 4 pieces sashimi (chef's choice)",
+      "optionGroups": [
+        {
+          "id": "roll-side",
+          "name": "Roll",
+          "minSelections": 1,
+          "maxSelections": 1,
+          "choices": [
+            {
+              "id": "tuna",
+              "name": "Tuna Roll",
+              "priceMinor": 0
+            },
+            {
+              "id": "spicy-tuna",
+              "name": "Spicy Tuna Roll",
+              "priceMinor": 100
+            }
+          ]
+        }
+      ],
+      "rollPortionNote": "Published lunch note specifies 6 pieces per California, Crunchy or Spicy roll."
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-VEGGIE-HAND-ROLL",
+      "name": "Veggie Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CALIFORNIA-HAND-ROLL",
+      "name": "California Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-SHRIMP-AND-CRAB-HAND-ROLL",
+      "name": "Spicy Shrimp and Crab Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-AVOCADO-HAND-ROLL",
+      "name": "Avocado Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-INARI-SUSHI",
+      "name": "Inari Sushi",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-EDAMAME",
+      "name": "Edamame",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SEAWEED-SALAD",
+      "name": "Seaweed Salad",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CALAMARI-SALAD",
+      "name": "Calamari Salad",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-EGG-ROLL-2-PCS",
+      "name": "Egg Roll (2 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CUCUMBER-SALAD",
+      "name": "Cucumber Salad",
+      "category": "Happy Hour",
+      "priceMinor": 495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-SALMON-HAND-ROLL",
+      "name": "Spicy Salmon Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 550,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-TUNA-HAND-ROLL",
+      "name": "Spicy Tuna Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 550,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-ALBACORE-HAND-ROLL",
+      "name": "Spicy Albacore Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 550,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-PACIFIC-HAND-ROLL",
+      "name": "Pacific Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 550,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-THOUSAND-OAKS-HAND-ROLL",
+      "name": "Thousand Oaks Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 550,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SHRIMP-TEMPURA-HAND-ROLL",
+      "name": "Shrimp Tempura Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 550,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-BLUE-CRAB-HAND-ROLL",
+      "name": "Blue Crab Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-GEISHA-HAND-ROLL",
+      "name": "Geisha Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CUCUMBER-SALAD-WITH-OCTOPUS",
+      "name": "Cucumber Salad with Octopus",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-EDAMAME",
+      "name": "Spicy Edamame",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-COLLAR",
+      "name": "Salmon Collar",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-TEMPURA-HAND-ROLL",
+      "name": "Salmon Tempura Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-UNAGI-HAND-ROLL",
+      "name": "Unagi Hand Roll",
+      "category": "Happy Hour",
+      "priceMinor": 595,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-GYOZA-5-PCS",
+      "name": "Gyoza (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 695,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ROAD-TO-OSAKA-2-PCS",
+      "name": "Road to Osaka (2 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 695,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TORPEDO-2-PCS",
+      "name": "Torpedo (2 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 695,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CHICKEN-KARAAGE",
+      "name": "Chicken Karaage",
+      "category": "Happy Hour",
+      "priceMinor": 695,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-FIRE-CRACKER-2-PCS",
+      "name": "Fire Cracker (2 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 695,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-TUNA-CRISPY-RICE-2-PCS",
+      "name": "Spicy Tuna Crispy Rice (2 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SPICY-SALMON-CRISPY-RICE-2-PCS",
+      "name": "Spicy Salmon Crispy Rice (2 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CRISPY-SALMON-SKIN",
+      "name": "Crispy Salmon Skin",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SHRIMP-SUSHI-4-PCS",
+      "name": "Shrimp Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-BRUSSELS-SPROUTS",
+      "name": "Brussels Sprouts",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TAMAGO-SUSHI-4-PCS",
+      "name": "Tamago Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CREAM-CHEESE-WONTON-5-PCS",
+      "name": "Cream Cheese Wonton (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 795,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-BAKED-MUSSELS-6-PCS",
+      "name": "Baked Mussels (6 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-EZZE-ANIMAL-FRIES",
+      "name": "Ezze Animal Fries",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-YELLOWTAIL-COLLAR",
+      "name": "Yellowtail Collar",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-OCTOPUS-SUSHI-4-PCS",
+      "name": "Octopus Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-SUSHI-4-PCS",
+      "name": "Salmon Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SEARED-SALMON-SUSHI-4-PCS",
+      "name": "Seared Salmon Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ESCOLAR-SUSHI-4-PCS",
+      "name": "Escolar Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-AVOCADO-SALAD",
+      "name": "Avocado Salad",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-FRIED-CALAMARI",
+      "name": "Fried Calamari",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-WHITE-FISH-TEMPURA-5-PCS",
+      "name": "White Fish Tempura (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CALIFORNIA-CRUNCH",
+      "name": "California Crunch",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ALBACORE-SUSHI-4-PCS",
+      "name": "Albacore Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-YELLOWTAIL-SUSHI-4-PCS",
+      "name": "Yellowtail Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TUNA-SUSHI-4-PCS",
+      "name": "Tuna Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SEARED-TUNA-SUSHI-4-PCS",
+      "name": "Seared Tuna Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 895,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CRUNCHY-ROLL",
+      "name": "Crunchy Roll",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-GREENIE-ROLL",
+      "name": "Greenie Roll",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CRUNCHY-VEGGIE-ROLL",
+      "name": "Crunchy Veggie Roll",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-GLENDORA-ROLL",
+      "name": "Glendora Roll",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SUPER-CUT-ROLL",
+      "name": "Super Cut Roll",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SHRIMP-SASHIMI-7-PCS",
+      "name": "Shrimp Sashimi (7 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TAMAGO-SASHIMI-6-PCS",
+      "name": "Tamago Sashimi (6 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 995,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-MR-MRS-WONG",
+      "name": "Mr & Mrs Wong",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SEXY-EZZE",
+      "name": "Sexy Ezze",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-HOT-ROD",
+      "name": "Hot Rod",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SORRY-TEACHER",
+      "name": "Sorry Teacher",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-EZZE-SOUTHSIDE",
+      "name": "Ezze Southside",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SUNRISE-ON-GRAND",
+      "name": "Sunrise on Grand",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CHARLIE-BROWN",
+      "name": "Charlie Brown",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-AWAKEN",
+      "name": "Awaken",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-I-HATE-MONDAY",
+      "name": "I Hate Monday",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-HAIR-GRASS",
+      "name": "Hair Grass",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-RED-CRUNCHY",
+      "name": "Red Crunchy",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-SASHIMI-5-PCS",
+      "name": "Salmon Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TUNA-SASHIMI-5-PCS",
+      "name": "Tuna Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SEARED-TUNA-SASHIMI",
+      "name": "Seared Tuna Sashimi",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-OCTOPUS-SASHIMI-5-PCS",
+      "name": "Octopus Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ESCOLAR-SASHIMI-5-PCS",
+      "name": "Escolar Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SEARED-SALMON-SASHIMI-5-PCS",
+      "name": "Seared Salmon Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ALBACORE-SASHIMI-5-PCS",
+      "name": "Albacore Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-UNAGI-SUSHI-4-PCS",
+      "name": "Unagi Sushi (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TUNA-SUSHI-WITH-HOUSE-SAUCE-4-PCS",
+      "name": "Tuna Sushi with House Sauce (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-YELLOWTAIL-SUSHI-WITH-HOUSE-SAUCE-4-PCS",
+      "name": "Yellowtail Sushi with House Sauce (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-SUSHI-WITH-HOUSE-SAUCE-4-PCS",
+      "name": "Salmon Sushi with House Sauce (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1095,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-911",
+      "name": "911",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DEVIL",
+      "name": "Devil",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-HOT-NIGHT",
+      "name": "Hot Night",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ROUTE-66",
+      "name": "Route 66",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-LAY-ME-DOWN",
+      "name": "Lay Me Down",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DOUBLE-TUNA",
+      "name": "Double Tuna",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-RAINBOW",
+      "name": "Rainbow",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-MONSTER-INC",
+      "name": "Monster Inc",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-5-GUYS",
+      "name": "5 Guys",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ROOM-ALONE-605",
+      "name": "Room Alone 605",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-FIVE-O",
+      "name": "Five O",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-YELLOWTAIL-SASHIMI-5-PCS",
+      "name": "Yellowtail Sashimi (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-FIRE-ALBACORE-5-PCS",
+      "name": "Fire Albacore (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TWINSISTER-4-PCS",
+      "name": "Twinsister (4 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-ESCOLAR-JALAPENO-5-PCS",
+      "name": "Escolar Jalapeno (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-WASACCIO-5-PCS",
+      "name": "Salmon Wasaccio (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-TUNA-CARPACCIO-5-PCS",
+      "name": "Tuna Carpaccio (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SALMON-LOVER",
+      "name": "Salmon Lover",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRAGON-ROLL",
+      "name": "Dragon Roll",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SUPER-RAINBOW",
+      "name": "Super Rainbow",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-CATERPILLAR",
+      "name": "Caterpillar",
+      "category": "Happy Hour",
+      "priceMinor": 1295,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-YELLOWTAIL-JALAPENO-5-PCS",
+      "name": "Yellowtail Jalapeno (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1395,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-HAMACHI-CHILI-5-PCS",
+      "name": "Hamachi Chili (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1395,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-REFRESHING-YELLOWTAIL-5-PCS",
+      "name": "Refreshing Yellowtail (5 pcs)",
+      "category": "Happy Hour",
+      "priceMinor": 1395,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-MANGO-SALAD",
+      "name": "Mango Salad",
+      "category": "Happy Hour",
+      "priceMinor": 1395,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-SASHIMI-SALAD",
+      "name": "Sashimi Salad",
+      "category": "Happy Hour",
+      "priceMinor": 1395,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-WAKE-ME-UP",
+      "name": "Wake Me Up",
+      "category": "Happy Hour",
+      "priceMinor": 1395,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-SAKE-BOMB-COMBO",
+      "name": "Sake Bomb Combo",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 1495,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-HOUSE-SAKE-HOT-OR-COLD",
+      "name": "House Sake (Hot or Cold)",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 750,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-ASAHI",
+      "name": "Asahi",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 850,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-KIRIN-LIGHT",
+      "name": "Kirin Light",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 850,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-SAPPORO",
+      "name": "Sapporo",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 850,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-DRAFT-BEER-PITCHER",
+      "name": "Draft Beer Pitcher",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 1650,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    },
+    {
+      "sku": "EZZE-HAPPY-HOUR-DRINKS-DRAFT-BEER-COMBO",
+      "name": "Draft Beer Combo",
+      "category": "Happy Hour Drinks",
+      "priceMinor": 2195,
+      "sourcePage": 3,
+      "availability": {
+        "schedule": "happy-hour",
+        "requiresScheduleConfirmation": true
+      }
+    }
+  ],
+  "unresolved": [
+    {
+      "sku": "EZZE-APPETIZERS-FRIED-CALAMARI",
+      "reason": "Main menu prints no price. Happy Hour lists a separate 8.95 price."
+    },
+    {
+      "field": "happyHourSchedule",
+      "reason": "Published Happy Hour menu has no operating times."
+    },
+    {
+      "field": "tuesdayOpening",
+      "reason": "Homepage states Tuesday closed while All Day Special includes Tuesday."
+    },
+    {
+      "sku": "EZZE-LUNCH-SET-D",
+      "reason": "Set D prints add $1 after the roll choices. Confirm whether this applies to every choice or Spicy Tuna only."
+    }
+  ],
+  "policies": {
+    "lunchEndLocal": "15:00",
+    "mandatoryGratuityBps": 1800,
+    "mandatoryGratuityMinimumGuests": 6,
+    "substitutionPriceMinor": 200,
+    "specialRollPriceMinor": 1295,
+    "specialRollDays": {
+      "monday": [
+        "Hairgrass",
+        "Salmon Lovers",
+        "I Hate Monday",
+        "Sunrise on Grand"
+      ],
+      "tuesday": [
+        "911",
+        "Awaken",
+        "California Crunch"
+      ],
+      "wednesday": [
+        "Five O",
+        "Hot Rod",
+        "Rainbow",
+        "Wake Me Up"
+      ],
+      "thursday": [
+        "911",
+        "Super Cut",
+        "Room Alone 605",
+        "Ezze South Side"
+      ],
+      "friday": [
+        "Awaken",
+        "Monsters Inc.",
+        "Charlie Brown",
+        "Mr & Mrs Wong"
+      ],
+      "saturday": [
+        "Hot Rod",
+        "Hot Night",
+        "Double Tuna",
+        "Sorry Teacher"
+      ],
+      "sunday": [
+        "Rainbow",
+        "Super Cut",
+        "Sexy Ezze",
+        "Route 66"
+      ]
+    }
+  },
+  "images": [
+    {
+      "id": "ezze-logo",
+      "path": "fixtures/pos/images/ezze-logo.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/logo.jpg",
+      "sha256": "32e1d07dcd38d5d8fac6ca133bfb04d3b9d142d0937dfbdf43414ca027ba1315"
+    },
+    {
+      "id": "ezze-poke-ezze",
+      "path": "fixtures/pos/images/ezze-poke-ezze.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/poke-ezze.jpg",
+      "sha256": "a13fe97827aca1ef2283aaf89323ade20a578acb884b605aa7c7ba7221e51c62"
+    },
+    {
+      "id": "ezze-salmon-wasaccio",
+      "path": "fixtures/pos/images/ezze-salmon-wasaccio.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/gallery/Pic/Salmon%20Wasaccio.jpg",
+      "sha256": "632f8601aa5a4c9d31e5917d211a64a036ec10f7c120f3f5dd9a94c697f1d4c7"
+    },
+    {
+      "id": "ezze-sexy-ezze",
+      "path": "fixtures/pos/images/ezze-sexy-ezze.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/gallery/Pic/Sexy%20Ezze.jpg",
+      "sha256": "eff8a2e513797bcd50171693154014bcbf669e1e83fed7f1ce778499b7e85afa"
+    },
+    {
+      "id": "ezze-hot-night",
+      "path": "fixtures/pos/images/ezze-hot-night.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/gallery/Pic/Hot%20Night.jpg",
+      "sha256": "5266ddfdc66f30eaf61217ac404bbd3a461090a6de903cebaa5ffddb6ac7fa23"
+    },
+    {
+      "id": "ezze-onion-bomb",
+      "path": "fixtures/pos/images/ezze-onion-bomb.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/gallery/Pic/Onion%20Bomb.jpg",
+      "sha256": "e6da745e539f140cc9af758dcb0f3369a1efc5e804482bef656126c16b9f56b1"
+    },
+    {
+      "id": "ezze-greenie",
+      "path": "fixtures/pos/images/ezze-greenie.jpg",
+      "sourceUrl": "https://ezzesushi.com/img/gallery/Pic/Greenie.jpg",
+      "sha256": "085d1b1a09d0a8c12a3cda929d0aa58cf394fe92b806165ee647cf46b5629edc"
+    }
+  ],
+  "sourceRetrievedOn": "2026-11-29",
+  "sourceSha256": {
+    "1": "752c3915433137287195984be11057188c9b56a7fc8e8d24d203287096057872",
+    "2": "683dac6c19d26b16e305e6c9623073fc33d4e68614c398cc1ec58496b99678bf",
+    "3": "3d321e6372da371177bf8e41261f4f7aa1d4ef5a49064e6013c0b35b12602efd",
+    "4": "47169201e86e22ad486087c82a655b3417edb63f936c6e6cdbf395486b853c25"
+  },
+  "recipeStatus": "Restaurant ingredient quantities and costs have not been supplied. Demonstration inventory recipes must be labelled separately."
+}

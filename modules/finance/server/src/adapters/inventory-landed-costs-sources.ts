@@ -1,0 +1,8 @@
+import {nativeFinanceGuard,nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
+import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';import type {LandedCostRow} from '@erpx/inventory-server/public/landed-cost-contract';
+export function inventoryLandedCostSources(db:SqlDatabase){return {async postedReceipt(fulfillmentId:string,companyId:string,branchId:string | null,branchId2:string | null){return nativeFinanceReadFirst<LandedCostRow>('finance_rd_landed_cost_posted_receipt',[fulfillmentId,companyId,branchId,branchId2],db);},
+async creditAccounts(companyId:string,chart_id:string | number | null){return nativeFinanceReadAll<LandedCostRow>('finance_rd_landed_cost_credit_accounts', [companyId,chart_id], db);},
+async sourceReceipt(fulfillmentId:string,companyId:string,branchId:string | null,branchId2:string | null){return nativeFinanceReadFirst<LandedCostRow>('finance_rd_landed_cost_source_receipt',[fulfillmentId,companyId,branchId,branchId2],db);},
+async creditAccount(creditAccountId:string,companyId:string,chart_id:string | number | null){return nativeFinanceReadFirst<LandedCostRow>('finance_rd_landed_cost_credit_account', [creditAccountId,companyId,chart_id], db);},
+guardPostedReceipt(key:string,value:"receipt",fulfillmentId:string,version:string | number | null,companyId:string){return nativeFinanceGuard('finance_guard_landed_cost_posted_receipt',key,value,[fulfillmentId,version,companyId]);},
+async postingPeriods(companyId:string,cost_date:string | number | null,cost_date2:string | number | null){return nativeFinanceReadAll<LandedCostRow>('finance_rd_open_period_ids',[companyId,cost_date,cost_date2],db);}};}

@@ -1,0 +1,3 @@
+{
+  "ppRd42FourColOwnerProjection": "SELECT {cols} FROM {table}"
+}

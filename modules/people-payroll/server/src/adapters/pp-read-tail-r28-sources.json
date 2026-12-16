@@ -1,0 +1,3 @@
+{
+  "ppRd28SourceExistsById": "EXISTS(SELECT 1 FROM {table} s WHERE s.id={idSql}{extra})"
+}

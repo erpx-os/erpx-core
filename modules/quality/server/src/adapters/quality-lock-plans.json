@@ -1,0 +1,10 @@
+{
+  "quality_lock_attachment_specs": "LOCK TABLE inventory_quality_specs,inventory_quality_spec_metrics IN SHARE MODE",
+  "quality_lock_attachment_read_sources": "LOCK TABLE inventory_quality_holds,inventory_quality_specs,inventory_quality_spec_metrics,inventory_quality_inspections,inventory_quality_measurements,inventory_quality_inspection_attachments,inventory_quality_cancellations,inventory_quality_disposition_events,inventory_counts,inventory_count_lines,inventory_count_lot_lines IN SHARE ROW EXCLUSIVE MODE",
+  "quality_lock_commerce_holds": "LOCK TABLE inventory_quality_holds IN SHARE ROW EXCLUSIVE MODE",
+  "quality_lock_commerce_specs": "LOCK TABLE inventory_quality_specs,inventory_quality_spec_metrics,inventory_quality_disposition_events IN SHARE MODE",
+  "quality_lock_manufacturing_obligations": "LOCK TABLE inventory_quality_holds,inventory_quality_inspections,inventory_quality_alerts,inventory_quality_disposition_events IN SHARE MODE",
+  "quality_lock_purchase_sources": "LOCK TABLE inventory_quality_holds,inventory_quality_disposition_events,inventory_counts,inventory_count_lines,inventory_count_lot_lines IN SHARE MODE",
+  "quality_lock_sales_settlement": "LOCK TABLE inventory_quality_holds,inventory_quality_inspections,inventory_quality_disposition_events,inventory_quality_cancellations,inventory_quality_specs,inventory_quality_spec_metrics IN SHARE MODE",
+  "quality_lock_supply_obligations": "LOCK TABLE inventory_quality_holds,inventory_quality_inspections,inventory_quality_cancellations,inventory_quality_disposition_events,\ninventory_quality_alerts,inventory_quality_specs,inventory_quality_spec_metrics,inventory_quality_measurements,inventory_quality_inspection_attachments,command_receipts IN SHARE MODE"
+}

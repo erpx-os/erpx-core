@@ -1,0 +1,100 @@
+{
+  "selectHead": "SELECT {head}{tail}",
+  "crmCandidateSourceHead": "candidate.* FROM marketing_lead_candidates candidate\n JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version\n JOIN marketing_asset_events captured ON captured.asset_id=form.id AND captured.version=candidate.form_version AND captured.action='activate' AND captured.status='active'\n JOIN marketing_engagement_events submission ON submission.candidate_id=candidate.id AND submission.version=1 AND submission.event_type='form_submit'\n WHERE length(trim(candidate.consent_evidence))>=3",
+  "moduleMembershipMember": "(jsonb_array_length({prefix}modules_json::jsonb)=0 OR {prefix}modules_json::jsonb @> jsonb_build_array('marketing'::text))",
+  "moduleMembershipExistsHead": "1 FROM assignments{from} WHERE {prefix}id=? AND {member}",
+  "moduleMembershipAllowedHead": "{member} allowed ",
+  "moduleMembershipAllowedTail": "FROM assignments WHERE id=?",
+  "moduleMembershipAliasPrefix": "{alias}.",
+  "moduleMembershipAliasFrom": " {alias}",
+  "quotedColumn": "\"{column}\"",
+  "columnSeparator": ",",
+  "projectionFrom": " FROM {table}",
+  "recordScopeTuple": "{source}.company_id,COALESCE({source}.branch_id,?::text) branch_id,COALESCE({source}.department_id,?::text) department_id",
+  "recordScopeAuthority": "({scope}) {authority}",
+  "purchaseRows": {
+    "asset": {
+      "scope": "NULL::text branch_id,NULL::text department_id",
+      "witness": "(to_jsonb(asset)-'status'-'reviewed_by'-'version'-'updated_at')",
+      "source": "marketing_assets asset"
+    },
+    "candidate": {
+      "scope": "candidate.branch_id,candidate.department_id",
+      "witness": "(to_jsonb(candidate)-'status'-'crm_lead_id'-'reviewed_by'-'version'-'updated_at')",
+      "source": "({candidateSources}) candidate"
+    },
+    "campaign": {
+      "scope": "NULL::text branch_id,NULL::text department_id",
+      "witness": "to_jsonb(campaign)",
+      "source": "marketing_campaigns campaign"
+    },
+    "campaign-cost": {
+      "scope": "NULL::text branch_id,NULL::text department_id",
+      "witness": "to_jsonb(cost)",
+      "source": "marketing_campaign_costs cost JOIN marketing_campaigns campaign ON campaign.id=cost.campaign_id AND campaign.company_id=cost.company_id"
+    }
+  },
+  "purchaseRowsHead": "{id}.id,{id}.company_id,{scope},{witness} witness",
+  "purchaseRowsFrom": " FROM {source}",
+  "hospitalityCampaignColumns": [
+    "id",
+    "company_id",
+    "code",
+    "name",
+    "created_by",
+    "created_at",
+    "version"
+  ],
+  "hospitalityCampaignTable": "marketing_campaigns",
+  "lastAuditCampaignCostColumns": [
+    "id",
+    "company_id",
+    "campaign_id",
+    "journal_line_id",
+    "evidence",
+    "reviewed_by",
+    "created_at"
+  ],
+  "lastAuditCampaignCostTable": "marketing_campaign_costs",
+  "recordScopeWhere": "EXISTS({frame}marketing_source.id={id} AND marketing_source.company_id={company} AND {visible} AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?) AND (marketing_source.department_id IS NULL OR ?::text IS NULL OR marketing_source.department_id=?) AND {history}\n AND {authority} AND EXISTS({member}))",
+  "recordScopeSurfaces": {
+    "records": {
+      "id": "workspace_records.id",
+      "company": "workspace_records.company_id",
+      "type": "e.source_type"
+    },
+    "staff": {
+      "id": "staff_notifications.record_id",
+      "company": "staff_notifications.company_id",
+      "type": "staff_notifications.record_type"
+    },
+    "inbox": {
+      "id": "e.source_id",
+      "company": "e.company_id",
+      "type": "e.source_type"
+    }
+  },
+  "relevantSourceTypes": [
+    "marketing_asset",
+    "marketing_candidate",
+    "marketing_campaign",
+    "marketing_campaign_cost"
+  ],
+  "pointExistsTail": " FROM{gap}{source} WHERE {where}",
+  "purchaseUnionFrom": " FROM {from}",
+  "purchaseUnionSeparator": " UNION ALL ",
+  "sourceIdTables": [
+    "marketing_assets",
+    "marketing_lead_candidates",
+    "marketing_campaigns",
+    "marketing_campaign_costs"
+  ],
+  "clockBodyFrame": "{gap}({body})",
+  "clockNowMsSuffix": " now_ms",
+  "clockedReportFramePrefix": "WITH {clock} AS MATERIALIZED{body} ",
+  "clockedReportFrameTail": " FROM ({source}) {alias} CROSS JOIN {clock} WHERE ",
+  "sourceRowGuardFrame": "EXISTS({guard})",
+  "campaignExistsFrame": "EXISTS({plan})",
+  "candidatePointLockTail": "FOR UPDATE",
+  "nativePlanJsonbWitnessFrame": "({plan})::jsonb=?::jsonb"
+}

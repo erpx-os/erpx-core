@@ -1,8 +1,13 @@
 import { beforeAll, beforeEach, expect, it } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
-import { syncBillingTestFinance } from "@erpx/server-commerce/public/billing-test-finance";
-import { mirrorInvoice, type BillingJobEnv } from "@erpx/server-billing/public/billing-jobs";
-import type { StripeObject } from "@erpx/server-billing/public/billing-stripe";
+import { syncBillingTestFinance } from "@erpx/commerce-server/public/billing-test-finance";
+import { billingTestFinanceReady } from "@erpx/commerce-server/public/billing-test-finance-ready";
+import type { BillingJobEnv } from "@erpx/billing-server/public/billing-jobs";
+import type { BillingStripe, StripeObject } from "@erpx/billing-server/public/billing-stripe";
+import { createBillingJobs, type BillingJobRepository } from "@erpx/billing-server/application/jobs";
+import { nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
+import { advanceBilling } from "@erpx/billing-server/adapters/billing";
+import type { PoolClient } from "pg";
 
 const registry = {
   ERPX_RESOURCE_SLOTS: JSON.stringify([{ id: "h003", write: "H001_DB", read: "H001_READ_DB", files: "H001_FILES", internal: true }]),
@@ -19,6 +24,63 @@ const credit = (id: string, pre: number, post: number): StripeObject => ({
   id, livemode: false, invoice: local.stripe_id, status: "issued",
   pre_payment_amount: pre, post_payment_amount: post,
 });
+
+// The retired adapter wrapper built these ports from a PoolClient + env;
+// keep the same owner kinds and test-finance wiring for the application call.
+function jobRepository(c: PoolClient): BillingJobRepository {
+  return {
+    invoice: (v0) => nativeBillingOwnerQuery(c, "billing_rd_invoice_by_id", [v0]),
+    mirrorInvoiceState: (v0, v1, v2, v3, v4, v5, v6) => nativeBillingOwnerQuery(c, "mirror_invoice_state", [v0, v1, v2, v3, v4, v5, v6]),
+    releaseVoidedCosts: (v0) => nativeBillingOwnerQuery(c, "release_voided_costs", [v0]),
+    markVoidedPeriodIncomplete: (v0) => nativeBillingOwnerQuery(c, "mark_voided_period_incomplete", [v0]),
+    retainTestFinanceProjection: (v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10) => nativeBillingOwnerQuery(c, "retain_test_finance_projection", [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10]),
+    jobInvoice: (v0) => nativeBillingOwnerQuery(c, "billing_rd_invoice_by_id", [v0]),
+    jobAccount: (v0) => nativeBillingOwnerQuery(c, "billing_rd_account", [v0]),
+    retainJobProgress: (v0, v1) => nativeBillingOwnerQuery(c, "retain_job_progress", [v0, v1]),
+    retainStripeInvoice: (v0, v1) => nativeBillingOwnerQuery(c, "retain_stripe_invoice", [v0, v1]),
+    retainInvoiceMode: (v0, v1) => nativeBillingOwnerQuery(c, "retain_invoice_mode", [v0, v1]),
+    completeJob: (v0) => nativeBillingOwnerQuery(c, "complete_job", [v0]),
+    tryHoldingLock: (v0) => nativeBillingOwnerQuery(c, "billing_rd_advisory_try_lock", [v0]),
+    begin: () => nativeBillingOwnerQuery(c, "billing_rd_tx_begin", []),
+    commit: () => nativeBillingOwnerQuery(c, "billing_rd_tx_commit", []),
+    currentAccount: (v0) => nativeBillingOwnerQuery(c, "billing_rd_account", [v0]),
+    retainCurrentCard: (v0, v1) => nativeBillingOwnerQuery(c, "retain_current_card", [v0, v1]),
+    pendingJobs: (v0, v1) => nativeBillingOwnerQuery(c, "billing_rd_pending_jobs", [v0, v1]),
+    rescheduleJob: (v0, v1, v2, v3) => nativeBillingOwnerQuery(c, "reschedule_job", [v0, v1, v2, v3]),
+    pendingEvents: (v0, v1) => nativeBillingOwnerQuery(c, "billing_rd_pending_events", [v0, v1]),
+    eventInvoices: (v0, v1) => nativeBillingOwnerQuery(c, "billing_rd_event_invoices", [v0, v1]),
+    setupCustomer: (v0) => nativeBillingOwnerQuery(c, "billing_rd_account_customer", [v0]),
+    retainSetupState: (v0, v1) => nativeBillingOwnerQuery(c, "retain_setup_state", [v0, v1]),
+    verifiedSetupCustomer: (v0) => nativeBillingOwnerQuery(c, "billing_rd_account_customer", [v0]),
+    retainSetupCard: (v0, v1) => nativeBillingOwnerQuery(c, "retain_setup_card", [v0, v1]),
+    applyEvent: (v0, v1) => nativeBillingOwnerQuery(c, "apply_stripe_event", [v0, v1]),
+    rescheduleEvent: (v0, v1, v2) => nativeBillingOwnerQuery(c, "reschedule_stripe_event", [v0, v1, v2]),
+    staleInvoices: (v0, v1) => nativeBillingOwnerQuery(c, "billing_rd_stale_invoices", [v0, v1]),
+    paidTargetInvoices: (v0, v1) => nativeBillingOwnerQuery(c, "billing_rd_paid_target_invoices", [v0, v1]),
+    rollback: () => nativeBillingOwnerQuery(c, "billing_rd_tx_rollback", []),
+    unlockHolding: (v0) => nativeBillingOwnerQuery(c, "billing_rd_advisory_unlock", [v0]),
+    release: () => c.release(),
+    advance: (holdingId, now) => advanceBilling(c, holdingId, now),
+  };
+}
+
+async function mirrorInvoice(c: PoolClient, invoiceId: string, stripe: BillingStripe, now: number, jobEnv: BillingJobEnv) {
+  const repository = jobRepository(c);
+  const ports: Parameters<typeof createBillingJobs>[0] = {
+    accountHoldings: async () => ({ rows: [], rowCount: null }),
+    legacyEvents: async () => ({ rows: [], rowCount: null }),
+    now: Date.now,
+    stripe,
+    promptpay: false,
+    session: async () => repository,
+    errorCode: (error) => error instanceof Error ? error.message : "STRIPE_UNAVAILABLE",
+    financeReady: () => billingTestFinanceReady(jobEnv),
+    syncFinance: (localInvoice, s, notes, at) => syncBillingTestFinance(jobEnv, localInvoice, s, notes, at),
+    applyLegacyEvent: async () => {},
+    retryLegacy: async () => {},
+  };
+  return createBillingJobs(ports).mirrorInvoice(repository, invoiceId, stripe, now, Boolean(jobEnv));
+}
 
 beforeAll(async () => {
   await applyMigrations(env.H001_DB, env.STAFF_TEST_MIGRATIONS);

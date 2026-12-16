@@ -1,10 +1,10 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
-import { archivedPeopleDirectory, holdingDirectorySelection, holdingPeopleDirectory } from "@erpx/server-organization/public/holding-people-directory";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
+import { archivedPeopleDirectory, holdingDirectorySelection } from "@erpx/organization-server/public/holding-people-directory";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { applyMigrations, env } from "../../support/runtime-env";
 
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({
   holdingBindingBySlug: async (slug: string) => {
     if (slug === "test") return { id: "h001", slug, displayName: "Test Holding" };
     if (slug === "other") return { id: "h002", slug, displayName: "Other Holding" };
@@ -21,7 +21,7 @@ let fixture: Awaited<ReturnType<typeof seedExpenseCompany>>;
 beforeAll(async () => { await applyMigrations(db, env.STAFF_TEST_MIGRATIONS); });
 beforeEach(async () => { fixture = await seedExpenseCompany(db, env.H001_FILES); });
 
-it("resolves the same active targets as the public Holding directory", async () => {
+it("resolves seeded active Company, Organization, position, level, and employee targets", async () => {
   const other = await seedExpenseCompany(db, env.H001_FILES);
   const positionId = `${fixture.company}-selected-position`;
   await db.prepare(`INSERT INTO organization_positions
@@ -29,28 +29,25 @@ it("resolves the same active targets as the public Holding directory", async () 
     VALUES(?,?,?,?,?,?,?,1,1)`)
     .bind(positionId, fixture.company, fixture.branch, fixture.department,
       "Selected position", `${fixture.company}-level-1`, "fixture").run();
-  const directory = await holdingPeopleDirectory(fixture.claimant);
-  for (const company of directory.companies) {
+  for (const company of [fixture.company, other.company]) {
     for (const kind of ["company", "unassigned"] as const) {
-      expect(await holdingDirectorySelection(fixture.claimant, { kind, id: company.id })).toEqual({ companyId: company.id });
+      expect(await holdingDirectorySelection(fixture.claimant, { kind, id: company })).toEqual({ companyId: company });
     }
   }
-  for (const node of directory.nodes.filter(node => node.kind !== "company")) {
-    const kind = node.kind === "headquarters" ? "branch" : node.kind as "branch" | "department" | "team";
-    expect(await holdingDirectorySelection(fixture.claimant, { kind, id: node.id })).toEqual({ companyId: node.companyId });
+  for (const target of [
+    { kind: "branch", id: fixture.branch },
+    { kind: "department", id: fixture.department },
+    { kind: "position", id: positionId },
+    { kind: "level", id: `${fixture.company}-level-1` },
+  ] as const) {
+    expect(await holdingDirectorySelection(fixture.claimant, target)).toEqual({ companyId: fixture.company });
   }
-  for (const item of directory.positions) {
-    expect(await holdingDirectorySelection(fixture.claimant, { kind: "position", id: item.id })).toEqual({ companyId: item.companyId });
-  }
-  for (const item of directory.levels) {
-    expect(await holdingDirectorySelection(fixture.claimant, { kind: "level", id: item.id })).toEqual({ companyId: item.companyId });
-  }
-  for (const person of directory.people) {
-    expect(await holdingDirectorySelection(fixture.claimant, { kind: "person", id: person.engagementId })).toEqual({
-      companyId: person.companyId,
-      person: { id: person.engagementId, personId: person.personId, engagementId: person.engagementId, companyId: person.companyId },
-    });
-  }
+  const personId = `person-${fixture.head.userId}`;
+  const engagementId = `eng-${fixture.head.userId}`;
+  expect(await holdingDirectorySelection(fixture.claimant, { kind: "person", id: engagementId })).toEqual({
+    companyId: fixture.company,
+    person: { id: engagementId, personId, engagementId, companyId: fixture.company },
+  });
   expect(await holdingDirectorySelection(fixture.claimant, { kind: "department", id: fixture.branch })).toBeNull();
   expect(await holdingDirectorySelection(fixture.claimant, { kind: "person", id: `person-${fixture.head.userId}` })).toBeNull();
   await db.prepare("UPDATE organization_nodes SET status='suspended' WHERE id=?").bind(other.company).run();

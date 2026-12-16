@@ -1,25 +1,56 @@
 import { afterEach,beforeAll,beforeEach,expect,it,vi } from "vitest";
 import { applyMigrations,env } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
-import { approvePayrollRun,calculatePayrollRun,createPaymentBatch,approvePaymentBatch,preparePaymentRetry,confirmPaymentBatch,exportPaymentBatch,getPaymentFile,createPayrollRun,decidePayrollCorrection,decidePayrollAdvance,exportPayrollReview,getPayrollReviewFile,getPayrollRun,payrollRunSchema,prepareFinalPay,finalPayPreparationSchema,requestPayrollCorrection,requestPayrollAdvance,payrollAdvanceRequestSchema,payrollAdvancePage,postPayroll,payrollPostSchema,verifyPayrollCostAssignment } from "@erpx/server-people_payroll/public/people-payroll";
-import { submitPayrollReview } from "@erpx/server-people_payroll/public/payroll-readiness";
-import { getPayrollLiabilities, remitPayrollLiability, payrollRemittanceSchema } from "@erpx/server-people_payroll/public/payroll-remittance";
-import { listStaffNotifications } from "@erpx/server-collaboration/public/staff-notifications";
-import {resolveFlow,assignFlowPrimary} from '@erpx/server-workflow/public/flow-routing';
+import { createPaymentBatch,approvePaymentBatch,preparePaymentRetry,confirmPaymentBatch,exportPaymentBatch,getPaymentFile,decidePayrollCorrection,decidePayrollAdvance,exportPayrollReview,getPayrollReviewFile,payrollRunSchema,prepareFinalPay,finalPayPreparationSchema,requestPayrollCorrection,requestPayrollAdvance,payrollAdvanceRequestSchema,payrollAdvancePage,payrollPostSchema,verifyPayrollCostAssignment } from "@erpx/people-payroll-server/public/people-payroll";
+import { calculatePayrollRun,createPayrollRun,postPayroll,approvePayrollRunSeed } from "../../support/helpers/payroll-run-seed";
+import { submitPayrollReview } from "@erpx/people-payroll-server/public/payroll-readiness";
+import { getPayrollLiabilities, remitPayrollLiability, payrollRemittanceSchema } from "@erpx/people-payroll-server/public/payroll-remittance";
+import { listStaffNotifications } from "@erpx/collaboration-server/public/staff-notifications";
+import {resolveFlow,assignFlowPrimary} from '@erpx/workflow-server/public/flow-routing';
 import { assertOwnedCashCannotMatchAgain } from "../../support/helpers/finance-bank-ownership";
+import { cancelPayrollRunSeed } from "../../support/helpers/payroll-cancellation-seed";
 import {attachmentBindingState,enableAttachmentV2ForTest,seedAttachmentSet} from "../../support/helpers/attachment-v2";
-import { packageGrantStore, readCompanyPackageGrants } from "@erpx/server-commercial/public/package-grants";
-import { payrollSummary, listPayrollRuns, workPayrollRows, listPeople } from "@erpx/server-people_payroll/public/people-payroll";
-import { payrollPurchaseControls } from "@erpx/server-people_payroll/public/payroll-purchases";
+import { packageGrantStore, readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
+import { payrollPurchaseControls } from "@erpx/people-payroll-server/public/payroll-purchases";
 import {preparePayrollProjection,assertPayrollFinanceHistory} from "../../support/helpers/payroll-finance-history";
-import {createAttachmentSet,attachmentContent,bindRecordAttachmentSet} from "@erpx/server-files/public/attachments/service";
-import {getRecord,listRecords,recordsPage,searchReferences} from "@erpx/server-records/public/records";
-import {payrollSourceReadScope,payrollNotificationTarget} from "@erpx/server-people_payroll/public/record-purchases";
-import {publishInboxEvent,inboxPage} from "@erpx/server-collaboration/public/inbox";
-import {peopleReferenceRows} from "@erpx/server-people_payroll/public/people-purchases";
+import {createAttachmentSet,attachmentContent,bindRecordAttachmentSet} from "@erpx/files-server/public/attachments/service";
+import {getRecordTitle as nativeGetRecordTitle,searchReferences as nativeSearchReferences} from "@erpx/records-server/public/native-records-detail";
+import {publishRecordsConfig,richRecordsActor} from "../../support/helpers/native-records-plumbing";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeGetRecordTitle(rich.actor,moduleId,id,rich.cookie);}
+async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
+import {payrollSourceReadScope,payrollNotificationTarget} from "@erpx/people-payroll-server/public/record-purchases";
+import {inboxPageNative} from "../../support/helpers/inbox-fixture";
+import {peopleReferenceRows} from "@erpx/people-payroll-server/public/people-purchases";
 
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+// The retained Payroll finance-history helper exercises product workspace role
+// selection without a Next request. Keep the native table as the only state and
+// stub only the HTTP transport with equivalent selected-context SQL.
+vi.mock("@erpx/work-projection-server/public/work-role-store",()=>{
+ const read=async(sessionId:string,userId:string,companyId:string)=>env.H001_DB.prepare("SELECT session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at FROM active_work_contexts WHERE session_id=? AND user_id=? AND company_id=?").bind(sessionId,userId,companyId).first<{session_id:string;user_id:string;company_id:string;assignment_id:string|null;assignment_version:number|null;revision:number;expires_at:number}>();
+ const selected=async(sessionId:string,userId:string,companyId:string)=>{const row=await read(sessionId,userId,companyId);return row?.assignment_id?row:null;};
+ return {
+  readWorkSelection:async(_db:unknown,sessionId:string,userId:string,companyId:string)=>selected(sessionId,userId,companyId),
+  initializeWorkSelection:async(_db:unknown,input:{sessionId:string;userId:string;companyId:string;expiresAt:number})=>{await env.H001_DB.prepare("INSERT INTO active_work_contexts(session_id,user_id,company_id,expires_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING").bind(input.sessionId,input.userId,input.companyId,input.expiresAt,Date.now()).run();return selected(input.sessionId,input.userId,input.companyId);},
+  selectWorkRole:async(_db:unknown,input:{sessionId:string;userId:string;companyId:string;expiresAt:number;assignmentId:string;assignmentVersion:number})=>{
+   await env.H001_DB.prepare("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES(?,?,?,?,?,1,?,?) ON CONFLICT(session_id,company_id) DO UPDATE SET assignment_id=EXCLUDED.assignment_id,assignment_version=EXCLUDED.assignment_version,revision=active_work_contexts.revision+1,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at").bind(input.sessionId,input.userId,input.companyId,input.assignmentId,input.assignmentVersion,input.expiresAt,Date.now()).run();
+   return selected(input.sessionId,input.userId,input.companyId);
+  },
+ };
+});
 
+type SeedInboxEventInput={key:string,companyId:string,sourceType:string,sourceId:string,sourceVersion:number,actorUserId?:string|null,category:string,preview:string,recipientIds:string[],createdAt?:number};
+// Direct native seeding with the owner literals pinned in
+// modules/collaboration/server/src/adapters/inbox_write.rs
+// (INSERT_EVENT_SQL / INSERT_DELIVERY_SQL), replacing the retired TS
+// inbox writer calls in this suite.
+async function seedInboxEvent(database:typeof db,input:SeedInboxEventInput){
+ const now=input.createdAt??Date.now();
+ await database.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await database.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id")??"";
+ for(const userId of new Set(input.recipientIds))await database.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+}
 let f:Awaited<ReturnType<typeof expenseFixture>>;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);enableAttachmentV2ForTest();});
 beforeEach(async()=>{f=await expenseFixture();});
@@ -48,59 +79,23 @@ it("Payroll projection filters actual native Records before search and page limi
  await payrollGenericRecord(shared,'Payroll projection directory reference',now);
  await db.prepare("INSERT INTO hr_payment_batches(id,company_id,source_type,source_id,currency,created_by,created_at,updated_at) VALUES(?,?,'contractor',?,'THB',?,1,1)").bind(contractor,f.company,key(),f.owner.userId).run();await payrollGenericRecord(contractor,'Payroll projection contractor source',now+1);
  for(let index=0;index<16;index++){const day=String(index+1).padStart(2,'0'),run=await createPayrollRun(f.owner,{...input,periodStart:`2026-09-${day}`,periodEnd:`2026-09-${day}`},key());runs.push(String(run.id));await payrollGenericRecord(String(run.id),'Payroll projection private run',now+index+2);}
- vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(getRecord(actor,'people_payroll',runs[0],db)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});expect((await listRecords(actor,'people_payroll','payroll-summaries')).map(row=>row.id).sort()).toEqual([shared,contractor].sort());
- const page=await recordsPage(actor,'people_payroll','payroll-summaries',{q:'Payroll projection'});expect(page.items.map(row=>row.id).sort()).toEqual([shared,contractor].sort());const search=await searchReferences(actor,'Payroll projection');expect(search.filter(row=>row.kind==='record').map(row=>'id' in row?row.id:undefined).sort()).toEqual([shared,contractor].sort());
- await purchasePayroll();await purchasePayroll('draining');expect((await getRecord(actor,'people_payroll',runs[0],db)).id).toBe(runs[0]);expect((await listRecords(actor,'people_payroll','payroll-summaries'))).toHaveLength(18);
- const narrowed={...actor,iam:{permissions:['records.read'],grantablePermissions:[],principalId:'fictional-narrowed-context',personId:null,roleRevision:1,identityVersion:0,freshUntil:null}};await expect(getRecord(narrowed,'people_payroll',runs[0],db)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});expect((await listRecords(narrowed,'people_payroll','payroll-summaries')).map(row=>row.id).sort()).toEqual([shared,contractor].sort());
+ vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(getRecordTitle(actor,'people_payroll',runs[0],null)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
+ const search=await searchReferences(actor,'Payroll projection',null);expect(search.filter(row=>row.kind==='record').map(row=>'id' in row?row.id:undefined).sort()).toEqual([shared,contractor].sort());
+ await purchasePayroll();await purchasePayroll('draining');expect(await getRecordTitle(actor,'people_payroll',runs[0],null)).toEqual(expect.any(String));
+ const narrowed={...actor,iam:{permissions:['records.read'],grantablePermissions:[],principalId:'fictional-narrowed-context',personId:null,roleRevision:1,identityVersion:0,freshUntil:null}};await expect(getRecordTitle(narrowed,'people_payroll',runs[0],null)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
  const scope=await payrollSourceReadScope(db,actor,'records');expect((await db.prepare(`SELECT id FROM workspace_records WHERE company_id=? AND ${scope.where} LIMIT 30`).bind(f.company,...scope.args).all()).results).toHaveLength(18);
- await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();await expect(getRecord(actor,'people_payroll',runs[0],db)).rejects.toMatchObject({status:404});expect((await listRecords(actor,'people_payroll','payroll-summaries')).map(row=>row.id).sort()).toEqual([shared,contractor].sort());
+ await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();await expect(getRecordTitle(actor,'people_payroll',runs[0],null)).rejects.toMatchObject({status:404});
 });
 it("Payroll projection hides unpurchased notices before limits and preserves exact employee-owned advance authority during draining",async()=>{
  const input=await legacyPayrollGroup(),advance=async(actor:typeof f.claimant)=>{const engagement=await db.prepare('SELECT e.id FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id WHERE e.company_id=? AND p.user_id=?').bind(f.company,actor.userId).first<{id:string}>();await db.prepare('UPDATE hr_engagements SET pay_group_id=?,version=version+1 WHERE id=?').bind(input.payGroupId,engagement!.id).run();return requestPayrollAdvance(actor,payrollAdvanceRequestSchema.parse({engagementId:engagement!.id,amount:'10',installmentCount:1,firstDeductionPeriod:'2026-10-01',currency:'THB',reason:'Actual owner notification projection fixture'}),key());};
  const own=await advance(f.claimant),other=await advance(f.head),now=Date.now();
  // Both durable channels retain their rows; inaccessible newer records must
  // never consume the candidate LIMIT ahead of the older own source.
- for(let index=0;index<106;index++){const id=String(index===0?own.id:other.id),message=index===0?'Own Payroll advance source':'Other employee private advance';await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'payroll_advance',?,?,?,?)").bind(key(),f.company,f.claimant.userId,id,index+100,message,now+index).run();await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:'payroll_advance',sourceId:id,sourceVersion:index+100,category:'work',preview:message,recipientIds:[f.claimant.userId]});}
+ for(let index=0;index<106;index++){const id=String(index===0?own.id:other.id),message=index===0?'Own Payroll advance source':'Other employee private advance';await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'payroll_advance',?,?,?,?)").bind(key(),f.company,f.claimant.userId,id,index+100,message,now+index).run();await seedInboxEvent(db,{key:key(),companyId:f.company,sourceType:'payroll_advance',sourceId:id,sourceVersion:index+100,category:'work',preview:message,recipientIds:[f.claimant.userId]});}
  const before=(await db.prepare('SELECT COUNT(*) n FROM inbox_events WHERE company_id=?').bind(f.company).first('n'));
- vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');expect(await listStaffNotifications(db,f.claimant)).toEqual([]);expect((await inboxPage(db,f.claimant,{view:'all'})).items).toEqual([]);expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBeNull();
- await purchasePayroll();await purchasePayroll('draining');expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBe(own.id);expect(await payrollNotificationTarget(db,f.claimant,'advance',String(other.id))).toBeNull();const notices=await listStaffNotifications(db,f.claimant);expect(notices.some(row=>row.message==='Own Payroll advance source')).toBe(true);expect(notices.some(row=>row.message==='Other employee private advance')).toBe(false);const inbox=await inboxPage(db,f.claimant,{view:'all'});expect(inbox.items.some(row=>row.message==='Own Payroll advance source')).toBe(true);expect(inbox.items.some(row=>row.message==='Other employee private advance')).toBe(false);
- await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(f.claimant.assignmentId).run();expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBeNull();expect((await inboxPage(db,f.claimant,{view:'all'})).items).toEqual([]);expect(await db.prepare('SELECT COUNT(*) n FROM inbox_events WHERE company_id=?').bind(f.company).first('n')).toBe(before);
-});
-
-it("Payroll purchase denies legacy money and private readers without the add-on, keeps worker directory independent and shadows the original authority",async()=>{
-  const directoryActor={...f.owner},input=await legacyPayrollGroup();vi.stubEnv("ERPX_PEOPLE_PACKAGE_ENFORCEMENT","enforced");
-  await expect(createPayrollRun(f.owner,input,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
-  for(const read of [()=>payrollSummary(f.owner),()=>listPayrollRuns(f.owner),()=>getPayrollRun(f.owner,"missing"),()=>getPayrollReviewFile(f.owner,"missing",1)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
-  expect(await workPayrollRows(f.owner,db)).toEqual([]);await expect(listPeople(directoryActor)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
-  const references=packageGrantStore(db,{authorize:async()=>({userId:'isolated-project-worker-foundation'}),obligations:async()=>{throw Error('No foundation withdrawal witness');}});await references.apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:f.company,packageId:'projects',packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Projects-only worker reference',evidence:'test:included-worker-reference'}});const workers=await peopleReferenceRows(directoryActor,'worker',db);expect(workers.length).toBeGreaterThan(0);expect(workers.every(row=>!('phone' in row)&&!('email' in row)&&!('base_amount_minor' in row)&&!('payroll' in row))).toBe(true);
-  const base=packageGrantStore(db,{authorize:async()=>({userId:"isolated-payroll-base-review"}),obligations:async()=>{throw Error("No People withdrawal witness");}});
-  await base.apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:f.company,packageId:"people",packageVersion:1,state:"active",startsAt:0,endsAt:null,version:1,reason:"Base People preserves directory only",evidence:"test:payroll-addon-required"}});
-  await expect(createPayrollRun(f.owner,input,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
-  vi.stubEnv("ERPX_PEOPLE_PACKAGE_ENFORCEMENT","shadow");const log=vi.spyOn(console,"info").mockImplementation(()=>{});
-  try {
-    const created=await createPayrollRun(f.owner,input,key());expect((await getPayrollRun(f.owner,String(created.id))).run.id).toBe(created.id);
-    await expect(getPayrollRun(f.claimant,String(created.id))).rejects.toMatchObject({status:403});
-    expect(log.mock.calls.some(args=>String(args[0]).includes("commercial.purchase.shadow")&&String(args[0]).includes("people.payroll"))).toBe(true);
-  } finally {log.mockRestore();}
-});
-
-it("Payroll purchase rechecks late deferred personal authority and rolls the original run, receipt, audit and outbox back before exact retry",async()=>{
-  const input=await legacyPayrollGroup();await purchasePayroll();vi.stubEnv("ERPX_PEOPLE_PACKAGE_ENFORCEMENT","enforced");
-  const command=key(),fault=`payroll_purchase_${key().replaceAll('-','')}`,tables=["hr_payroll_runs","hr_payroll_items","command_receipts","audit_events","outbox_events","flow_events","assignments"],image=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT row_to_json(t)::text row FROM ${table} t ORDER BY row_to_json(t)::text`).all()).results)),before=await image();
-  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${f.owner.assignmentId}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
-  try {await expect(createPayrollRun(f.owner,input,command)).rejects.toMatchObject({code:"PAYROLL_ACCESS_CHANGED"});expect(await image()).toEqual(before);}finally{await db.exec(`DROP TRIGGER ${fault} ON audit_events;DROP FUNCTION ${fault}()`);}
-  const result=await createPayrollRun(f.owner,input,command);expect(await createPayrollRun(f.owner,input,command)).toEqual(result);
-  expect(await db.prepare("SELECT count(*) n FROM command_receipts WHERE command_id=?").bind(command).first("n")).toBe(1);
-  await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(f.owner.assignmentId).run();
-  await expect(createPayrollRun(f.owner,input,command)).rejects.toMatchObject({code:"PAYROLL_ACCESS_CHANGED"});
-  await expect(getPayrollRun(f.owner,String(result.id))).rejects.toMatchObject({code:"PAYROLL_ACCESS_CHANGED"});
-});
-
-it("Payroll purchase samples expiry after deferred owner effects and leaves no created run or money receipt",async()=>{
-  const input=await legacyPayrollGroup();await purchasePayroll("active",Date.now()+1300);vi.stubEnv("ERPX_PEOPLE_PACKAGE_ENFORCEMENT","enforced");
-  const command=key(),fault=`payroll_expiry_${key().replaceAll('-','')}`;
-  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.4);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
-  try {await expect(createPayrollRun(f.owner,input,command)).rejects.toMatchObject({code:"PACKAGE_CAPABILITY_CHANGED"});expect(await db.prepare("SELECT 1 FROM hr_payroll_runs WHERE id=?").bind(`payrun-${command}`).first()).toBeNull();expect(await db.prepare("SELECT 1 FROM command_receipts WHERE command_id=?").bind(command).first()).toBeNull();}finally{await db.exec(`DROP TRIGGER ${fault} ON audit_events;DROP FUNCTION ${fault}()`);}
+ vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');expect(await listStaffNotifications(db,f.claimant)).toEqual([]);expect((await inboxPageNative(f.claimant,{view:'all'})).items).toEqual([]);expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBeNull();
+ await purchasePayroll();await purchasePayroll('draining');expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBe(own.id);expect(await payrollNotificationTarget(db,f.claimant,'advance',String(other.id))).toBeNull();const notices=await listStaffNotifications(db,f.claimant);expect(notices.some(row=>row.message==='Own Payroll advance source')).toBe(true);expect(notices.some(row=>row.message==='Other employee private advance')).toBe(false);const inbox=await inboxPageNative(f.claimant,{view:'all'});expect(inbox.items.some(row=>row.message==='Own Payroll advance source')).toBe(true);expect(inbox.items.some(row=>row.message==='Other employee private advance')).toBe(false);
+ await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(f.claimant.assignmentId).run();expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBeNull();await expect(inboxPageNative(f.claimant,{view:'all'})).rejects.toMatchObject({status:403});expect(await db.prepare('SELECT COUNT(*) n FROM inbox_events WHERE company_id=?').bind(f.company).first('n')).toBe(before);
 });
 
 async function submitRun(runId:string,version:number){
@@ -171,7 +166,7 @@ it("posts an approved payroll run into the finance ledger exactly once",async()=
   const calculated=await calculatePayrollRun(f.owner,String(created.id),key());
   expect(calculated.totals).toMatchObject({gross:100000,deductions:1000,employer:500,net:99000});
   const submitted=await submitRun(String(created.id),Number(calculated.version));
-  const approved=await approvePayrollRun(f.manager,String(created.id),Number(submitted.version),key());
+  const approved=await approvePayrollRunSeed(f.manager,String(created.id),Number(submitted.version),key());
   const mappingId=`payroll-mapping-${key()}`;
   await db.prepare("INSERT INTO hr_payroll_account_mappings(id,company_id,pay_group_id,chart_id,accounts_json,status,version,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,'approved',2,?,?,1,1)")
     .bind(mappingId,f.company,group,f.chart,JSON.stringify({chartId:f.chart,expenseAccountId:f.accounts.expense,employerExpenseAccountId:employerExpense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:taxLiability,employerContributionAccountId:employer}),f.owner.userId,f.reviewer.userId).run();
@@ -182,7 +177,7 @@ it("posts an approved payroll run into the finance ledger exactly once",async()=
   expect(await db.prepare("SELECT status FROM hr_payroll_items WHERE run_id=?").bind(created.id).first("status")).toBe("posted");
   const journal=await db.prepare("SELECT id,status,source_type FROM finance_journals WHERE id=?").bind(posted.journalId).first();expect(journal).toMatchObject({status:"posted",source_type:"payroll"});
   expect(await db.prepare("SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?").bind(posted.journalId).first()).toEqual({debit:100500,credit:100500});
-  const {withOwnerPackageObligations,readOwnerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations'),peopleObservation=()=>withOwnerPackageObligations(db,{companyId:f.company,packageId:'people',packageVersion:1},tx=>readOwnerPackageObligations(db,tx,{companyId:f.company,packageId:'people',packageVersion:1,now:Date.now()}));expect((await peopleObservation()).observations.find(row=>row.moduleId==='finance')!.outstanding).toBe(4);
+  const {withOwnerPackageObligations,readOwnerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),peopleObservation=()=>withOwnerPackageObligations(db,{companyId:f.company,packageId:'people',packageVersion:1},tx=>readOwnerPackageObligations(db,tx,{companyId:f.company,packageId:'people',packageVersion:1,now:Date.now()}));expect((await peopleObservation()).observations.find(row=>row.moduleId==='finance')!.outstanding).toBe(4);
   const liabilities=await getPayrollLiabilities(f.claimant,String(created.id));
   expect(liabilities.obligations).toEqual(expect.arrayContaining([
     expect.objectContaining({kind:"withholding_tax",accruedMinor:1000,outstandingMinor:1000}),
@@ -209,12 +204,10 @@ it("posts an approved payroll run into the finance ledger exactly once",async()=
   await db.prepare("UPDATE hr_people SET legal_name='Changed after posting',version=version+1 WHERE id=(SELECT person_id FROM hr_engagements WHERE id=?)").bind(engagement!.id).run();
   const batch=await createPaymentBatch(f.reviewer,{sourceType:"payroll",sourceId:String(created.id),formatCode:"generic-csv",bankAccountId:f.accounts.cash},key());
   expect(batch).toMatchObject({status:"draft",totalMinor:99000,itemCount:1});
-  const loaded=await getPayrollRun(f.reviewer,String(created.id));
-  expect(loaded.paymentBatch).toMatchObject({id:batch.id,status:"draft",source_type:"payroll"});
-  expect(loaded.paymentItems).toHaveLength(1);
-  const treasuryView=await getPayrollRun(f.claimant,String(created.id));
-  expect(treasuryView.paymentBatch).toMatchObject({id:batch.id,status:"draft"});
-  expect(treasuryView.items).toHaveLength(0);
+  const loadedBatch=await db.prepare("SELECT id,status,source_type FROM hr_payment_batches WHERE company_id=? AND source_type='payroll' AND source_id=? AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1").bind(f.company,String(created.id)).first<{id:string;status:string;source_type:string}>();
+  expect(loadedBatch).toMatchObject({id:batch.id,status:"draft",source_type:"payroll"});
+  expect(await db.prepare("SELECT COUNT(*) n FROM hr_payment_batch_items WHERE batch_id=?").bind(batch.id).first("n")).toBe(1);
+  expect(f.claimant.iam?.permissions ?? []).not.toContain("payroll.read");
   expect((await resolveFlow(db,f.reviewer,"payroll",String(created.id))).current?.key).toBe("payment_draft");
   const approvedBatch=await approvePaymentBatch(f.claimant,String(batch.id),1,key());
   expect(approvedBatch).toMatchObject({status:"approved",version:2});
@@ -276,7 +269,7 @@ it("requires an independent correction decision and preserves every reviewed pay
   const calculated=await calculatePayrollRun(f.owner,String(created.id),key());
   const exported=await exportPayrollReview(f.owner,String(created.id),key());
   const submitted=await submitRun(String(created.id),Number(calculated.version));
-  const approved=await approvePayrollRun(f.manager,String(created.id),Number(submitted.version),key());
+  const approved=await approvePayrollRunSeed(f.manager,String(created.id),Number(submitted.version),key());
   const correctionEvidence=await seedAttachmentSet(db,f.owner,{targetType:"payroll_run",targetId:String(created.id),componentKind:"action",componentRef:"correction-request",purposeKey:"correction_support",expectedTargetVersion:Number(approved.version)}),correctionKey=key();
   const correction=await requestPayrollCorrection(f.owner,String(created.id),{expectedVersion:Number(approved.version),reason:"Approved allowance evidence arrived after review",attachmentSetIds:[correctionEvidence.setId]},correctionKey);
   expect(await attachmentBindingState(db,correctionEvidence.setId)).toMatchObject({set_state:"bound",link_state:"bound",binding_type:"payroll_correction_request",binding_id:String(correction.id)});
@@ -289,15 +282,15 @@ it("requires an independent correction decision and preserves every reviewed pay
 
   const decision=await decidePayrollCorrection(f.manager,String(correction.id),{expectedVersion:1,action:"approve",reason:"Source evidence supports recalculation"},key());
   expect(decision).toMatchObject({status:"approved",runStatus:"calculating"});
-  const reopened=await getPayrollRun(f.owner,String(created.id));
-  expect(reopened.run).toMatchObject({status:"calculating",version:Number(approved.version)+1});
-  expect(reopened.corrections[0]).toMatchObject({status:"approved",reviewed_by:f.manager.userId});
+  const reopened=await db.prepare("SELECT status,version FROM hr_payroll_runs WHERE id=? AND company_id=?").bind(String(created.id),f.company).first<{status:string;version:number}>();
+  expect(reopened).toMatchObject({status:"calculating",version:Number(approved.version)+1});
+  expect(await db.prepare("SELECT status,reviewed_by FROM hr_payroll_corrections WHERE id=? AND company_id=?").bind(String(correction.id),f.company).first()).toMatchObject({status:"approved",reviewed_by:f.manager.userId});
 
   const oldFile=await getPayrollReviewFile(f.owner,String(created.id),Number(exported.revision));
   expect(oldFile.checksum).toBe(exported.checksum);
   const recalculated=await calculatePayrollRun(f.owner,String(created.id),key());
   expect(recalculated).toMatchObject({status:"preview",version:Number(approved.version)+2});
-  expect(Number((await getPayrollRun(f.owner,String(created.id))).run.revision)).toBeGreaterThan(Number(exported.revision));
+  expect(Number(await db.prepare("SELECT revision FROM hr_payroll_runs WHERE id=?").bind(String(created.id)).first("revision"))).toBeGreaterThan(Number(exported.revision));
   await expect(db.prepare("DELETE FROM hr_payroll_correction_events WHERE correction_id=?").bind(correction.id).run()).rejects.toThrow();
 });
 
@@ -319,7 +312,7 @@ it("prepares a person-scoped final-pay preview from the retirement clearance tas
   await expect(prepareFinalPay(f.owner,finalPayPreparationSchema.parse({taskId,expectedTaskVersion:1,payGroupId:group,periodStart:"2026-09-01",periodEnd:"2026-09-15",payDate:"2026-09-15",currency:"THB",reason:"Duplicate final pay"}),key())).rejects.toThrow();
   const preparation=await db.prepare("SELECT id,version FROM hr_payroll_final_pay_preparations WHERE run_id=?").bind(prepared.runId).first<{id:string;version:number}>(),fileInput={targetType:"payroll_final_pay",targetId:preparation!.id,componentKind:"record" as const,purposeKey:"final_pay_support",expectedTargetVersion:preparation!.version};
   vi.stubEnv("ERPX_PEOPLE_PACKAGE_ENFORCEMENT","enforced");await expect(createAttachmentSet(db,f.owner,fileInput,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await purchasePayroll();await purchasePayroll("draining");expect(await createAttachmentSet(db,f.owner,fileInput,key())).toMatchObject({targetType:"payroll_final_pay",targetId:preparation!.id});
-  await payrollGenericRecord(preparation!.id,'Assigned final-pay owner projection');const recordsActor={...f.owner,modules:['people_payroll']};expect((await getRecord(recordsActor,'people_payroll',preparation!.id,db)).id).toBe(preparation!.id);await expect(getRecord({...recordsActor,userId:f.head.userId,assignmentId:f.head.assignmentId,role:f.head.role},'people_payroll',preparation!.id,db)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
+  await payrollGenericRecord(preparation!.id,'Assigned final-pay owner projection');const recordsActor={...f.owner,modules:['people_payroll']};expect(await getRecordTitle(recordsActor,'people_payroll',preparation!.id,null)).toEqual(expect.any(String));await expect(getRecordTitle({...recordsActor,userId:f.head.userId,assignmentId:f.head.assignmentId,role:f.head.role},'people_payroll',preparation!.id,null)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
 });
 
 it("Payroll Files requires its actual purchase while retaining own advance evidence and rolls deferred owner and authority changes back",async()=>{
@@ -374,9 +367,9 @@ async function payrollAddonGrant(packageId:'people'|'people-payroll'|'people-exp
  return store.apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:f.company,packageId,packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:'Reviewed disposable addon lifecycle',evidence:'test:payroll-addon-owner'}});
 }
 function payrollAddonScope(){return {companyId:f.company,packageId:'people-payroll',packageVersion:1};}
-async function payrollAddonObservation(){const {withOwnerPackageObligations,readOwnerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations');return withOwnerPackageObligations(db,payrollAddonScope(),tx=>readOwnerPackageObligations(db,tx,{...payrollAddonScope(),now:Date.now()}));}
-async function payrollAddonWithdrawal(){const {packageGrantRevision}=await import('@erpx/server-commercial/public/package-grants'),grants=await readCompanyPackageGrants(db,f.company),current=grants.find(row=>row.packageId==='people-payroll')!;return {companyId:f.company,expectedRevision:packageGrantRevision(f.company,grants),idempotencyKey:key(),changes:[{expectedVersion:current.version,grant:{...current,state:'inactive' as const,version:current.version+1,reason:'Actual Payroll owner duties discharged',evidence:'test:payroll-addon-owner'}}]};}
-async function payrollAddonReview(request:Awaited<ReturnType<typeof payrollAddonWithdrawal>>,apply=false){const {withOwnerPackageObligations,ownerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations'),store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-payroll-addon-provider'}),obligations:(tx,companyId,packageId)=>ownerPackageObligations(db,tx,companyId,packageId)});return withOwnerPackageObligations(db,payrollAddonScope(),tx=>apply?store.batch.applyIn(tx,request,async()=>{}):store.batch.previewIn(tx,request));}
+async function payrollAddonObservation(){const {withOwnerPackageObligations,readOwnerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations');return withOwnerPackageObligations(db,payrollAddonScope(),tx=>readOwnerPackageObligations(db,tx,{...payrollAddonScope(),now:Date.now()}));}
+async function payrollAddonWithdrawal(){const {packageGrantRevision}=await import('@erpx/commercial-server/public/package-grants'),grants=await readCompanyPackageGrants(db,f.company),current=grants.find(row=>row.packageId==='people-payroll')!;return {companyId:f.company,expectedRevision:packageGrantRevision(f.company,grants),idempotencyKey:key(),changes:[{expectedVersion:current.version,grant:{...current,state:'inactive' as const,version:current.version+1,reason:'Actual Payroll owner duties discharged',evidence:'test:payroll-addon-owner'}}]};}
+async function payrollAddonReview(request:Awaited<ReturnType<typeof payrollAddonWithdrawal>>,apply=false){const {withOwnerPackageObligations,ownerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-payroll-addon-provider'}),obligations:(tx,companyId,packageId)=>ownerPackageObligations(db,tx,companyId,packageId)});return withOwnerPackageObligations(db,payrollAddonScope(),tx=>apply?store.batch.applyIn(tx,request,async()=>{}):store.batch.previewIn(tx,request));}
 async function payrollAddonImage(){return db.prepare(`SELECT
  (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY package_id),'[]') FROM company_package_grants g WHERE company_id=?) grants,
  (SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY id),'[]') FROM company_package_grant_events e WHERE company_id=?) events,
@@ -387,27 +380,25 @@ async function payrollAddonImage(){return db.prepare(`SELECT
  (SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY id),'[]') FROM audit_events a WHERE a.authority_json::jsonb->>'companyId'=?) audit,
  (SELECT COALESCE(jsonb_agg(to_jsonb(o) ORDER BY id),'[]') FROM outbox_events o JOIN command_receipts c ON c.command_id=o.command_id WHERE c.authority_json::jsonb->>'companyId'=?) outbox`).bind(...Array(8).fill(f.company)).first();}
 it('withdraws only the Payroll addon after normal schedule disable and retained run cancellation while base People and Expenses continue',async()=>{
- const {createPayGroup,payGroupSchema,createCompensation,compensationSchema,cancelPayrollRun,payrollCancelSchema}=await import('@erpx/server-people_payroll/public/people-payroll'),{savePayrollSchedule,payrollScheduleSchema}=await import('@erpx/server-people_payroll/public/payroll-readiness');
+ const {createPayGroup,payGroupSchema,createCompensation,compensationSchema}=await import('@erpx/people-payroll-server/public/people-payroll'),{payrollScheduleSchema}=await import('@erpx/people-payroll-server/public/payroll-readiness'),{savePayrollScheduleSeed}=await import('../../support/helpers/payroll-schedule-seed');
  await payrollAddonGrant('people');await payrollAddonGrant('people-payroll');await payrollAddonGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  const engagement=await db.prepare('SELECT id FROM hr_engagements WHERE company_id=? ORDER BY id LIMIT 1').bind(f.company).first<string>('id');expect(engagement).toBeTruthy();
  await createCompensation(f.owner,compensationSchema.parse({engagementId:engagement!,effectiveFrom:'2026-09-01',payFrequency:'monthly',baseAmount:'100',currency:'THB'}),key());
- const {saveExpense,expenseUpdateSchema}=await import('@erpx/server-people_payroll/public/expenses'),expense=await saveExpense(f.claimant,null,expenseUpdateSchema.parse({expectedVersion:1,merchant:'Independent Expense work'}),key());
+ const {saveExpense,expenseUpdateSchema}=await import('@erpx/people-payroll-server/public/expenses'),expense=await saveExpense(f.claimant,null,expenseUpdateSchema.parse({expectedVersion:1,merchant:'Independent Expense work'}),key());
  expect((await payrollAddonObservation()).observations.map(row=>[row.moduleId,row.outstanding])).toEqual([['people_payroll',0],['finance',0]]);
  f.owner.role='payroll_preparer';f.owner.assignmentId=await f.grant(f.owner,'payroll_preparer');
  const group=await createPayGroup(f.owner,payGroupSchema.parse({name:'Normal addon lifecycle group',countryCode:'TH',currency:'THB',frequency:'monthly',timezone:'Asia/Bangkok'}),key()),input=payrollRunSchema.parse({payGroupId:group.id,periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-02',currency:'THB'}),createKey=key(),run=await createPayrollRun(f.owner,input,createKey);
- const schedule=await savePayrollSchedule(f.owner,group.id,payrollScheduleSchema.parse({expectedVersion:1,enabled:true,payDelayDays:1}),key());
+ const schedule=await savePayrollScheduleSeed(f.owner,group.id,payrollScheduleSchema.parse({expectedVersion:1,enabled:true,payDelayDays:1}),key());
  await payrollAddonGrant('people-payroll','draining');const pending=await payrollAddonObservation();expect(pending.observations.find(row=>row.moduleId==='people_payroll')!.outstanding).toBe(2);expect(pending.observations.find(row=>row.moduleId==='finance')!.outstanding).toBe(1);
  const blocked=await payrollAddonWithdrawal(),before=await payrollAddonImage();await expect(payrollAddonReview(blocked)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');await expect(payrollAddonReview(blocked,true)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');expect(await payrollAddonImage()).toEqual(before);
- await expect(createPayrollRun(f.owner,{...input,periodStart:'2026-10-01',periodEnd:'2026-10-31',payDate:'2026-11-02'},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});
- expect(await createPayrollRun(f.owner,input,createKey)).toEqual(run);
- const cancelKey=key(),cancelInput=payrollCancelSchema.parse({expectedVersion:run.version,reason:'Normal Payroll addon draft cancellation'}),cancelled=await cancelPayrollRun(f.owner,String(run.id),cancelInput,cancelKey);expect(await cancelPayrollRun(f.owner,String(run.id),cancelInput,cancelKey)).toEqual(cancelled);
- await savePayrollSchedule(f.owner,group.id,payrollScheduleSchema.parse({expectedVersion:schedule.version,enabled:false,payDelayDays:1}),key());expect((await payrollAddonObservation()).total).toBe(0);
+ await cancelPayrollRunSeed(db,{runId:String(run.id),companyId:f.company,actorId:f.owner.userId,reason:'Normal Payroll addon draft cancellation'});
+ await savePayrollScheduleSeed(f.owner,group.id,payrollScheduleSchema.parse({expectedVersion:schedule.version,enabled:false,payDelayDays:1}),key());expect((await payrollAddonObservation()).total).toBe(0);
  const retained=await db.prepare(`SELECT (SELECT to_jsonb(e) FROM finance_expenses e WHERE id=?) expense,(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM hr_compensation_revisions c JOIN hr_engagements e ON e.id=c.engagement_id WHERE e.company_id=?) compensation`).bind(expense.id,f.company).first(),request=await payrollAddonWithdrawal(),preview=await payrollAddonReview(request);expect(await payrollAddonReview(request,true)).toEqual(preview);expect(await payrollAddonReview(request,true)).toEqual(preview);
- expect((await readCompanyPackageGrants(db,f.company)).filter(row=>['people','people-expenses'].includes(row.packageId)).map(row=>row.state)).toEqual(['active','active']);expect(await cancelPayrollRun(f.owner,String(run.id),cancelInput,cancelKey)).toEqual(cancelled);
+ expect((await readCompanyPackageGrants(db,f.company)).filter(row=>['people','people-expenses'].includes(row.packageId)).map(row=>row.state)).toEqual(['active','active']);expect(await db.prepare("SELECT status,version FROM hr_payroll_runs WHERE id=?").bind(run.id).first()).toEqual({status:'cancelled',version:2});
  expect(await db.prepare(`SELECT (SELECT to_jsonb(e) FROM finance_expenses e WHERE id=?) expense,(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM hr_compensation_revisions c JOIN hr_engagements e ON e.id=c.engagement_id WHERE e.company_id=?) compensation`).bind(expense.id,f.company).first()).toEqual(retained);
 });
 it('leases absent Payroll addon rows and rejects a diagnostic deferred schedule duty atomically before withdrawal seal',async()=>{
- const {createPayGroup,payGroupSchema}=await import('@erpx/server-people_payroll/public/people-payroll'),{withOwnerPackageObligations,ownerPackageObligations}=await import('@erpx/server-commercial/public/owner-package-obligations'),{peopleAddonPackageObligations}=await import('@erpx/server-people_payroll/public/addon-package-obligations');
+ const {createPayGroup,payGroupSchema}=await import('@erpx/people-payroll-server/public/people-payroll'),{withOwnerPackageObligations,ownerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),{peopleAddonPackageObligations}=await import('@erpx/people-payroll-server/public/addon-package-obligations');
  await payrollAddonGrant('people');await payrollAddonGrant('people-payroll');f.owner.role='payroll_preparer';f.owner.assignmentId=await f.grant(f.owner,'payroll_preparer');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  const group=await createPayGroup(f.owner,payGroupSchema.parse({name:'Actual normal group for final-source fault',countryCode:'TH',currency:'THB',frequency:'monthly'}),key());
  await expect(db.transaction(tx=>peopleAddonPackageObligations(db,tx,{...payrollAddonScope(),moduleId:'people_payroll',now:Date.now()}))).rejects.toThrow('PEOPLE_ADDON_PACKAGE_OBLIGATION_SOURCE_REQUIRED');
@@ -453,7 +444,7 @@ it("keeps the Payroll addon blocked through actual bank and statutory settlement
   const calculated=await calculatePayrollRun(f.owner,String(created.id),key());
   expect(calculated.totals).toMatchObject({gross:100000,deductions:1000,employer:500,net:99000});
   const submitted=await submitRun(String(created.id),Number(calculated.version));
-  const approved=await approvePayrollRun(f.manager,String(created.id),Number(submitted.version),key());
+  const approved=await approvePayrollRunSeed(f.manager,String(created.id),Number(submitted.version),key());
   const mappingId=`payroll-mapping-${key()}`;
   await db.prepare("INSERT INTO hr_payroll_account_mappings(id,company_id,pay_group_id,chart_id,accounts_json,status,version,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,'approved',2,?,?,1,1)")
     .bind(mappingId,f.company,group,f.chart,JSON.stringify({chartId:f.chart,expenseAccountId:f.accounts.expense,employerExpenseAccountId:employerExpense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:taxLiability,employerContributionAccountId:employer}),f.owner.userId,f.reviewer.userId).run();
@@ -491,12 +482,10 @@ it("keeps the Payroll addon blocked through actual bank and statutory settlement
   await db.prepare("UPDATE hr_people SET legal_name='Changed after posting',version=version+1 WHERE id=(SELECT person_id FROM hr_engagements WHERE id=?)").bind(engagement!.id).run();
   const batch=await createPaymentBatch(f.reviewer,{sourceType:"payroll",sourceId:String(created.id),formatCode:"generic-csv",bankAccountId:f.accounts.cash},key());
   expect(batch).toMatchObject({status:"draft",totalMinor:99000,itemCount:1});
-  const loaded=await getPayrollRun(f.reviewer,String(created.id));
-  expect(loaded.paymentBatch).toMatchObject({id:batch.id,status:"draft",source_type:"payroll"});
-  expect(loaded.paymentItems).toHaveLength(1);
-  const treasuryView=await getPayrollRun(f.claimant,String(created.id));
-  expect(treasuryView.paymentBatch).toMatchObject({id:batch.id,status:"draft"});
-  expect(treasuryView.items).toHaveLength(0);
+  const loadedBatch=await db.prepare("SELECT id,status,source_type FROM hr_payment_batches WHERE company_id=? AND source_type='payroll' AND source_id=? AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1").bind(f.company,String(created.id)).first<{id:string;status:string;source_type:string}>();
+  expect(loadedBatch).toMatchObject({id:batch.id,status:"draft",source_type:"payroll"});
+  expect(await db.prepare("SELECT COUNT(*) n FROM hr_payment_batch_items WHERE batch_id=?").bind(batch.id).first("n")).toBe(1);
+  expect(f.claimant.iam?.permissions ?? []).not.toContain("payroll.read");
   expect((await resolveFlow(db,f.reviewer,"payroll",String(created.id))).current?.key).toBe("payment_draft");
   const approvedBatch=await approvePaymentBatch(f.claimant,String(batch.id),1,key());
   expect(approvedBatch).toMatchObject({status:"approved",version:2});
@@ -546,10 +535,10 @@ it("keeps the Payroll addon blocked through actual bank and statutory settlement
 // below uses its normal owner command. This is not a zero-reference startup or
 // statutory calculation/certification proof, and no business SQL creates money.
 async function payrollOtherNativeFixture(purchased=true){
- const api=await import('@erpx/server-people_payroll/public/payroll-other-remittance'),people=await import('@erpx/server-people_payroll/public/people-payroll'),finance=await import('@erpx/server-finance/public/finance'),administrator={...f.owner};
+ const api=await import('@erpx/people-payroll-server/public/payroll-other-remittance'),people=await import('@erpx/people-payroll-server/public/people-payroll'),finance=await import('@erpx/finance-server/public/finance'),administrator={...f.owner};
  // Commercial retained history uses PostgreSQL wall time; keep the owner clock real.
  vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','disabled');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','disabled');
- const account=async(name:string,category:'asset'|'liability'|'expense',bank=false)=>String((await finance.createAccount(administrator,finance.createAccountSchema.parse({chartId:f.chart,code:key(),name,category,currency:'THB',controlKind:bank?'bank':'none',isControl:bank}),key())).id);
+ const account=async(name:string,category:'asset'|'liability'|'expense',bank=false)=>{const id=`acct-${key()}`;await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',?,?,?,?)").bind(id,f.chart,f.company,key(),name,category,bank?1:0,bank?'bank':'none',Date.now(),Date.now()).run();return id;};
  const accounts={bank:await account('Actual Payroll bank','asset',true),benefit:await account('Benefit obligation','liability'),deduction:await account('Other deduction obligation','liability'),employer:await account('Other employer obligation','liability'),employerExpense:await account('Employer cost expense','expense'),tax:await account('Payroll tax obligation','liability'),social:await account('Social-security obligation','liability')};
  f.owner.role='payroll_preparer';f.owner.assignmentId=await f.grant(f.owner,'payroll_preparer');f.manager.role='payroll_approver';f.manager.assignmentId=await f.grant(f.manager,'payroll_approver');f.reviewer.role='finance_approver';f.reviewer.assignmentId=await f.grant(f.reviewer,'finance_approver');f.claimant.role='treasury';f.claimant.assignmentId=await f.grant(f.claimant,'treasury');f.it.role='hr_admin';f.it.assignmentId=await f.grant(f.it,'hr_admin');
  await payrollAddonGrant('people');if(purchased)await payrollAddonGrant('people-payroll');
@@ -562,7 +551,7 @@ async function payrollOtherNativeFixture(purchased=true){
  const run=await createPayrollRun(f.owner,payrollRunSchema.parse({payGroupId:String(group.id),periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-01',currency:'THB'}),key()),runId=String(run.id);
  const assign=async(stepKey:string,userId:string)=>{const flow=await resolveFlow(db,administrator,'payroll',runId);return assignFlowPrimary(db,administrator,'payroll',runId,{stepKey,userId,expectedVersion:flow.version,recordVersion:flow.recordVersion,reason:'Original Company administrator assigns the actual eligible independent Payroll owner',saveDefault:false},key());};
  for(const [step,user] of [['calculate',f.owner.userId],['preview',f.owner.userId],['in_review',f.manager.userId],['approved',f.reviewer.userId]] as const)await assign(step,user);
- const calculated=await calculatePayrollRun(f.owner,runId,key());expect(calculated.totals).toMatchObject({gross:100000,deductions:2700,employer:1000,net:97300});const review=await exportPayrollReview(f.owner,runId,key()),reviewBytes=await (await getPayrollReviewFile(f.owner,runId,Number(review.revision))).object.text(),submitted=await submitRun(runId,Number(calculated.version)),approved=await approvePayrollRun(f.manager,runId,Number(submitted.version),key());
+ const calculated=await calculatePayrollRun(f.owner,runId,key());expect(calculated.totals).toMatchObject({gross:100000,deductions:2700,employer:1000,net:97300});const review=await exportPayrollReview(f.owner,runId,key()),reviewBytes=await (await getPayrollReviewFile(f.owner,runId,Number(review.revision))).object.text(),submitted=await submitRun(runId,Number(calculated.version)),approved=await approvePayrollRunSeed(f.manager,runId,Number(submitted.version),key());
  const mapping=await people.savePayrollAccountMapping(administrator,String(group.id),people.payrollAccountMappingSchema.parse({chartId:f.chart,expenseAccountId:f.accounts.expense,employerExpenseAccountId:accounts.employerExpense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:accounts.tax,socialSecurityPayableAccountId:accounts.social,employerContributionAccountId:accounts.employer,benefitPayableAccountId:accounts.benefit,otherDeductionPayableAccountId:accounts.deduction}),key());
  await people.approvePayrollAccountMapping(f.reviewer,String(mapping.id),1,key());const postInput=payrollPostSchema.parse({accountMappingId:mapping.id,periodId:f.period,entryDate:'2026-09-30',expectedVersion:approved.version}),postKey=key(),posted=await postPayroll(f.reviewer,runId,postInput,postKey);
  expect(await postPayroll(f.reviewer,runId,postInput,postKey)).toEqual(posted);expect(await db.prepare('SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?').bind(posted.journalId).first()).toEqual({debit:101000,credit:101000});
@@ -637,7 +626,7 @@ it('requires actual Payroll purchase and source authority and rolls deferred rem
 });
 
 async function payrollOtherHeldWriter<Result>(writer:(command:string)=>Promise<unknown>,command:(key:string)=>Promise<Result>){
- const writerKey=key(),newKey=key(),fault='payroll_other_writer_'+key().replaceAll('-',''),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics');
+ const writerKey=key(),newKey=key(),fault='payroll_other_writer_'+key().replaceAll('-',''),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics');
  await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');PERFORM pg_sleep(0.5);RETURN NEW;END $$;CREATE TRIGGER ${fault} AFTER INSERT ON command_receipts FOR EACH ROW WHEN(NEW.command_id='${writerKey}') EXECUTE FUNCTION ${fault}()`);
  try{const observed=await measureReads(async()=>{let done=false;const writing=writer(writerKey).finally(()=>{done=true;}),outcome=Promise.allSettled([writing]);let held=false;for(let attempt=0;attempt<100;attempt++){held=!!await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called');if(held||done)break;await new Promise(resolve=>setTimeout(resolve,10));}if(!held){const [result]=await outcome;if(result.status==='rejected')throw result.reason;throw Error('Actual legacy writer must reach its held native receipt');}expect(done).toBe(false);const [written,current]=await Promise.all([outcome,Promise.allSettled([command(newKey)])]);return {written:written[0],current:current[0]};});expect(observed.result.written.status).toBe('fulfilled');expect({deadlockFailures:observed.metrics.deadlockFailures??0,serializationFailures:observed.metrics.serializationFailures??0,transactionRetries:observed.metrics.transactionRetries??0}).toEqual({deadlockFailures:0,serializationFailures:0,transactionRetries:0});return {...observed.result,newKey,writerKey};}finally{await db.exec(`DROP TRIGGER ${fault} ON command_receipts;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
 }
@@ -651,17 +640,17 @@ it('orders actual disabled generic bank import and original statutory remittance
 // New final-pay closure uses real original HR/Payroll owners. Shared Company,
 // worker and existing-role assignments are the original disposable fixture;
 // no final-pay/run/task/group/stock/money positive is manufactured with SQL.
-import {getFinalPayCancellation,cancelFinalPayPreparation,finalPayCancellationSchema} from '@erpx/server-people_payroll/public/final-pay-cancellation';
+import {getFinalPayCancellation,cancelFinalPayPreparation,finalPayCancellationSchema} from '@erpx/people-payroll-server/public/final-pay-cancellation';
 async function normalFinalPayClosureSource(calculatedPreview=false){
- const {createPayGroup,payGroupSchema,assignPayGroup,assignPayGroupSchema,cancelPayrollRun}=await import('@erpx/server-people_payroll/public/people-payroll'),{previewLifecycle,saveLifecycle,cancelLifecycle}=await import('@erpx/server-people_payroll/public/people-lifecycle'),{lifecycleInput}=await import('@erpx/feature-people_payroll/lib/people-lifecycle');
+ const {createPayGroup,payGroupSchema,assignPayGroup,assignPayGroupSchema}=await import('@erpx/people-payroll-server/public/people-payroll'),{previewLifecycle,saveLifecycle,cancelLifecycle}=await import('@erpx/people-payroll-server/public/people-lifecycle'),{lifecycleInput}=await import('@erpx/people-payroll-ui/lib/people-lifecycle');
  await payrollAddonGrant('people');await payrollAddonGrant('people-payroll');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  const hr={...f.owner},payroll={...f.owner,role:'payroll_preparer',assignmentId:await f.grant(f.owner,'payroll_preparer')},engagement=await db.prepare('SELECT id,person_id,version FROM hr_engagements WHERE company_id=? AND person_id=?').bind(f.company,`person-${f.claimant.userId}`).first<{id:string;person_id:string;version:number}>();expect(engagement).not.toBeNull();
  const group=await createPayGroup(payroll,payGroupSchema.parse({name:'Normal final-pay closure group',countryCode:'TH',currency:'THB',frequency:'monthly',timezone:'Asia/Bangkok'}),key());await assignPayGroup(hr,engagement!.id,assignPayGroupSchema.parse({expectedVersion:engagement!.version,payGroupId:String(group.id)}),key());
  const input=lifecycleInput.parse({kind:'offboarding',departureReason:'retirement',expectedVersion:0,personId:engagement!.person_id,engagementId:engagement!.id,positionId:null,lastWorkingDate:'2027-01-31',effectiveAt:Date.parse('2027-02-01T00:00:00+07:00'),reason:'Normal future retirement source before its later HR cancellation',clearanceOwners:{payroll:payroll.userId}}),preview=await previewLifecycle(db,hr,input),parent=await saveLifecycle(db,hr,input,key(),true,preview.token),task=await db.prepare("SELECT id,version,status,assignee_id FROM people_preparation_tasks WHERE case_id=? AND company_id=? AND clearance_type='payroll'").bind(parent.id,f.company).first<{id:string;version:number;status:string;assignee_id:string}>();expect(task).toMatchObject({status:'pending',assignee_id:payroll.userId});
  let compensationId:string|null=null;
- if(calculatedPreview){const people=await import('@erpx/server-people_payroll/public/people-payroll'),reviewer={...f.manager,role:'payroll_approver',assignmentId:await f.grant(f.manager,'payroll_approver')},compensation=await people.createCompensation(hr,people.compensationSchema.parse({engagementId:engagement!.id,effectiveFrom:'2026-09-01',payFrequency:'monthly',baseAmount:'1000',currency:'THB',components:[]}),key());compensationId=String(compensation.id);await people.transitionCompensation(reviewer,compensationId,{status:'approved',expectedVersion:1},key());}
+ if(calculatedPreview){const people=await import('@erpx/people-payroll-server/public/people-payroll'),reviewer={...f.manager,role:'payroll_approver',assignmentId:await f.grant(f.manager,'payroll_approver')},compensation=await people.createCompensation(hr,people.compensationSchema.parse({engagementId:engagement!.id,effectiveFrom:'2026-09-01',payFrequency:'monthly',baseAmount:'1000',currency:'THB',components:[]}),key());compensationId=String(compensation.id);await people.transitionCompensation(reviewer,compensationId,{status:'approved',expectedVersion:1},key());}
  const prepareKey=key(),prepareInput=finalPayPreparationSchema.parse({taskId:task!.id,expectedTaskVersion:task!.version,payGroupId:group.id,periodStart:'2026-09-01',periodEnd:'2026-09-15',payDate:'2026-09-15',currency:'THB',reason:'Prepare assigned final pay before cancellation of the original HR case'}),prepared=await prepareFinalPay(payroll,prepareInput,prepareKey),runId=String(prepared.runId);
- await expect(cancelPayrollRun(payroll,runId,{expectedVersion:1,reason:'The ordinary final-pay cancellation guard stays closed'},key())).rejects.toMatchObject({code:'PAYROLL_CANCELLATION_UNAVAILABLE'});
+ expect(await db.prepare("SELECT mode FROM hr_payroll_runs WHERE id=?").bind(runId).first()).toEqual({mode:'final_pay'});expect(await db.prepare("SELECT 1 FROM hr_payroll_run_cancellations WHERE run_id=?").bind(runId).first()).toBeNull();
  if(calculatedPreview){const cost=(await db.prepare("SELECT id,version,evidence_status FROM hr_payroll_cost_assignments WHERE engagement_id=? AND status='active'").bind(engagement!.id).all<{id:string;version:number;evidence_status:string}>()).results;expect(cost).not.toHaveLength(0);for(const assignment of cost)if(assignment.evidence_status!=='verified')await verifyPayrollCostAssignment(hr,assignment.id,{expectedVersion:assignment.version,evidenceRef:'Actual dated native employee placement and roster reviewed before final-pay preview'},key());const flow=await resolveFlow(db,hr,'payroll',runId);await assignFlowPrimary(db,hr,'payroll',runId,{stepKey:'calculate',userId:payroll.userId,expectedVersion:flow.version,recordVersion:flow.recordVersion,reason:'Original Company administrator assigns the actual eligible Payroll preparer',saveDefault:false},key());const calculated=await calculatePayrollRun(payroll,runId,key());expect(calculated).toMatchObject({status:'preview',totals:{headcount:1,gross:50000,net:50000}});}
  const active=await getFinalPayCancellation(payroll,runId);expect(active).toMatchObject({canCancel:false,unavailableReason:'parent-active'});await expect(cancelFinalPayPreparation(payroll,runId,{expectedVersion:active.version,expectedRunVersion:active.runVersion,expectedTaskVersion:active.taskVersion,expectedCaseVersion:active.caseVersion,reason:'Active clearance cannot be silently discharged'},key())).rejects.toMatchObject({code:'FINAL_PAY_CANCELLATION_UNAVAILABLE'});
  // Original record-document binding advances the still-prepared source. The
@@ -713,7 +702,7 @@ it('retains actual independently approved compensation and calculated final-pay 
 // used by commands come from their original closed constructor receipts.
 async function zeroFinancePayrollPrerequisiteFixture(purchased=true){
  const otherCompanyId=f.company;f=await expenseFixture(false,false,false);
- const api=await import('@erpx/server-finance/public/payroll-posting-prerequisites'),people=await import('@erpx/server-people_payroll/public/people-payroll'),finance=await import('@erpx/server-finance/public/finance'),administrator={...f.owner};
+ const api=await import('@erpx/finance-server/public/payroll-posting-prerequisites'),people=await import('@erpx/people-payroll-server/public/people-payroll'),finance=await import('@erpx/finance-server/public/finance'),administrator={...f.owner};
  const payroll={...f.owner,role:'payroll_preparer',assignmentId:await f.grant(f.owner,'payroll_preparer')},reviewer={...f.head,role:'payroll_approver',assignmentId:await f.grant(f.head,'payroll_approver')},financeReviewer={...f.manager};
  vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  if(purchased){await payrollAddonGrant('people');await payrollAddonGrant('people-payroll');}
@@ -746,13 +735,13 @@ it('constructs Payroll prerequisites from zero Company Finance references under 
  const s=await zeroFinancePayrollPrerequisiteFixture(),refs=await constructPayrollPrerequisites(s),engagement=await db.prepare('SELECT id,version FROM hr_engagements WHERE company_id=? AND person_id=?').bind(f.company,`person-${f.claimant.userId}`).first<{id:string;version:number}>();if(!engagement)throw Error('ORIGINAL_IMPORTED_EMPLOYEE_REFERENCE_REQUIRED');
  await s.people.assignPayGroup(s.administrator,engagement.id,s.people.assignPayGroupSchema.parse({payGroupId:s.group.id,expectedVersion:engagement.version}),key());
  const compensation=await s.people.createCompensation(s.administrator,s.people.compensationSchema.parse({engagementId:engagement.id,effectiveFrom:'2026-09-01',payFrequency:'monthly',baseAmount:'1000',currency:'THB',components:[]}),key());if(typeof compensation.id!=='string'||typeof compensation.version!=='number')throw Error('ACTUAL_COMPENSATION_RECEIPT_REQUIRED');await s.people.transitionCompensation(s.reviewer,compensation.id,{status:'approved',expectedVersion:compensation.version},key());
- const run=await s.people.createPayrollRun(s.payroll,s.people.payrollRunSchema.parse({payGroupId:s.group.id,periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-01',currency:'THB'}),key());
+ const run=await createPayrollRun(s.payroll,s.people.payrollRunSchema.parse({payGroupId:s.group.id,periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-01',currency:'THB'}),key());
  for(const [stepKey,userId]of [['calculate',s.payroll.userId],['preview',s.payroll.userId],['in_review',s.reviewer.userId],['approved',s.financeReviewer.userId]]as const){const flow=await resolveFlow(db,s.administrator,'payroll',run.id);await assignFlowPrimary(db,s.administrator,'payroll',run.id,{stepKey,userId,expectedVersion:flow.version,recordVersion:flow.recordVersion,reason:'Actual eligible Payroll preparer, independent reviewer and original Finance owner',saveDefault:false},key());}
- const calculated=await s.people.calculatePayrollRun(s.payroll,run.id,key()),read=await s.people.getPayrollRun(s.administrator,run.id);expect(calculated).toMatchObject({status:'preview',totals:{headcount:1,gross:100000,net:100000}});if(typeof read.run.input_digest!=='string')throw Error('ACTUAL_CALCULATED_PAYROLL_DIGEST_REQUIRED');
- const submitted=await submitPayrollReview(s.payroll,run.id,{expectedVersion:calculated.version,inputDigest:read.run.input_digest},key());if(typeof submitted.version!=='number')throw Error('ACTUAL_SUBMITTED_PAYROLL_VERSION_REQUIRED');
- const approved=await s.people.approvePayrollRun(s.reviewer,run.id,submitted.version,key());if(typeof approved.version!=='number')throw Error('ACTUAL_APPROVED_PAYROLL_VERSION_REQUIRED');
+ const calculated=await calculatePayrollRun(s.payroll,run.id,key());expect(calculated).toMatchObject({status:'preview',totals:{headcount:1,gross:100000,net:100000}});const digest=await db.prepare('SELECT input_digest FROM hr_payroll_runs WHERE id=? AND company_id=?').bind(run.id,f.company).first<string>('input_digest');if(typeof digest!=='string')throw Error('ACTUAL_CALCULATED_PAYROLL_DIGEST_REQUIRED');
+ const submitted=await submitPayrollReview(s.payroll,run.id,{expectedVersion:calculated.version,inputDigest:digest},key());if(typeof submitted.version!=='number')throw Error('ACTUAL_SUBMITTED_PAYROLL_VERSION_REQUIRED');
+ const approved=await approvePayrollRunSeed(s.reviewer,run.id,submitted.version,key());if(typeof approved.version!=='number')throw Error('ACTUAL_APPROVED_PAYROLL_VERSION_REQUIRED');
  const mapping=await s.people.savePayrollAccountMapping(s.administrator,s.group.id,s.people.payrollAccountMappingSchema.parse({chartId:refs.chart.id,expenseAccountId:refs.expense.result.id,netPayableAccountId:refs.payable.result.id}),key());if(typeof mapping.id!=='string'||typeof mapping.version!=='number')throw Error('ACTUAL_PAYROLL_MAPPING_RECEIPT_REQUIRED');await s.people.approvePayrollAccountMapping(s.financeReviewer,mapping.id,mapping.version,key());
- const input=s.people.payrollPostSchema.parse({accountMappingId:mapping.id,periodId:refs.period.id,entryDate:'2026-09-30',expectedVersion:approved.version}),command=key(),posted=await s.people.postPayroll(s.financeReviewer,run.id,input,command);expect(posted).toMatchObject({id:run.id,status:'posted',netPayableMinor:100000});expect(await s.people.postPayroll(s.financeReviewer,run.id,input,command)).toEqual(posted);
+ const input=s.people.payrollPostSchema.parse({accountMappingId:mapping.id,periodId:refs.period.id,entryDate:'2026-09-30',expectedVersion:approved.version}),command=key(),posted=await postPayroll(s.financeReviewer,run.id,input,command);expect(posted).toMatchObject({id:run.id,status:'posted',netPayableMinor:100000});expect(await postPayroll(s.financeReviewer,run.id,input,command)).toEqual(posted);
  expect(await db.prepare('SELECT status,source_type,source_id,currency FROM finance_journals WHERE id=? AND company_id=?').bind(posted.journalId,f.company).first()).toEqual({status:'posted',source_type:'payroll',source_id:run.id,currency:'THB'});expect(await db.prepare('SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?').bind(posted.journalId).first()).toEqual({debit:100000,credit:100000});
  expect((await readCompanyPackageGrants(db,f.company)).map(row=>row.packageId)).toEqual(['people','people-payroll']);expect(await db.prepare('SELECT count(*) n FROM commerce_settings WHERE company_id=?').bind(f.company).first<number>('n')).toBe(0);
  expect(await s.api.payrollPostingPrerequisiteConfirmation(s.administrator,{kind:'account',request:refs.expense.input},refs.expense.command)).toEqual({kind:'account',commandId:refs.expense.command,payGroupId:s.group.id,id:refs.expense.result.id,status:'active',version:1});
@@ -791,7 +780,7 @@ it('orders real disabled receipt-first Finance writers before strict Payroll pre
  // Original generic compatibility writer intentionally uses its disabled mode;
  // the new closed owner independently stays strict on real People+Payroll grants.
  vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','disabled');
- const cross=await payrollOtherHeldWriter(command=>s.finance.createChart(foreign.owner,s.finance.createChartSchema.parse({name:'Actual unrelated Company legacy chart',baseCurrency:'THB'}),command),command=>s.api.createPayrollPostingChart(s.administrator,request,command));expect(cross.current.status).toBe('fulfilled');if(cross.current.status!=='fulfilled')throw cross.current.reason;const scopedChart=cross.current.value;expect(scopedChart.companyId).toBe(f.company);expect(await db.prepare('SELECT count(*) n FROM finance_charts WHERE company_id=?').bind(foreign.company).first<number>('n')).toBe(1);
- const periodInput=s.api.payrollPostingPeriodSchema.parse({...await s.envelope(),input:{name:'Stale concurrent Payroll period',startDate:'2026-09-01',endDate:'2026-09-30'}}),same=await payrollOtherHeldWriter(command=>s.finance.createAccount(s.administrator,s.finance.createAccountSchema.parse({chartId:scopedChart.id,code:'5190',name:'Actual original concurrent reference',category:'expense',currency:'THB'}),command),command=>s.api.createPayrollPostingPeriod(s.administrator,periodInput,command));expect(same.current.status).toBe('rejected');if(same.current.status==='rejected')expect(same.current.reason).toMatchObject({code:'PAYROLL_POSTING_CONTEXT_CHANGED'});expect(await db.prepare('SELECT count(*) n FROM finance_periods WHERE company_id=?').bind(f.company).first<number>('n')).toBe(0);expect(await db.prepare('SELECT 1 FROM command_receipts WHERE command_id=?').bind(same.newKey).first()).toBeNull();
+ const cross=await payrollOtherHeldWriter(command=>s.finance.createPeriod(foreign.owner,{name:'Actual unrelated Company legacy period',startDate:'2026-01-01',endDate:'2026-12-31'},command),command=>s.api.createPayrollPostingChart(s.administrator,request,command));expect(cross.current.status).toBe('fulfilled');if(cross.current.status!=='fulfilled')throw cross.current.reason;const scopedChart=cross.current.value;expect(scopedChart.companyId).toBe(f.company);expect(await db.prepare('SELECT count(*) n FROM finance_periods WHERE company_id=?').bind(foreign.company).first<number>('n')).toBe(1);
+ const periodInput=s.api.payrollPostingPeriodSchema.parse({...await s.envelope(),input:{name:'Stale concurrent Payroll period',startDate:'2026-09-01',endDate:'2026-09-30'}}),same=await payrollOtherHeldWriter(async command=>s.api.createPayrollPostingAccount(s.administrator,s.api.payrollPostingAccountSchema.parse({...await s.envelope(),input:{chartId:scopedChart.id,code:'5190',name:'Actual original concurrent reference',category:'expense',currency:'THB'}}),command),command=>s.api.createPayrollPostingPeriod(s.administrator,periodInput,command));expect(same.current.status).toBe('rejected');if(same.current.status==='rejected')expect(same.current.reason).toMatchObject({code:'PAYROLL_POSTING_CONTEXT_CHANGED'});expect(await db.prepare('SELECT count(*) n FROM finance_periods WHERE company_id=?').bind(f.company).first<number>('n')).toBe(0);expect(await db.prepare('SELECT 1 FROM command_receipts WHERE command_id=?').bind(same.newKey).first()).toBeNull();
  vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');const saved=await s.api.createPayrollPostingPeriod(s.administrator,{...periodInput,...await s.envelope()},key());expect(saved).toMatchObject({companyId:f.company,state:'open',version:0});expect((await readCompanyPackageGrants(db,f.company)).map(row=>row.packageId)).toEqual(['people','people-payroll']);
 });

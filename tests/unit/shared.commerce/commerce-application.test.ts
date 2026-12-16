@@ -1,17 +1,41 @@
-import {commercePackageEnforcementMode} from "@erpx/server-commercial/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {afterEach,expect,it,vi} from "vitest";
-import {createCommerceApplication,type CommerceUnit} from "@erpx/server-commerce/application/commerce";
-import {createCommerceDeliveryApplication,type CommerceDeliveryUnit} from "@erpx/server-commerce/application/commerce-delivery-evidence";
-import {createCommerceGoodsApplication,type CommerceGoodsUnit,type CommerceJournal} from "@erpx/server-commerce/application/commerce-goods-accounting";
-import {createCommerceReturnsApplication,type CommerceReturnsUnit} from "@erpx/server-commerce/application/commerce-return-accounting";
-import {createBillingTestFinanceApplication,type BillingTestFinanceUnit} from "@erpx/server-commerce/application/billing-test-finance";
-import {fulfillmentSchema,orderSchema,settlementSchema} from "@erpx/server-commerce/domain/commerce";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
+import {createCommerceApplication,type CommerceUnit} from "@erpx/commerce-server/application/commerce";
+import {createCommerceGoodsApplication,type CommerceGoodsUnit} from "@erpx/commerce-server/application/commerce-goods-accounting";
+import type {FunctionalFxEvidence} from "@erpx/finance-server/public/commerce-journal-contracts";
+type CommerceJournal<Effect> = {
+    steps: Effect[];
+    guards: Effect[];
+    preparedLines: Array<{
+        debit: number;
+        credit: number;
+        baseDebit: number;
+        baseCredit: number;
+        accountId: string;
+        description?: string;
+        dimensions?: Record<string, string>;
+    }>;
+    preparedFxEvidence: FunctionalFxEvidence | null;
+    result: {
+        id: string;
+        number: string;
+        status: "draft" | "posted";
+        version: number;
+        debit: string;
+        credit: string;
+        fxRateMicros: number;
+        baseCurrency: string;
+    };
+};
+import {createCommerceReturnsApplication,type CommerceReturnsUnit} from "@erpx/commerce-server/application/commerce-return-accounting";
+import {createBillingTestFinanceApplication,type BillingTestFinanceUnit} from "@erpx/commerce-server/application/billing-test-finance";
+import {fulfillmentSchema,orderSchema,settlementSchema} from "@erpx/commerce-server/domain/commerce";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 function repository<T extends object>(operations:Partial<T>):T{return new Proxy(operations as T,{get(target,name){if(name==="then")return undefined;if(name in target)return Reflect.get(target,name);return ()=>{throw new Error(`unexpected operation: ${String(name)}`);};}});}
-const actor:WorkContext={userId:"reviewer",name:"Reviewer",email:"reviewer@example.test",assignmentId:"assignment",role:"holding_owner",companyId:"company",branchId:"branch",departmentId:"department",holdingId:"H001",holdingSlug:"test",holdingName:"Test",scope:{kind:"holding",holdingId:"H001",holdingSlug:"test",holdingName:"Test",companyId:"company"},assignmentScope:"holding",inherited:false,modules:["inventory","finance","sales"],assignments:[],workspaces:[]};
+const actor:WorkContext={userId:"reviewer",name:"Reviewer",email:"reviewer@example.test",assignmentId:"assignment",role:"holding_owner",companyId:"company",branchId:"branch",departmentId:"department",holdingId:"H001",holdingSlug:"test",holdingName:"Test",scope:{kind:"holding",holdingId:"H001",holdingSlug:"test",holdingName:"Test",companyId:"company"},assignmentScope:"holding",inherited:false,modules:["inventory","finance","sales"],assignments:[],workspaces:[],authority:{sessionId:'supply-session',revision:7,assignmentVersion:1}};
 const error=(status:number,code:string,message:string)=>Object.assign(new Error(message),{status,code});
 const common={clock:{now:()=>123456},require:(a:WorkContext)=>a,error,hash:async()=>"digest",attachmentReadable:()=>true,returnCompletionValues:()=>{throw new Error("unexpected return calculator");}};
-function application<T extends object>(unit:T){return {...common,forActor:async()=>unit,forContext:async()=>unit};}
+function application<T extends object>(unit:T){return {...common,forActor:async()=>unit,forContext:async()=>unit,nativeOwnerWrite:async()=>{throw new Error("NATIVE_OWNER_WRITE_NOT_BOUND");},nativeWarehouseSave:async()=>{throw new Error("NATIVE_WAREHOUSE_NOT_BOUND");}};}
 const orderInput={kind:"sales",partyId:"party",warehouseId:"warehouse",orderDate:"2026-10-05",dueDate:"2026-10-06",lines:[{productId:"product",quantity:"1.001",price:"1.01",taxBps:700}]};
 it("Commerce order accepts three quantity decimals and two money decimals",()=>{expect(orderSchema.parse(orderInput).lines[0]).toMatchObject({quantity:"1.001",price:"1.01"});});
 it.each(["1.0001","-1","1e3"])("Commerce rejects invalid quantity %s before preparing an owner command",quantity=>{expect(orderSchema.safeParse({...orderInput,lines:[{...orderInput.lines[0],quantity}]}).success).toBe(false);});
@@ -19,9 +43,7 @@ it("Commerce delivery evidence defaults remain explicit immutable collections",(
 it("Commerce settlement requires a positive source version and reviewed reference",()=>{expect(settlementSchema.safeParse({expectedVersion:0,date:"2026-10-05",amount:"1.00",reference:"x"}).success).toBe(false);});
 it("Commerce revoked read authority stops before resolving resources",async()=>{const app=createCommerceApplication<string>({...application(repository<CommerceUnit<string>>({})),require:()=>{throw error(403,"REVOKED","revoked");}});await expect(app.getOrder(actor,"order")).rejects.toMatchObject({code:"REVOKED"});});
 it("Commerce missing order retains its Company Branch Department query scope",async()=>{const read=vi.fn(async()=>null),app=createCommerceApplication<string>(application(repository<CommerceUnit<string>>({readCommerceOrders1:read})));await expect(app.getOrder(actor,"order")).rejects.toMatchObject({code:"ORDER_NOT_FOUND"});expect(read).toHaveBeenCalledWith({id:"order",fact1:["company","branch","branch","department","department"]});});
-it("Commerce delivery preparation requires current warehouse permission before reading evidence",async()=>{const app=createCommerceDeliveryApplication<string>({...application(repository<CommerceDeliveryUnit<string>>({})),require:()=>{throw error(403,"REVOKED","revoked");}});await expect(app.deliveryEvidenceGuard(repository<CommerceDeliveryUnit<string>>({}),actor,"order",3,"command")).rejects.toMatchObject({code:"REVOKED"});});
-it("Commerce evidence cannot consume a newer order version",async()=>{const unit=repository<CommerceDeliveryUnit<string>>({readCommerceOrders1:async()=>({version:4})});await expect(createCommerceDeliveryApplication<string>(application(unit)).deliveryEvidenceGuard(unit,actor,"order",3,"command")).rejects.toMatchObject({code:"VERSION_CONFLICT"});});
-it("Commerce delivery prepares a scoped commit-time guard after matching the source version",async()=>{const guard=vi.fn(()=>"effect"),unit=repository<CommerceDeliveryUnit<string>>({readCommerceOrders1:async()=>({version:3}),guardRule1:guard});expect((await createCommerceDeliveryApplication<string>(application(unit)).deliveryEvidenceGuard(unit,actor,"order",3,"command")).guards).toEqual(["effect"]);expect(guard).toHaveBeenCalledWith({key:"command",guardId:"delivery-evidence-order",values:["order","company",3,"branch","branch","department","department"]});});
+it("Commerce delivery application is retired (no TS factory remains)",async()=>{const {existsSync}=await import('node:fs');expect(existsSync(new URL("../../../modules/commerce/server/src/application/commerce-delivery-evidence.ts",import.meta.url))).toBe(false);});
 const returns=createCommerceReturnsApplication<string>(application(repository<CommerceReturnsUnit<string>>({})));
 it("Commerce fully outstanding return uses its original credit carrying without a refund",()=>{expect(returns.returnCompletionValues({totalMinor:100,baseCreditMinor:333,outstandingMinor:100,baseOutstandingMinor:340})).toEqual({creditedMinor:100,refundMinor:0,baseCreditedMinor:340,baseRefundMinor:0,realizedFxMinor:7});});
 it("Commerce partial outstanding return retains the final carrying cent and realized FX",()=>{expect(returns.returnCompletionValues({totalMinor:100,baseCreditMinor:333,outstandingMinor:30,baseOutstandingMinor:105})).toEqual({creditedMinor:30,refundMinor:70,baseCreditedMinor:105,baseRefundMinor:233,realizedFxMinor:5});});
@@ -43,7 +65,7 @@ it("Commerce sandbox Finance cannot credit beyond the issued amount",async()=>{a
 
 
 const purchaseRuntime=vi.hoisted(()=>({environment:'local',resources:0,returnRows:[] as {id:string;has_stock:boolean}[],rows:[] as {kind:string;company_id:string;branch_id:string|null;department_id:string|null}[]}));
-vi.mock("@erpx/server-runtime/public/runtime",()=>({runtimeEnv:async()=>({ERPX_ENVIRONMENT:purchaseRuntime.environment}),holdingResources:async()=>{purchaseRuntime.resources++;return {write:{prepare:(sql:string)=>({bind:()=>({all:async()=>({results:sql.startsWith("SELECT r.id,")?purchaseRuntime.returnRows:purchaseRuntime.rows})})})}}}}));
+vi.mock("@erpx/platform-runtime-server/public/runtime",()=>({runtimeEnv:async()=>({ERPX_ENVIRONMENT:purchaseRuntime.environment}),holdingResources:async()=>{purchaseRuntime.resources++;return {write:{prepare:(sql:string)=>({bind:()=>({all:async()=>({results:sql.startsWith("SELECT r.id,")?purchaseRuntime.returnRows:purchaseRuntime.rows})})})}}}}));
 afterEach(()=>{vi.unstubAllEnvs();purchaseRuntime.environment='local';purchaseRuntime.resources=0;purchaseRuntime.rows=[];purchaseRuntime.returnRows=[];});
 it("keeps Commerce enforcement independently disabled and permits shadow/enforced only in the local runtime",async()=>{
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT',undefined);expect(await commercePackageEnforcementMode()).toBe('disabled');for(const mode of ['shadow','enforced']){vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT',mode);expect(await commercePackageEnforcementMode()).toBe(mode);}vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','invalid');await expect(commercePackageEnforcementMode()).rejects.toMatchObject({code:'PACKAGE_ENFORCEMENT_CONFIGURATION'});vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');purchaseRuntime.environment='production';await expect(commercePackageEnforcementMode()).rejects.toMatchObject({code:'PACKAGE_ENFORCEMENT_ENVIRONMENT'});
@@ -52,12 +74,12 @@ it("keeps Commerce enforcement independently disabled and permits shadow/enforce
 // The owner retains command authority; these controls contain only presentation decisions.
 import {createElement, type ComponentType} from "react";
 import {renderToStaticMarkup} from "react-dom/server";
-import {createCommerceCommandFetch, commerceFormUnchanged, validCommerceAcknowledgement} from "@erpx/feature-commerce/lib/commerce-command-fetch";
-import {workFetch} from '@erpx/feature-work_projection/lib/work-fetch';
-import {setContextSwitching} from '@erpx/feature-work_projection/lib/context-switch';
-import {commerceCommandAllowed, commerceCommandPurpose, type CommercePurchaseControls} from "@erpx/feature-commerce/lib/purchase-controls";
-import {CommercePurchaseProvider} from "@erpx/feature-commerce/components/purchase-context";
-import {OrderActions, OrderEditor, StockReservationForm, ServiceCompletionForm, SettlementForm} from "@erpx/feature-commerce/components/commerce-controls";
+import {createCommerceCommandFetch, commerceFormUnchanged, validCommerceAcknowledgement} from "@erpx/commerce-ui/lib/commerce-command-fetch";
+import {workFetch} from '@erpx/work-projection-ui/lib/work-fetch';
+import {setContextSwitching} from '@erpx/work-projection-ui/lib/context-switch';
+import {commerceCommandAllowed, commerceCommandPurpose, type CommercePurchaseControls} from "@erpx/commerce-ui/lib/purchase-controls";
+import {CommercePurchaseProvider} from "@erpx/commerce-ui/components/purchase-context";
+import {OrderActions, OrderEditor, StockReservationForm, ServiceCompletionForm, SettlementForm} from "@erpx/commerce-ui/components/commerce-controls";
 vi.mock("next/navigation",async importOriginal=>({...await importOriginal<typeof import("next/navigation")>(),useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}),usePathname:()=>"/holdings/acme/commerce",useSearchParams:()=>new URLSearchParams()}));
 afterEach(()=>vi.unstubAllGlobals());
 const active:CommercePurchaseControls={newWork:true,settleExisting:true,history:true,revision:"opaque",convertNewWork:true,stockNewWork:true,stockSettleExisting:true,financeSettleExisting:true,receivingSettleExisting:true};
@@ -99,7 +121,7 @@ it("Commerce hides history-only reservation and settlement entry points",()=>{
  const reservation={base:"/holdings/acme",order:{id:"order",version:1},lines:[]};expect(renderCommerce(StockReservationForm,reservation,draining)).toContain("Change reservation");expect(renderCommerce(StockReservationForm,reservation,retained)).toBe("");const settlement={base:"/holdings/acme",invoice:{id:"invoice",kind:"receivable"},periods:[],bankAccounts:[]};expect(renderCommerce(SettlementForm,settlement)).toContain("Record received payment");expect(renderCommerce(SettlementForm,settlement,retained)).toBe("");
 });
 
-import {commercePurchaseControls,commerceReturnPurchaseControls} from "@erpx/server-commerce/public/purchase-controls";
+import {commercePurchaseControls,commerceReturnPurchaseControls} from "@erpx/commerce-server/public/purchase-controls";
 it("Commerce disabled presentation keeps legacy shape without touching owner resources",async()=>{vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT",undefined);expect(await commercePurchaseControls(actor,{type:"order",id:"order"})).toBeUndefined();expect(purchaseRuntime.resources).toBe(0);});
 it("Commerce source presentation refuses foreign, ambiguous or unknown order ownership",async()=>{
  vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");
@@ -143,10 +165,10 @@ it.each(['revision','stale boundary','removed boundary','switch generation'] as 
 });
 
 it.each(['newer edit','newly focused form'] as const)('the actual Commerce caller retains a %s when an original completion is acknowledged on retry',async changed=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-commerce/src/components/use-commerce-command.ts",import.meta.url),'utf8'),file=ts.createSourceFile('actual-commerce-owner.ts',source,ts.ScriptTarget.Latest,true),functions:import('typescript').FunctionDeclaration[]=[];
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/commerce/ui/src/components/use-commerce-command.ts",import.meta.url),'utf8'),file=ts.createSourceFile('actual-commerce-owner.ts',source,ts.ScriptTarget.Latest,true),functions:import('typescript').FunctionDeclaration[]=[];
  const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='send')functions.push(node);ts.forEachChild(node,visit);};visit(file);if(functions.length!==1)throw Error('Expected the actual Commerce send handler.');
- const emitted=ts.transpileModule(functions[0].getText(file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
- const {captureCommerceForm}=await import('@erpx/feature-commerce/lib/commerce-command-fetch'),{canonicalUiHref}=await import('@erpx/feature-work_projection/lib/destination-registry'),{recordTarget,recordDrawerHref}=await import('@erpx/feature-records/lib/record-drawer'),{hubResultHref}=await import('@erpx/feature-shared/lib/hub-result'),{captureWorkCommandContext}=await import('@erpx/feature-work_projection/lib/command-context');
+ const emitted=ts.transpileModule(functions[0].getText(file),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const {captureCommerceForm}=await import('@erpx/commerce-ui/lib/commerce-command-fetch'),{canonicalUiHref}=await import('@erpx/work-projection-ui/lib/destination-registry'),{recordTarget,recordDrawerHref}=await import('@erpx/records-ui/lib/record-drawer'),{hubResultHref}=await import('@erpx/platform-shared-ui/lib/hub-result'),{captureWorkCommandContext}=await import('@erpx/work-projection-ui/lib/command-context');
  let edit='submitted-edit',focused=changed==='newer edit',calls=0;const form={isConnected:true,getAttribute:()=>edit},node={isConnected:true,dataset:{workUser:'operator',workRevision:'7',workCompany:'company',workAssignment:'assignment'}},browser=Object.assign(new EventTarget(),{location:{origin:'https://supply-dev-erpx.jesadakorn.com',href:'https://supply-dev-erpx.jesadakorn.com/holdings/acme/purchasing/orders'}}),events:string[]=[];
  for(const type of ['erpx:hub-saved','erpx:record-saved'])browser.addEventListener(type,()=>events.push(type));
  vi.stubGlobal('window',browser);vi.stubGlobal('document',{querySelector:(selector:string)=>selector==='[data-work-revision]'?node:null,activeElement:{closest:()=>focused?form:null}});
@@ -161,10 +183,10 @@ it.each(['newer edit','newly focused form'] as const)('the actual Commerce calle
 
 // Execute the original owner handler with explicit boundary ports, not mocked React hooks.
 async function actualCommerceCaller(request: ReturnType<typeof createCommerceCommandFetch>) {
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-commerce/src/components/use-commerce-command.ts",import.meta.url),'utf8'),file=ts.createSourceFile('actual-commerce-owner.ts',source,ts.ScriptTarget.Latest,true),functions:import('typescript').FunctionDeclaration[]=[];
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/commerce/ui/src/components/use-commerce-command.ts",import.meta.url),'utf8'),file=ts.createSourceFile('actual-commerce-owner.ts',source,ts.ScriptTarget.Latest,true),functions:import('typescript').FunctionDeclaration[]=[];
  const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='send')functions.push(node);ts.forEachChild(node,visit);};visit(file);if(functions.length!==1)throw Error('Expected the actual Commerce send handler.');
- const emitted=ts.transpileModule(functions[0].getText(file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
- const {captureCommerceForm}=await import('@erpx/feature-commerce/lib/commerce-command-fetch'),{canonicalUiHref}=await import('@erpx/feature-work_projection/lib/destination-registry'),{recordTarget,recordDrawerHref}=await import('@erpx/feature-records/lib/record-drawer'),{hubResultHref}=await import('@erpx/feature-shared/lib/hub-result'),{captureWorkCommandContext}=await import('@erpx/feature-work_projection/lib/command-context');
+ const emitted=ts.transpileModule(functions[0].getText(file),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const {captureCommerceForm}=await import('@erpx/commerce-ui/lib/commerce-command-fetch'),{canonicalUiHref}=await import('@erpx/work-projection-ui/lib/destination-registry'),{recordTarget,recordDrawerHref}=await import('@erpx/records-ui/lib/record-drawer'),{hubResultHref}=await import('@erpx/platform-shared-ui/lib/hub-result'),{captureWorkCommandContext}=await import('@erpx/work-projection-ui/lib/command-context');
  const names=['pendingRef','base','purchase','commerceCommandAllowed','commerceCommandFetch','captureCommerceForm','captureWorkCommandContext','canonicalUiHref','validCommerceAcknowledgement','commerceFormUnchanged','embedded','recordTarget','recordDrawerHref','hubResultHref','router','setPending','setError','setNotice','setHasAttempt','path','input'],run=new Function(...names,`${emitted}\nreturn send(path,input);`) as (...ports:unknown[])=>Promise<boolean>;
  const router={push:vi.fn(),replace:vi.fn(),refresh:vi.fn()},state:Record<string,unknown[]>={},pendingRef={current:false},setter=(key:string)=>(value:unknown)=>{(state[key]??=[]).push(value);};
  const submit=()=>run(pendingRef,'/holdings/acme',undefined,commerceCommandAllowed,request,captureCommerceForm,captureWorkCommandContext,canonicalUiHref,validCommerceAcknowledgement,commerceFormUnchanged,false,recordTarget,recordDrawerHref,hubResultHref,router,...['pending','error','notice','hasAttempt'].map(setter),'orders',{kind:'purchase',reference:'Original captured purchase'});
@@ -223,19 +245,23 @@ it('Commerce caller acknowledgement completes only its exact bound attempt once'
 });
 
 // Supply setup uses explicit owner entry, not the broad Commerce/Sales reader.
-import {CommercePostingSetup} from '@erpx/feature-commerce/components/commerce-posting-setup';
-import {createPostingSetupCommands,postingSetupViewState,validPostingSetupReceipt} from '@erpx/feature-commerce/lib/posting-setup-command';
-import type {CommercePostingSetupInput,CommercePostingSetupView} from '@erpx/server-commerce/public/posting-setup';
+import {CommercePostingSetup} from '@erpx/commerce-ui/components/commerce-posting-setup';
+import {createPostingSetupCommands,postingSetupViewState,validPostingSetupReceipt} from '@erpx/commerce-ui/lib/posting-setup-command';
+import type {CommercePostingSetupInput,CommercePostingSetupView} from '@erpx/commerce-server/public/posting-setup';
 const setupPorts=vi.hoisted(()=>({read:vi.fn(),initialize:vi.fn(),work:vi.fn(),page:vi.fn(),overview:vi.fn(),release:vi.fn(),inspectDrawer:false,drawers:[] as Array<{appearance?:string;dirty:boolean}>}));
-const prerequisitePorts=vi.hoisted(()=>({read:vi.fn(),charts:vi.fn(),accounts:vi.fn(),periods:vi.fn(),rates:vi.fn()}));
-vi.mock("@erpx/server-finance/public/supply-posting-prerequisites",async()=>({...await import('@erpx/server-finance/domain/supply-posting-prerequisites'),supplyPostingPrerequisites:prerequisitePorts.read,createSupplyPostingChart:prerequisitePorts.charts,createSupplyPostingAccount:prerequisitePorts.accounts,createSupplyPostingPeriod:prerequisitePorts.periods,confirmSupplyPostingRate:prerequisitePorts.rates}));
-vi.mock("@erpx/server-commerce/public/posting-setup",async()=>({commercePostingSetupSchema:(await import('@erpx/server-commerce/domain/posting-setup')).commercePostingSetupSchema,commercePostingSetup:setupPorts.read,initializeCommercePostingSetup:setupPorts.initialize}));
-vi.mock("@erpx/server-identity_access/public/authorization",async importOriginal=>({...await importOriginal<typeof import("@erpx/server-identity_access/public/authorization")>(),requireWorkContext:setupPorts.work}));
-vi.mock("@erpx/server-commerce/public/commerce",async importOriginal=>({...await importOriginal<typeof import("@erpx/server-commerce/public/commerce")>(),commerceOverview:setupPorts.overview,commercePage:setupPorts.page}));
-vi.mock("@erpx/server-pms/public/feature-availability",async importOriginal=>({...await importOriginal<typeof import("@erpx/server-pms/public/feature-availability")>(),assertProductionModuleEnabled:setupPorts.release}));
-vi.mock("@erpx/server-manage_erpx/public/public-origin",()=>({requestPublicOrigin:(request:Request)=>new URL(request.url).origin}));
-vi.mock("@erpx/server-work_projection/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
-vi.mock("@erpx/ui/components/draft-form-drawer",async importOriginal=>{const actual=await importOriginal<typeof import("@erpx/ui/components/draft-form-drawer")>();return {...actual,DraftFormDrawer:(props:Parameters<typeof actual.DraftFormDrawer>[0])=>{if(setupPorts.inspectDrawer){setupPorts.drawers.push({appearance:props.appearance,dirty:props.dirty});return createElement('section',{'data-owner-drawer':true},props.children);}return createElement(actual.DraftFormDrawer,props);}};});
+// W379: the commerce route forwards prerequisites/charts/accounts/periods
+// to the native posting-prerequisites router (fake HTTP below), as does
+// the supply Server page seed (W384); rates stay TS here.
+const prerequisitePorts=vi.hoisted(()=>({read:vi.fn(),rates:vi.fn()}));
+vi.mock("@erpx/finance-server/public/supply-posting-prerequisites",async()=>({...await import('@erpx/finance-server/domain/supply-posting-prerequisites'),supplyPostingPrerequisites:prerequisitePorts.read,confirmSupplyPostingRate:prerequisitePorts.rates}));
+vi.mock("@erpx/commerce-server/public/posting-setup",async()=>({commercePostingSetupSchema:(await import('@erpx/commerce-server/domain/posting-setup')).commercePostingSetupSchema,commercePostingSetup:setupPorts.read,initializeCommercePostingSetup:setupPorts.initialize}));
+vi.mock("@erpx/identity-access-server/public/authorization",async importOriginal=>({...await importOriginal<typeof import("@erpx/identity-access-server/public/authorization")>(),requireWorkContext:setupPorts.work}));
+vi.mock("@erpx/commerce-server/public/commerce",async importOriginal=>({...await importOriginal<typeof import("@erpx/commerce-server/public/commerce")>(),commerceOverview:setupPorts.overview,commercePage:setupPorts.page}));
+vi.mock("@erpx/pms-server/public/feature-availability",async importOriginal=>({...await importOriginal<typeof import("@erpx/pms-server/public/feature-availability")>(),assertProductionModuleEnabled:setupPorts.release}));
+vi.mock("@erpx/manage-erpx-server/public/public-origin",()=>({requestPublicOrigin:(request:Request)=>new URL(request.url).origin}));
+vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
+vi.mock("next/headers",()=>({headers:async()=>new Headers({host:'supply-dev-erpx.jesadakorn.com'})}));
+vi.mock("@erpx/platform-ui/components/draft-form-drawer",async importOriginal=>{const actual=await importOriginal<typeof import("@erpx/platform-ui/components/draft-form-drawer")>();return {...actual,DraftFormDrawer:(props:Parameters<typeof actual.DraftFormDrawer>[0])=>{if(setupPorts.inspectDrawer){setupPorts.drawers.push({appearance:props.appearance,dirty:props.dirty});return createElement('section',{'data-owner-drawer':true},props.children);}return createElement(actual.DraftFormDrawer,props);}};});
 afterEach(()=>{setupPorts.inspectDrawer=false;setupPorts.drawers=[];});
 const setupInput:CommercePostingSetupInput={expectedVersion:0,contextKey:'a'.repeat(64),chartId:'actual-chart',currency:'USD',reason:'Reviewed source posting',receivableAccountId:'ar',payableAccountId:'ap',revenueAccountId:'revenue',inventoryAccountId:'stock',clearingAccountId:'clearing',cogsAccountId:'cogs',inputTaxAccountId:'input-tax',outputTaxAccountId:'output-tax',cashAccountId:'bank'};
 const setupFields=['receivableAccountId','payableAccountId','revenueAccountId','inventoryAccountId','clearingAccountId','cogsAccountId','inputTaxAccountId','outputTaxAccountId','cashAccountId'] as const;
@@ -280,18 +306,18 @@ it('requires the exact Company/configured/version receipt and preserves a newer 
 });
 it.each(['GET','POST'] as const)('uses only the exact setup owner %s entry and preserves production Procurement selection, origin, key and private response',async method=>{
  setupPorts.overview.mockClear();setupPorts.release.mockClear();
- const {GET,POST}=await import('@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route');const current={...actor,branchId:null,departmentId:null,modules:[]};setupPorts.work.mockResolvedValue(current);setupPorts.read.mockResolvedValue(setupView());setupPorts.initialize.mockResolvedValue({id:actor.companyId,status:'configured',version:1});setupPorts.overview.mockImplementation(()=>{throw Error('Broad Commerce overview must not supply posting setup.');});setupPorts.release.mockImplementation(async(_db:unknown,_company:string,module:string)=>{if(module==='sales')throw Error('Sales module is unrelated to Supply setup.');});vi.stubEnv('NODE_ENV','production');
+ const {GET,POST}=await import('@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route');const current={...actor,branchId:null,departmentId:null,modules:[]};setupPorts.work.mockResolvedValue(current);setupPorts.read.mockResolvedValue(setupView());setupPorts.initialize.mockResolvedValue({id:actor.companyId,status:'configured',version:1});setupPorts.overview.mockImplementation(()=>{throw Error('Broad Commerce overview must not supply posting setup.');});setupPorts.release.mockImplementation(async(_db:unknown,_company:string,module:string)=>{if(module==='sales')throw Error('Sales module is unrelated to Supply setup.');});vi.stubEnv('NODE_ENV','production');
  const url='https://supply-dev-erpx.jesadakorn.com/api/v1/holdings/test/commerce/posting-setup',context={params:Promise.resolve({holdingSlug:'test',path:['posting-setup']})},request=new Request(url,{method,headers:{origin:'https://supply-dev-erpx.jesadakorn.com','Content-Type':'application/json','Idempotency-Key':'original-setup-key'},...(method==='POST'?{body:JSON.stringify(setupInput)}:{})});
  const response=await(method==='GET'?GET(request,context):POST(request,context));expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toContain('no-store');
  if(method==='GET')expect(setupPorts.read).toHaveBeenCalledWith(current);else{expect(setupPorts.initialize).toHaveBeenCalledWith(current,setupInput,'original-setup-key');expect(setupPorts.release).toHaveBeenCalledWith(expect.anything(),actor.companyId,'procurement');}
  expect(setupPorts.overview).not.toHaveBeenCalled();
 });
 it('renders the original missing-setup Purchase failure as an explicit recovery link without loading strict choices',async()=>{
- const {ApiError}=await import('@erpx/server-runtime/public/http'),{default:PurchasePage}=await import('@erpx/workplace/routes/holdings/[holdingSlug]/purchasing/orders/_screen');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.page.mockRejectedValue(new ApiError(409,'COMMERCE_SETUP_REQUIRED','Original owner setup missing.'));setupPorts.read.mockClear();
+ const {ApiError}=await import('@erpx/platform-runtime-server/public/http'),{default:PurchasePage}=await import('@erpx/platform-workplace/routes/holdings/[holdingSlug]/purchasing/orders/_screen');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.page.mockRejectedValue(new ApiError(409,'COMMERCE_SETUP_REQUIRED','Original owner setup missing.'));setupPorts.read.mockClear();
  const node=await PurchasePage({params:Promise.resolve({holdingSlug:'test'}),searchParams:Promise.resolve({})}),html=renderToStaticMarkup(node);expect(html).toContain('/holdings/test/purchasing/setup/posting');expect(html).toContain('Purchasing posting setup required');expect(setupPorts.read).not.toHaveBeenCalled();
 });
 it('denies setup suffixes, foreign origin, missing key and incomplete nine-account input before owner initialization',async()=>{
- const {GET,POST}=await import('@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.initialize.mockClear();setupPorts.read.mockClear();setupPorts.overview.mockClear();
+ const {GET,POST}=await import('@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.initialize.mockClear();setupPorts.read.mockClear();setupPorts.overview.mockClear();
  const url='https://supply-dev-erpx.jesadakorn.com/api/v1/holdings/test/commerce/posting-setup',ctx=(path:string[])=>({params:Promise.resolve({holdingSlug:'test',path})});
  expect((await GET(new Request(url+'/extra'),ctx(['posting-setup','extra']))).status).toBe(404);
  const request=(body:unknown,headers:Record<string,string>)=>new Request(url,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
@@ -302,11 +328,12 @@ it('denies setup suffixes, foreign origin, missing key and incomplete nine-accou
  expect(setupPorts.initialize).not.toHaveBeenCalled();expect(setupPorts.read).not.toHaveBeenCalled();expect(setupPorts.overview).not.toHaveBeenCalled();
 });
 it('the dedicated setup Server page loads only its minimal named owner seed, once, without a mount GET',async()=>{
- const {default:Page}=await import('@erpx/feature-supply/routes/holdings/[holdingSlug]/purchasing/setup/posting/page'),current={...actor,branchId:null,departmentId:null,modules:[]};setupPorts.work.mockResolvedValue(current);setupPorts.read.mockClear();setupPorts.read.mockResolvedValue(setupView());setupPorts.page.mockClear();setupPorts.overview.mockClear();const network=vi.fn();vi.stubGlobal('fetch',network);
- const node=await Page({params:Promise.resolve({holdingSlug:'test'})}),html=renderToStaticMarkup(node);expect(html).toContain('Posting accounts have not been configured.');expect(setupPorts.read).toHaveBeenCalledExactlyOnceWith(current);expect(setupPorts.page).not.toHaveBeenCalled();expect(setupPorts.overview).not.toHaveBeenCalled();expect(network).not.toHaveBeenCalled();
+ const {default:Page}=await import('@erpx/product-supply-ui/routes/holdings/[holdingSlug]/purchasing/setup/posting/page'),current={...actor,branchId:null,departmentId:null,modules:[]};setupPorts.work.mockResolvedValue(current);setupPorts.read.mockClear();setupPorts.read.mockResolvedValue(setupView());setupPorts.page.mockClear();setupPorts.overview.mockClear();prerequisitePorts.read.mockClear();const network=vi.fn();vi.stubGlobal('fetch',network);
+ const native=await nativePostingFake(()=>prerequisiteView());
+ try{const node=await Page({params:Promise.resolve({holdingSlug:'test'})}),html=renderToStaticMarkup(node);expect(html).toContain('Posting accounts have not been configured.');expect(setupPorts.read).toHaveBeenCalledExactlyOnceWith(current);expect(setupPorts.page).not.toHaveBeenCalled();expect(setupPorts.overview).not.toHaveBeenCalled();expect(network).not.toHaveBeenCalled();expect(prerequisitePorts.read).not.toHaveBeenCalled();expect(native.calls).toEqual([{method:'GET',path:'/api/v1/holdings/test/commerce/posting-setup/prerequisites',body:undefined,key:null}]);}finally{await native.close();}
 });
 it('leaves a configured legacy Purchase list on its original reader and propagates unrelated failures without opening strict setup',async()=>{
- const {default:Page}=await import('@erpx/workplace/routes/holdings/[holdingSlug]/purchasing/orders/_screen'),{ApiError}=await import('@erpx/server-runtime/public/http');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.read.mockClear();setupPorts.page.mockResolvedValue({orders:[],products:[],parties:[],warehouses:[],stock:[],moves:[],nodes:[],currency:'THB',page:{items:[],nextCursor:null,hasMore:false},movementPage:null,options:null,inTransit:[]});
+ const {default:Page}=await import('@erpx/platform-workplace/routes/holdings/[holdingSlug]/purchasing/orders/_screen'),{ApiError}=await import('@erpx/platform-runtime-server/public/http');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.read.mockClear();setupPorts.page.mockResolvedValue({orders:[],products:[],parties:[],warehouses:[],stock:[],moves:[],nodes:[],currency:'THB',page:{items:[],nextCursor:null,hasMore:false},movementPage:null,options:null,inTransit:[]});
  const node=await Page({params:Promise.resolve({holdingSlug:'test'}),searchParams:Promise.resolve({})}),html=renderToStaticMarkup(node);expect(html).toContain('Purchase orders');expect(html).toContain('/holdings/test/purchasing/setup/posting');expect(setupPorts.read).not.toHaveBeenCalled();
  const unknown=new ApiError(409,'UNRELATED_SOURCE_CHANGED','The original source failed.');setupPorts.page.mockRejectedValue(unknown);await expect(Page({params:Promise.resolve({holdingSlug:'test'}),searchParams:Promise.resolve({})})).rejects.toBe(unknown);expect(setupPorts.read).not.toHaveBeenCalled();
 });
@@ -340,9 +367,9 @@ it.each([
  expect(view.seed).toBe(setupInput.contextKey);expect(view.draftScope).toBe(scope);expect(view.draftScope).not.toBe(view.currentScope);expect(view.saved).toBeNull();
 });
 it('the actual setup editor binds its first edit to a fresh clean seed, then retains that seed through another refresh',async()=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-commerce/src/components/commerce-posting-setup.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('actual-posting-editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),declarations:import('typescript').VariableDeclaration[]=[];
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/commerce/ui/src/components/commerce-posting-setup.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('actual-posting-editor.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),declarations:import('typescript').VariableDeclaration[]=[];
  const visit=(node:import('typescript').Node)=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='changeDraft')declarations.push(node);ts.forEachChild(node,visit);};visit(file);if(declarations.length!==1)throw Error('Expected the actual setup draft-change handler.');
- const emitted=ts.transpileModule(`const ${declarations[0].getText(file)};`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const emitted=ts.transpileModule(`const ${declarations[0].getText(file)};`,{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const original={base:'/holdings/test',companyId:actor.companyId,contextKey:setupInput.contextKey},fresh={...original,contextKey:'b'.repeat(64)},oldScope=JSON.stringify([original.base,original.companyId,original.contextKey]),view=postingSetupViewState(fresh,{saved:null,notice:'',seed:original.contextKey,draftScope:oldScope,dirty:false,pending:false});
  let draft={chartId:'',currency:'',reason:'',receivableAccountId:'',payableAccountId:'',revenueAccountId:'',inventoryAccountId:'',clearingAccountId:'',cogsAccountId:'',inputTaxAccountId:'',outputTaxAccountId:'',cashAccountId:''},seed:string|null=original.contextKey,scope=oldScope;
  const run=new Function('setSeed','setDraftScope','setDraft','view','update',`${emitted}\nchangeDraft(update);`) as (...ports:unknown[])=>void;
@@ -351,8 +378,8 @@ it('the actual setup editor binds its first edit to a fresh clean seed, then ret
  const later=postingSetupViewState({...fresh,contextKey:'c'.repeat(64)},{saved:null,notice:'',seed,draftScope:scope,dirty:true,pending:false});expect(later.seed).toBe(fresh.contextKey);expect(later.draftScope).toBe(scope);expect(later.draftScope).not.toBe(later.currentScope);
 });
 
-import {createPostingPrerequisiteCommands,validPostingPrerequisites,validPostingSetupSeed,validPostingPrerequisiteReceipt,type PostingPrerequisiteRequest} from '@erpx/feature-commerce/lib/posting-setup-prerequisite-command';
-import type {SupplyPostingPrerequisitesView} from '@erpx/server-finance/public/supply-posting-prerequisites';
+import {createPostingPrerequisiteCommands,validPostingPrerequisites,validPostingSetupSeed,validPostingPrerequisiteReceipt,type PostingPrerequisiteRequest} from '@erpx/commerce-ui/lib/posting-setup-prerequisite-command';
+import type {SupplyPostingPrerequisitesView} from '@erpx/finance-server/public/supply-posting-prerequisites';
 const preparationRequests:PostingPrerequisiteRequest[]=[
  {kind:'charts',body:{expectedVersion:0,contextKey:'d'.repeat(64),input:{name:'Actual initial chart',baseCurrency:'THB',accountingBasis:'IFRS'}}},
  {kind:'accounts',body:{expectedVersion:0,contextKey:'d'.repeat(64),input:{chartId:'actual-chart',code:'1101',name:'Actual control bank',category:'asset',currency:'THB',controlKind:'bank',isControl:true}}},
@@ -369,6 +396,14 @@ function viewAfter(request:PostingPrerequisiteRequest):SupplyPostingPrerequisite
  else {const {currency,effectiveDate,currencyPerUsd}=request.body.input;view.rates.push({id:receipt.id,currency,effectiveDate,currencyPerUsd,confirmedAt:12345});}return view;
 }
 function preparationResponse(request:PostingPrerequisiteRequest,url:RequestInfo|URL,init?:RequestInit){return init?.method==='POST'?Response.json({data:preparationReceipt(request)},{status:201}):String(url).endsWith('/prerequisites')?Response.json({data:viewAfter(request)}):Response.json({data:setupView()});}
+type NativePostingCall={method:string;path:string;body:unknown;key:string|null};
+async function nativePostingFake(respond:(call:NativePostingCall)=>unknown){
+ const {createServer}=await import('node:http'),calls:NativePostingCall[]=[];
+ const server=createServer((req,res)=>{const chunks:Buffer[]=[];req.on('data',(chunk:Buffer)=>chunks.push(chunk));req.on('end',()=>{const raw=Buffer.concat(chunks).toString('utf8'),keyHeader=req.headers['idempotency-key'],call:NativePostingCall={method:req.method??'',path:req.url??'',body:raw?JSON.parse(raw):undefined,key:Array.isArray(keyHeader)?null:keyHeader??null};calls.push(call);res.setHeader('content-type','application/json');res.end(JSON.stringify({data:respond(call)}));});});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const address=server.address();if(!address||typeof address==='string')throw Error('listener missing');
+ vi.stubEnv('ERPX_NATIVE_FINANCE_SETUP_CONFIG',JSON.stringify({privateBaseUrl:`http://127.0.0.1:${address.port}`,timeoutMs:1000,holdings:[{origin:'https://supply-dev-erpx.jesadakorn.com',holdingSlug:'test',holdingId:actor.holdingId}]}));
+ return {calls,close:async()=>{vi.unstubAllEnvs();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}};
+}
 it.each(preparationRequests)('confirms $kind only after the actual original receipt, fresh prerequisite and mapping seeds, and acknowledges once',async request=>{
  const browser=setupBrowser(),network=vi.fn<(url:RequestInfo|URL,init?:RequestInit)=>Promise<Response>>(async(url,init)=>preparationResponse(request,url,init));vi.stubGlobal('fetch',network);
  const commands=createPostingPrerequisiteCommands(()=>({base:'/holdings/test',companyId:actor.companyId,contextKey:request.body.contextKey})),outcome=await commands.submit(request);
@@ -404,18 +439,27 @@ it('validates original period version0, rate without invented fields and explici
  expect(validPostingPrerequisites({...prerequisiteView(),unavailableReason:'history-requires-review',canCreateChart:false,canCreateAccount:false},actor.companyId)).toBe(true);expect(validPostingPrerequisites({...prerequisiteView(),companyId:'other'},actor.companyId)).toBe(false);expect(validPostingSetupSeed({...setupView(),configuration:{chartId:'synthetic'}},actor.companyId)).toBe(false);
 });
 it.each(preparationRequests)('the exact Commerce $kind controller uses strict owner schema/command and original Procurement readiness only',async request=>{
- const {POST}=await import('@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route'),current={...actor,branchId:null,departmentId:null,modules:[]},command=prerequisitePorts[request.kind];command.mockClear();command.mockResolvedValue(preparationReceipt(request));setupPorts.work.mockResolvedValue(current);setupPorts.release.mockClear();setupPorts.release.mockResolvedValue(undefined);vi.stubEnv('NODE_ENV','production');
- const url=`https://supply-dev-erpx.jesadakorn.com/api/v1/holdings/test/commerce/posting-setup/${request.kind}`,response=await POST(new Request(url,{method:'POST',headers:{origin:'https://supply-dev-erpx.jesadakorn.com','Content-Type':'application/json','Idempotency-Key':'original-prerequisite'},body:JSON.stringify(request.body)}),{params:Promise.resolve({holdingSlug:'test',path:['posting-setup',request.kind]})});expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toContain('no-store');expect(command).toHaveBeenCalledExactlyOnceWith(current,request.body,'original-prerequisite');expect(setupPorts.release).toHaveBeenCalledWith(expect.anything(),actor.companyId,'procurement');
+ const {POST}=await import('@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route'),current={...actor,branchId:null,departmentId:null,modules:[]};setupPorts.work.mockResolvedValue(current);setupPorts.release.mockClear();setupPorts.release.mockResolvedValue(undefined);vi.stubEnv('NODE_ENV','production');
+ const url=`https://supply-dev-erpx.jesadakorn.com/api/v1/holdings/test/commerce/posting-setup/${request.kind}`,send=()=>POST(new Request(url,{method:'POST',headers:{host:'supply-dev-erpx.jesadakorn.com',origin:'https://supply-dev-erpx.jesadakorn.com','Content-Type':'application/json','Idempotency-Key':'original-prerequisite'},body:JSON.stringify(request.body)}),{params:Promise.resolve({holdingSlug:'test',path:['posting-setup',request.kind]})});
+ // Rates have no native equivalent and stay on the TS port; charts,
+ // accounts and periods forward to the native prerequisites router.
+ if(request.kind==='rates'){const command=prerequisitePorts.rates;command.mockClear();command.mockResolvedValue(preparationReceipt(request));const response=await send();expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toContain('no-store');expect(command).toHaveBeenCalledExactlyOnceWith(current,request.body,'original-prerequisite');expect(setupPorts.release).toHaveBeenCalledWith(expect.anything(),actor.companyId,'procurement');return;}
+ const native=await nativePostingFake(()=>preparationReceipt(request));prerequisitePorts.read.mockClear();
+ try{const response=await send();expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toContain('no-store');expect(await response.json()).toEqual({data:preparationReceipt(request)});expect(native.calls).toEqual([{method:'POST',path:`/api/v1/holdings/test/commerce/posting-setup/${request.kind}`,body:request.body,key:'original-prerequisite'}]);expect(prerequisitePorts.read).not.toHaveBeenCalled();expect(setupPorts.release).toHaveBeenCalledWith(expect.anything(),actor.companyId,'procurement');}finally{await native.close();}
 });
 it('the minimal prerequisite GET is exact and private, while child GET and unknown/deeper POST suffixes remain closed',async()=>{
- const {GET,POST}=await import('@erpx/workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});prerequisitePorts.read.mockResolvedValue(prerequisiteView());const url='https://supply-dev-erpx.jesadakorn.com/api/v1/holdings/test/commerce/posting-setup',context=(path:string[])=>({params:Promise.resolve({holdingSlug:'test',path})});
- const response=await GET(new Request(url+'/prerequisites'),context(['posting-setup','prerequisites']));expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toContain('no-store');expect((await response.json()).data).toEqual(prerequisiteView());
+ const {GET,POST}=await import('@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});const url='https://supply-dev-erpx.jesadakorn.com/api/v1/holdings/test/commerce/posting-setup',context=(path:string[])=>({params:Promise.resolve({holdingSlug:'test',path})});
+ const native=await nativePostingFake(()=>prerequisiteView());prerequisitePorts.read.mockClear();
+ try{const response=await GET(new Request(url+'/prerequisites',{headers:{host:'supply-dev-erpx.jesadakorn.com'}}),context(['posting-setup','prerequisites']));expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toContain('no-store');expect((await response.json()).data).toEqual(prerequisiteView());expect(native.calls).toEqual([{method:'GET',path:'/api/v1/holdings/test/commerce/posting-setup/prerequisites',body:undefined,key:null}]);expect(prerequisitePorts.read).not.toHaveBeenCalled();
  for(const suffix of [['charts'],['prerequisites','extra']])expect((await GET(new Request(url+'/'+suffix.join('/')),context(['posting-setup',...suffix]))).status).toBe(404);
  for(const suffix of [['charts','extra'],['prerequisites'],['unknown']])expect((await POST(new Request(url+'/'+suffix.join('/'),{method:'POST',headers:{'Idempotency-Key':'original'},body:JSON.stringify(preparationRequests[0].body)}),context(['posting-setup',...suffix]))).status).toBe(404);
+ }finally{await native.close();}
 });
 it('the actual Supply Server page supplies both minimal seeds without a mount request or full Finance reader',async()=>{
- const {default:Page}=await import('@erpx/feature-supply/routes/holdings/[holdingSlug]/purchasing/setup/posting/page');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.read.mockResolvedValue(setupView());prerequisitePorts.read.mockClear();prerequisitePorts.read.mockResolvedValue(prerequisiteView());const network=vi.fn();vi.stubGlobal('fetch',network);const html=renderToStaticMarkup(await Page({params:Promise.resolve({holdingSlug:'test'})}));
- expect(html).toContain('Create a chart');expect(html).toContain('Add an actual account');expect(html).toContain('Create an open period');expect(html).toContain('Confirm a manual rate');expect(prerequisitePorts.read).toHaveBeenCalledOnce();expect(network).not.toHaveBeenCalled();
+ const {default:Page}=await import('@erpx/product-supply-ui/routes/holdings/[holdingSlug]/purchasing/setup/posting/page');setupPorts.work.mockResolvedValue({...actor,branchId:null,departmentId:null});setupPorts.read.mockResolvedValue(setupView());prerequisitePorts.read.mockClear();const network=vi.fn();vi.stubGlobal('fetch',network);
+ const native=await nativePostingFake(()=>prerequisiteView());
+ try{const html=renderToStaticMarkup(await Page({params:Promise.resolve({holdingSlug:'test'})}));
+ expect(html).toContain('Create a chart');expect(html).toContain('Add an actual account');expect(html).toContain('Create an open period');expect(html).toContain('Confirm a manual rate');expect(prerequisitePorts.read).not.toHaveBeenCalled();expect(network).not.toHaveBeenCalled();expect(native.calls).toEqual([{method:'GET',path:'/api/v1/holdings/test/commerce/posting-setup/prerequisites',body:undefined,key:null}]);}finally{await native.close();}
 });
 it('keeps period/rate continuation after configuration and accurately presents a rightful rate-only approver',()=>{
  const {expectedVersion:_,contextKey:__,reason:___,...configuration}=setupInput;void _;void __;void ___;const view={...prerequisiteView(),configured:true,canCreateChart:false,canCreateAccount:false};
@@ -440,8 +484,8 @@ it.each(['mapping','prerequisites'] as const)('a synthetic Work context refusal 
  setupBrowser();const source={base:'/holdings/test',companyId:actor.companyId,contextKey:target==='mapping'?setupInput.contextKey:preparationRequests[0].body.contextKey};vi.stubGlobal('fetch',vi.fn(async()=>Response.json({error:{code:'WORK_CONTEXT_CHANGED',message:'The Work response could not be used.'}},{status:409})));const mapping=createPostingSetupCommands(()=>source),preparation=createPostingPrerequisiteCommands(()=>source),commands=target==='mapping'?mapping:preparation;await expect(target==='mapping'?mapping.submit(setupInput):preparation.submit(preparationRequests[0])).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});expect(commands.pending()).toBe(true);
 });
 async function actualPrerequisiteCode(name:'request'|'submit'){
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-commerce/src/components/posting-setup-prerequisites.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('actual-prerequisite-owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),functions:import('typescript').FunctionDeclaration[]=[],helpers:import('typescript').VariableDeclaration[]=[];
- const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)functions.push(node);if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&['categories','controls','isCategory','isControl'].includes(node.name.text))helpers.push(node);ts.forEachChild(node,visit);};visit(file);if(functions.length!==1)throw Error('Expected the actual prerequisite handler.');return ts.transpileModule(`${helpers.map(node=>`const ${node.getText(file)};`).join('\n')}\n${functions[0].getText(file)}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/commerce/ui/src/components/posting-setup-prerequisites.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('actual-prerequisite-owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),functions:import('typescript').FunctionDeclaration[]=[],helpers:import('typescript').VariableDeclaration[]=[];
+ const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)functions.push(node);if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&['categories','controls','isCategory','isControl'].includes(node.name.text))helpers.push(node);ts.forEachChild(node,visit);};visit(file);if(functions.length!==1)throw Error('Expected the actual prerequisite handler.');return ts.transpileModule(`${helpers.map(node=>`const ${node.getText(file)};`).join('\n')}\n${functions[0].getText(file)}`,{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 }
 it.each(preparationRequests)('the actual $kind form handler constructs only its explicit owner envelope and original fields',async request=>{
  const emitted=await actualPrerequisiteCode('request'),run=new Function('kind','fields','draft','t',`${emitted}\nreturn request();`) as (...ports:unknown[])=>PostingPrerequisiteRequest,fields=Object.fromEntries(Object.entries(request.body.input).map(([key,value])=>[key,String(value)]));expect(run(request.kind,fields,{seed:request.body.contextKey},(_th:string,en:string)=>en)).toEqual(request);
@@ -462,16 +506,16 @@ it('does not offer mapping reconstruction for orphaned Commerce history while ke
  const html=renderToStaticMarkup(createElement(CommercePostingSetup,{base:'/holdings/test',initial,initialPrerequisites:prerequisites}));expect(html).toContain('Existing history needs owner review');expect(html).toContain('Create an open period');expect(html).toContain('Confirm a manual rate');expect(html).not.toContain('Select posting accounts');expect(html).not.toContain('Save initial configuration');expect(html).not.toContain('Create a chart');expect(html).not.toContain('Add an actual account');expect(network).not.toHaveBeenCalled();
 });
 
-import {decimalToUnits,unitsToDecimal} from '@erpx/feature-finance/lib/finance-money';
-import {returnRequestSchema} from '@erpx/server-commerce/domain/commerce';
+import {decimalToUnits,unitsToDecimal} from '@erpx/finance-ui/lib/finance-money';
+import {returnRequestSchema} from '@erpx/commerce-server/domain/commerce';
 // Actual owner form callbacks and their production payload function. Native
 // FormData is populated explicitly; no React hooks or owner policy are mocked.
 async function actualGoodsAllocatedSubmit(kind:'delivery'|'return',quantities:readonly string[]){
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-commerce/src/components/commerce-controls.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-commerce-quantities.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),component=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===(kind==='delivery'?'FulfillmentForm':'ReturnRequestForm'));
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/commerce/ui/src/components/commerce-controls.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-commerce-quantities.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),component=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===(kind==='delivery'?'FulfillmentForm':'ReturnRequestForm'));
  if(!component)throw Error('Original Commerce form required');const helpers:import('typescript').FunctionDeclaration[]=[],handlers:import('typescript').ArrowFunction[]=[];
  const helper=tree.statements.find((node):node is import('typescript').FunctionDeclaration=>ts.isFunctionDeclaration(node)&&node.name?.text==='allocationQuantityTotal');if(helper)helpers.push(helper);
  const visit=(node:import('typescript').Node)=>{if(kind==='delivery'&&ts.isFunctionDeclaration(node)&&node.name?.text==='payloadLines')helpers.push(node);if(ts.isJsxAttribute(node)&&node.name.getText(tree)==='onSubmit'&&node.initializer&&ts.isJsxExpression(node.initializer)&&node.initializer.expression&&ts.isArrowFunction(node.initializer.expression))handlers.push(node.initializer.expression);ts.forEachChild(node,visit);};visit(component);expect(handlers).toHaveLength(1);
- const emitted=ts.transpileModule(helpers.map(node=>node.getText(tree)).join('\n')+`\nconst onSubmit=${handlers[0].getText(tree)};`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,form={},values=new FormData(),errors:unknown[]=[],send=vi.fn();values.set('date','2026-10-17');values.set('reason','Customer returned both original observed lots');values.set('evidenceNote','Recipient confirmed these exact original lots');values.set('condition:line','unopened');values.set('condition-note:line','Original packaging independently observed');values.set('quality-due:line','');
+ const emitted=ts.transpileModule(helpers.map(node=>node.getText(tree)).join('\n')+`\nconst onSubmit=${handlers[0].getText(tree)};`,{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,form={},values=new FormData(),errors:unknown[]=[],send=vi.fn();values.set('date','2026-10-17');values.set('reason','Customer returned both original observed lots');values.set('evidenceNote','Recipient confirmed these exact original lots');values.set('condition:line','unopened');values.set('condition-note:line','Original packaging independently observed');values.set('quality-due:line','');
  for(let index=0;index<quantities.length;index++)values.set(`lot:line:lot-${index}`,quantities[index]);
  class ActualFormData extends FormData{constructor(snapshot:unknown){super();if(snapshot!==form)throw Error('Original form snapshot required');for(const [key,value] of values)this.append(key,value);}}
  const ports={decimalToUnits,unitsToDecimal,quantitySource:'original-owner-version',setQuantityError:(value:unknown)=>errors.push(value),FormData:ActualFormData,openLines:[{id:'line',tracking_mode:'lot'}],lineAllocations:()=>quantities.map((quantity,index)=>({key:`draft-${index}`,lotId:`lot-${index}`,quantity})),quantities:{},send,order:{id:'sales-order',version:3},incoming:false,stagedEvidence:null,attachmentsV2:true,evidenceId:'',selectedSetIds:['actual-delivery-evidence-set'],available:[{id:'line'}],lotAllocations:quantities.map((_,index)=>({fulfillment_line_id:'line',lot_id:`lot-${index}`})),fulfillment:{id:'original-delivery',version:1},attachmentSet:{setId:'actual-return-evidence-set',readyCount:1,bindable:true}},onSubmit=new Function(...Object.keys(ports),`${emitted}\nreturn onSubmit;`)(...Object.values(ports)) as (event:{preventDefault():void;currentTarget:object})=>void;

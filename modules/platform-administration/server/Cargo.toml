@@ -1,0 +1,85 @@
+[package]
+name = "erpx-platform-administration-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["resources", "../../../fixtures/platform_administration/rust-legal-release", "../../../scripts/testing/fixtures/generate-legal-release-rust-oracle.ts"]
+
+[dependencies]
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-organization-server.workspace = true
+erpx-identity-access-server.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "legal_release"
+path = "../../../tests/unit/platform_administration/rust-legal-release.test.rs"
+
+[[test]]
+name = "platform_administration_postgres"
+path = "../../../tests/integration/platform_administration/rust-platform-administration-postgres.test.rs"
+
+[[test]]
+name = "engineering_verification_read_parity"
+path = "../../../tests/integration/platform_administration/rust-engineering-verification-read-parity-postgres.test.rs"
+
+[[test]]
+name = "platform_executive"
+path = "../../../tests/unit/platform_administration/rust-platform-executive.test.rs"
+
+[[test]]
+name = "platform_executive_postgres"
+path = "../../../tests/integration/platform_administration/rust-platform-executive-postgres.test.rs"
+
+[[test]]
+name = "platform_operations_projection"
+path = "../../../tests/unit/platform_administration/rust-platform-operations-projection.test.rs"
+
+[[test]]
+name = "agent_evidence"
+path = "../../../tests/unit/agent/rust-agent-evidence.test.rs"
+
+[[test]]
+name = "agent_evidence_http"
+path = "../../../tests/unit/agent/rust-agent-evidence-http.test.rs"
+
+[[test]]
+name = "agent_evidence_postgres"
+path = "../../../tests/integration/agent/rust-agent-evidence-postgres.test.rs"
+
+[[test]]
+name = "native_platform_usage"
+path = "../../../tests/unit/platform_administration/rust-native-platform-usage.test.rs"
+
+[[test]]
+name = "native_system_evidence"
+path = "tests/native_system_evidence.rs"
+
+[[test]]
+name = "native_release_acceptance_write"
+path = "tests/native_release_acceptance_write.rs"
+
+[[test]]
+name = "native_pms_rollout_guards"
+path = "tests/native_pms_rollout_guards.rs"

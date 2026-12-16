@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import {companyRates} from '@erpx/server-finance/public/company-money-rates';
-import {configureCurrencyScale,confirmManualRate,quoteMoneyConversion,saveCurrencyPreference,snapshotMoney,snapshotMoneyBatch,snapshotMoneyCarry,snapshotMoneyReversal} from '@erpx/server-finance/public/company-money';
-import { executeCommand } from "@erpx/server-workflow/public/commands";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import {companyRates} from '@erpx/finance-server/public/company-money-rates';
+import {configureCurrencyScale,confirmManualRate,quoteMoneyConversion,saveCurrencyPreference,snapshotMoney,snapshotMoneyBatch,snapshotMoneyCarry,snapshotMoneyReversal} from '@erpx/finance-server/public/company-money';
+import { nativeWorkflowCommit } from "@erpx/workflow-server/public/commands";
 
-vi.mock("@erpx/server-runtime/adapters/runtime", async () => {
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", async () => {
   const { env } = await import("../../support/runtime-env");
   return { holdingResources: async () => ({ write: env.H001_DB }) };
 });
@@ -42,7 +42,7 @@ describe("company manual currency persistence", () => {
     const final={...first,sourceId:"split-final",allocationOffsetUnits:"21400"};
     const snapshot=await snapshotMoneyCarry(db,approver,final);
     expect(snapshot.usdUnits).toBe("594");
-    const run=()=>executeCommand(db,approver,"money-split-lost-response","test.payment.allocate",final,final.sourceId,1,{id:final.sourceId},[snapshot.statement]);
+    const run=()=>nativeWorkflowCommit(db,approver,"money-split-lost-response","test.payment.allocate",final,final.sourceId,1,{id:final.sourceId},[snapshot.statement]);
     const committed=await run();expect(await run()).toEqual(committed);
     expect(await db.prepare("SELECT SUM(amount_units)::text amount,SUM(usd_units)::text usd,COUNT(*)::int n FROM money_transaction_snapshots WHERE company_id=? AND carried_source_type=? AND carried_source_id=?").bind(approver.companyId,original.sourceType,original.sourceId).first()).toEqual({amount:"42800",usd:"1189",n:2});
     const rows=(await db.prepare("SELECT source_type,source_id,amount_kind,fx_rate_id FROM money_transaction_snapshots WHERE company_id=? AND carried_source_id=? ORDER BY carried_allocation_offset_units").bind(approver.companyId,original.sourceId).all<{source_type:string;source_id:string;amount_kind:string;fx_rate_id:string}>()).results;
@@ -142,7 +142,7 @@ describe("company manual currency persistence", () => {
     expect(await db.prepare("SELECT SUM(amount_units)::text amount FROM money_transaction_snapshots WHERE original_source_id=?").bind(original.sourceId).first()).toEqual({ amount: "-75" });
     const finalInput = { sourceType: "test_return", sourceId: "lost-response-return", amountKind: "refund", transactionDate: "2026-10-02", amountUnits: "25", original };
     const final = await snapshotMoneyReversal(db, approver, finalInput);
-    const run = () => executeCommand(db, approver, "money-return-lost-response", "test.return.confirm", finalInput, finalInput.sourceId, 1, { id: finalInput.sourceId, status: "confirmed" }, [final.statement]);
+    const run = () => nativeWorkflowCommit(db, approver, "money-return-lost-response", "test.return.confirm", finalInput, finalInput.sourceId, 1, { id: finalInput.sourceId, status: "confirmed" }, [final.statement]);
     const committed = await run();
     expect(await run()).toEqual(committed);
     expect(await db.prepare("SELECT COUNT(*)::int n FROM money_transaction_snapshots WHERE source_id=?").bind(finalInput.sourceId).first()).toEqual({ n: 1 });

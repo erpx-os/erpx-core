@@ -1,6 +1,6 @@
 // App Router topology, separate from source identity and content fingerprints.
 // Named slots and route groups organize the loader tree; neither is a URL segment.
-function rootFor(source) { return /^(?:src\/app|apps\/[^/]+\/src\/app|packages\/[^/]+\/src\/routes)(?=\/|$)/.exec(source)?.[0] ?? null; }
+function rootFor(source) { return /^(?:src\/app|apps\/[^/]+\/src\/app|packages\/[^/]+\/src\/routes|modules\/[^/]+\/ui\/src\/routes|products\/[^/]+\/ui\/src\/routes|platform\/[^/]+\/(?:ui\/)?src\/routes)(?=\/|$)/.exec(source)?.[0] ?? null; }
 const segmentConventions = ['layout', 'template', 'loading', 'error', 'not-found', 'forbidden', 'unauthorized'];
 
 function pageSegments(source) {

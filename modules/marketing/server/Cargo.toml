@@ -1,0 +1,57 @@
+[package]
+name = "erpx-marketing-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+erpx-commercial-server.workspace = true
+erpx-crm-server.workspace = true
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-workflow-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "marketing_campaigns"
+path = "../../../tests/unit/marketing/rust-marketing-campaigns.test.rs"
+
+[[test]]
+name = "marketing_campaign_http"
+path = "../../../tests/integration/marketing/rust-marketing-campaign-http.test.rs"
+
+[[test]]
+name = "marketing_campaign_postgres"
+path = "../../../tests/integration/marketing/rust-marketing-campaign-postgres.test.rs"
+
+[[test]]
+name = "marketing_native_read_parity_postgres"
+path = "../../../tests/integration/marketing/rust-native-read-parity-postgres.test.rs"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "public_form_source"
+path = "../../../tests/unit/marketing/rust-public-form-source.test.rs"
+
+[[test]]
+name = "marketing_public_submission_http"
+path = "../../../tests/integration/marketing/rust-marketing-public-submission-http.test.rs"
+
+[[test]]
+name = "marketing_crm_handoff_postgres"
+path = "../../../tests/integration/marketing/rust-marketing-crm-handoff-postgres.test.rs"

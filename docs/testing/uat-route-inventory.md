@@ -1,8 +1,8 @@
 # ERPX UAT route inventory
 
-Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The route source fingerprint is `e371ccf8cdda6cd03abcb1421376f4ec22cb3ec3db638ee5ce7cf640cf0c02d2`. This inventories implemented page files and is not a capability-catalog acceptance claim.
+Generated from registered app page files under `apps/*/src/app` on 2026-12-12. The route source fingerprint is `442f83b6ee2da4479e67aa12e55ebe6b1aa9edb9379ef10bf54af2397ff2b6bc`. This inventories implemented page files and is not a capability-catalog acceptance claim.
 
-- 942 page routes in source (current source count)
+- 935 page routes in source (current source count)
 - Desktop Chrome and Pixel 7 emulation
 - Anonymous, intended-role and explicit-denial access checks are recorded separately in Playwright results.
 - Holding routes are exercised at holding, branch, department, and branch-plus-department scopes.
@@ -10,138 +10,16 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 
 | Route template | Area | Signed-out expectation | Primary role | Workspace scopes | Data case |
 | --- | --- | --- | --- | --- | --- |
-| `/access` | Public and account | public | holding_owner | — | page route |
 | `/activate` | Public and account | public | holding_owner | — | page route |
-| `/admin/choose-work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/book/[holdingSlug]/[propertyId]` | Public booking | public | holding_owner | — | sample record + invalid ID |
-| `/book/[holdingSlug]/manage` | Public booking | public | holding_owner | — | page route |
-| `/book/[holdingSlug]` | Public booking | public | holding_owner | — | page route |
-| `/choose-work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/customer-portal/[holdingSlug]` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/customer-portal/[holdingSlug]/tickets` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/customer-portal/enroll` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/dev/ui` | Public and account | public | holding_owner | — | page route |
 | `/forgot-password` | Public and account | public | holding_owner | — | page route |
-| `/forms/[holdingSlug]/[formId]` | Public forms | public | public form visitor | — | sample record + invalid ID |
-| `/front-access/forgot-password` | Public and account | public | holding_owner | — | page route |
-| `/front-access/login` | Public and account | public | holding_owner | — | page route |
-| `/front-access` | Public and account | public | holding_owner | — | page route |
-| `/front-access/reset-password` | Public and account | public | holding_owner | — | page route |
-| `/front-access/verify-email` | Public and account | public | holding_owner | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/holding/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
-| `/front/[holdingSlug]/[companySlug]/[app]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]` | Front PMS/POS | login-or-explicit-denial | holding_owner | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
-| `/front/[holdingSlug]/[companySlug]/[app]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/join` | Public and account | public | holding_owner | — | page route |
+| `/my-access` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/my-profile` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/reset-password` | Public and account | public | holding_owner | — | page route |
+| `/security` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/signup` | Public and account | public | holding_owner | — | page route |
+| `/verify-email` | Public and account | public | holding_owner | — | page route |
+| `/admin/choose-work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/holdings/[holdingSlug]/administration/agents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/administration/agents/records/agent_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/administration/agents/records/agent_assignment/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
@@ -227,82 +105,6 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/administration/technology/settings/roles/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/administration/technology/settings/roles/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/administration/usage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/calendar/coverage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/calendar/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/calendar` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/calendar/team` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/collaboration` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/contacts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/directory/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/directory/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/directory` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/prospects` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/records/party/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/records/party/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/cases/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/cases/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/cases` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/portal/[bindingId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/portal` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sla` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_cart/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_cart/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_channel/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_channel/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_listing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_listing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/marketing/records/marketing_campaign_sources/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing/records/marketing_campaign_sources/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]/notes` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/followups/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/followups/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/followups` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/pipeline/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/pipeline/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/pipeline` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/pricing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/pricing/records/price_list/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/pricing/records/price_list/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/posting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/services` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/today` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/erpx-management/billing/history` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/erpx-management/billing/history/records/billing_cost/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/erpx-management/billing/history/records/billing_line/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
@@ -365,6 +167,24 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/erpx-management/usage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/erpx-management/usage/records/usage_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/erpx-management/usage/records/usage_item/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/provider/commercial/packages` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/provider/commercial` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/provider` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/holdings/[holdingSlug]/services/assets/accounting/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/accounting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/assets/maintenance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/maintenance/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/maintenance` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/assets` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/assets/plans/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/plans/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/plans` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/assets/register/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/register/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/assets/register` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/book/[holdingSlug]/[propertyId]` | Public booking | public | holding_owner | — | sample record + invalid ID |
+| `/book/[holdingSlug]/manage` | Public booking | public | holding_owner | — | page route |
+| `/book/[holdingSlug]` | Public booking | public | holding_owner | — | page route |
 | `/holdings/[holdingSlug]/finance/accounting/assets/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/assets/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/assets` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
@@ -530,8 +350,15 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/finance/today` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/today/team` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/today/waiting` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
+| `/forms/[holdingSlug]/[formId]` | Public forms | public | public form visitor | — | sample record + invalid ID |
+| `/` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/product-entry` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/applications` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/holdings/[holdingSlug]/calendar/coverage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/calendar/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/calendar` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/calendar/team` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/home` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/hospitality` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/inbox/messages` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/inbox/notifications` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/inbox` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
@@ -543,35 +370,6 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/insights/executive/records/executive_sources/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/insights/executive/reports/[reportId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/insights/executive/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/insights` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/counts/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/counts/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/counts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/products` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/quality/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/quality/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/quality` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/records/inventory_lot/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/inventory_lot/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/inventory_movement/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/inventory_movement/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/product/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/product/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/reorder_policy/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/reorder_policy/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/stock_position/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/stock_position/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/warehouse/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/records/warehouse/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/transfers/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/transfers/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/transfers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/transit/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/transit/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/inventory-quality/transit` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/inventory-quality/warehouses` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/guides` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/handbook/drafts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/handbook/editors` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -580,6 +378,43 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/knowledge/handbook/published/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/knowledge/handbook/published` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/help` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/knowledge/roadmap` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/leave/new` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/leave` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/overtime/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/overtime` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/posts/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/operations/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/operations/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/operations` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/projects-routines/routines/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/routines/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/routines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/tasks/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/tasks/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/projects-routines/tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/requests` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/staff-tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/tasks/people_payroll/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/work/actions` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/all` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/approvals` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/completed` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/department-approvals/[kind]/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/work/department-approvals/[kind]/[id]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/work/department-approvals` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/for-me` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/reports` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/requests` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/routing/[kind]/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/work/routing/[kind]/[id]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/work/routing` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/team` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/tracking` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/work/waiting` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/learning/assignments/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/knowledge/learning/assignments/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/knowledge/learning/assignments` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -591,13 +426,69 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/knowledge/learning/settings/learners/[personId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/learning/settings/learners` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/learning/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/roadmap` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/leave/new` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/leave` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/overtime/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/overtime/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/overtime` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/legal-portal/[holdingSlug]` | Legal portal | login-or-explicit-denial | holding_owner | — | page route |
+| `/legal-portal/enroll` | Legal portal | public | holding_owner | — | page route |
+| `/login` | Public and account | public | holding_owner | — | page route |
+| `/holdings/[holdingSlug]/services/legal/citations/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/citations` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/compliance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/compliance/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/compliance` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/contract/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/contract/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/contract` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/corporate/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/corporate/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/corporate` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/counsel/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/counsel/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/counsel` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/deadlines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/ip/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/ip/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/ip` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/laws` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/license/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/license/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/license` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/matter/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/matter/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/matter` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/obligation/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/obligation/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/obligation` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/privacy/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/privacy/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/privacy` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/release` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/request/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/request/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/request` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/rule/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/rule/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/rule` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/template/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/template/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/legal/template` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/legal/thailand` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/choose-work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/holdings/[holdingSlug]/production/manufacturing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/production/manufacturing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/production/manufacturing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/production/manufacturing/records/manufacturing_spec/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/production/manufacturing/records/manufacturing_spec/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/production/manufacturing/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/production/manufacturing/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/production/manufacturing/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/production/manufacturing/settings/posting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/production` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/production/planning` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/benefits/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/benefits/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/benefits/enrollments` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
@@ -606,7 +497,6 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/people-organization/benefits/plans` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/benefits/records/benefit_plan/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/benefits/records/benefit_plan/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/clearance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/clearance/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/clearance` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
@@ -645,6 +535,10 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/people-organization/people/evaluation/individual` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/evaluation` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/evaluation/table` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/people/external/organizations` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/people/external` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/people/external/teams` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/people/external/users` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/hire-handoffs/[id]/overview` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/hire-handoffs/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/hire-handoffs` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
@@ -678,20 +572,131 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/people-organization/people/payslips/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/payslips` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/roster` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/people/unclassified` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/users-access/organizations` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/users-access` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/users-access/roles` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/users-access/teams` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/users-access/users` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/talent/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy/overview` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_candidate/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_candidate/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_requisition/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_requisition/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/front-access/forgot-password` | Public and account | public | holding_owner | — | page route |
+| `/front-access/login` | Public and account | public | holding_owner | — | page route |
+| `/front-access` | Public and account | public | holding_owner | — | page route |
+| `/front-access/reset-password` | Public and account | public | holding_owner | — | page route |
+| `/front-access/verify-email` | Public and account | public | holding_owner | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/cashier` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/cashier/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/front-desk` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/front-desk/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/guest-accounts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/guest-accounts/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/history` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/history/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/housekeeping/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/night-audit/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/reservations/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/rooms/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/sale/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/shifts/receipts/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/holding/today/records/[recordKind]/[id]/[recordSection]` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | sample record + invalid ID |
+| `/front/[holdingSlug]/[companySlug]/[app]/housekeeping` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/kitchen` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/night-audit` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/notifications` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]` | Front PMS/POS | login-or-explicit-denial | holding_owner | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/reservations` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/rooms` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/sale` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/shifts` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
+| `/front/[holdingSlug]/[companySlug]/[app]/today` | Front PMS/POS | login-or-explicit-denial | pms_frontdesk or pos_cashier | — | page route |
 | `/holdings/[holdingSlug]/pms/approvals` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | page route |
 | `/holdings/[holdingSlug]/pms/approvals/records/pms_entry/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pms/approvals/records/pms_hotel_record/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
@@ -779,10 +784,15 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/pms/setup/records/pms_hotel_record/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pms/setup/records/pms_hotel_sources/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pms/setup/records/pms_record/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
+| `/customer-portal/[holdingSlug]` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
+| `/customer-portal/[holdingSlug]/tickets` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
+| `/customer-portal/enroll` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
 | `/holdings/[holdingSlug]/pos/approvals` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
+| `/holdings/[holdingSlug]/pos/approvals/shifts` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos/receipts/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pos/receipts/[id]` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | sample record + invalid ID |
+| `/holdings/[holdingSlug]/pos/receipts` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos/records/pos_report/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pos/records/pos_report/[id]` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pos/reports` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
@@ -790,41 +800,118 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/pos/settings/initial-stock` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos/settings` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos/settings/startup` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
-| `/holdings/[holdingSlug]/posts/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/posts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production/manufacturing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/production/manufacturing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/production/manufacturing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production/manufacturing/records/manufacturing_spec/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/production/manufacturing/records/manufacturing_spec/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/production/manufacturing/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/production/manufacturing/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production/manufacturing/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production/manufacturing/settings/posting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production/planning` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/profiles/[userId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/profiles` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/operations/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/operations/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/operations` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines/projects/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/projects/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/projects/[id]/tasks/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/projects-routines/projects/[id]/wbs` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/projects` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines/projects/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines/projects/settings/workers/[personId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines/projects/settings/workers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/routines/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/routines/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/routines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/tasks/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/tasks/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/talent/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy/overview` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/people-organization/talent/records/talent_candidate/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent/records/talent_candidate/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent/records/talent_requisition/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/people-organization/talent/records/talent_requisition/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/contacts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/directory/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/directory/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/directory` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/prospects` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/reviews` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_cart/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_cart/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_channel/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_channel/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_listing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_listing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/marketing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/marketing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/marketing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/marketing/records/marketing_campaign_sources/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/marketing/records/marketing_campaign_sources/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]/notes` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/followups/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/followups/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/followups` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/pipeline/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/pipeline/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/pipeline` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/pricing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/pricing/records/price_list/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/pricing/records/price_list/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/sales/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/settings/posting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/settings/services` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/sales/today` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/field-service/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/field-service/collaboration` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service/operations/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/field-service/operations` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/services/field-service/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service/settings/parts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/services/field-service/support/[ticketId]` | Holding workspace | login-or-explicit-denial | support_agent | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/counts/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/counts/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/counts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/products` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/quality/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/quality/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/quality` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/records/inventory_lot/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/inventory_lot/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/inventory_movement/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/inventory_movement/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/product/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/product/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/reorder_policy/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/reorder_policy/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/stock_position/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/stock_position/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/warehouse/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/records/warehouse/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/stock/register` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/transfers/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/transfers/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/transfers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/transit/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/transit/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/inventory-quality/transit` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/inventory-quality/warehouses` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/purchasing/landed-costs/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/purchasing/landed-costs/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/purchasing/landed-costs` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -841,117 +928,23 @@ Generated from `apps/compat/src/app` compatibility page files on 2026-10-23. The
 | `/holdings/[holdingSlug]/purchasing/supplier-bills/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/purchasing/supplier-bills` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/purchasing/suppliers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/record-details/[kind]/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/record-details` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/accounting/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/accounting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/maintenance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/maintenance/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/maintenance` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/plans/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/plans/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/plans` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/register/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/register/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/register` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/cases/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/cases/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/cases` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/portal/[bindingId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/portal` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
+| `/holdings/[holdingSlug]/customers-sales/customers/service/sla` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/services/desk/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/services/desk/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/services/desk/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/services/desk` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/field-service/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/field-service/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/field-service` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/field-service/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/field-service/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/field-service/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/field-service/settings/parts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/citations/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/citations` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/compliance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/compliance/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/compliance` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/contract/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/contract/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/contract` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/corporate/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/corporate/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/corporate` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/counsel/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/counsel/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/counsel` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/deadlines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/ip/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/ip/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/ip` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/laws` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/license/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/license/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/license` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/matter/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/matter/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/matter` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/obligation/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/obligation/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/obligation` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/privacy/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/privacy/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/privacy` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/release` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/request/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/request/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/request` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/rule/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/rule/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/rule` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/template/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/template/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/template` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/thailand` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/tasks/people_payroll/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/tasks/people_payroll/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/tasks/people_payroll` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/actions` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/all` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/approvals` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/completed` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/department-approvals/[kind]/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/work/department-approvals/[kind]/[id]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/work/department-approvals` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/for-me` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/reports` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/requests` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/routing/[kind]/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/work/routing/[kind]/[id]` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/work/routing` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/team` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/tracking` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/work/waiting` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/join` | Public and account | public | holding_owner | — | page route |
-| `/legal-portal/[holdingSlug]` | Legal portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/legal-portal/enroll` | Legal portal | public | holding_owner | — | page route |
-| `/login` | Public and account | public | holding_owner | — | page route |
-| `/marketing` | Public and account | public | holding_owner | — | page route |
-| `/my-access` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/my-profile` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/onboarding` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/product-entry` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/provider/commercial/packages` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/provider/commercial` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/provider` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/reset-password` | Public and account | public | holding_owner | — | page route |
-| `/security` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/signup` | Public and account | public | holding_owner | — | page route |
-| `/verify-email` | Public and account | public | holding_owner | — | page route |
-| `/work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 
 ## Acceptance boundary
 

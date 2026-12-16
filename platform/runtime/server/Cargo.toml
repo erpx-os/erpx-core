@@ -1,0 +1,126 @@
+[package]
+name = "erpx-platform-runtime-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["../../../migrations/postgres"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "erpx-operator-readiness"
+path = "src/adapters/operator_readiness_main.rs"
+
+[features]
+owned-process = ["dep:nix", "dep:rustix", "dep:tempfile", "dep:sysinfo"]
+
+[dependencies]
+tempfile = { workspace = true, optional = true }
+erpx-platform-shared-server.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semver = "=1.0.28"
+tokio.workspace = true
+sqlx.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+syn.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "runtime_foundation"
+path = "../../../tests/unit/shared.architecture/rust-runtime-foundation.test.rs"
+
+[[test]]
+name = "rust_architecture"
+path = "../../../tests/unit/shared.architecture/rust-architecture.test.rs"
+
+[[test]]
+name = "postgres_config"
+path = "../../../tests/unit/shared.architecture/rust-postgres-config.test.rs"
+
+[[test]]
+name = "postgres_transactions"
+path = "../../../tests/integration/shared.persistence/rust-postgres.test.rs"
+
+[[test]]
+name = "postgres_migrations"
+path = "../../../tests/integration/shared.persistence/rust-migrations.test.rs"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "migration_inventory_postgres"
+path = "../../../tests/integration/shared.persistence/rust-migration-inventory-postgres.test.rs"
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = { workspace = true, optional = true }
+
+[[test]]
+name = "owned_process"
+path = "../../../tests/unit/shared.architecture/rust-owned-process.test.rs"
+required-features = ["owned-process"]
+
+[[test]]
+name = "worker_attestation_postgres"
+path = "../../../tests/integration/shared.runtime/worker-attestation-postgres.test.rs"
+
+[[test]]
+name = "outbox_jobs_postgres"
+path = "../../../tests/integration/shared.persistence/rust-outbox-jobs-postgres.test.rs"
+
+[[test]]
+name = "outbox_supervisor"
+path = "../../../tests/unit/shared.runtime/rust-outbox-supervisor.test.rs"
+
+[[test]]
+name = "outbox_families"
+path = "../../../tests/unit/shared.runtime/rust-outbox-families.test.rs"
+
+[[test]]
+name = "jobs_entrypoint"
+path = "../../../tests/unit/shared.runtime/rust-jobs-entrypoint.test.rs"
+
+[[test]]
+name = "outbox_supervisor_postgres"
+path = "../../../tests/integration/shared.runtime/rust-outbox-supervisor-postgres.test.rs"
+
+[[test]]
+name = "executive_connections"
+path = "../../../tests/unit/shared.runtime/rust-executive-connections.test.rs"
+
+[[test]]
+name = "executive_connections_postgres"
+path = "../../../tests/integration/shared.executive/rust-executive-connections-postgres.test.rs"
+
+[[test]]
+name = "executive_generation_drain_postgres"
+path = "../../../tests/integration/shared.executive/rust-executive-generation-drain-postgres.test.rs"
+
+[[test]]
+name = "control_plane_read_port_postgres"
+path = "../../../tests/integration/shared.runtime/rust-control-plane-read-port-postgres.test.rs"
+
+[[test]]
+name = "executive_evidence_read_http"
+path = "../../../tests/unit/shared.executive/rust-executive-evidence-read-http.test.rs"

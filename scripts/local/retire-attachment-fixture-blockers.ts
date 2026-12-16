@@ -11,12 +11,16 @@ import { promisify } from "node:util";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Pool } from "pg";
-import { getRuntime, closeRuntime } from "@erpx/server-runtime/adapters/runtime/env";
-import { resourceSlots, registeredResources } from "@erpx/feature-runtime/lib/holding-registry";
-import { backfillLegacyAttachments, backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/server-files/public/attachments/migration";
-import { billingEvidenceStore, reconcileBillingEvidenceStorage } from "@erpx/server-billing/public/billing-attachments";
-import { attachmentUploadsFrozen, attachmentsV2Enabled } from "@erpx/server-files/public/attachments/feature";
-import type { FileStore } from "@erpx/server-runtime/adapters/runtime/types";
+import { getRuntime, closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
+import { resourceSlots, registeredResources } from "@erpx/platform-runtime-ui/lib/holding-registry";
+import { backfillLegacyAttachments, backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
+import { billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
+import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository } from "@erpx/billing-server/application/evidence";
+import { nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
+import type { BillingEvidenceSource } from "@erpx/billing-server/domain/evidence";
+import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
+import { attachmentUploadsFrozen, attachmentsV2Enabled } from "@erpx/files-server/public/attachments/feature";
+import type { FileStore } from "@erpx/platform-runtime-server/adapters/runtime/types";
 
 const exec = promisify(execFile);
 const apply = process.argv.includes("--apply");
@@ -28,10 +32,36 @@ type Target = { holdingId: string; source: Source; companyId: string; store: Fil
 type ObjectTarget = { scope: string; key: string; store: FileStore; expectedSha?: string; expectedBytes?: number };
 
 const env = getRuntime();
+// The retired adapter wrapper built these ports from the runtime env; keep the same owner kinds and store wiring for the application call.
+function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0], options: { verifyChecksums?: boolean }) {
+  const db = runtimeEnv.CONTROL_DB as PostgresDatabase, store = billingEvidenceStore(runtimeEnv);
+  const repository: BillingEvidenceRepository = {
+    readinessCounts: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_readiness_counts", [])).rows[0],
+    latestFinalReconciliation: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_latest_final_reconciliation", [])).rows[0],
+    sources: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_sources", [])).rows as BillingEvidenceSource[],
+    sourceLedger: async (row) => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_source_ledger", [row.id, row.holding_id, row.object_key])).rows[0],
+    storedTotals: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_stored_totals", [])).rows[0],
+    pendingScans: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_pending_scans", [])).rows[0],
+    recordReconciliation: ({ id, input: facts, uploadFrozen, ready, report, pending, now }) => nativeBillingOwnerQuery(db.pool, "reconciliation_run", [id, facts.mode, uploadFrozen, facts.verifyChecksums, facts.scanner.engine, facts.scanner.definitionUpdatedAt, ready, JSON.stringify({ scanPending: pending, ...report }), now]),
+  };
+  const ports: BillingEvidencePorts = {
+    repository,
+    uploadsFrozen: attachmentUploadsFrozen,
+    now: Date.now,
+    id: randomUUID,
+    objectHead: (key) => store.head(key),
+    objectBytes: async (key) => { const object = await store.get(key); return object ? new Uint8Array(await object.arrayBuffer()) : null; },
+    listObjects: (cursor) => store.list({ cursor, limit: 1000 }),
+    hash: (bytes) => sha(bytes),
+  };
+  return createBillingEvidence(ports).reconcileBillingEvidenceStorage(options);
+}
+
+const env2 = getRuntime();
 const pools: Pool[] = [];
 try {
-  if (env.ERPX_ENVIRONMENT !== "local" || process.env.NODE_ENV === "production" || resourceSlots(env).some(slot => slot.beta)) throw new Error("LOCAL_NON_BETA_ONLY");
-  if (!resolve(env.ERPX_DATA_DIR).endsWith("/erpx/.runtime/local-test")) throw new Error("UNEXPECTED_DEV_DATA_ROOT");
+  if (env2.ERPX_ENVIRONMENT !== "local" || process.env.NODE_ENV === "production" || resourceSlots(env2).some(slot => slot.beta)) throw new Error("LOCAL_NON_BETA_ONLY");
+  if (!resolve(env2.ERPX_DATA_DIR).endsWith("/erpx/.runtime/local-test")) throw new Error("UNEXPECTED_DEV_DATA_ROOT");
   if (attachmentsV2Enabled() || !attachmentUploadsFrozen()) throw new Error("CLOSED_GATE_AND_FROZEN_UPLOADS_REQUIRED");
   const manifestPath = process.env.ERPX_MIGRATION_DATABASE_MANIFEST ?? join(dirname(process.env.ERPX_DATABASE_MANIFEST!), "databases-migrations.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { databases: Record<string, string> };
@@ -41,8 +71,8 @@ try {
   const targets: Target[] = [];
   const unknownCompanies = new Map<string, string>();
   const reports: Record<string, unknown> = {};
-  for (const slot of resourceSlots(env)) {
-    const { write, files } = registeredResources(env, slot.id);
+  for (const slot of resourceSlots(env2)) {
+    const { write, files } = registeredResources(env2, slot.id);
     const legacy = await backfillLegacyAttachments(write), specialized = await backfillSpecializedAttachments(write);
     const reconciliation = await reconcileAttachmentStorage(write, files, { verifyChecksums: true });
     reports[slot.id] = { legacy, specialized, reconciliation };
@@ -66,10 +96,10 @@ try {
     }
   }
   if (targets.length !== 107 || unknownCompanies.size !== 36) throw new Error("FIXTURE_SET_DRIFT");
-  const billing = await reconcileBillingEvidenceStorage(env, { verifyChecksums: true });
+  const billing = await reconcileBillingEvidenceStorage(env2, { verifyChecksums: true });
   if (billing.orphanObjects.length !== expected.billingOrphans || billing.unavailable || billing.missingObjects.length || billing.sizeMismatches.length || billing.checksumMismatches.length || billing.missingLedger.length || billing.quotaDeltaBytes || billing.duplicateLedgerObjects) throw new Error("BILLING_SET_DRIFT");
   if (billing.orphanObjects.some(key => !key.startsWith("billing_api_holding/"))) throw new Error("NON_FIXTURE_BILLING_ORPHAN");
-  const billingStore = billingEvidenceStore(env);
+  const billingStore = billingEvidenceStore(env2);
   const objects: ObjectTarget[] = [
     ...targets.map(target => ({ scope: target.holdingId, key: target.source.object_key, store: target.store, expectedSha: target.source.checksum_sha256, expectedBytes: Number(target.source.bytes) })),
     ...billing.orphanObjects.map(key => ({ scope: "billing", key, store: billingStore })),
@@ -98,7 +128,7 @@ try {
       archived.push({ scope: object.scope, key: object.key, bytes: bytes.length, sha256: digest, file });
     }
     await writeFile(join(directory, "archived-objects.json"), JSON.stringify(archived, null, 2), { mode: 0o600, flag: "wx" });
-    for (const slot of resourceSlots(env)) {
+    for (const slot of resourceSlots(env2)) {
       const localTargets = targets.filter(target => target.holdingId === slot.id);
       if (!localTargets.length) continue;
       const pool = new Pool({ connectionString: manifest.databases[slot.write], max: 1 }); pools.push(pool);

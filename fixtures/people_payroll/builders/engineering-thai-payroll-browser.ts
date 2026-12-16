@@ -3,16 +3,16 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {chmod,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hashPassword} from 'better-auth/crypto';
-import type {PostgresDatabase} from "@erpx/server-runtime/adapters/runtime/postgres";
-import type {FileStore} from "@erpx/server-runtime/adapters/runtime/types";
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
+import type {PostgresDatabase} from "@erpx/platform-runtime-server/adapters/runtime/postgres";
+import type {FileStore} from "@erpx/platform-runtime-server/adapters/runtime/types";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {seedExpenseCompany} from "../../expenses/company";
-import {businessRoles} from "@erpx/feature-identity_access/lib/business-roles";
-import {loadIamAuthority} from "@erpx/server-identity_access/public/iam-store";
-import {createAccount,createAccountSchema,createJournal,createJournalSchema,postJournalBatch} from '@erpx/server-finance/public/finance';
-import {thaiPayroll2026Pack} from "@erpx/feature-people_payroll/lib/thai-payroll-pack";
-import {assignPayGroup,approvePayrollAccountMapping,approveTimeEntry,compensationSchema,createCompensation,createCountryPack,createPayGroup,createTimeEntry,countryPackTransitionSchema,payGroupSchema,payrollAccountMappingSchema,savePayrollAccountMapping,timeEntrySchema,transitionCompensation,transitionCountryPack} from "@erpx/server-people_payroll/public/people-payroll";
-import {createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSchema} from "@erpx/server-people_payroll/public/payroll-statutory";
+import {businessRoles} from "@erpx/identity-access-ui/lib/business-roles";
+import {loadIamAuthority} from "@erpx/identity-access-server/public/iam-store";
+import {seedFinanceJournal,markFinanceJournalPosted} from '../../../tests/support/helpers/finance-journal-seed';
+import {thaiPayroll2026Pack} from "@erpx/people-payroll-ui/lib/thai-payroll-pack";
+import {assignPayGroup,approvePayrollAccountMapping,approveTimeEntry,compensationSchema,createCompensation,createCountryPack,createPayGroup,createTimeEntry,countryPackTransitionSchema,payGroupSchema,payrollAccountMappingSchema,savePayrollAccountMapping,timeEntrySchema,transitionCompensation,transitionCountryPack} from "@erpx/people-payroll-server/public/people-payroll";
+import {createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSchema} from "@erpx/people-payroll-server/public/payroll-statutory";
 import {thai2026Reference} from "../../../tests/support/helpers/thai-payroll-reference";
 
 export type ThaiPayrollBrowserUser={email:string;userId:string;assignmentId:string;role:string};
@@ -69,11 +69,14 @@ export async function seedEngineeringThaiPayrollBrowser(input:Input){
   const time=await createTimeEntry(employee,timeEntrySchema.parse({engagementId,workDate:'2026-09-15',regularHours:8,overtimeHours:4,note:'Fictional work and OT independently reviewed for the monthly source-dated payroll.'}),commandKey());await approveTimeEntry(timeReviewer,String(time.id),1,commandKey());
   const profile=await createThaiPayrollProfile(preparer,thaiPayrollProfileSchema.parse({engagementId,expectedEngagementVersion:engagementVersion+1,taxYear:2026,effectiveFrom:'2026-09-01',effectiveTo:'2026-12-31',verifiedAnnualDeductionsMinor:7050000,scheduledPaysInYear:12,socialSecurityEligible:true,openingThroughDate:'2026-08-31',openingTaxableMinor:24000000,openingIrregularMinor:0,openingWithheldMinor:150000,priorIncomeComplete:true,evidenceRef:'Declared fictional employee allowances and complete employer payroll opening YTD through August; retained for isolated engineering verification.'}),commandKey());await decideThaiPayrollProfile(reviewer,String(profile.id),{action:'approve',expectedVersion:1,reason:'Different reviewer reconciled the fictional employee declaration and complete opening income and withholding.'},commandKey());
   const accounts:Record<string,string>={};
-  for(const [name,category] of [['tax','liability'],['sso','liability'],['employer','expense'],['bonus','expense'],['service','expense']] as const)accounts[name]=String((await createAccount(finance,createAccountSchema.parse({chartId:f.chart,code:`PAYROLL-${name.toUpperCase()}`,name:`Thai payroll ${name}`,category}),commandKey())).id);
+  // Native create_account owns the command; seed its persisted account rows.
+  for(const [name,category] of [['tax','liability'],['sso','liability'],['employer','expense'],['bonus','expense'],['service','expense']] as const){const id=`acct-${commandKey()}`;await input.db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',0,'none',?,?)").bind(id,f.chart,f.company,`PAYROLL-${name.toUpperCase()}`,`Thai payroll ${name}`,category,now,now).run();accounts[name]=id;}
   const mapping=await savePayrollAccountMapping(mappingAuthor,String(group.id),payrollAccountMappingSchema.parse({chartId:f.chart,expenseAccountId:f.accounts.expense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:accounts.tax,socialSecurityPayableAccountId:accounts.sso,employerExpenseAccountId:accounts.employer,bonusExpenseAccountId:accounts.bonus,serviceChargeExpenseAccountId:accounts.service}),commandKey());await approvePayrollAccountMapping(finance,String(mapping.id),1,commandKey());
-  const capital=await createAccount(finance,createAccountSchema.parse({chartId:f.chart,code:'PAYROLL-CAPITAL',name:'Fictional reviewed opening capital',category:'equity'}),commandKey());
+  const capitalId=`acct-${commandKey()}`;
+  await input.db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,'PAYROLL-CAPITAL','Fictional reviewed opening capital','equity','THB',0,'none',?,?)").bind(capitalId,f.chart,f.company,now,now).run();
+  const capital={id:capitalId};
   await input.db.prepare("INSERT INTO flow_defaults(company_id,kind,step_key,primary_user_id,created_by,reason,created_at) VALUES(?,'journal','draft',?,?,'Independent reviewer of the declared fictional payroll bank opening',?)").bind(f.company,mappingAuthor.userId,finance.userId,now).run();
-  const opening=await createJournal(finance,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:'2026-09-01',currency:'THB',memo:'Declared fictional THB 200000 opening bank capital for exact payroll statement and GL reconciliation',lines:[{accountId:f.accounts.cash,debit:'200000.00',credit:'0.00'},{accountId:String(capital.id),debit:'0.00',credit:'200000.00'}]}),commandKey());await postJournalBatch(mappingAuthor,{journals:[{id:opening.id,expectedVersion:1}],reason:'Different Finance reviewer confirmed balanced fictional opening capital and exact bank control account.'},commandKey());
+  const opening=await seedFinanceJournal(input.db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:'2026-09-01',currency:'THB',memo:'Declared fictional THB 200000 opening bank capital for exact payroll statement and GL reconciliation',key:commandKey(),createdBy:finance.userId,lines:[{accountId:f.accounts.cash,debit:'200000.00',credit:'0.00'},{accountId:String(capital.id),debit:'0.00',credit:'200000.00'}]});await markFinanceJournalPosted(input.db,opening.id,mappingAuthor.userId);
   for(const [step,user] of [['calculate',preparer.userId],['preview',preparer.userId],['in_review',reviewer.userId],['approved',finance.userId]])await input.db.prepare("INSERT INTO flow_defaults(company_id,kind,step_key,primary_user_id,created_by,reason,created_at) VALUES(?,'payroll',?,?,?,'Declared fictional independent payroll responsibilities',?)").bind(f.company,step,user,preparer.userId,now).run();
   state.companies[project]={companyId:f.company,users,preparerSelfReviewAssignmentId,payGroupId:String(group.id),packId:pack.id,packVersion:thaiPayroll2026Pack.rules.version,profileId:String(profile.id),engagementId,chartId:f.chart,periodId:f.period,bankAccountId:f.accounts.cash,netPayableAccountId:f.accounts.payable,reference:thai2026Reference({ordinaryBaht:33000,occasionalBaht:90750,annualDeductionsBaht:70500,wageBaseBaht:33000,pays:12})};
   // Merely retaining this account does not imply that the fixture has transferred funds.

@@ -1,0 +1,51 @@
+{
+  "name": "@erpx/ecommerce-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./adapters/native-wave2": "./src/adapters/native-wave2.ts",
+    "./adapters/ecommerce": "./src/adapters/ecommerce.ts",
+    "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
+    "./adapters/attachment-purchases": "./src/adapters/attachment-purchases.ts",
+    "./adapters/attachment-read": "./src/adapters/attachment-read.ts",
+    "./adapters/commerce-source-locks": "./src/adapters/commerce-source-locks.ts",
+    "./adapters/purchase-boundary": "./src/adapters/purchase-boundary.ts",
+    "./adapters/attachments-operational-facts": "./src/adapters/attachments-operational-facts.ts",
+    "./adapters/package-obligations": "./src/adapters/package-obligations.ts",
+    "./public/ecommerce": "./src/public/ecommerce.ts",
+    "./public/executive-metric-projections": "./src/public/executive-metric-projections.ts",
+    "./public/attachment-purchases": "./src/public/attachment-purchases.ts",
+    "./public/attachment-read": "./src/public/attachment-read.ts",
+    "./public/commerce-source-locks": "./src/public/commerce-source-locks.ts",
+    "./public/attachments-operational-facts": "./src/public/attachments-operational-facts.ts",
+    "./public/package-obligations": "./src/public/package-obligations.ts",
+    "./application/channel": "./src/application/channel.ts",
+    "./application/commerce": "./src/application/commerce.ts",
+    "./domain/channel": "./src/domain/channel.ts",
+    "./domain/commerce": "./src/domain/commerce.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/platform-catalogue": "workspace:*",
+    "@erpx/ecommerce-ui": "workspace:*",
+    "@erpx/finance-ui": "workspace:*",
+    "@erpx/platform-shared-ui": "workspace:*",
+    "@erpx/commerce-server": "workspace:*",
+    "@erpx/commercial-server": "workspace:*",
+    "@erpx/files-server": "workspace:*",
+    "@erpx/finance-server": "workspace:*",
+    "@erpx/identity-access-server": "workspace:*",
+    "@erpx/organization-server": "workspace:*",
+    "@erpx/pms-server": "workspace:*",
+    "@erpx/platform-runtime-server": "workspace:*",
+    "@erpx/platform-shared-server": "workspace:*",
+    "@erpx/workflow-server": "workspace:*",
+    "server-only": "0.0.1",
+    "zod": "4.6.7",
+    "@erpx/platform-contracts": "workspace:*"
+  }
+}

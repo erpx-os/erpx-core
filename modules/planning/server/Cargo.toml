@@ -1,0 +1,75 @@
+[package]
+name = "erpx-planning-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+base64.workspace = true
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "planning_scenario_commands"
+path = "../../../tests/unit/planning/rust-planning-scenario-commands.test.rs"
+
+[[test]]
+name = "planning_capacity_resources"
+path = "../../../tests/unit/planning/rust-planning-capacity-resources.test.rs"
+
+[[test]]
+name = "planning_command_http"
+path = "../../../tests/unit/planning/rust-planning-command-http.test.rs"
+
+[[test]]
+name = "planning_command_postgres"
+path = "../../../tests/integration/planning/rust-planning-command-postgres.test.rs"
+
+[[test]]
+name = "planning_workspace"
+path = "../../../tests/unit/planning/rust-planning-workspace.test.rs"
+
+[[test]]
+name = "planning_workspace_http"
+path = "../../../tests/unit/planning/rust-planning-workspace-http.test.rs"
+
+[[test]]
+name = "planning_workspace_postgres"
+path = "../../../tests/integration/planning/rust-planning-workspace-postgres.test.rs"
+
+[[test]]
+name = "planning_evidence"
+path = "../../../tests/unit/planning/rust-planning-evidence.test.rs"
+
+[[test]]
+name = "planning_evidence_postgres"
+path = "../../../tests/integration/planning/rust-planning-evidence-postgres.test.rs"
+
+[[test]]
+name = "planning_package_obligations"
+path = "tests/package_obligations.test.rs"
+
+[[test]]
+name = "planning_package_obligations_postgres"
+path = "tests/package_obligations_postgres.test.rs"
+
+[[test]]
+name = "planning_read_source_parity_postgres"
+path = "../../../tests/integration/planning/rust-planning-read-source-parity-postgres.test.rs"

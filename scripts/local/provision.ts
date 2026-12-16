@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { Pool } from 'pg';
-import { PostgresDatabase } from "@erpx/server-runtime/adapters/runtime/postgres";
-import { migrateDatabase } from "@erpx/server-runtime/adapters/runtime/migrations";
-import type { DatabaseManifest } from "@erpx/server-runtime/adapters/runtime/env";
+import { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
+import { migrateDatabase } from "@erpx/platform-runtime-server/adapters/runtime/migrations";
+import type { DatabaseManifest } from "@erpx/platform-runtime-server/adapters/runtime/env";
 
 const quote = (name: string) => {
   if (!/^[a-z][a-z0-9_]{2,55}$/.test(name)) throw new Error('INVALID_DATABASE_IDENTIFIER');
@@ -131,7 +131,11 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
     const n = String(index + 1).padStart(3, '0'), id = options.beta ? `beta${n}` : `h${n}`;
     return { id, write: `${options.beta ? 'B' : 'H'}${n}_DB`, read: `${options.beta ? 'B' : 'H'}${n}_READ_DB`, files: `${options.beta ? 'B' : 'H'}${n}_FILES`, ...(options.beta ? { beta: true } : {}) };
   });
-  const slots = [...customerSlots, { id: 'h003', write: 'H003_DB', read: 'H003_READ_DB', files: 'H003_FILES', internal: true }];
+  const slots = [
+    ...customerSlots,
+    { id: 'h003', write: 'H003_DB', read: 'H003_READ_DB', files: 'H003_FILES', internal: true },
+    ...(options.beta ? [] : [{ id: 'h004', write: 'H004_DB', read: 'H004_READ_DB', files: 'H004_FILES' }]),
+  ];
   const entries = [
     { binding: 'CONTROL_DB', name: `${options.prefix}_control`, track: 'control' },
     { binding: 'CONTROL_READ_DB', name: `${options.prefix}_control_read`, track: 'control-read' },
@@ -159,12 +163,17 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
       await ensureLoginRole(admin, jobsRole, jobsPassword);
       await ensureLoginRole(admin, migrationRole, migrationPassword);
 
-      const exists = await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [entry.name]);
+      const exists = await admin.query('SELECT pg_get_userbyid(datdba) owner FROM pg_database WHERE datname=$1', [entry.name]);
       if (!exists.rowCount) await admin.query(`CREATE DATABASE ${quote(entry.name)} TEMPLATE template0 ENCODING 'UTF8'`);
-      await admin.query(`REVOKE ALL ON DATABASE ${quote(entry.name)} FROM PUBLIC`);
-      await admin.query(`ALTER DATABASE ${quote(entry.name)} OWNER TO ${quote(migrationRole)}`);
+      // The provisioner login is not a superuser. It needs SET/INHERIT on the
+      // migration login to transfer or resume a database it does not own.
+      await admin.query(`GRANT ${quote(migrationRole)} TO ${quote(adminRole)} WITH SET TRUE, INHERIT TRUE, ADMIN FALSE`);
+      if (!exists.rowCount || exists.rows[0].owner !== migrationRole) {
+        await admin.query(`REVOKE ALL ON DATABASE ${quote(entry.name)} FROM PUBLIC`);
+        await admin.query(`ALTER DATABASE ${quote(entry.name)} OWNER TO ${quote(migrationRole)}`);
+      }
       await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(migrationRole)}`);
-      await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(appRole)}, ${quote(jobsRole)}`);
+      await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(appRole)}, ${quote(jobsRole)}, ${quote(adminRole)}`);
 
       const adminUrl = new URL(options.adminUrl);
       adminUrl.pathname = entry.name;
@@ -175,7 +184,9 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
 
         // A previous run granted this membership before hitting REASSIGN OWNED.
         // The cluster administrator already has the rights needed for recovery.
-        await admin.query(`REVOKE ${quote(migrationRole)} FROM ${quote(adminRole)}`);
+        // Keep the provisioner membership with INHERIT/SET so later owner
+        // grants and recovery can use the migration-owned schema. The role is
+        // not granted to application logins.
 
         const migrationUrl = new URL(adminUrl);
         migrationUrl.username = migrationRole;
@@ -222,6 +233,11 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
           const erpx = slots.find(slot => slot.id === 'h003')!;
           await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT(holding_id) DO NOTHING")
             .bind(erpx.id, 'erpx', 'ERPX', erpx.write, erpx.read, erpx.files).run();
+          if (!options.beta) {
+            const ezze = slots.find(slot => slot.id === 'h004')!;
+            await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT(holding_id) DO NOTHING")
+              .bind(ezze.id, 'ezze', 'Ezze Sushi', ezze.write, ezze.read, ezze.files).run();
+          }
         }
       } finally {
         await adminDb.close();
@@ -240,11 +256,156 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
   return { databases: entries.length, slots: slots.length, dataDir: root };
 }
 
+
+/**
+ * Add one Holding slot to an existing development manifest without re-running
+ * migrations or rewrites on the already provisioned Holdings. This keeps the
+ * h001-h003 databases and their ownership intact.
+ */
+export async function provisionHolding(options: {
+  adminUrl: string;
+  dataDir: string;
+  prefix: string;
+  holdingId: string;
+  slug: string;
+  displayName: string;
+}) {
+  if (!/^erpx(?:_[a-z0-9]+)*$/.test(options.prefix)) throw new Error('ERPX_DATABASE_PREFIX_REQUIRED');
+  if (!/^h\d{3}$/.test(options.holdingId)) throw new Error('INVALID_HOLDING_ID');
+  const root = resolve(options.dataDir), config = join(root, 'config');
+  await mkdir(config, { recursive: true, mode: 0o700 });
+  const credentialsPath = join(config, 'provisioning.json');
+  let credentials: Record<string, string> = {};
+  try {
+    credentials = JSON.parse(await readFile(credentialsPath, 'utf8'));
+    if (!credentials || Array.isArray(credentials) || typeof credentials !== 'object') throw new Error('INVALID_STORED_PROVISIONING_CREDENTIALS');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const id = options.holdingId;
+  const slot = { id, write: `${id.toUpperCase()}_DB`, read: `${id.toUpperCase()}_READ_DB`, files: `${id.toUpperCase()}_FILES` };
+  const manifestPaths = {
+    app: join(config, 'databases.json'),
+    jobs: join(config, 'databases-jobs.json'),
+    migrations: join(config, 'databases-migrations.json'),
+  };
+  const manifests = {
+    app: JSON.parse(await readFile(manifestPaths.app, 'utf8')) as DatabaseManifest,
+    jobs: JSON.parse(await readFile(manifestPaths.jobs, 'utf8')) as DatabaseManifest,
+    migrations: JSON.parse(await readFile(manifestPaths.migrations, 'utf8')) as DatabaseManifest,
+  };
+  const admin = new Pool({ connectionString: options.adminUrl, max: 1 });
+  const adminRole = new URL(options.adminUrl).username;
+  quote(adminRole);
+  const entries = [
+    { kind: 'write', name: `${options.prefix}_${id}_write`, track: 'holding-write' as const },
+    { kind: 'read', name: `${options.prefix}_${id}_read`, track: 'holding-read' as const },
+  ];
+  try {
+    for (const entry of entries) {
+      const appRole = `${entry.name}_app`;
+      const jobsRole = `${entry.name}_jobs`;
+      const migrationRole = `${entry.name}_migration`;
+      const appPassword = await storedCredential(credentials, credentialsPath, appRole);
+      const jobsPassword = await storedCredential(credentials, credentialsPath, jobsRole);
+      const migrationPassword = await storedCredential(credentials, credentialsPath, migrationRole);
+      await ensureLoginRole(admin, appRole, appPassword);
+      await ensureLoginRole(admin, jobsRole, jobsPassword);
+      await ensureLoginRole(admin, migrationRole, migrationPassword);
+
+      const exists = await admin.query('SELECT pg_get_userbyid(datdba) owner FROM pg_database WHERE datname=$1', [entry.name]);
+      if (!exists.rowCount) await admin.query(`CREATE DATABASE ${quote(entry.name)} TEMPLATE template0 ENCODING 'UTF8'`);
+      await admin.query(`GRANT ${quote(migrationRole)} TO ${quote(adminRole)} WITH SET TRUE, INHERIT TRUE, ADMIN FALSE`);
+      if (!exists.rowCount || exists.rows[0].owner !== migrationRole) {
+        await admin.query(`REVOKE ALL ON DATABASE ${quote(entry.name)} FROM PUBLIC`);
+        await admin.query(`ALTER DATABASE ${quote(entry.name)} OWNER TO ${quote(migrationRole)}`);
+      }
+      await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(migrationRole)}`);
+      await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(appRole)}, ${quote(jobsRole)}, ${quote(adminRole)}`);
+
+      const adminUrl = new URL(options.adminUrl);
+      adminUrl.pathname = entry.name;
+      const adminDb = new PostgresDatabase({ connectionString: adminUrl.href });
+      try {
+        await adminDb.pool.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
+        await transferPublicObjects(adminDb, adminRole, migrationRole);
+
+        const migrationUrl = new URL(adminUrl);
+        migrationUrl.username = migrationRole;
+        migrationUrl.password = migrationPassword;
+        const migrationDb = new PostgresDatabase({ connectionString: migrationUrl.href });
+        try {
+          await setMigrationDefaults(migrationDb, migrationRole, appRole, jobsRole, entry.track.endsWith('-read'));
+          await migrateDatabase(migrationDb, entry.track);
+        } finally {
+          await migrationDb.close();
+        }
+
+        for (const [processRole, password] of [['app', appPassword], ['jobs', jobsPassword]] as const) {
+          const role = processRole === 'app' ? appRole : jobsRole;
+          await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(role)}`);
+          await adminDb.pool.query(`GRANT USAGE ON SCHEMA public TO ${quote(role)}`);
+          const readOnly = entry.track.endsWith('-read') && processRole === 'app';
+          await adminDb.pool.query(`GRANT ${readOnly ? 'SELECT' : 'SELECT,INSERT,UPDATE,DELETE'} ON ALL TABLES IN SCHEMA public TO ${quote(role)}`);
+          if (!readOnly) await adminDb.pool.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quote(role)}`);
+          await adminDb.pool.query(`REVOKE ALL ON erpx_migrations FROM ${quote(role)}`);
+          const url = new URL(adminUrl);
+          url.username = role;
+          url.password = password;
+          (processRole === 'app' ? manifests.app : manifests.jobs).databases[entry.kind === 'write' ? slot.write : slot.read] = url.href;
+        }
+
+        const migrationManifestUrl = new URL(adminUrl);
+        migrationManifestUrl.username = migrationRole;
+        migrationManifestUrl.password = migrationPassword;
+        manifests.migrations.databases[entry.kind === 'write' ? slot.write : slot.read] = migrationManifestUrl.href;
+      } finally {
+        await adminDb.close();
+      }
+    }
+
+    for (const [name, manifest] of [['databases.json', manifests.app], ['databases-jobs.json', manifests.jobs], ['databases-migrations.json', manifests.migrations]] as const) {
+      if (!manifest.slots.some(existing => existing.id === slot.id)) manifest.slots.push(slot);
+      const path = join(config, name);
+      await writeFile(path, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+      await chmod(path, 0o600);
+    }
+
+    const control = new Pool({ connectionString: manifests.app.databases.CONTROL_DB, max: 1 });
+    try {
+      await control.query(
+        "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES($1,$2,$3,$4,$5,$6,'active') ON CONFLICT(holding_id) DO NOTHING",
+        [slot.id, options.slug, options.displayName, slot.write, slot.read, slot.files],
+      );
+    } finally {
+      await control.end();
+    }
+    await mkdir(join(root, 'files', slot.id), { recursive: true, mode: 0o700 });
+  } finally {
+    await admin.end();
+  }
+  return { holdingId: slot.id, databases: entries.length, dataDir: root, files: join(root, 'files', slot.id) };
+}
+
 if (import.meta.main) {
   const adminUrl = process.env.ERPX_ADMIN_DATABASE_URL;
   if (!adminUrl) throw new Error('ERPX_ADMIN_DATABASE_URL_REQUIRED');
-  if (process.argv.includes('--development') &&
+  const development = process.argv.includes('--development');
+  if (development &&
       (process.env.ERPX_ENVIRONMENT !== 'local' || process.env.ERPX_DATABASE_PREFIX !== 'erpx_dev'))
     throw new Error('DEVELOPMENT_PROVISION_REQUIRES_LOCAL_ERPX_DEV_PREFIX');
-  console.log(await provision({ adminUrl, dataDir: process.env.ERPX_DATA_DIR ?? '.runtime/local', prefix: process.env.ERPX_DATABASE_PREFIX ?? 'erpx', beta: !process.argv.includes('--development') }));
+  const holding = process.argv.find(argument => argument.startsWith('--holding='))?.slice('--holding='.length);
+  if (holding) {
+    if (!development) throw new Error('HOLDING_PROVISION_REQUIRES_DEVELOPMENT');
+    console.log(await provisionHolding({
+      adminUrl,
+      dataDir: process.env.ERPX_DATA_DIR ?? '.runtime/local',
+      prefix: process.env.ERPX_DATABASE_PREFIX ?? 'erpx',
+      holdingId: holding,
+      slug: process.env.ERPX_HOLDING_SLUG ?? 'ezze',
+      displayName: process.env.ERPX_HOLDING_NAME ?? 'Ezze Sushi',
+    }));
+  } else {
+    console.log(await provision({ adminUrl, dataDir: process.env.ERPX_DATA_DIR ?? '.runtime/local', prefix: process.env.ERPX_DATABASE_PREFIX ?? 'erpx', beta: !development }));
+  }
 }

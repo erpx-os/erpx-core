@@ -1,0 +1,1 @@
+export {financeOperationsAttachmentPolicies,authorizeFinanceOperationsAttachmentTarget,requiresSanitizedEvidenceAttestation,assertSanitizedEvidenceMetadata} from "@erpx/files-server/adapters/attachments/finance-operations-policy";

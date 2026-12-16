@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { appendFile, stat, rename, unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { getRuntime,closeRuntime } from "@erpx/server-runtime/adapters/runtime/env";
+import { createInterface } from 'node:readline';
+import { getRuntime,closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
 
 const role=process.argv[2];
 if(role!=='web'&&role!=='jobs'&&role!=='tunnel')throw new Error('INVALID_SERVICE_ROLE');
@@ -32,10 +34,36 @@ for(let i=0;i<60;i++){
 await closeRuntime();
 if(!ready)throw new Error('DATABASE_NOT_READY');
 const current=join(base,'current');
+const readiness = role === 'web' ? spawn(join(current,'tools','erpx-operator-readiness'), [], {
+  cwd:current, env:process.env, stdio:['ignore','pipe','pipe'],
+}) : undefined;
+if (readiness) {
+  readiness.stderr.on('data', output);
+  const lines = createInterface({input:readiness.stdout});
+  try {
+    process.env.ERPX_OPERATOR_READINESS_ORIGIN = await new Promise<string>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('OPERATOR_READINESS_START_TIMEOUT')), 5000);
+      lines.once('line', line => {
+        clearTimeout(timeout);
+        const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(line);
+        const candidatePort = Number(match?.[1]);
+        if (candidatePort > 1023 && candidatePort <= 65535 && candidatePort !== Number(port)) resolve(line);
+        else reject(new Error('OPERATOR_READINESS_INVALID_ADDRESS'));
+      });
+      readiness.once('error', error => { clearTimeout(timeout); reject(error); });
+      readiness.once('exit', () => { clearTimeout(timeout); reject(new Error('OPERATOR_READINESS_EXITED')); });
+    });
+  } catch (error) {
+    readiness.kill();
+    throw error;
+  } finally {
+    lines.close();
+  }
+}
 const executable=role==='tunnel'?join(base,'runtime/cloudflared/cloudflared'):process.execPath;
-const args=role==='tunnel'?['--no-autoupdate','tunnel','--loglevel','warn','--metrics','127.0.0.1:0','run','--token-file',join(base,'config/tunnel.token')]:[role==='web'?'server.js':'tools/jobs.mjs'];
+const args=role==='tunnel'?['--no-autoupdate','tunnel','--loglevel','warn','--metrics','127.0.0.1:0','run','--token-file',join(base,'config/tunnel.token')]:[role==='web'?(existsSync(join(current,'entry.mjs'))?'entry.mjs':'server.js'):'tools/jobs.mjs'];
 const child=spawn(executable,args,{cwd:current,env:process.env,stdio:['ignore','pipe','pipe']});
 child.stdout.on('data',output);child.stderr.on('data',output);
-for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>child.kill(signal));
-child.on('error',()=>process.exit(1));
-child.on('exit',async code=>{await logs;process.exit(code??1);});
+for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{readiness?.kill(signal);child.kill(signal);});
+child.on('error',()=>{readiness?.kill();process.exit(1);});
+child.on('exit',async code=>{readiness?.kill();await logs;process.exit(code??1);});

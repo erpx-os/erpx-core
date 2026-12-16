@@ -1,12 +1,11 @@
-import {measureReads} from "@erpx/server-runtime/adapters/runtime/read-metrics";
+import {measureReads} from "@erpx/platform-runtime-server/adapters/runtime/read-metrics";
 import { env } from "../../support/runtime-env";
 import { applyMigrations, type TestMigration } from "../../support/runtime-env";
 import { beforeAll, it, expect, vi } from "vitest";
 import {
   billingLink,
-  verifyStripeSignature,
-  stripeWebhook,
-} from "@erpx/server-billing/public/beta-billing";
+} from "@erpx/billing-server/public/beta-billing";
+import { stripeWebhook, verifyStripeSignature } from "../../support/billing-beta-oracle";
 const authRuntime = {
     ...env,
     ERPX_PUBLIC_BETA: "true",
@@ -16,9 +15,9 @@ const authRuntime = {
     RESEND_API_KEY: "mock-key",
     RESEND_FROM: "ERPX <test@example.test>",
 };
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({ runtimeEnv: async () => authRuntime }));
-import { createAuth } from "@erpx/server-identity_access/public/auth";
-import { deliverAccountRecovery } from "@erpx/server-identity_access/public/account-recovery";
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ runtimeEnv: async () => authRuntime }));
+import { createAuth } from "@erpx/identity-access-server/public/auth";
+import { deliverAccountRecovery } from "@erpx/identity-access-server/public/account-recovery";
 beforeAll(async () => {
   await applyMigrations(
     env.CONTROL_DB,
@@ -240,7 +239,7 @@ it("observes changed signup policy and keeps legal invitation allowlists indepen
 });
 
 it('reevaluates explicitly selected OIDC configuration after the ordinary factory is warm',async()=>{
-  const providers=await import("@erpx/server-identity_access/public/iam-auth");
+  const providers=await import("@erpx/identity-access-server/public/iam-auth");
   const config=vi.spyOn(providers,'directoryOidcConfig'),originalFetch=globalThis.fetch,id=crypto.randomUUID();
   const network=vi.fn(async()=>{throw new Error('UNEXPECTED_FICTIONAL_OIDC_NETWORK_REQUEST');});
   vi.stubGlobal('fetch',network);

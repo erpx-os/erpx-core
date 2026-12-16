@@ -1,16 +1,33 @@
 import { afterEach,beforeEach,it,expect,vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { gwCount, gwExpand, gwIsNative, gwPlatform, gwPrefixes, gwTemplateMatches, gwTemplates, type GwFamily } from "@erpx/platform-runtime-server/public/gateway-native-templates";
+import { r3Direct, r3DirectIsNative, r3Pin, r3PinExpand, r3PinIsNative, r3Transport, r3TransportIsNative } from "@erpx/platform-runtime-server/public/r3-templates";
 import { proxy as accountProxy } from "../../../apps/account/src/proxy";
 import { appProxy } from "../../../scripts/local/app-proxy";
 import { NextRequest } from 'next/server';
-import { proxy } from "@erpx/workplace/proxy";
-import { marketingConsoleUrl } from "@erpx/feature-runtime/lib/erpx-hosts";
-import { productIds, sharedHostKeys } from "@erpx/server-commercial/public/product-registry";
-import { applicationUrl, applicationOrigin, adminCompanyHandoff, accountRecoveryDeliveryUrl } from "@erpx/feature-runtime/lib/application-origins";
+import { proxy } from "@erpx/platform-workplace/proxy";
+import { marketingConsoleUrl } from "@erpx/platform-runtime-ui/lib/erpx-hosts";
+import { productIds, sharedHostKeys } from "@erpx/commercial-server/public/product-registry";
+import { applicationUrl, applicationOrigin, adminCompanyHandoff, accountRecoveryDeliveryUrl } from "@erpx/platform-runtime-ui/lib/application-origins";
 afterEach(()=>vi.unstubAllEnvs());
 beforeEach(()=>{
  vi.stubEnv('ERPX_MARKETING_ORIGIN','');
  vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');
  vi.stubEnv('ERPX_CONSOLE_RETIRED','disabled');
+});
+it('admits exact shared account switcher handlers before the owned Front operational parser without widening legacy or provider routes',()=>{
+ vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');
+ vi.stubEnv('ERPX_FRONT_POS_ORIGIN','https://dev-pos.jesadakorn.com');vi.stubEnv('ERPX_FRONT_PMS_ORIGIN','https://dev-pms.jesadakorn.com');
+ const request=(host:string,path:string,method='GET')=>proxy(new NextRequest('http://127.0.0.1:3100'+path,{method,headers:{host}}));
+ for(const app of ['pos','pms']){
+  const host=app+'-dev-erpx.jesadakorn.com';
+  for(const [path,method] of [['/account/continue?next=%2F','GET'],['/api/v1/account/switcher-context?check=1','GET'],['/api/v1/account/role-selection','POST']]){
+   const response=request(host,path,method);expect(response.headers.get('x-middleware-next')).toBe('1');expect(response.headers.get('x-middleware-rewrite')).toBeNull();expect(response.headers.get('location')).toBeNull();
+  }
+  expect(request(host,'/api/v1/account/switcher-context','POST').status).toBe(404);expect(request(host,'/api/v1/account/role-selection').status).toBe(404);
+  for(const path of ['/api/v1/account/device-accounts','/api/v1/platform/context','/api/v1/holdings/acme/finance/invoices','/api/v1/account/switcher-context/extra'])expect(request(host,path).status).toBe(404);
+  expect(request('dev-'+app+'.jesadakorn.com','/api/v1/account/switcher-context').status).toBe(404);
+ }
 });
 it('temporarily preserves scoped Support GET aliases on the same development surface without redirecting mutations',()=>{
  vi.stubEnv('ERPX_PUBLIC_ORIGIN','https://console-dev-erpx.jesadakorn.com');
@@ -298,7 +315,7 @@ function enableDevelopmentProducts() {
 it('rejects cross-owner Office APIs before dispatch without redirects, cookies or forged workspace scope, and preserves native dependencies',()=>{
  enableDevelopmentProducts();vi.stubEnv('__NEXT_NO_MIDDLEWARE_URL_NORMALIZE','true');
  const request=(host:string,path:string,method='POST')=>proxy(new NextRequest('http://127.0.0.1:3100'+path,{method,headers:{host:`${host}-dev-erpx.jesadakorn.com`,'x-erpx-workspace-kind':'holding','x-erpx-branch-slug':'forged','x-erpx-department-slug':'forged'}}));
- for(const host of ['work','finance','people','sales','supply','assets','projects','recruit','learn','support','service','legal','manufacturing','admin']){
+ for(const host of ['apps','finance','people','sales','supply','assets','projects','recruit','learn','support','service','legal','manufacturing','admin']){
   const other=host==='finance'?'people/payroll/runs':'finance/journals';
   for(const scope of ['', 'branches/main/','departments/team/','branches/main/departments/team/'])for(const method of ['GET','HEAD','POST','PATCH','DELETE','OPTIONS']){
    const response=request(host,`/api/v1/holdings/acme/${scope}${other}?tag=one&tag=two`,method);
@@ -307,7 +324,7 @@ it('rejects cross-owner Office APIs before dispatch without redirects, cookies o
    expect(response.headers.get('cache-control')).toBe('private, no-store');
   }
  }
- for(const [host,resource] of [['projects','finance/project-cost-allocations'],['work','leave-requests/leave1/approve'],['recruit','people/hire-handoffs/consume'],['admin','pos/connection/oauth']]){
+ for(const [host,resource] of [['projects','finance/project-cost-allocations'],['apps','leave-requests/leave1/approve'],['recruit','people/hire-handoffs/consume'],['admin','pos/connection/oauth']]){
   const response=request(host,`/api/v1/holdings/acme/branches/main/departments/team/${resource}?tag=one&tag=two`);
   expect(response.status,host).toBe(200);
   expect(response.headers.get('location')).toBeNull();
@@ -356,7 +373,7 @@ it('preserves health and ready, rejects foreign hosts and cannot reopen retired 
 });
 it('resolves marketing and account invitation entry on registry owners with scope and repeated filters intact',()=>{
  enableDevelopmentProducts();vi.stubEnv('ERPX_MARKETING_ORIGIN','https://dev-erpx.jesadakorn.com');
- const paths={apps:'/',account:'/activate',admin:'/holdings/acme/administration/organization',booking:'/book/acme',portal:'/customer-portal/acme','legal-portal':'/legal-portal/acme',forms:'/forms/acme/contact',work:'/holdings/acme/work',pos:'/holdings/acme/pos',pms:'/holdings/acme/pms',finance:'/holdings/acme/finance/accounting/journals',people:'/holdings/acme/people-organization/people',sales:'/holdings/acme/customers-sales/sales',supply:'/holdings/acme/purchasing',assets:'/holdings/acme/services/assets',projects:'/holdings/acme/projects-routines',recruit:'/holdings/acme/people-organization/talent',learn:'/holdings/acme/knowledge/learning',support:'/holdings/acme/customers-sales/customers/service',service:'/holdings/acme/services/field-service',legal:'/holdings/acme/services/legal',manufacturing:'/holdings/acme/production'};
+ const paths={apps:'/',account:'/activate',admin:'/holdings/acme/administration/organization',booking:'/book/acme',portal:'/customer-portal/acme','legal-portal':'/legal-portal/acme',forms:'/forms/acme/contact',pos:'/holdings/acme/pos',pms:'/holdings/acme/pms',finance:'/holdings/acme/finance/accounting/journals',people:'/holdings/acme/people-organization/people',sales:'/holdings/acme/customers-sales/sales',supply:'/holdings/acme/purchasing',assets:'/holdings/acme/services/assets',projects:'/holdings/acme/projects-routines',recruit:'/holdings/acme/people-organization/talent',learn:'/holdings/acme/knowledge/learning',support:'/holdings/acme/customers-sales/customers/service',service:'/holdings/acme/services/field-service',legal:'/holdings/acme/services/legal',manufacturing:'/holdings/acme/production'};
  for(const [owner,path] of Object.entries(paths)){
   const url=applicationUrl(path,'?tag=one&tag=two');expect(url.origin).toBe(`https://${owner}-dev-erpx.jesadakorn.com`);expect(url.searchParams.getAll('tag')).toEqual(['one','two']);
  }
@@ -364,7 +381,7 @@ it('resolves marketing and account invitation entry on registry owners with scop
  expect(url.href).toBe('https://finance-dev-erpx.jesadakorn.com/holdings/acme/branches/bangkok/departments/payables/finance/accounting/journals?q=open&record=original');
  expect(applicationUrl('//foreign.example/path','?token=original').origin).toBe('https://apps-dev-erpx.jesadakorn.com');
  const response=proxy(new NextRequest('http://127.0.0.1:3100/book/acme?arrival=2026-10-01',{headers:{host:'dev-erpx.jesadakorn.com'}}));expect(response.headers.get('location')).toBe('https://booking-dev-erpx.jesadakorn.com/book/acme?arrival=2026-10-01');
- for(const path of ['/activate','/join','/api/v1/account-invitations','/api/v1/join'])expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{headers:{host:'account-dev-erpx.jesadakorn.com'}})).status).toBe(200);
+ for(const path of ['/activate','/join','/api/v1/account-invitations'])expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{headers:{host:'account-dev-erpx.jesadakorn.com'}})).status).toBe(200);
  vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(applicationUrl('/book/acme').href).toBe('https://console-dev-erpx.jesadakorn.com/book/acme');
 });
 it('replaces only known pending Console recovery destinations while retaining original single-use tokens',()=>{
@@ -382,4 +399,68 @@ it('returns POS provider setup through the actual Admin Company launch without c
  const launch=new URL(href.searchParams.get('next')!,'https://admin-dev-erpx.jesadakorn.com');
  expect(launch.pathname).toBe('/admin/launch');expect(launch.searchParams.get('companyId')).toBe('original-company');expect(launch.searchParams.get('next')).toBe('/holdings/acme/administration/stripe');
  expect(adminCompanyHandoff('original-company','/holdings/acme/settings/stripe','https://isolated.example.test')).toBe('https://isolated.example.test/holdings/acme/administration/stripe');
+});
+
+it('redirects exact retained People account bookmarks through normal owner SSO without forwarding mutations',()=>{
+ vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');
+ const request=(path:string,method='GET')=>proxy(new NextRequest('http://127.0.0.1:3100'+path,{method,headers:{host:'people-dev-erpx.jesadakorn.com'}}));
+ const base='/holdings/acme',query='subject=account-one&q=alex&filter=one&filter=two';
+ for(const suffix of ['people-organization/people/users-access/users','people?view=users','iam/users']){
+  const response=request(`${base}/${suffix}${suffix.includes('?')?'&':'?'}${query}`),location=new URL(response.headers.get('location')!);
+  expect(response.status).toBe(307);expect(location.origin).toBe('https://admin-dev-erpx.jesadakorn.com');expect(location.pathname).toBe('/sso/start');
+  const target=new URL(location.searchParams.get('next')!,'https://test.invalid');expect(target.pathname).toBe(base+'/administration/technology/resources/accounts');expect(target.searchParams.get('subject')).toBe('account-one');expect(target.searchParams.getAll('filter')).toEqual(['one','two']);
+  expect(request(`${base}/${suffix}`, 'POST').headers.get('location')).toBeNull();
+ }
+ const team=request(`${base}/people-organization/people/users-access/teams?${query}`),target=new URL(team.headers.get('location')!);
+ expect(target.origin).toBe('https://people-dev-erpx.jesadakorn.com');expect(target.pathname).toBe(base+'/people-organization/people/external/teams');expect(target.searchParams.get('subject')).toBe('account-one');
+ expect(request(base+'/people-organization/people/unclassified').headers.get('location')).toBeNull();
+ expect(request('/api/v1/holdings/acme/people/access').headers.get('location')).toBeNull();
+});
+it('keeps gateway native templates 1:1 with the pin slice for IAM leave executive commerce expenses invoicing calendar',()=>{
+ const fam=(p:string):GwFamily|undefined=>p.startsWith('iam/')?'iam':p.startsWith('leave')?'leave':p.startsWith('executive')?'executive':p.startsWith('commerce/')&&p!=='commerce/fulfillments/{id}/invoice'?'commerce':p.startsWith('expenses')?'expenses':p.includes('invoice')?'invoicing':p.startsWith('calendar')?'calendar':undefined;
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[];platform:{host:string;method:string;path:string}[]};
+ const expected=pin.holdingPaths.flatMap(r=>{const f=fam(r.path);return f?[{family:f,method:r.method,path:r.path}]:[];});
+ expect(gwTemplates).toEqual(expected);
+ expect(gwTemplates.length).toBe(121);
+ for(const [family,want] of [['iam',19],['leave',10],['executive',15],['commerce',35],['expenses',20],['invoicing',12],['calendar',10]] as const)expect(gwCount(family)).toBe(want);
+ expect(gwPrefixes.map(x=>x.prefix)).toEqual(pin.holdingPrefixes.filter(p=>fam(p)==='calendar'));
+ expect(gwPlatform).toEqual(pin.platform.filter(r=>r.path.includes('executive')));
+ expect(gwIsNative('POST','leave-requests/abc/approve')).toBe(true);
+ expect(gwIsNative('DELETE','calendar/anything/deep')).toBe(true);
+ expect(gwIsNative('GET','leave-requests/abc/approve')).toBe(false);
+ expect(gwIsNative('POST','leave-requests/%2e%2e/approve')).toBe(false);
+ expect(gwIsNative('POST','leave-requests/%zz/approve')).toBe(false);
+ expect(gwIsNative('DELETE','leave-requests')).toBe(false);
+ expect(gwTemplateMatches('a/{id}/b','a/x%20y/b')).toBe(true);
+ expect(gwTemplateMatches('a/{1bad}/b','a/x/b')).toBe(false);
+ const expanded=gwExpand('acme.jesadakorn.com','acme');
+ expect(expanded.length).toBe(124);
+ expect(expanded[0]).toBe('acme.jesadakorn.com|/api/v1/holdings/acme/calendar');
+ expect(expanded[expanded.length-1]).toBe('erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive');
+});
+it('keeps R3 templates split pinned direct transport with the pin subset exact',()=>{
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[]};
+ const key=(x:{method:string;path:string})=>`${x.method} ${x.path}`;
+ const pinned=new Set(r3Pin.map(key));
+ expect(r3Pin).toEqual(pin.holdingPaths.filter(r=>pinned.has(key(r))));
+ expect(r3Pin.length).toBe(11);
+ for(const x of [...r3Direct,...r3Transport])expect(pin.holdingPaths.some(r=>key(r)===key(x))).toBe(false);
+ expect(r3Direct.length).toBe(2);expect(r3Transport.length).toBe(3);
+ expect(r3PinIsNative('POST','people/payroll/runs/r1/approve')).toBe(true);
+ expect(r3PinIsNative('GET','assistant')).toBe(true);
+ expect(r3PinIsNative('POST','agent/workspace-read')).toBe(true);
+ expect(r3PinIsNative('GET','agents')).toBe(false);
+ expect(r3PinIsNative('GET','people/payroll/runs-page')).toBe(false);
+ expect(r3PinIsNative('POST','people/payroll/runs/%2e%2e/approve')).toBe(false);
+ expect(r3DirectIsNative('GET','agents')).toBe(true);
+ expect(r3DirectIsNative('POST','agents')).toBe(true);
+ expect(r3DirectIsNative('DELETE','agents')).toBe(false);
+ expect(r3TransportIsNative('GET','people/payroll/runs-page')).toBe(true);
+ expect(r3TransportIsNative('GET','people/payroll/work-rows')).toBe(true);
+ expect(r3TransportIsNative('POST','people/payroll/groups/g1/schedule')).toBe(true);
+ expect(r3TransportIsNative('POST','people/payroll/runs/r1/calculate')).toBe(false);
+ const expanded=r3PinExpand('acme.jesadakorn.com','acme');
+ expect(expanded.length).toBe(11);
+ expect(expanded[0]).toBe('acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary');
+ expect(expanded[10]).toBe('acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read');
 });

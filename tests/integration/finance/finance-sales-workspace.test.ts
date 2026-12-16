@@ -1,14 +1,24 @@
+import {seedCommerceFulfillment} from "../../support/helpers/commerce-fulfillment-seed";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
 import { expenseDb as db, expenseFixture, key } from "../../support/helpers/expense-fixture";
-import {requestCommerceReturn,decideCommerceReturn,completeCommerceReturn,returnRequestSchema,saveMaster,saveOrder,orderSchema,transitionOrder,fulfillOrder,fulfillmentSchema,invoiceFulfillment,settleInvoice} from '@erpx/server-commerce/public/commerce';
-import {getOrder} from '@erpx/server-commerce/public/commerce-order-read';
-import {postInvoice,postJournal,reversePayment} from '@erpx/server-finance/public/finance';
-import {getInvoice} from '@erpx/server-finance/public/finance-invoice-read';
+import {requestCommerceReturn,decideCommerceReturn,completeCommerceReturn,returnRequestSchema,saveMaster,saveOrder,orderSchema,transitionOrder,fulfillmentSchema,invoiceFulfillment,settleInvoice} from '@erpx/commerce-server/public/commerce';
+import {getOrder} from '@erpx/commerce-server/public/commerce-order-read';
+import {postInvoice,reversePayment} from '@erpx/finance-server/public/finance';
+import {markFinanceJournalPosted} from '../../support/helpers/finance-journal-seed';
+import {getInvoice} from '@erpx/finance-server/public/finance-invoice-read';
 import { deliveryEvidence } from "../../support/helpers/delivery-evidence";
-import {assignFlowPrimary,resolveFlow} from '@erpx/server-workflow/public/flow-routing';
-import {invoiceSalesCompletion,prepareSalesDefaults,decideSalesDefaults,salesWorkspace,customerReceiptDetail,customerReceiptExport,createSalesInvoiceDraft} from '@erpx/server-finance/public/sales';
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB, files: env.H001_FILES }), runtimeEnv: async () => env }));
+import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
+import {invoiceSalesCompletion,prepareSalesDefaults,decideSalesDefaults,salesWorkspace,createSalesInvoiceDraft} from '@erpx/finance-server/public/sales';
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB, files: env.H001_FILES }), runtimeEnv: async () => env }));
+// Signed Rust receipt HTTP tests own the read policy and rendered wire shape.
+async function retainedReceiptCopy(companyId: string, id: string) {
+  const row = await db.prepare(
+    "SELECT snapshot_json,export_html,export_sha256 FROM finance_customer_receipts WHERE company_id=? AND id=?",
+  ).bind(companyId, id).first<{ snapshot_json: string; export_html: string; export_sha256: string }>();
+  if (!row) throw new Error("EXPECTED_RETAINED_CUSTOMER_RECEIPT");
+  return row;
+}
 let f: Awaited<ReturnType<typeof expenseFixture>>;
 beforeAll(async () => { await applyMigrations(db, env.STAFF_TEST_MIGRATIONS); });
 beforeEach(async () => {
@@ -47,10 +57,10 @@ it("completes and invoices services without warehouses, inventory or cost journa
   await assign("order", orderId, "confirmed", f.owner.userId);
   const lineId = String((await getOrder(f.owner, orderId)).lines[0].id), completionKey = key();
   const completionInput = fulfillmentSchema.parse({ expectedVersion: 3, date: "2026-09-03", completionMode: "service", evidenceNote: "Customer accepted installation phase one", lines: [{ lineId, quantity: "1" }] });
-  const first = await fulfillOrder(f.owner, orderId, completionInput, completionKey);
-  expect(await fulfillOrder(f.owner, orderId, completionInput, completionKey)).toEqual(first);
-  await expect(fulfillOrder(f.owner, orderId, completionInput, key())).rejects.toMatchObject({ status: 409 });
-  const second = await fulfillOrder(f.owner, orderId, fulfillmentSchema.parse({ ...completionInput, expectedVersion: 4, date: "2026-09-04" }), key());
+  const first = await seedCommerceFulfillment(db, f.owner, orderId, completionInput, completionKey);
+  expect(await seedCommerceFulfillment(db, f.owner, orderId, completionInput, completionKey)).toEqual(first);
+  await expect(seedCommerceFulfillment(db, f.owner, orderId, completionInput, key())).rejects.toMatchObject({ status: 409 });
+  const second = await seedCommerceFulfillment(db, f.owner, orderId, fulfillmentSchema.parse({ ...completionInput, expectedVersion: 4, date: "2026-09-04" }), key());
   expect(await db.prepare("SELECT COUNT(*) n FROM commerce_stock WHERE product_id=?").bind(service.id).first("n")).toBe(0);
   expect(await db.prepare("SELECT COUNT(*) n FROM commerce_fulfillments WHERE order_id=? AND journal_id IS NOT NULL").bind(orderId).first("n")).toBe(0);
   await expect(saveMaster(f.owner, "products", String(service.id), { expectedVersion: 1, sku: key(), name: "Installation", price: "100", itemType: "stock" }, key())).rejects.toMatchObject({code:"ITEM_TYPE_LOCKED"});
@@ -66,10 +76,10 @@ it("completes and invoices services without warehouses, inventory or cost journa
   const payment = await settleInvoice(f.payer, invoiceId, paymentInput, settlementKey);
   expect(await settleInvoice(f.payer, invoiceId, paymentInput, settlementKey)).toEqual(payment);
   const receiptId = String(await db.prepare("SELECT id FROM finance_customer_receipts WHERE payment_id=?").bind(payment.paymentId).first("id"));
-  expect((await customerReceiptDetail(f.owner, receiptId)).snapshot).toMatchObject({ documentNumber: "RC-2026-000001", amountMinor: "5000", allocations: [{ invoiceId, invoiceNumber: "INV-2026-000001", amountMinor: "5000" }] });
-  const exported = await customerReceiptExport(f.owner, receiptId);
+  const exported = await retainedReceiptCopy(f.company, receiptId);
+  expect(JSON.parse(exported.snapshot_json)).toMatchObject({ documentNumber: "RC-2026-000001", amountMinor: "5000", allocations: [{ invoiceId, invoiceNumber: "INV-2026-000001", amountMinor: "5000" }] });
   await expect(db.prepare("UPDATE finance_customer_receipts SET document_number='rewrite' WHERE id=?").bind(receiptId).run()).rejects.toThrow("CUSTOMER_RECEIPT_IMMUTABLE");
-  expect((await customerReceiptExport(f.owner, receiptId)).sha256).toBe(exported.sha256);
+  expect(await retainedReceiptCopy(f.company, receiptId)).toEqual(exported);
   expect(await db.prepare("SELECT outstanding_minor FROM finance_invoices WHERE id=?").bind(invoiceId).first("outstanding_minor")).toBe(16400);
   const balance = await db.prepare("SELECT SUM(l.base_debit_minor-l.base_credit_minor) balance FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE l.account_id=? AND j.status='posted'").bind(`${f.company}-ar`).first("balance");
   expect(balance).toBe(16400);
@@ -77,8 +87,8 @@ it("completes and invoices services without warehouses, inventory or cost journa
   expect(workspace.summary).toEqual([expect.objectContaining({ currency: "THB", awaiting_minor: 16400 })]);
   expect(workspace.received).toEqual([expect.objectContaining({ currency: "THB", received_minor: 5000 })]);
   await reversePayment(f.manager, String(payment.paymentId), { expectedVersion: 1, periodId: f.period, entryDate: "2026-09-06", reason: "Bank evidence independently confirms an incorrect customer receipt" }, key());
-  expect((await customerReceiptDetail(f.owner, receiptId)).status).toBe("cancelled");
-  expect((await customerReceiptExport(f.owner, receiptId)).sha256).toBe(exported.sha256);
+  expect(await db.prepare("SELECT status FROM finance_payments WHERE company_id=? AND id=?").bind(f.company,payment.paymentId).first("status")).toBe("voided");
+  expect(await retainedReceiptCopy(f.company, receiptId)).toEqual(exported);
   expect(await db.prepare("SELECT outstanding_minor FROM finance_invoices WHERE id=?").bind(invoiceId).first("outstanding_minor")).toBe(21400);
   const deliveryLine=String((await getOrder(f.owner,orderId)).fulfillmentLines.find(line=>line.fulfillment_id===first.fulfillmentId)!.id);
   const credit=await requestCommerceReturn(f.owner,String(first.fulfillmentId),returnRequestSchema.parse({expectedVersion:2,date:"2026-09-07",reason:"Customer and independent reviewer agreed to credit the completed installation",lines:[{lineId:deliveryLine,quantity:"1"}]}),key());
@@ -86,7 +96,7 @@ it("completes and invoices services without warehouses, inventory or cost journa
   expect(reviewed.stockJournalId).toBeUndefined();
   const creditJournal=String(reviewed.creditJournalId),flow=await resolveFlow(db,f.owner,"journal",creditJournal);
   await assignFlowPrimary(db,f.owner,"journal",creditJournal,{stepKey:"draft",userId:f.manager.userId,reason:"Independent Finance review of service credit",saveDefault:false,expectedVersion:flow.version,recordVersion:flow.recordVersion},key());
-  await postJournal(f.manager,creditJournal,key(),{expectedVersion:1});
+  await markFinanceJournalPosted(db,creditJournal,f.manager.userId);
   await completeCommerceReturn(f.manager,String(credit.id),{expectedVersion:2},key());
   expect(await db.prepare("SELECT COUNT(*) n FROM inventory_ledger WHERE product_id=?").bind(service.id).first("n")).toBe(0);
 
@@ -109,8 +119,6 @@ it("retains each installment receipt and rejects closed periods and out-of-scope
   expect(receiptRows.map(row=>[row.document_number,row.amount_minor])).toEqual([["RC-2026-000001",3333],["RC-2026-000002",7367]]);
   expect((await getInvoice(f.owner,id)).invoice).toMatchObject({status:"paid",outstanding_minor:0});
   const ar=await db.prepare("SELECT SUM(l.base_debit_minor-l.base_credit_minor) balance FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE l.account_id=? AND j.status='posted'").bind(`${f.company}-ar`).first("balance");expect(ar).toBe(0);
-  await expect(customerReceiptDetail({...f.owner,companyId:"another-company"},receiptRows[0].id)).rejects.toMatchObject({code:"RECEIPT_NOT_FOUND"});
-  await expect(customerReceiptDetail({...f.owner,branchId:f.branch},receiptRows[0].id)).rejects.toMatchObject({code:"RECEIPT_NOT_FOUND"});
   const searched=await salesWorkspace(f.owner,{tab:"receipts",q:String(draft.number),startDate:"",endDate:""});
   expect(searched.page?.items).toHaveLength(2);expect(searched.received).toEqual([expect.objectContaining({currency:"THB",received_minor:10700})]);
   expect(await db.prepare("SELECT COUNT(*) n FROM finance_customer_receipts WHERE payment_id=?").bind(first.paymentId).first("n")).toBe(1);
@@ -157,27 +165,27 @@ it("combines equipment and installation, preserving stock cost and itemized sour
   const result=await saveOrder(f.owner,null,orderSchema.parse({kind:"sales",partyId:customer.id,warehouseId:warehouse.id,orderDate:"2026-09-02",dueDate:"2026-09-10",lines:[{productId:goods.id,quantity:"2",price:"100",taxBps:700},{productId:service.id,quantity:"1",price:"50",taxBps:700}]}),key()),orderId=String(result.id);
   await transitionOrder(f.owner,orderId,{expectedVersion:1,action:"submit"},key());await transitionOrder(f.head,orderId,{expectedVersion:2,action:"approve"},key());await assign("order",orderId,"confirmed",f.owner.userId);
   const lines=(await getOrder(f.owner,orderId)).lines;
-  const delivered=await fulfillOrder(f.owner,orderId,fulfillmentSchema.parse({expectedVersion:3,date:"2026-09-03",lines:[{lineId:String(lines.find(line=>line.item_type==="stock")!.id),quantity:"1"}],...await deliveryEvidence(db,f.owner,orderId,"Customer signed equipment delivery proof")}),key());
-  const completed=await fulfillOrder(f.owner,orderId,fulfillmentSchema.parse({expectedVersion:4,date:"2026-09-03",completionMode:"service",evidenceNote:"Installed and accepted by the customer",lines:[{lineId:String(lines.find(line=>line.item_type==="service")!.id),quantity:"1"}]}),key());
+  const delivered=await seedCommerceFulfillment(db, f.owner,orderId,fulfillmentSchema.parse({expectedVersion:3,date:"2026-09-03",lines:[{lineId:String(lines.find(line=>line.item_type==="stock")!.id),quantity:"1"}],...await deliveryEvidence(db,f.owner,orderId,"Customer signed equipment delivery proof")}),key());
+  const completed=await seedCommerceFulfillment(db, f.owner,orderId,fulfillmentSchema.parse({expectedVersion:4,date:"2026-09-03",completionMode:"service",evidenceNote:"Installed and accepted by the customer",lines:[{lineId:String(lines.find(line=>line.item_type==="service")!.id),quantity:"1"}]}),key());
   expect(await db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE product_id=?").bind(goods.id).first()).toEqual({quantity_milli:1000,value_minor:3000});
   expect(await db.prepare("SELECT COUNT(*) n FROM inventory_ledger WHERE product_id=?").bind(service.id).first("n")).toBe(0);
   const journal=String(await db.prepare("SELECT journal_id FROM commerce_fulfillments WHERE id=?").bind(delivered.fulfillmentId).first("journal_id"));
-  const flow=await resolveFlow(db,f.owner,"journal",journal);await assignFlowPrimary(db,f.owner,"journal",journal,{stepKey:"draft",userId:f.manager.userId,reason:"Review goods cost independently",saveDefault:false,expectedVersion:flow.version,recordVersion:flow.recordVersion},key());await postJournal(f.manager,journal,key(),{expectedVersion:1});
+  const flow=await resolveFlow(db,f.owner,"journal",journal);await assignFlowPrimary(db,f.owner,"journal",journal,{stepKey:"draft",userId:f.manager.userId,reason:"Review goods cost independently",saveDefault:false,expectedVersion:flow.version,recordVersion:flow.recordVersion},key());await markFinanceJournalPosted(db,journal,f.manager.userId);
   await assign("order",orderId,"invoicing",f.owner.userId);
   const invoice=await invoiceFulfillment(f.owner,String(delivered.fulfillmentId),{expectedVersion:1,date:"2026-09-03",dueDate:"2026-09-10",useSalesDefaults:true,additionalFulfillments:[{id:String(completed.fulfillmentId),expectedVersion:1}]},key()),invoiceId=String(invoice.invoiceId);
   const detail=await getInvoice(f.owner,invoiceId);expect(detail.lines.map(line=>[line.description,line.quantity_millis,line.total_minor])).toEqual([["Equipment",1000,10700],["Installation",1000,5350]]);
   expect(detail.invoice.total_minor).toBe(16050);
   expect((await salesWorkspace({...f.owner,branchId:f.branch},{tab:"invoices",currency:"THB"})).page?.items.some(row=>row.id===invoiceId)).toBe(true);
   expect((await salesWorkspace({...f.owner,branchId:"other-branch"},{tab:"invoices"})).page?.items.some(row=>row.id===invoiceId)).toBe(false);
-  await expect(fulfillOrder({...f.owner,branchId:"other-branch"},orderId,fulfillmentSchema.parse({expectedVersion:5,date:"2026-09-04",lines:[{lineId:String(lines[0].id),quantity:"1"}]}),key())).rejects.toMatchObject({code:"ORDER_NOT_FOUND"});
+  await expect(seedCommerceFulfillment(db, {...f.owner,branchId:"other-branch"},orderId,fulfillmentSchema.parse({expectedVersion:5,date:"2026-09-04",lines:[{lineId:String(lines[0].id),quantity:"1"}]}),key())).rejects.toMatchObject({code:"ORDER_NOT_FOUND"});
 });
 
 
 // Sales-only initial service startup: original four cases above remain byte-exact.
 import { afterEach } from "vitest";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
-import { packageGrantStore, readCompanyPackageGrants } from "@erpx/server-commercial/public/package-grants";
-import {salesDefaultsWorkspace} from '@erpx/server-finance/public/sales';
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { packageGrantStore, readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
+import {salesDefaultsWorkspace} from '@erpx/finance-server/public/sales';
 afterEach(() => vi.unstubAllEnvs());
 
 async function zeroLedgerSalesCompany() {
@@ -199,12 +207,12 @@ async function zeroLedgerSalesCompany() {
     ]);
     const scope:WorkContext['scope']=scopeKind==='department'?{kind:'department',holdingId:'h001',holdingSlug:'test',holdingName:'Test',companyId:company,branchId:branch,departmentId:department,departmentSlug:department,departmentName:'Native Sales team'}:scopeKind==='branch'?{kind:'branch',holdingId:'h001',holdingSlug:'test',holdingName:'Test',companyId:company,branchId:branch,branchSlug:branch,branchName:'Native service branch'}:{kind:'holding',holdingId:'h001',holdingSlug:'test',holdingName:'Test',companyId:company};
     const context:WorkContext={userId,assignmentId,role,companyId:company,branchId:scopeKind==='holding'?null:branch,departmentId:scopeKind==='department'?department:null,holdingId:'h001',holdingSlug:'test',holdingName:'Test',name,email:`${name}@example.test`,assignmentScope:scopeKind,inherited:false,modules:[],assignments:[],workspaces:[],scope};
-    const {loadIamAuthority}=await import('@erpx/server-identity_access/public/iam-store');
+    const {loadIamAuthority}=await import('@erpx/identity-access-server/public/iam-store');
     context.iam=await loadIamAuthority(db,company,userId,role);
     return context;
   }
   const owner=await actor('owner','holding_owner'),reviewer=await actor('reviewer','finance_preparer'),manager=await actor('manager','finance_approver'),salesManager=await actor('sales-manager','sales_manager'),treasury=await actor('treasury','treasury');
-  const {installStaffLevels,savePosition,positionSchema}=await import('@erpx/server-organization/public/organization');
+  const {positionSchema}=await import('@erpx/organization-server/public/organization');const {savePosition}=await import('../../support/helpers/organization-positions');const {installStaffLevels}=await import('../../support/helpers/organization-levels');
   await installStaffLevels(db,owner,key());
   const ceo=String((await savePosition(db,owner,null,positionSchema.parse({title:'Fixture accountable owner',levelId:`org-level-${company}-1`,branchId:null,departmentId:null,isCeo:true,reportsToPositionId:null,expectedVersion:0,reason:'Native organizational authority fixture'}),key())).id);
   for(const [member,rank] of [[owner,1],[reviewer,5],[manager,4],[salesManager,3],[treasury,4]] as const){
@@ -223,7 +231,7 @@ async function zeroLedgerSalesCompany() {
 
 
 async function zeroSalesEnvelope(actor:WorkContext){
-  const {salesPostingSetup}=await import('@erpx/server-finance/public/sales-posting-setup');
+  const {salesPostingSetup}=await import('@erpx/finance-server/public/sales-posting-setup');
   const view=await salesPostingSetup(actor);
   expect(view.available).toBe(true);expect(view.contextKey).toMatch(/^[a-f0-9]{64}$/);
   if(!view.contextKey)throw Error('Actual current Sales posting context required');
@@ -231,7 +239,7 @@ async function zeroSalesEnvelope(actor:WorkContext){
 }
 
 async function zeroSalesReferences(z:Awaited<ReturnType<typeof zeroLedgerSalesCompany>>){
-  const api=await import('@erpx/server-finance/public/sales-posting-setup'),chartBody={...await zeroSalesEnvelope(z.reviewer),input:{name:'Original first Sales service chart',baseCurrency:'THB',accountingBasis:'IFRS'}},chartKey=key(),chart=await api.createSalesPostingChart(z.reviewer,chartBody,chartKey);
+  const api=await import('@erpx/finance-server/public/sales-posting-setup'),chartBody={...await zeroSalesEnvelope(z.reviewer),input:{name:'Original first Sales service chart',baseCurrency:'THB',accountingBasis:'IFRS'}},chartKey=key(),chart=await api.createSalesPostingChart(z.reviewer,chartBody,chartKey);
   expect(await api.createSalesPostingChart(z.reviewer,chartBody,chartKey)).toEqual(chart);
   const accounts={receivableAccountId:'',revenueAccountId:'',taxAccountId:'',cashAccountId:''};
   for(const [field,category,controlKind] of [['receivableAccountId','asset','receivable'],['revenueAccountId','revenue','none'],['taxAccountId','liability','none'],['cashAccountId','asset','bank']] as const){
@@ -261,7 +269,7 @@ it('Sales-only service startup creates its empty ledger and independently review
   const z=await zeroLedgerSalesCompany();await z.purchase();
   const originalView=await salesDefaultsWorkspace(z.reviewer);
   expect(originalView).toMatchObject({editions:[],usableDefaults:[],issues:[],options:{charts:[],accounts:[]}});
-  const api=await import('@erpx/server-finance/public/sales-posting-setup');
+  const api=await import('@erpx/finance-server/public/sales-posting-setup');
   expect(await api.salesPostingSetup(z.reviewer)).toMatchObject({available:true,charts:[],accounts:[],periods:[],rates:[],defaults:[],canCreateChart:true,canCreateAccount:true,canCreatePeriod:true,canPrepareDefaults:true,canConfirmRate:false});
   expect(await api.salesPostingDocumentReadiness(z.salesManager,'quote')).toEqual({ready:false,reason:'sales-defaults-required'});
   const refs=await zeroSalesReferences(z);
@@ -280,7 +288,7 @@ it('Sales-only service startup creates its empty ledger and independently review
   expect(await api.salesPostingDocumentReadiness(z.salesManager,'quote')).toEqual({ready:true,reason:null});
   expect(await db.prepare('SELECT 1 FROM commerce_settings WHERE company_id=?').bind(z.company).first()).toBeNull();
   const customer=await saveMaster(z.owner,'parties',null,{kind:'customer',code:key(),name:'Actual Sales-only service customer'},key()),service=await saveMaster(z.owner,'products',null,{sku:key(),name:'Actual Sales-only installation',price:'100',itemType:'service',taxBps:700},key()),quoteBody=orderSchema.parse({kind:'quote',partyId:customer.id,orderDate:'2026-09-02',dueDate:'2026-09-10',lines:[{productId:service.id,quantity:'1',price:'100',taxBps:700}]}),quoteKey=key(),quote=await saveOrder(z.owner,null,quoteBody,quoteKey);
-  const {salesEditorOptions}=await import('@erpx/server-commerce/public/sales-editor'),editor=await salesEditorOptions(z.salesManager,'quote');
+  const {salesEditorOptions}=await import('@erpx/commerce-server/public/sales-editor'),editor=await salesEditorOptions(z.salesManager,'quote');
   expect(Object.keys(editor).sort()).toEqual(['currency','nodes','parties','priceListItems','priceLists','products','warehouses']);
   expect(editor).toMatchObject({currency:'THB',nodes:[],warehouses:[],products:[expect.objectContaining({id:service.id,item_type:'service'})],parties:[expect.objectContaining({id:customer.id,kind:'customer'})]});
   expect(Object.keys(editor.products[0]).sort()).toEqual(['id','item_type','name','price_minor','sku','status','tax_bps']);
@@ -288,8 +296,8 @@ it('Sales-only service startup creates its empty ledger and independently review
   await transitionOrder(z.owner,String(quote.id),{expectedVersion:1,action:'submit'},key());await transitionOrder(z.salesManager,String(quote.id),{expectedVersion:2,action:'approve'},key());await assignZeroSales(z,'order',String(quote.id),'confirmed',z.owner);
   const conversion=await transitionOrder(z.owner,String(quote.id),{expectedVersion:3,action:'convert'},key()),orderId=String(conversion.salesId);
   await transitionOrder(z.owner,orderId,{expectedVersion:1,action:'submit'},key());await transitionOrder(z.salesManager,orderId,{expectedVersion:2,action:'approve'},key());await assignZeroSales(z,'order',orderId,'confirmed',z.owner);
-  const lineId=String((await getOrder(z.owner,orderId)).lines[0].id),completeBody=fulfillmentSchema.parse({expectedVersion:3,date:'2026-09-03',completionMode:'service',evidenceNote:'Customer accepted the actual installed service',lines:[{lineId,quantity:'1'}]}),completeKey=key(),completion=await fulfillOrder(z.owner,orderId,completeBody,completeKey);
-  expect(await fulfillOrder(z.owner,orderId,completeBody,completeKey)).toEqual(completion);
+  const lineId=String((await getOrder(z.owner,orderId)).lines[0].id),completeBody=fulfillmentSchema.parse({expectedVersion:3,date:'2026-09-03',completionMode:'service',evidenceNote:'Customer accepted the actual installed service',lines:[{lineId,quantity:'1'}]}),completeKey=key(),completion=await seedCommerceFulfillment(db, z.owner,orderId,completeBody,completeKey);
+  expect(await seedCommerceFulfillment(db, z.owner,orderId,completeBody,completeKey)).toEqual(completion);
   expect(await db.prepare('SELECT journal_id FROM commerce_fulfillments WHERE id=?').bind(completion.fulfillmentId).first()).toMatchObject({journal_id:null});
   expect(await db.prepare('SELECT count(*) n FROM commerce_stock WHERE product_id=?').bind(service.id).first('n')).toBe(0);
   expect(await db.prepare('SELECT count(*) n FROM inventory_ledger WHERE product_id=?').bind(service.id).first('n')).toBe(0);
@@ -298,16 +306,15 @@ it('Sales-only service startup creates its empty ledger and independently review
   expect(await invoiceFulfillment(z.owner,String(completion.fulfillmentId),invoiceBody,invoiceKey)).toEqual(invoiced);
   await assignZeroSales(z,'invoice',invoiceId,'draft',z.manager);await postInvoice(z.manager,invoiceId,{expectedVersion:1,periodId:refs.period.id,entryDate:'2026-09-04'},key());
   expect((await getInvoice(z.reviewer,invoiceId)).invoice).toMatchObject({status:'posted',total_minor:10700,outstanding_minor:10700});
-  const {financeProductDocumentEntry}=await import('@erpx/server-finance/public/document-purchases');
+  const {financeProductDocumentEntry}=await import('@erpx/finance-server/public/document-purchases');
   expect(await financeProductDocumentEntry(db,{companyId:z.company,branchId:null,departmentId:null,userId:z.reviewer.userId,assignmentId:z.reviewer.assignmentId,assignmentVersion:Number(await db.prepare('SELECT version FROM assignments WHERE id=?').bind(z.reviewer.assignmentId).first('version')),role:z.reviewer.role},{kind:'invoice',id:invoiceId})).toEqual({capability:'finance.sales-posting',purchasePurpose:'history'});
   await assignZeroSales(z,'invoice',invoiceId,'posted',z.treasury);
   const receiptBody={expectedVersion:2,date:'2026-09-05',amount:'50',bankAccountId:refs.accounts.cashAccountId,reference:'Actual original Treasury service customer receipt'},receiptKey=key(),payment=await settleInvoice(z.treasury,invoiceId,receiptBody,receiptKey);
   expect(await settleInvoice(z.treasury,invoiceId,receiptBody,receiptKey)).toEqual(payment);
-  const receiptId=String(await db.prepare('SELECT id FROM finance_customer_receipts WHERE payment_id=?').bind(payment.paymentId).first('id')),receipt=await customerReceiptDetail(z.reviewer,receiptId),exported=await customerReceiptExport(z.reviewer,receiptId);
-  expect(receipt.snapshot).toMatchObject({documentNumber:'RC-2026-000001',amountMinor:'5000',allocations:[{invoiceId,invoiceNumber:'INV-2026-000001',amountMinor:'5000'}]});
+  const receiptId=String(await db.prepare('SELECT id FROM finance_customer_receipts WHERE payment_id=?').bind(payment.paymentId).first('id')),exported=await retainedReceiptCopy(z.company,receiptId);
+  expect(JSON.parse(exported.snapshot_json)).toMatchObject({documentNumber:'RC-2026-000001',amountMinor:'5000',allocations:[{invoiceId,invoiceNumber:'INV-2026-000001',amountMinor:'5000'}]});
   expect((await getInvoice(z.reviewer,invoiceId)).invoice.outstanding_minor).toBe(5700);
-  const {getPayment}=await import('@erpx/server-finance/public/finance'),{salesCustomerReceiptProductEntry}=await import('@erpx/server-finance/public/sales-receipt-sources'),receiptScope={companyId:z.company,branchId:null,departmentId:null,userId:z.manager.userId,assignmentId:z.manager.assignmentId,assignmentVersion:1,role:z.manager.role,sessionId:key()};
-  expect(await salesCustomerReceiptProductEntry(db,receiptScope,receiptId)).toEqual({capability:'finance.sales-posting',purchasePurpose:'history'});
+  const {getPayment}=await import('@erpx/finance-server/public/finance'),receiptScope={companyId:z.company,branchId:null,departmentId:null,userId:z.manager.userId,assignmentId:z.manager.assignmentId,assignmentVersion:1,role:z.manager.role,sessionId:key()};
   expect(await getPayment(z.manager,String(payment.paymentId))).toMatchObject({payment:{status:'settled'},sourcePurchase:{capability:'finance.sales-posting',settleExisting:true},invoices:[],bankTransactions:[],fxAccounts:[]});
   const reversalBody={expectedVersion:1,periodId:refs.period.id,entryDate:'2026-09-06',reason:'Actual independent original reviewer corrects the misidentified customer bank receipt'};
   await expect(reversePayment(z.treasury,String(payment.paymentId),reversalBody,key())).rejects.toMatchObject({code:'INDEPENDENT_CORRECTION_REQUIRED'});
@@ -316,7 +323,7 @@ it('Sales-only service startup creates its empty ledger and independently review
   // The deferred faults are source-invalid diagnostics, not fabricated valid
   // reversal history. A genuine normal reversal proves retained Files below.
   vi.stubEnv('ERPX_ATTACHMENTS_V2','true');
-  const fileApi=await import('@erpx/server-files/public/attachments/service'),fileFixtures=await import('../../support/helpers/attachment-v2'),settledJournalId=String(await db.prepare('SELECT journal_id FROM finance_payments WHERE id=?').bind(payment.paymentId).first('journal_id')),settledJournalVersion=Number(await db.prepare('SELECT version FROM finance_journals WHERE id=?').bind(settledJournalId).first('version')),ordinaryFile=await fileFixtures.seedAttachmentSet(db,z.reviewer,{targetType:'finance_journal',targetId:settledJournalId,componentKind:'record',purposeKey:'journal_support',expectedTargetVersion:settledJournalVersion});
+  const fileApi=await import('@erpx/files-server/public/attachments/service'),fileFixtures=await import('../../support/helpers/attachment-v2'),settledJournalId=String(await db.prepare('SELECT journal_id FROM finance_payments WHERE id=?').bind(payment.paymentId).first('journal_id')),settledJournalVersion=Number(await db.prepare('SELECT version FROM finance_journals WHERE id=?').bind(settledJournalId).first('version')),ordinaryFile=await fileFixtures.seedAttachmentSet(db,z.reviewer,{targetType:'finance_journal',targetId:settledJournalId,componentKind:'record',purposeKey:'journal_support',expectedTargetVersion:settledJournalVersion});
   const ordinaryObjectKey=String(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(ordinaryFile.sourceId).first('object_key'));await env.H001_FILES.put(ordinaryObjectKey,'%PDF-1.7',{httpMetadata:{contentType:'application/pdf'}});
   const fileTables=['commerce_fulfillments','finance_payments','finance_journals','finance_payment_reversals','finance_allocations','finance_customer_receipts','money_transaction_snapshots','upload_intents','attachments','attachment_sets','attachment_links','attachment_events','attachment_access_events','command_receipts','audit_events','outbox_events'],fileImage=()=>Promise.all(fileTables.map(async table=>(await db.prepare(`SELECT row_to_json(r)::text image FROM ${table} r ORDER BY row_to_json(r)::text`).all()).results));
   for(const kind of ['settled-status','source-link'] as const){
@@ -351,8 +358,7 @@ it('Sales-only service startup creates its empty ledger and independently review
   expect(retainedPayment).toMatchObject({payment:{status:'voided'},sourcePurchase:{capability:'finance.sales-posting',settleExisting:false}});
   const recordTargets=[{kind:'payment' as const,id:String(payment.paymentId)},{kind:'journal' as const,id:String(retainedPayment.payment.journal_id)},{kind:'journal' as const,id:String(reversed.reversalJournalId)}];
   for(const target of recordTargets)expect(await financeProductDocumentEntry(db,receiptScope,target)).toEqual({capability:'finance.sales-posting',purchasePurpose:'history'});
-  expect(await salesCustomerReceiptProductEntry(db,receiptScope,receiptId)).toEqual({capability:'finance.sales-posting',purchasePurpose:'history'});
-  expect((await customerReceiptDetail(z.reviewer,receiptId)).status).toBe('cancelled');expect((await customerReceiptExport(z.reviewer,receiptId)).sha256).toBe(exported.sha256);
+  expect(await retainedReceiptCopy(z.company,receiptId)).toEqual(exported);
   expect((await getInvoice(z.reviewer,invoiceId)).invoice.outstanding_minor).toBe(10700);
   expect((await readCompanyPackageGrants(db,z.company)).map(row=>row.packageId)).toEqual(['sales']);
   expect(await db.prepare('SELECT count(*) n FROM commerce_settings WHERE company_id=?').bind(z.company).first('n')).toBe(0);
@@ -366,10 +372,8 @@ it('Sales-only service startup creates its empty ledger and independently review
   expect(await api.prepareSalesPostingDefaults(z.reviewer,body,prepareKey)).toEqual(edition);
   expect(await api.decideSalesPostingDefaults(z.manager,String(edition.id),decision,reviewKey)).toEqual(approved);
   await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(z.manager.assignmentId).run();
-  expect(await salesCustomerReceiptProductEntry(db,receiptScope,receiptId)).toBeNull();
+  expect(await retainedReceiptCopy(z.company,receiptId)).toEqual(exported);
   for(const target of recordTargets)expect(await financeProductDocumentEntry(db,receiptScope,target)).toBeNull();
-  await expect(customerReceiptDetail(z.manager,receiptId)).rejects.toMatchObject({code:'QUEUED_AUTHORITY_CHANGED'});
-  await expect(customerReceiptExport(z.manager,receiptId)).rejects.toMatchObject({code:'QUEUED_AUTHORITY_CHANGED'});
   for(const evidence of [ordinaryFile,retainedFile])await expect(fileApi.attachmentContent(db,env.H001_FILES,z.manager,evidence.linkId,'original')).rejects.toMatchObject({status:404,code:'ATTACHMENT_TARGET_NOT_FOUND'});
   expect(await(await env.H001_FILES.get(ordinaryObjectKey))!.text()).toBe('%PDF-1.7');expect(await(await env.H001_FILES.get(retainedObjectKey))!.text()).toBe('%PDF-1.7');
 
@@ -384,7 +388,7 @@ it('Sales-only grants can create and replay standalone service invoices while dr
   const input={partyId:String(customer.id),invoiceDate:'2026-09-02',dueDate:'2026-09-10',currency:'THB',completionConfirmed:true as const,completionNote:'Customer confirmed the Sales service was completed',lines:[{description:'Completed installation',quantity:'1',unitPrice:'100',taxBps:700}]};
   const command=key(),draft=await createSalesInvoiceDraft(z.owner,input,command);
   expect(await createSalesInvoiceDraft(z.owner,input,command)).toEqual(draft);
-  const {financeProductDocumentEntry,financeDocumentPostAccess}=await import('@erpx/server-finance/public/document-purchases'),{postInvoice:postStandaloneInvoice,createInvoice:makeFinanceInvoice}=await import('@erpx/server-finance/public/finance'),scope={companyId:z.company,branchId:null,departmentId:null,userId:z.reviewer.userId,assignmentId:z.reviewer.assignmentId,assignmentVersion:Number(await db.prepare('SELECT version FROM assignments WHERE id=?').bind(z.reviewer.assignmentId).first('version')),role:z.reviewer.role};
+  const {financeProductDocumentEntry,financeDocumentPostAccess}=await import('@erpx/finance-server/public/document-purchases'),{postInvoice:postStandaloneInvoice,createInvoice:makeFinanceInvoice}=await import('@erpx/finance-server/public/finance'),scope={companyId:z.company,branchId:null,departmentId:null,userId:z.reviewer.userId,assignmentId:z.reviewer.assignmentId,assignmentVersion:Number(await db.prepare('SELECT version FROM assignments WHERE id=?').bind(z.reviewer.assignmentId).first('version')),role:z.reviewer.role};
   expect(await financeProductDocumentEntry(db,scope,{kind:'invoice',id:String(draft.id)})).toEqual({capability:'finance.sales-posting',purchasePurpose:'history'});
   expect(await financeDocumentPostAccess(z.manager,'invoice',String(draft.id))).toEqual({canPost:true});
   // Finance edits may replace both the current creator and invoice number.
@@ -418,7 +422,7 @@ it('Sales-only grants can create and replay standalone service invoices while dr
 it('Sales-only standalone invoice posting fails closed when completion outbox evidence is missing',async()=>{
   const {z,refs}=await readySalesServiceCatalogue(),customer=await saveMaster(z.owner,'parties',null,{kind:'customer',code:key(),name:'Evidence-bound standalone invoice customer'},key());
   const input={partyId:String(customer.id),invoiceDate:'2026-09-02',dueDate:'2026-09-10',currency:'THB',completionConfirmed:true as const,completionNote:'Customer confirmed the original installation was completed',lines:[{description:'Completed installation',quantity:'1',unitPrice:'100',taxBps:700}]};
-  const {financeProductDocumentEntry,financeDocumentPostAccess}=await import('@erpx/server-finance/public/document-purchases');
+  const {financeProductDocumentEntry,financeDocumentPostAccess}=await import('@erpx/finance-server/public/document-purchases');
   const command=key(),draft=await createSalesInvoiceDraft(z.owner,input,command),invoiceId=String(draft.id),scope={companyId:z.company,branchId:null,departmentId:null,userId:z.reviewer.userId,assignmentId:z.reviewer.assignmentId,assignmentVersion:1,role:z.reviewer.role,sessionId:key()};
   await assignZeroSales(z,'invoice',invoiceId,'draft',z.manager);
   expect(await invoiceSalesCompletion(z.owner,invoiceId)).toMatchObject({note:input.completionNote,confirmedBy:z.owner.userId,invoiceRevision:1});
@@ -448,31 +452,30 @@ async function legacyServiceReceiptWithoutPurchase(){
     await transitionOrder(f.owner,String(quote.id),{expectedVersion:1,action:'submit'},key());await transitionOrder(f.head,String(quote.id),{expectedVersion:2,action:'approve'},key());await assign('order',String(quote.id),'confirmed',f.owner.userId);
     const converted=await transitionOrder(f.owner,String(quote.id),{expectedVersion:3,action:'convert'},key()),orderId=String(converted.salesId);
     await transitionOrder(f.owner,orderId,{expectedVersion:1,action:'submit'},key());await transitionOrder(f.head,orderId,{expectedVersion:2,action:'approve'},key());await assign('order',orderId,'confirmed',f.owner.userId);
-    const lineId=String((await getOrder(f.owner,orderId)).lines[0].id),completed=await fulfillOrder(f.owner,orderId,fulfillmentSchema.parse({expectedVersion:3,date:'2026-09-03',completionMode:'service',evidenceNote:'Original legacy customer confirmed the service',lines:[{lineId,quantity:'1'}]}),key());
+    const lineId=String((await getOrder(f.owner,orderId)).lines[0].id),completed=await seedCommerceFulfillment(db, f.owner,orderId,fulfillmentSchema.parse({expectedVersion:3,date:'2026-09-03',completionMode:'service',evidenceNote:'Original legacy customer confirmed the service',lines:[{lineId,quantity:'1'}]}),key());
     await assign('order',orderId,'invoicing',f.owner.userId);
     const invoiced=await invoiceFulfillment(f.owner,String(completed.fulfillmentId),{expectedVersion:1,date:'2026-09-03',dueDate:'2026-09-10'},key()),invoiceId=String(invoiced.invoiceId);
     await assign('invoice',invoiceId,'draft',f.manager.userId);await postInvoice(f.manager,invoiceId,{expectedVersion:1,periodId:f.period,entryDate:'2026-09-03'},key());await assign('invoice',invoiceId,'posted',f.payer.userId);
     const paid=await settleInvoice(f.payer,invoiceId,{expectedVersion:2,date:'2026-09-04',amount:'10',bankAccountId:f.accounts.cash,reference:'Original normal legacy customer receipt'},key()),receiptId=String(await db.prepare('SELECT id FROM finance_customer_receipts WHERE payment_id=?').bind(paid.paymentId).first('id'));
-    expect((await customerReceiptDetail(f.owner,receiptId)).status).toBe('issued');
+    expect(await db.prepare('SELECT status FROM finance_payments WHERE company_id=? AND id=?').bind(f.company,paid.paymentId).first('status')).toBe('settled');
+    expect((await retainedReceiptCopy(f.company,receiptId)).export_sha256).toMatch(/^[0-9a-f]{64}$/);
     return {receiptId,paymentId:String(paid.paymentId)};
   }finally{vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');}
 }
 
 it('Sales-only service startup retains Company authority exact bodies current references release and draining history',async()=>{
-  const z=await zeroLedgerSalesCompany(),api=await import('@erpx/server-finance/public/sales-posting-setup'),chartInput={name:'Original guarded Sales chart',baseCurrency:'THB',accountingBasis:'IFRS'},empty={expectedVersion:0 as const,contextKey:'0'.repeat(64)},scope={companyId:z.company,branchId:null,departmentId:null,userId:z.reviewer.userId,assignmentId:z.reviewer.assignmentId,assignmentVersion:1,role:z.reviewer.role,sessionId:key()};
+  const z=await zeroLedgerSalesCompany(),api=await import('@erpx/finance-server/public/sales-posting-setup'),chartInput={name:'Original guarded Sales chart',baseCurrency:'THB',accountingBasis:'IFRS'},empty={expectedVersion:0 as const,contextKey:'0'.repeat(64)},scope={companyId:z.company,branchId:null,departmentId:null,userId:z.reviewer.userId,assignmentId:z.reviewer.assignmentId,assignmentVersion:1,role:z.reviewer.role,sessionId:key()};
   expect(await api.salesPostingSetup(z.reviewer)).toMatchObject({available:false,contextKey:null,charts:[],accounts:[],defaults:[]});
   expect(await api.salesPostingSetupProductEntry(db,scope)).toBeNull();
-  const {salesEditorOptions}=await import('@erpx/server-commerce/public/sales-editor');
+  const {salesEditorOptions}=await import('@erpx/commerce-server/public/sales-editor');
   expect(await readCompanyPackageGrants(db,f.company)).toEqual([]);
   vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','disabled');
   try{expect(await salesEditorOptions(f.head,'quote')).toMatchObject({currency:'THB',nodes:[]});}finally{vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');}
   await expect(salesEditorOptions(f.head,'quote')).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
   const {receiptId:legacyReceipt,paymentId:legacyPayment}=await legacyServiceReceiptWithoutPurchase();
   expect(await readCompanyPackageGrants(db,f.company)).toEqual([]);
-  await expect(customerReceiptDetail(f.owner,legacyReceipt)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
-  await expect(customerReceiptExport(f.owner,legacyReceipt)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
-  const {salesCustomerReceiptProductEntry}=await import('@erpx/server-finance/public/sales-receipt-sources');
-  expect(await salesCustomerReceiptProductEntry(db,{companyId:f.company,branchId:null,departmentId:null,userId:f.owner.userId,assignmentId:f.owner.assignmentId,assignmentVersion:Number(await db.prepare('SELECT version FROM assignments WHERE id=?').bind(f.owner.assignmentId).first('version')),role:f.owner.role,sessionId:key()},legacyReceipt)).toBeNull();
+  // Signed Rust source-entry tests check an issued receipt without a Sales purchase.
+  expect(JSON.parse((await retainedReceiptCopy(f.company,legacyReceipt)).snapshot_json)).toMatchObject({documentNumber:expect.any(String)});
   await expect(api.createSalesPostingChart(z.reviewer,{...empty,input:chartInput},key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
   await expect(prepareSalesDefaults(f.owner,{chartId:f.chart,currency:'THB',receivableAccountId:`${f.company}-ar`,revenueAccountId:f.accounts.revenue,taxAccountId:f.accounts.tax,reason:'Original default route must retain actual package authority'},key())).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
   await z.purchase();const initial=await zeroSalesEnvelope(z.reviewer);
@@ -531,7 +534,7 @@ it('Sales-only service startup rolls back original prerequisite and reviewed-def
 });
 
 it('Sales-only service startup sees actual normal period and rate writers before snapshots with no masked retries',async()=>{
-  const z=await zeroLedgerSalesCompany();await z.purchase();const api=await import('@erpx/server-finance/public/sales-posting-setup'),{createPeriod}=await import('@erpx/server-finance/public/finance'),{confirmManualRate}=await import('@erpx/server-finance/public/company-money'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics');
+  const z=await zeroLedgerSalesCompany();await z.purchase();const api=await import('@erpx/finance-server/public/sales-posting-setup'),{createPeriod}=await import('@erpx/finance-server/public/finance'),{confirmManualRate}=await import('@erpx/finance-server/public/company-money'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics');
   for(const kind of ['period','rate'] as const){
     const context=await zeroSalesEnvelope(z.reviewer),command=key(),fault=`sales_setup_writer_${key().replaceAll('-','')}`;
     await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');PERFORM pg_sleep(0.5);RETURN NEW;END $$;CREATE TRIGGER ${fault} AFTER INSERT ON command_receipts FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
@@ -553,7 +556,7 @@ async function readySalesServiceCatalogue(){
  await refs.api.decideSalesPostingDefaults(z.manager,String(edition.id),{contextKey:(await zeroSalesEnvelope(z.manager)).contextKey,input:{expectedVersion:1,action:'approve',reason:'Independent original approver enables the actual service-only catalogue'}},key());return {z,refs};
 }
 it('Sales-only service catalogue native reader and original product writer enable the first quotation without Supply stock balances or Commerce9 setup',async()=>{
- const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/server-commerce/public/sales-service-products');
+ const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/commerce-server/public/sales-service-products');
  expect(await db.prepare('SELECT 1 FROM commerce_settings WHERE company_id=?').bind(z.company).first()).toBeNull();expect((await api.salesServiceProducts(z.owner))).toMatchObject({available:true,currency:'THB',canCreate:true,products:[],unavailableReason:null});expect((await api.salesServiceProducts(z.salesManager))).toMatchObject({available:true,canCreate:false,products:[]});
  const input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Actual first Sales-host service',unit:'visit',price:'100',taxBps:700}),command=key();await expect(api.createSalesServiceProduct(z.salesManager,input,key())).rejects.toMatchObject({status:403});const saved=await api.createSalesServiceProduct(z.owner,input,command);expect(saved).toEqual({id:`products-${command}`,version:1});expect(await api.createSalesServiceProduct(z.owner,input,command)).toEqual(saved);
  const view=await api.salesServiceProducts(z.owner);expect(view.products).toEqual([{id:saved.id,sku:input.sku,name:input.name,unit:'visit',priceMinor:10000,taxBps:700,status:'active',version:1}]);expect(Object.keys(view).sort()).toEqual(['available','canCreate','companyId','contextKey','currency','products','unavailableReason']);expect(await db.prepare('SELECT operation FROM command_receipts WHERE command_id=?').bind(command).first('operation')).toBe('commerce.products.create');expect(await db.prepare("SELECT currency,amount_units::text FROM money_transaction_snapshots WHERE company_id=? AND source_type='commerce_product_revision' AND source_id=? AND amount_kind='unit_price'").bind(z.company,`${saved.id}:1`).first()).toEqual({currency:'THB',amount_units:'10000'});
@@ -561,7 +564,7 @@ it('Sales-only service catalogue native reader and original product writer enabl
  expect(await db.prepare('SELECT count(*) n FROM commerce_stock WHERE product_id=?').bind(saved.id).first('n')).toBe(0);expect(await db.prepare('SELECT count(*) n FROM inventory_ledger WHERE product_id=?').bind(saved.id).first('n')).toBe(0);expect(await db.prepare('SELECT count(*) n FROM commerce_warehouses WHERE company_id=?').bind(z.company).first('n')).toBe(0);
 });
 it('Sales service catalogue preserves strict source schema original permissions exact replay and draining history',async()=>{
- const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/server-commerce/public/sales-service-products'),input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Retained original service',price:'10'});
+ const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/commerce-server/public/sales-service-products'),input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Retained original service',price:'10'});
  const absent=await zeroLedgerSalesCompany(),absentCommand=key();expect(await api.salesServiceProducts(absent.owner)).toMatchObject({available:false,canCreate:false,products:[],unavailableReason:'purchase-required'});await expect(api.createSalesServiceProduct(absent.owner,input,absentCommand)).rejects.toMatchObject({status:403});expect(await zeroSalesCommandImage(absentCommand)).toEqual([[],[],[]]);expect(await absent.counts()).toEqual([0,0,0,0,0,0,0,0]);
  for(const raw of [{...input,itemType:'stock'},{...input,trackingMode:'serial'},{...input,expectedVersion:1},{...input,companyId:'foreign'}])await expect(api.createSalesServiceProduct(z.owner,raw,key())).rejects.toBeInstanceOf(Error);
  const command=key(),saved=await api.createSalesServiceProduct(z.owner,input,command),before=await zeroSalesCommandImage(command);await expect(api.createSalesServiceProduct(z.owner,{...input,name:'Changed body'},command)).rejects.toMatchObject({status:409});
@@ -572,7 +575,7 @@ it('Sales service catalogue preserves strict source schema original permissions 
 });
 it('Sales service catalogue rolls back born-receipt corruption and deferred source mutation with original Money audit and master effects',async()=>{
  for(const born of [true,false]){
-  const {z,refs}=await readySalesServiceCatalogue(),api=await import('@erpx/server-commerce/public/sales-service-products'),command=key(),fault=`sales_catalogue_${key().replaceAll('-','')}`,input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Never committed corrupted service',price:'25'}),image=async()=>Promise.all([db.prepare('SELECT to_jsonb(p)::text image FROM commerce_products p WHERE company_id=? ORDER BY id').bind(z.company).all().then(result=>result.results),db.prepare("SELECT to_jsonb(m)::text image FROM money_transaction_snapshots m WHERE company_id=? AND source_type='commerce_product_revision' ORDER BY source_id").bind(z.company).all().then(result=>result.results),zeroSalesCommandImage(command),db.prepare('SELECT to_jsonb(a)::text image FROM finance_accounts a WHERE id=?').bind(refs.accounts.revenueAccountId).all().then(result=>result.results)]),before=await image();
+  const {z,refs}=await readySalesServiceCatalogue(),api=await import('@erpx/commerce-server/public/sales-service-products'),command=key(),fault=`sales_catalogue_${key().replaceAll('-','')}`,input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Never committed corrupted service',price:'25'}),image=async()=>Promise.all([db.prepare('SELECT to_jsonb(p)::text image FROM commerce_products p WHERE company_id=? ORDER BY id').bind(z.company).all().then(result=>result.results),db.prepare("SELECT to_jsonb(m)::text image FROM money_transaction_snapshots m WHERE company_id=? AND source_type='commerce_product_revision' ORDER BY source_id").bind(z.company).all().then(result=>result.results),zeroSalesCommandImage(command),db.prepare('SELECT to_jsonb(a)::text image FROM finance_accounts a WHERE id=?').bind(refs.accounts.revenueAccountId).all().then(result=>result.results)]),before=await image();
   const effect=born?`NEW.request_hash:='wrong-but-nonempty';RETURN NEW`:`UPDATE finance_accounts SET status='inactive',version=version+1 WHERE id='${refs.accounts.revenueAccountId}';RETURN NEW`;
   await db.exec(`CREATE SEQUENCE ${fault};CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('${fault}');${effect};END $$;CREATE ${born?'TRIGGER':'CONSTRAINT TRIGGER'} ${fault} ${born?'BEFORE':'AFTER'} INSERT ON command_receipts ${born?'':'DEFERRABLE INITIALLY DEFERRED'} FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
   try{await expect(api.createSalesServiceProduct(z.owner,input,command)).rejects.toMatchObject({code:born?'IDEMPOTENCY_CONFLICT':'SALES_SERVICE_PRODUCT_SOURCE_CHANGED'});expect(await db.prepare(`SELECT is_called FROM ${fault}`).first('is_called')).toBe(true);expect(await image()).toEqual(before);}finally{await db.exec(`DROP TRIGGER ${fault} ON command_receipts;DROP FUNCTION ${fault}();DROP SEQUENCE ${fault}`);}
@@ -580,13 +583,58 @@ it('Sales service catalogue rolls back born-receipt corruption and deferred sour
 });
 
 it('Sales service catalogue Department original history remains readable while product preparation stays Company or Branch only',async()=>{
- const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/server-commerce/public/sales-service-products'),department=await z.actor('department-catalogue-sales','sales_manager','department'),input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Native Company service visible to Department Sales',price:'12.50'}),created=await api.createSalesServiceProduct(z.owner,input,key()),before=await api.salesServiceProducts(z.owner),read=await api.salesServiceProducts(department);
+ const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/commerce-server/public/sales-service-products'),department=await z.actor('department-catalogue-sales','sales_manager','department'),input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Native Company service visible to Department Sales',price:'12.50'}),created=await api.createSalesServiceProduct(z.owner,input,key()),before=await api.salesServiceProducts(z.owner),read=await api.salesServiceProducts(department);
  expect(read).toMatchObject({companyId:z.company,available:true,canCreate:false,currency:'THB',products:[{id:created.id,name:input.name}],unavailableReason:null});expect(read.products).toEqual(before.products);expect(read.contextKey).toMatch(/^[a-f0-9]{64}$/);const denied=key();await expect(api.createSalesServiceProduct(department,{...input,sku:key()},denied)).rejects.toMatchObject({status:403,code:'SALES_SERVICE_SCOPE_REQUIRED'});expect(await zeroSalesCommandImage(denied)).toEqual([[],[],[]]);expect((await api.salesServiceProducts(z.owner)).products).toEqual(before.products);
 });
 
 it('Sales service catalogue concurrent actual read and original creation retain coherent native history with no hidden retries',async()=>{
- const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/server-commerce/public/sales-service-products'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Actual concurrently prepared service catalogue item',price:'12.50'}),command=key(),measured=await measureReads(()=>Promise.all([api.salesServiceProducts(z.owner),api.createSalesServiceProduct(z.owner,input,command)])),[read,created]=measured.result;
+ const {z}=await readySalesServiceCatalogue(),api=await import('@erpx/commerce-server/public/sales-service-products'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),input=api.salesServiceProductSchema.parse({itemType:'service',sku:key(),name:'Actual concurrently prepared service catalogue item',price:'12.50'}),command=key(),measured=await measureReads(()=>Promise.all([api.salesServiceProducts(z.owner),api.createSalesServiceProduct(z.owner,input,command)])),[read,created]=measured.result;
  expect(read).toMatchObject({available:true,currency:'THB',canCreate:true,unavailableReason:null});expect(created).toEqual({id:`products-${command}`,version:1});expect([[],[created.id]]).toContainEqual(read.products.map(product=>product.id));
  expect({deadlockFailures:measured.metrics.deadlockFailures??0,serializationFailures:measured.metrics.serializationFailures??0,transactionRetries:measured.metrics.transactionRetries??0}).toEqual({deadlockFailures:0,serializationFailures:0,transactionRetries:0});
  const before=await zeroSalesCommandImage(command);expect(await api.createSalesServiceProduct(z.owner,input,command)).toEqual(created);expect(await zeroSalesCommandImage(command)).toEqual(before);expect((await api.salesServiceProducts(z.owner)).products).toEqual([{id:created.id,sku:input.sku,name:input.name,unit:'each',priceMinor:1250,taxBps:0,status:'active',version:1}]);expect(await db.prepare("SELECT count(*) n FROM money_transaction_snapshots WHERE company_id=? AND source_type='commerce_product_revision' AND source_id=? AND amount_kind='unit_price'").bind(z.company,`${created.id}:1`).first('n')).toBe(1);
+});
+
+it('resolves current Commerce settings before exact order replay including approved Finance fallback',async()=>{
+  const customer=String((await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Replay settings customer'},key())).id);
+  const product=String((await saveMaster(f.owner,'products',null,{sku:key(),name:'Replay settings service',itemType:'service',price:'100',taxBps:700},key())).id);
+  const command=key(),input=orderSchema.parse({kind:'quote',partyId:customer,orderDate:'2026-09-02',dueDate:'2026-09-10',lines:[{productId:product,quantity:'1',price:'100',taxBps:700}]}),receipt=await saveOrder(f.owner,null,input,command),id=String(receipt.id);
+  const {commerceFinanceJoinedFacts}=await import('@erpx/finance-server/public/commerce-joined-facts');
+  type Database=import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase;
+  const images=async(database:Database)=>({
+   order:await database.prepare('SELECT to_jsonb(o)::text image FROM commerce_orders o WHERE id=?').bind(id).first(),
+   lines:(await database.prepare('SELECT to_jsonb(l)::text image FROM commerce_order_lines l WHERE order_id=? ORDER BY id').bind(id).all()).results,
+   money:(await database.prepare("SELECT to_jsonb(m)::text image FROM money_transaction_snapshots m WHERE company_id=? AND (source_id LIKE ? OR source_id LIKE ?) ORDER BY source_type,source_id,amount_kind").bind(f.company,`${id}:%`,`${id}-line-%`).all()).results,
+   receipts:await Promise.all(['command_receipts','audit_events','outbox_events'].map(async table=>(await database.prepare(`SELECT to_jsonb(r)::text image FROM ${table} r WHERE command_id=? ORDER BY image`).bind(command).all()).results)),
+  });
+  const before=await images(db);expect(before.order).not.toBeNull();expect(before.lines).toHaveLength(1);expect(before.money).toHaveLength(4);for(const rows of before.receipts)expect(rows).toHaveLength(1);
+  const archivedChart=`archived-chart-${key()}`;
+  async function withoutCurrentSettings(tx:Database){
+   await tx.prepare("INSERT INTO finance_charts(id,company_id,name,base_currency,status,created_by,created_at,updated_at) VALUES(?,?,?,'THB','archived',?,1,1)").bind(archivedChart,f.company,archivedChart,f.owner.userId).run();
+   await tx.prepare('UPDATE commerce_settings SET chart_id=? WHERE company_id=?').bind(archivedChart,f.company).run();
+  }
+  await expect(db.transaction(async tx=>{
+   await withoutCurrentSettings(tx);
+   expect(await commerceFinanceJoinedFacts(tx).readCommerceSettings1({companyId:f.company})).toBeNull();
+   await expect(saveOrder(f.owner,null,input,command,tx)).rejects.toMatchObject({status:409,code:'COMMERCE_SETUP_REQUIRED'});
+   expect(await images(tx)).toEqual(before);
+   throw new Error('ROLLBACK_SETTINGS_ORACLE');
+  })).rejects.toThrow('ROLLBACK_SETTINGS_ORACLE');
+  expect(await images(db)).toEqual(before);
+  await defaults();
+  await expect(db.transaction(async tx=>{
+   await withoutCurrentSettings(tx);
+   const fallback=await commerceFinanceJoinedFacts(tx).readCommerceSettings1({companyId:f.company});
+   expect(fallback).toMatchObject({company_id:f.company,chart_id:f.chart,currency:'THB'});expect(fallback?.approved_sales_defaults_id).toBeTruthy();
+   expect(await saveOrder(f.owner,null,input,command,tx)).toEqual(receipt);
+   expect(await images(tx)).toEqual(before);
+   throw new Error('ROLLBACK_SETTINGS_ORACLE');
+  })).rejects.toThrow('ROLLBACK_SETTINGS_ORACLE');
+  await expect(db.transaction(async tx=>{
+   await tx.prepare("UPDATE commerce_settings SET currency='USD' WHERE company_id=?").bind(f.company).run();
+   const settings=await commerceFinanceJoinedFacts(tx).readCommerceSettings1({companyId:f.company});expect(settings?.currency).toBe('USD');
+   expect(await saveOrder(f.owner,null,input,command,tx)).toEqual(receipt);
+   expect(await images(tx)).toEqual(before);
+   throw new Error('ROLLBACK_SETTINGS_ORACLE');
+  })).rejects.toThrow('ROLLBACK_SETTINGS_ORACLE');
+  expect(await images(db)).toEqual(before);
 });

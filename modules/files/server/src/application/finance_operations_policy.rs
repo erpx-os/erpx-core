@@ -1,0 +1,354 @@
+//! Composition ports for finance-operations attachment authorization.
+//!
+//! Rust port of the TypeScript `FinanceAttachmentUnit` seam in
+//! `application/attachments/finance-operations-policy.ts` (fact reads
+//! only: `readOwner1`..`readOwner12` and `overtime`). Files owns the
+//! permission/operation/purpose/status/scope decisions in
+//! `crate::domain::finance_operations_policy`; the owning modules own the
+//! fact reads. Every port is called on the caller's already-open
+//! connection inside its transaction — no port opens a pool, commits, or
+//! returns SQL. Composition (platform/composition) supplies the
+//! implementations; this module never depends on composition types.
+//!
+//! The TypeScript unit also carries `versionGuard` / `versionStep`
+//! effects, but the TypeScript service does not expose them and the
+//! Finance adapter binds Finance targets through the single whole-command
+//! route, so no version port is ported here.
+use crate::domain::finance_operations_policy::{
+    FinanceOperationsActor, FinanceOperationsOwnerFacts, FinanceOperationsScope,
+    FinanceOperationsTargetKind, Operation, OvertimeFacts, company_provisioning_precheck,
+    company_provisioning_scope, company_release_precheck, company_release_scope, finance_precheck,
+    finance_scope, iam_evidence_precheck, iam_evidence_scope, organization_change_precheck,
+    organization_change_scope, organization_node_precheck, organization_node_scope, overtime_scope,
+    people_provision_precheck, people_provision_scope, pms_kind_precheck, pms_kind_scope,
+    pms_property_precheck, pms_property_scope, pos_precheck, pos_scope, target_kind,
+    time_entry_scope,
+};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::BusinessError;
+use sqlx::PgConnection;
+
+/// Fact-read identity handed to every owner port, mirroring the TypeScript
+/// `{ companyId, targetId, targetType, purposeKey }` facts object. Owner
+/// implementations bind `(target_id, company_id)` and dispatch on
+/// `(target_type, purpose_key)`; an unregistered pair must fail closed
+/// instead of widening the read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinanceOperationsOwnerQuery {
+    pub company_id: String,
+    pub target_id: String,
+    pub target_type: String,
+    pub purpose_key: String,
+}
+
+/// Build the owner query for one call. Pure: the company is always the
+/// actor's current Company, exactly as in TypeScript.
+pub fn finance_operations_owner_query(
+    actor: &FinanceOperationsActor,
+    target_type: &str,
+    purpose_key: &str,
+    target_id: &str,
+) -> FinanceOperationsOwnerQuery {
+    FinanceOperationsOwnerQuery {
+        company_id: actor.company_id.clone(),
+        target_id: target_id.to_owned(),
+        target_type: target_type.to_owned(),
+        purpose_key: purpose_key.to_owned(),
+    }
+}
+
+/// Finance fact read (TypeScript `readOwner1`). Returns `None` when the
+/// target is not found in the actor's Company; a returned row is data,
+/// not a grant. The implementation must project `party_id` (SQL NULL as
+/// `None`) and `status` for the tax-identity and lock rules.
+pub trait FinanceOwnerFactsPort: Sync {
+    fn read_finance_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// POS fact read (TypeScript `readOwner2`; `readOwner3` is the same read
+/// and unused by the authorize branch). Returns `None` when not found in
+/// the Company.
+pub trait PosOwnerFactsPort: Sync {
+    fn read_pos_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// Hospitality fact reads (TypeScript `readOwner4` kind families and
+/// `readOwner5` property). Both return `None` when not found in the
+/// Company; the kind check runs in the domain layer.
+pub trait PmsOwnerFactsPort: Sync {
+    fn read_pms_kind_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+
+    fn read_pms_property_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// Overtime detail read (TypeScript `db.overtime(actor, targetId)`, the
+/// people-payroll `getOvertime` read). The implementation owns the
+/// visibility decision: it answers with the requester identity and
+/// approval eligibility, or an error — never a fallback row — and that
+/// error propagates unchanged.
+pub trait OvertimeFactsPort: Sync {
+    fn overtime<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a FinanceOperationsActor,
+        target_id: &'a str,
+    ) -> PgWorkFuture<'a, OvertimeFacts, BusinessError>;
+}
+
+/// Time-entry fact read (TypeScript `readOwner6`). Returns `None` when
+/// not found in the Company.
+pub trait TimeEntryOwnerFactsPort: Sync {
+    fn read_time_entry_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// Organization fact reads (TypeScript `readOwner7` node and `readOwner8`
+/// change). Both return `None` when not found in the Company.
+pub trait OrganizationOwnerFactsPort: Sync {
+    fn read_organization_node<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+
+    fn read_organization_change<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// IAM fact read (TypeScript `readOwner9`, `iam_review` and
+/// `iam_migration` versions). Returns `None` when not found in the
+/// Company.
+pub trait IamEvidenceOwnerFactsPort: Sync {
+    fn read_iam_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// Company-release fact read (TypeScript `readOwner10`). Returns `None`
+/// when not found in the Company.
+pub trait CompanyReleaseOwnerFactsPort: Sync {
+    fn read_company_release_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// People-provisioning fact read (TypeScript `readOwner11`). Returns
+/// `None` when not found in the Company.
+pub trait PeopleProvisionOwnerFactsPort: Sync {
+    fn read_people_provision_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// Company-provisioning fact read (TypeScript `readOwner12`). Returns
+/// `None` when not found in the Company.
+pub trait CompanyProvisioningOwnerFactsPort: Sync {
+    fn read_company_provisioning_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+}
+
+/// Authorize one finance-operations attachment target, mirroring
+/// `authorizeFinanceOperationsAttachmentTarget`. Returns `Ok(None)` for
+/// any target type outside this policy's registry so the caller can fall
+/// through to the next internal policy. Permission pre-checks run before
+/// the owner read exactly where the TypeScript policy does (the overtime
+/// and time-entry branches fetch first); owner read errors propagate
+/// unchanged and domain denials keep their exact codes/messages. The
+/// Finance purchase witness (`authorizeFinanceAttachmentPurchase` in the
+/// TypeScript adapter) stays composition's responsibility.
+#[allow(clippy::too_many_arguments)]
+pub async fn authorize_finance_operations_attachment_target<F, P, M, O, T, G, I, R, V, C>(
+    c: &mut PgConnection,
+    finance: &F,
+    pos: &P,
+    pms: &M,
+    overtime: &O,
+    time_entry: &T,
+    organization: &G,
+    iam: &I,
+    release: &R,
+    provision: &V,
+    provisioning: &C,
+    actor: &FinanceOperationsActor,
+    target_type: &str,
+    purpose_key: &str,
+    target_id: &str,
+    operation: Operation,
+) -> Result<Option<FinanceOperationsScope>, PgTransactionError<BusinessError>>
+where
+    F: FinanceOwnerFactsPort,
+    P: PosOwnerFactsPort,
+    M: PmsOwnerFactsPort,
+    O: OvertimeFactsPort,
+    T: TimeEntryOwnerFactsPort,
+    G: OrganizationOwnerFactsPort,
+    I: IamEvidenceOwnerFactsPort,
+    R: CompanyReleaseOwnerFactsPort,
+    V: PeopleProvisionOwnerFactsPort,
+    C: CompanyProvisioningOwnerFactsPort,
+{
+    let kind = match target_kind(target_type) {
+        None => return Ok(None),
+        Some(kind) => kind,
+    };
+    let query = finance_operations_owner_query(actor, target_type, purpose_key, target_id);
+    match kind {
+        FinanceOperationsTargetKind::Finance(record) => {
+            finance_precheck(actor, record, purpose_key, operation)?;
+            let row = finance.read_finance_owner(c, &query).await?;
+            Ok(Some(finance_scope(
+                actor,
+                record,
+                purpose_key,
+                operation,
+                row.as_ref(),
+            )?))
+        }
+        FinanceOperationsTargetKind::Pos(target) => {
+            pos_precheck(actor, target, operation)?;
+            let row = pos.read_pos_owner(c, &query).await?;
+            Ok(Some(pos_scope(actor, operation, row.as_ref())?))
+        }
+        FinanceOperationsTargetKind::PmsKind(target) => {
+            pms_kind_precheck(actor, target, purpose_key, operation)?;
+            let row = pms.read_pms_kind_owner(c, &query).await?;
+            Ok(Some(pms_kind_scope(
+                actor,
+                target,
+                operation,
+                row.as_ref(),
+            )?))
+        }
+        FinanceOperationsTargetKind::PmsProperty => {
+            pms_property_precheck(actor, purpose_key, operation)?;
+            let row = pms.read_pms_property_owner(c, &query).await?;
+            Ok(Some(pms_property_scope(actor, operation, row.as_ref())?))
+        }
+        FinanceOperationsTargetKind::OvertimeRequest => {
+            let detail = overtime.overtime(c, actor, target_id).await?;
+            Ok(Some(overtime_scope(actor, operation, &detail)?))
+        }
+        FinanceOperationsTargetKind::TimeEntry => {
+            let row = time_entry.read_time_entry_owner(c, &query).await?;
+            Ok(Some(time_entry_scope(actor, operation, row.as_ref())?))
+        }
+        FinanceOperationsTargetKind::OrganizationNode => {
+            organization_node_precheck(actor, operation)?;
+            let row = organization.read_organization_node(c, &query).await?;
+            Ok(Some(organization_node_scope(
+                actor,
+                purpose_key,
+                operation,
+                row.as_ref(),
+            )?))
+        }
+        FinanceOperationsTargetKind::OrganizationChange => {
+            organization_change_precheck(actor)?;
+            let row = organization.read_organization_change(c, &query).await?;
+            Ok(Some(organization_change_scope(
+                actor,
+                operation,
+                row.as_ref(),
+            )?))
+        }
+        FinanceOperationsTargetKind::IamEvidence(_target) => {
+            iam_evidence_precheck(actor)?;
+            let row = iam.read_iam_owner(c, &query).await?;
+            Ok(Some(iam_evidence_scope(actor, operation, row.as_ref())?))
+        }
+        FinanceOperationsTargetKind::CompanyReleaseAcceptance => {
+            company_release_precheck(actor, operation)?;
+            let row = release.read_company_release_owner(c, &query).await?;
+            Ok(Some(company_release_scope(actor, operation, row.as_ref())?))
+        }
+        FinanceOperationsTargetKind::PeopleProvisionOperation => {
+            people_provision_precheck(actor, operation)?;
+            let row = provision.read_people_provision_owner(c, &query).await?;
+            Ok(Some(people_provision_scope(
+                actor,
+                operation,
+                row.as_ref(),
+            )?))
+        }
+        FinanceOperationsTargetKind::CompanyProvisioning => {
+            company_provisioning_precheck(actor)?;
+            let row = provisioning
+                .read_company_provisioning_owner(c, &query)
+                .await?;
+            Ok(Some(company_provisioning_scope(
+                actor,
+                operation,
+                row.as_ref(),
+            )?))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor() -> FinanceOperationsActor {
+        FinanceOperationsActor {
+            user_id: "user-1".into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: None,
+            permissions: vec!["finance.read".into()],
+            assignment_scope: "holding".into(),
+            scope_kind: "holding".into(),
+        }
+    }
+
+    #[test]
+    fn owner_query_carries_actor_company_and_exact_target_facts() {
+        let query = finance_operations_owner_query(
+            &actor(),
+            "finance_supplier_batch",
+            "payment_batch_support",
+            "batch-1",
+        );
+        assert_eq!(query.company_id, "company");
+        assert_eq!(query.target_id, "batch-1");
+        assert_eq!(query.target_type, "finance_supplier_batch");
+        assert_eq!(query.purpose_key, "payment_batch_support");
+
+        // The company always comes from the actor, never the target facts.
+        let mut other = actor();
+        other.company_id = "other-company".into();
+        let query = finance_operations_owner_query(&other, "pos_sale", "void_evidence", "sale-1");
+        assert_eq!(query.company_id, "other-company");
+        assert_eq!(query.target_type, "pos_sale");
+    }
+}

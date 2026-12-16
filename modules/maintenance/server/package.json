@@ -1,0 +1,47 @@
+{
+  "name": "@erpx/maintenance-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./adapters/attachment-read-sources": "./src/adapters/attachment-read-sources.ts",
+    "./adapters/purchase-sources": "./src/adapters/purchase-sources.ts",
+    "./adapters/calendar-maintenance-facts": "./src/adapters/calendar-maintenance-facts.ts",
+    "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
+    "./adapters/work": "./src/adapters/work.ts",
+    "./adapters/finance-record-sources": "./src/adapters/finance-record-sources.ts",
+    "./adapters/asset-settlement-refs": "./src/adapters/asset-settlement-refs.ts",
+    "./adapters/attachments-policy-facts": "./src/adapters/attachments-policy-facts.ts",
+    "./adapters/attachments-service-facts": "./src/adapters/attachments-service-facts.ts",
+    "./adapters/attachments-operational-facts": "./src/adapters/attachments-operational-facts.ts",
+    "./adapters/package-obligations": "./src/adapters/package-obligations.ts",
+    "./adapters/native-preventive-read": "./src/adapters/native-preventive-read.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@erpx/platform-catalogue": "workspace:*",
+    "@erpx/identity-access-ui": "workspace:*",
+    "@erpx/platform-shared-ui": "workspace:*",
+    "@erpx/work-projection-ui": "workspace:*",
+    "@erpx/assets-server": "workspace:*",
+    "@erpx/collaboration-server": "workspace:*",
+    "@erpx/commerce-server": "workspace:*",
+    "@erpx/commercial-server": "workspace:*",
+    "@erpx/files-server": "workspace:*",
+    "@erpx/finance-server": "workspace:*",
+    "@erpx/identity-access-server": "workspace:*",
+    "@erpx/inventory-server": "workspace:*",
+    "@erpx/organization-server": "workspace:*",
+    "@erpx/people-payroll-server": "workspace:*",
+    "@erpx/records-server": "workspace:*",
+    "@erpx/platform-runtime-server": "workspace:*",
+    "@erpx/platform-shared-server": "workspace:*",
+    "@erpx/workflow-server": "workspace:*",
+    "server-only": "0.0.1",
+    "zod": "4.6.7",
+    "@erpx/platform-contracts": "workspace:*"
+  }
+}

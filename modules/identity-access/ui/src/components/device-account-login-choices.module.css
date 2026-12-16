@@ -1,0 +1,34 @@
+.section {
+  display: grid;
+  gap: 8px;
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ui-line);
+}
+
+.section h2 {
+  margin: 0 0 4px;
+  color: var(--ui-ink-strong);
+  font-size: var(--ui-type-body);
+  font-weight: 650;
+}
+
+.section .account {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 10px 12px;
+  white-space: normal;
+  text-align: start;
+}
+
+.identity {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+.identity small {
+  color: var(--ui-muted);
+  font-size: var(--ui-type-meta);
+  font-weight: 400;
+}

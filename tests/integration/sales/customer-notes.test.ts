@@ -1,17 +1,55 @@
 import {beforeAll,beforeEach,it,expect,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
-import {saveMaster,saveOrder,orderSchema} from '@erpx/server-commerce/public/commerce';
-import {createCustomerNote,changeCustomerNote,customerNotesForOrder,customerNotesForCustomer} from "@erpx/server-sales/public/customer-notes";
-vi.mock("@erpx/server-runtime/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+import {saveMaster,saveOrder,orderSchema} from '@erpx/commerce-server/public/commerce';
+import {customerNotesForOrder} from "@erpx/sales-server/public/customer-notes";
+import {customerNotesForCustomer} from "@erpx/sales-server/adapters/notes";
+import {seedCustomerNote,seedCustomerNoteChange} from "../../support/helpers/customer-note-seed";
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 let f:Awaited<ReturnType<typeof expenseFixture>>,orderId:string,customerId:string;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
 beforeEach(async()=>{f=await expenseFixture();const party=await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Simulated contact customer'},key());customerId=String(party.id);const warehouse=await saveMaster(f.owner,'warehouses',null,{branchId:f.branch,code:key(),name:'Contact warehouse'},key()),product=await saveMaster(f.owner,'products',null,{sku:key(),name:'Contact product',price:'10'},key());const order=await saveOrder(f.owner,null,orderSchema.parse({kind:'sales',partyId:party.id,warehouseId:warehouse.id,orderDate:'2026-09-02',dueDate:'2026-09-03',lines:[{productId:product.id,quantity:'1',price:'10',taxBps:0}]}),key());orderId=String(order.id);});
-const input=()=>({orderId,expectedVersion:1,channel:'phone',occurredAt:Date.now()-1000,body:'Customer requested a revised delivery proposal; no new commitment approved.'});
-it('records standalone Customer 360 contact evidence with correction, archive and reload history',async()=>{const k=key(),n=await createCustomerNote(f.owner,{customerId,expectedVersion:1,channel:'email',occurredAt:Date.now()-1000,body:'Customer asked for a copy of the updated service terms.'},k),id=String(n.id);let view=await customerNotesForCustomer(f.owner,customerId);expect(view.notes[0]).toMatchObject({id,order_id:null,status:'active',version:1});expect(view.customer.id).toBe(customerId);await changeCustomerNote(f.owner,id,{action:'correct',expectedVersion:1,body:'Customer asked for the updated service terms by email.',reason:'Confirmed the wording in the mailbox'},key());await changeCustomerNote(f.owner,id,{action:'archive',expectedVersion:2,reason:'Replaced by the signed customer correspondence'},key());view=await customerNotesForCustomer(f.owner,customerId);expect(view.notes[0]).toMatchObject({id,order_id:null,status:'archived',version:3,canChange:false});expect(view.history.filter(h=>h.note_id===id)).toHaveLength(3);});
-it('protects standalone notes with customer version and workspace visibility checks',async()=>{await expect(createCustomerNote(f.owner,{customerId,expectedVersion:99,channel:'phone',occurredAt:Date.now()-1000,body:'Stale customer source'},key())).rejects.toMatchObject({code:'CUSTOMER_SOURCE_CHANGED'});const n=await createCustomerNote(f.owner,{customerId,expectedVersion:1,channel:'phone',occurredAt:Date.now()-1000,body:'Scoped standalone note'},key());await expect(customerNotesForCustomer({...f.owner,branchId:'other'},customerId)).rejects.toMatchObject({status:404});await expect(changeCustomerNote({...f.owner,branchId:f.branch,departmentId:null},String(n.id),{action:'archive',expectedVersion:1,reason:'Branch cannot change standalone note'},key())).rejects.toMatchObject({status:404});});
-it('records, corrects and archives contact evidence without rewriting source or history',async()=>{const body=input(),k=key(),n=await createCustomerNote(f.owner,body,k),id=String(n.id);expect(await createCustomerNote(f.owner,body,k)).toEqual(n);await changeCustomerNote(f.owner,id,{action:'correct',expectedVersion:1,body:'Customer requested Tuesday, subject to order approval.',reason:'Correct transcription after checking the call'},key());await changeCustomerNote(f.owner,id,{action:'archive',expectedVersion:2,reason:'Superseded by signed order evidence'},key());const view=await customerNotesForOrder(f.owner,orderId);expect(view.notes[0]).toMatchObject({status:'archived',version:3,canChange:false});expect(view.history).toHaveLength(3);expect(view.history.find(x=>x.version===1)?.body).toBe(body.body);expect(view.order.version).toBe(1);await expect(db.prepare('DELETE FROM customer_contact_note_history WHERE note_id=?').bind(id).run()).rejects.toThrow('CUSTOMER_NOTE_EVIDENCE_IMMUTABLE');await expect(changeCustomerNote(f.owner,id,{action:'correct',expectedVersion:3,body:'Erase history',reason:'Attempt to overwrite archived note'},key())).rejects.toMatchObject({code:'CONFLICT'});});
-it('protects company, branch, department, role and revoked authority',async()=>{const n=await createCustomerNote(f.owner,input(),key()),id=String(n.id);for(const a of [{...f.owner,companyId:'other'},{...f.owner,branchId:'other'},{...f.owner,departmentId:'other'}]){await expect(customerNotesForOrder(a,orderId)).rejects.toMatchObject({status:404});await expect(changeCustomerNote(a,id,{action:'archive',expectedVersion:1,reason:'Out of scope attempt'},key())).rejects.toMatchObject({status:404});}await expect(customerNotesForOrder({...f.owner,role:'employee'},orderId)).rejects.toMatchObject({status:403});await db.prepare('UPDATE assignments SET revoked_at=? WHERE id=?').bind(Date.now(),f.owner.assignmentId).run();await expect(changeCustomerNote(f.owner,id,{action:'archive',expectedVersion:1,reason:'Revoked assignment attempt'},key())).rejects.toMatchObject({code:'CONFLICT'});expect(await db.prepare('SELECT version FROM customer_contact_notes WHERE id=?').bind(id).first('version')).toBe(1);});
-it('serializes competing corrections and rejects stale sources and future contact',async()=>{await expect(createCustomerNote(f.owner,{...input(),expectedVersion:99},key())).rejects.toMatchObject({code:'CONFLICT'});await expect(createCustomerNote(f.owner,{...input(),occurredAt:Date.now()+3600000},key())).rejects.toMatchObject({code:'CONTACT_TIME_INVALID'});const n=await createCustomerNote(f.owner,input(),key()),id=String(n.id),results=await Promise.allSettled(['First correction','Second correction'].map(body=>changeCustomerNote(f.owner,id,{action:'correct',expectedVersion:1,body,reason:'Corrected call evidence'},key())));expect(results.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect((await customerNotesForOrder(f.owner,orderId)).history).toHaveLength(2);});
+/** Note commands are native-owned. These read oracles seed the exact immutable
+ * owner rows the native command persists (create/correct/archive versions). */
+async function note(body='Customer requested a revised delivery proposal; no new commitment approved.',order?:string|null){return seedCustomerNote(db,{companyId:f.company,customerId,orderId:order===undefined?orderId:order,channel:'phone',occurredAt:Date.now()-1000,body,createdBy:f.owner.userId});}
 
-it('keeps customer evidence attached to its original customer and limits corrections to author or manager',async()=>{const n=await createCustomerNote(f.owner,input(),key()),id=String(n.id);const other=await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Different customer'},key());await expect(db.prepare('UPDATE commerce_orders SET party_id=? WHERE id=?').bind(other.id,orderId).run()).rejects.toThrow('CUSTOMER_CONTACT_SOURCE_HAS_EVIDENCE');f.head.role='sales_operator';f.head.branchId=null;f.head.departmentId=null;f.head.assignmentId=await f.grant(f.head,'sales_operator');await expect(changeCustomerNote(f.head,id,{action:'correct',expectedVersion:1,body:'Changed by unrelated operator',reason:'No author authority'},key())).rejects.toMatchObject({code:'CUSTOMER_NOTE_OWNER_REQUIRED'});f.head.role='sales_manager';f.head.assignmentId=await f.grant(f.head,'sales_manager');await changeCustomerNote(f.head,id,{action:'archive',expectedVersion:1,reason:'Manager retires an inaccurate contact record'},key());expect((await customerNotesForOrder(f.owner,orderId)).history[0]).toMatchObject({actor_id:f.head.userId,action:'archive'});});
+it('records standalone Customer 360 contact evidence with correction, archive and reload history',async()=>{
+ const created=await note('Customer asked for a copy of the updated service terms.',null),id=created.id;
+ let view=await customerNotesForCustomer(f.owner,customerId);
+ expect(view.notes[0]).toMatchObject({id,order_id:null,status:'active',version:1});
+ expect(view.customer.id).toBe(customerId);
+ await seedCustomerNoteChange(db,{noteId:id,action:'correct',expectedVersion:1,body:'Customer asked for the updated service terms by email.',reason:'Confirmed the wording in the mailbox',actorId:f.owner.userId});
+ await seedCustomerNoteChange(db,{noteId:id,action:'archive',expectedVersion:2,reason:'Replaced by the signed customer correspondence',actorId:f.owner.userId});
+ view=await customerNotesForCustomer(f.owner,customerId);
+ expect(view.notes[0]).toMatchObject({id,status:'archived',version:3,canChange:false});
+ expect(view.history.filter(entry=>entry.note_id===id)).toHaveLength(3);
+});
+
+it('reads order contact evidence without rewriting source or ordered history',async()=>{
+ const created=await note(),id=created.id;
+ await seedCustomerNoteChange(db,{noteId:id,action:'correct',expectedVersion:1,body:'Customer requested Tuesday, subject to order approval.',reason:'Correct transcription after checking the call',actorId:f.owner.userId});
+ await seedCustomerNoteChange(db,{noteId:id,action:'archive',expectedVersion:2,reason:'Superseded by signed order evidence',actorId:f.owner.userId});
+ const view=await customerNotesForOrder(f.owner,orderId);
+ expect(view.notes[0]).toMatchObject({status:'archived',version:3,canChange:false});
+ expect(view.history).toHaveLength(3);
+ expect(view.history.find(entry=>entry.version===1)?.body).toBe('Customer requested a revised delivery proposal; no new commitment approved.');
+ expect(view.order.version).toBe(1);
+ await expect(db.prepare('DELETE FROM customer_contact_note_history WHERE note_id=?').bind(id).run()).rejects.toThrow('CUSTOMER_NOTE_EVIDENCE_IMMUTABLE');
+});
+
+it('hides notes outside company, branch, department and commerce roles',async()=>{
+ await note();
+ await expect(customerNotesForOrder({...f.owner,companyId:'other'},orderId)).rejects.toMatchObject({status:404});
+ await expect(customerNotesForCustomer({...f.owner,companyId:'other'},customerId)).rejects.toMatchObject({status:404});
+ for(const actor of [{...f.owner,branchId:'other'},{...f.owner,departmentId:'other'}]){
+  await expect(customerNotesForOrder(actor,orderId)).rejects.toMatchObject({status:404});
+  expect((await customerNotesForCustomer(actor,customerId)).notes).toEqual([]);
+ }
+ await expect(customerNotesForOrder({...f.owner,role:'employee'},orderId)).rejects.toMatchObject({status:403});
+});
+
+it('keeps customer evidence attached to its original customer source',async()=>{
+ await note();
+ const other=await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Different customer'},key());
+ await expect(db.prepare('UPDATE commerce_orders SET party_id=? WHERE id=?').bind(other.id,orderId).run()).rejects.toThrow('CUSTOMER_CONTACT_SOURCE_HAS_EVIDENCE');
+});

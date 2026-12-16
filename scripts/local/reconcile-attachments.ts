@@ -1,12 +1,21 @@
-import { getRuntime, closeRuntime } from "@erpx/server-runtime/adapters/runtime/env";
-import { resourceSlots, registeredResources } from "@erpx/feature-runtime/lib/holding-registry";
-import { backfillLegacyAttachments,backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/server-files/public/attachments/migration";
-import { buildAttachmentAdjudicationManifest,holdingAttachmentReconciliationReady } from "@erpx/server-files/public/attachments/reconciliation-adjudication";
-import { attachmentUploadsFrozen,attachmentsV2Enabled } from "@erpx/server-files/public/attachments/feature";
-import { attachmentRuntimeReadiness } from "@erpx/server-files/public/attachments/readiness";
-import { drainAttachmentScans } from "@erpx/server-files/public/attachments/service";
-import { billingEvidenceReadiness,billingEvidenceReconciliationReady,drainBillingEvidenceScans,reconcileBillingEvidenceStorage,recordBillingEvidenceReconciliation } from "@erpx/server-billing/public/billing-attachments";
-import { randomUUID } from "node:crypto";
+import { getRuntime, closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
+import { resourceSlots, registeredResources } from "@erpx/platform-runtime-ui/lib/holding-registry";
+import { backfillLegacyAttachments,backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
+import { buildAttachmentAdjudicationManifest,holdingAttachmentReconciliationReady } from "@erpx/files-server/public/attachments/reconciliation-adjudication";
+import { attachmentUploadsFrozen,attachmentsV2Enabled } from "@erpx/files-server/public/attachments/feature";
+import { attachmentRuntimeReadiness } from "@erpx/files-server/public/attachments/readiness";
+import { drainAttachmentScans } from "@erpx/files-server/public/attachments/service";
+import { billingEvidenceReadiness,billingEvidenceReconciliationReady,billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
+import { nativeDrainBillingEvidenceScans } from "@erpx/billing-server/adapters/billing-attachments";
+import { holdingHostForSlug } from "@erpx/platform-runtime-ui/lib/holding-hosts";
+import { holdingBindingsSql } from "../../platform/runtime/server/src/adapters/read-tail-sql";
+import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository, type ReconciliationInput } from "@erpx/billing-server/application/evidence";
+import { nativeBillingOwnerBind, nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
+import type { BillingEvidenceSource } from "@erpx/billing-server/domain/evidence";
+import { detectedAttachmentMediaType } from "@erpx/files-server/public/attachments/preview";
+import { scanAttachmentBytes } from "@erpx/files-server/public/attachments/scanner";
+import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,6 +23,33 @@ import { runtimeSourceFingerprint } from "./source-fingerprint";
 
 type ReconciliationResult={holdingId:string;scanned:number;backfill:Awaited<ReturnType<typeof backfillLegacyAttachments>>;specialized:Awaited<ReturnType<typeof backfillSpecializedAttachments>>;reconciliation:Awaited<ReturnType<typeof reconcileAttachmentStorage>>};
 const apply=process.argv.includes("--apply"),verifyChecksums=process.argv.includes("--checksum"),final=process.argv.includes("--final"),scan=process.argv.includes("--scan"),env=getRuntime(),results:ReconciliationResult[]=[];
+// The retired adapter wrapper built these ports from the runtime env;
+// keep the same owner kinds and store/scanner wiring for the application call.
+function billingEvidencePorts(runtimeEnv: Parameters<typeof billingEvidenceStore>[0]){
+  const db=runtimeEnv.CONTROL_DB as PostgresDatabase,store=billingEvidenceStore(runtimeEnv),scannerEnvironment={...process.env,ERPX_ATTACHMENTS_V2:"true"};
+  const repository:BillingEvidenceRepository={
+    readinessCounts:async()=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_readiness_counts",[])).rows[0],
+    latestFinalReconciliation:async()=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_latest_final_reconciliation",[])).rows[0],
+    sources:async()=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_sources",[])).rows as BillingEvidenceSource[],
+    sourceLedger:async row=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_source_ledger",[row.id,row.holding_id,row.object_key])).rows[0],
+    storedTotals:async()=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_stored_totals",[])).rows[0],
+    pendingScans:async()=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_pending_scans",[])).rows[0],
+    recordReconciliation:({id,input:facts,uploadFrozen,ready,report,pending,now})=>nativeBillingOwnerQuery(db.pool,"reconciliation_run",[id,facts.mode,uploadFrozen,facts.verifyChecksums,facts.scanner.engine,facts.scanner.definitionUpdatedAt,ready,JSON.stringify({scanPending:pending,...report}),now]),
+  };
+  const ports:BillingEvidencePorts={
+    repository,
+    uploadsFrozen:attachmentUploadsFrozen,
+    now:Date.now,
+    id:randomUUID,
+    objectHead:key=>store.head(key),
+    objectBytes:async key=>{const object=await store.get(key);return object?new Uint8Array(await object.arrayBuffer()):null;},
+    listObjects:cursor=>store.list({cursor,limit:1000}),
+    hash:bytes=>createHash("sha256").update(bytes).digest("hex"),
+  };
+  return ports;
+}
+function recordBillingEvidenceReconciliation(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],input:ReconciliationInput){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).recordBillingEvidenceReconciliation(input);}
+function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],options:{verifyChecksums?:boolean}={}){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).reconcileBillingEvidenceStorage(options);}
 try{
   const releasePath=join(process.cwd(),'release.json');
   const sourceFingerprint=existsSync(releasePath)
@@ -28,7 +64,14 @@ try{
     if(scan)while(await drainAttachmentScans(write,files,undefined,{offlineMigration:true}))scanned++;
     const reconciliation=await reconcileAttachmentStorage(write,files,{verifyChecksums});results.push({holdingId:slot.id,scanned,backfill,specialized,reconciliation});
   }
-  let billingScanned=0;if(scan){let batch=0;do{batch=await drainBillingEvidenceScans(env,250,{offlineMigration:true});billingScanned+=batch;}while(batch>0);}
+  let billingScanned=0;
+  if(scan){
+    const bindings=(await env.CONTROL_DB.prepare(holdingBindingsSql('holding_id id,slug'," WHERE status='active' ORDER BY holding_id")).all<{id:string;slug:string}>()).results.filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
+    for(const binding of bindings){
+      const registered=holdingHostForSlug(binding.slug); if(!registered) continue;
+      let batch=0; do{batch=(await nativeDrainBillingEvidenceScans(new Headers(),registered.holdingSlug,registered.hostname,{limit:250,offlineMigration:true})).processed;billingScanned+=batch;}while(batch>0);
+    }
+  }
   const runtime=await attachmentRuntimeReadiness(),scanner=runtime.scanner,preview=runtime.preview,freezeConfirmed=!final||attachmentUploadsFrozen();
   const billingReconciliation=final
     ?await recordBillingEvidenceReconciliation(env,{mode:"final",verifyChecksums,scanner:{ready:scanner.ready,enabled:scanner.enabled,engine:scanner.engine,definitionUpdatedAt:scanner.definitionUpdatedAt}})

@@ -1,0 +1,61 @@
+[package]
+name="erpx-support-server"
+version.workspace=true
+edition.workspace=true
+rust-version.workspace=true
+license.workspace=true
+publish.workspace=true
+autotests=false
+[dependencies]
+erpx-platform-shared-server.workspace=true
+erpx-platform-runtime-server.workspace=true
+jiff = { version = "=0.2.35", default-features = false, features = ["std", "tzdb-bundle-always"] }
+sqlx.workspace=true
+
+serde.workspace=true
+serde_json.workspace=true
+time.workspace=true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "rfq_request_access_postgres"
+path = "../../../tests/integration/support/rust-rfq-request-access-postgres.test.rs"
+
+[[test]]
+name = "ticket_portal_rules"
+path = "../../../tests/unit/support/rust-ticket-portal-rules.test.rs"
+
+[[test]]
+name = "service_teams"
+path = "../../../tests/unit/support/rust-service-teams.test.rs"
+
+[[test]]
+name = "record_source"
+path = "../../../tests/unit/support/rust-support-record-source.test.rs"
+
+[[test]]
+name = "record_source_postgres"
+path = "../../../tests/integration/support/rust-support-record-source-postgres.test.rs"
+
+
+[lints]
+workspace = true
+
+[[test]]
+name = "sla_workspace"
+path = "../../../tests/unit/support/rust-sla-workspace.test.rs"
+
+[[test]]
+name = "sla_policy_read"
+path = "../../../tests/unit/support/rust-sla-policy-read.test.rs"
+
+[[test]]
+name = "sla_alert_work"
+path = "../../../tests/unit/support/rust-sla-alert-work.test.rs"
+
+[[test]]
+name = "support_event_history"
+path = "../../../tests/unit/support/rust-support-event-history.test.rs"

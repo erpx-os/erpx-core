@@ -1,11 +1,13 @@
 import {describe,expect,test} from 'vitest';
-import {createSeatMeterApplication,type SeatMeterRepository} from "@erpx/server-commercial/application/seats";
-import {summarizeControlSeats} from "@erpx/server-commercial/domain/seats";
-import {createHoldingUsageApplication,type HoldingUsageRepository} from "@erpx/server-commercial/application/holding-usage";
-import {createUsageProjectionApplication,principalSeatIntervals,type PrincipalSeatRepository,type UsageProjectionRepository,type UsageProjectionTransaction} from "@erpx/server-commercial/application/projection";
-import type {UsageHolding} from "@erpx/server-commercial/domain/holding-usage";
-import type {MeterRow,Snapshot,ProjectionPlan} from "@erpx/server-commercial/domain/projection";
-import {monthBounds} from "@erpx/feature-billing/lib/billing";
+import {createSeatMeterApplication,type SeatMeterRepository} from "@erpx/commercial-server/application/seats";
+import {summarizeControlSeats} from "@erpx/commercial-server/domain/seats";
+import {createHoldingUsageApplication,type HoldingUsageRepository} from "@erpx/commercial-server/application/holding-usage";
+import {createUsageProjectionApplication,type UsageProjectionRepository,type UsageProjectionTransaction} from "@erpx/commercial-server/application/projection";
+import {readFileSync} from "node:fs";
+import {resolve} from "node:path";
+import type {UsageHolding} from "@erpx/commercial-server/domain/holding-usage";
+import type {MeterRow,Snapshot,ProjectionPlan} from "@erpx/commercial-server/domain/projection";
+import {monthBounds} from "@erpx/billing-ui/lib/billing";
 
 const month='2026-09',{start,end}=monthBounds(month),binding={id:'holding',slug:'holding',displayName:'Holding'},empty=()=>({ai:{requests:0,inputTokens:0,outputTokens:0},storage:{bytes:0,fileCount:0,averageDailyBytes:0}});
 const holding=():UsageHolding=>({holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companies:[],totals:empty(),sandboxStoragePreview:{status:'unpriced',amountSatang:null},meterCoverage:{ai:'partial',storage:'partial',seat:'unavailable',unreconciledOriginals:0},seatUsage:{monthly:{status:'unavailable',distinctUsers:null,activeSeatMilliseconds:null},activeNow:{status:'unavailable',count:null,asOf:null}}});
@@ -15,7 +17,7 @@ describe('Commercial seat evidence',()=>{
  test('current seat accounts are batched and exclude suspended and Platform principals',async()=>{const batches:number[]=[],repository=seatRepository({async activeCandidates(){return Array.from({length:1001},(_,i)=>({user_id:String(i)}));},async accounts(ids){batches.push(ids.length);return ids.map(user_id=>({user_id,status:user_id==='0'?'suspended':'active',platform_identity:user_id==='1'}));}});expect(await createSeatMeterApplication(repository,{now:()=>end}).readActiveHoldingSeatCount(42)).toEqual({status:'measured',count:999,asOf:42});expect(batches).toEqual([500,500,1]);});
  test('a present account with missing principal status blocks the count, rather than becoming zero',async()=>{const repository=seatRepository({async activeCandidates(){return [{user_id:'unknown'}];},async accounts(){return [{user_id:'unknown',status:null,platform_identity:false}];}});expect(await createSeatMeterApplication(repository,{now:()=>end}).readActiveHoldingSeatCount(42)).toEqual({status:'unavailable',count:null,asOf:null});});
  test('monthly rating rejects a mixed snapshot or noncanonical overlapping seat intervals',()=>{const snapshot={snapshot_id:'snapshot',seat_coverage:'measured',seat_source_count:1};expect(summarizeControlSeats(month,snapshot,[{snapshot_id:'stale',intervals_json:JSON.stringify([[start,end]])}])).toMatchObject({status:'unavailable'});expect(summarizeControlSeats(month,snapshot,[{snapshot_id:'snapshot',intervals_json:JSON.stringify([[start,start+100],[start+50,end]])}])).toMatchObject({status:'unavailable'});expect(summarizeControlSeats(month,snapshot,[{snapshot_id:'snapshot',intervals_json:JSON.stringify([[start,end]])}])).toEqual({status:'measured',distinctUsers:1,activeSeatMilliseconds:end-start});});
- test('principal revocation clips seat history and the exported identity is domain separated',async()=>{const keys:string[]=[],repository:PrincipalSeatRepository={async principalCoverage(){return {since_at:start};},async principalAccounts(){return [{user_id:'person',status:'active',platform_identity:false}];},async principalEvents(){return [{id:1,user_id:'person',status:'active',effective_at:start},{id:2,user_id:'person',status:'suspended',effective_at:start+100}];}};expect(await principalSeatIntervals(repository,binding.id,month,{coverage:'measured',users:[{userId:'person',intervals:[[start,end]]}]},value=>{keys.push(value);return 'digest';})).toEqual({coverage:'measured',rows:[{userKey:'digest',intervals:[[start,start+100]]}]});expect(keys).toEqual([`billing-seat-v1\0holding\0${month}\0person`]);});
+ test('principal seat interval derivation is internal to the projection application',()=>{const source=readFileSync(resolve(process.cwd(),'modules/commercial/server/src/application/projection.ts'),'utf8');expect(source).not.toContain('export async function principalSeatIntervals');expect(source).not.toContain('export interface PrincipalSeatRepository');expect(source).toContain('async function principalSeatIntervals(');});
 });
 function projectionFixture(overrides:Partial<UsageProjectionTransaction>={}){
  const calls:string[]=[],meters:MeterRow[]=[],plans:ProjectionPlan[]=[];

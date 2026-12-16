@@ -77,7 +77,7 @@ test("isolated demo imports and independently posts opening balances", async ({ 
     await expect(approvePage.locator('#workspace-content').getByText("posted", { exact: true }).first()).toBeVisible();
     const journalResponse = await approver.request.get("/api/v1/holdings/simulation/finance/journals?status=posted");
     expect(journalResponse.ok()).toBe(true);
-    const postedJournals = (await journalResponse.json()).data as Array<{ id: string; status: string; source_type: string }>;
+    const postedJournals = (await journalResponse.json()).data.journals as Array<{ id: string; status: string; source_type: string }>;
     expect(postedJournals.find(journal => journal.id === journalId)).toMatchObject({ status: "posted", source_type: "opening_import" });
   } finally {
     await Promise.all([preparer.close(), approver.close()]);

@@ -9,23 +9,23 @@ import { promisify } from "node:util";
 import { executeOwnedProcess } from '../../support/owned-process';
 import { env, applyMigrations } from "../../support/runtime-env";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
-import { executeCommand } from "@erpx/server-workflow/public/commands";
-import {snapshotMoney} from '@erpx/server-finance/public/company-money';
-import { legalCommand, detail } from "@erpx/server-legal/public/legal/service";
-import { uploadDocument, documentAccess, documentBytes } from "@erpx/server-legal/public/legal/documents";
-import { queueInspection } from "@erpx/server-legal/public/legal/processing";
-import { LocalFileStore } from "@erpx/server-runtime/adapters/runtime/filesystem";
+import { nativeWorkflowCommit } from "@erpx/workflow-server/public/commands";
+import {snapshotMoney} from '@erpx/finance-server/public/company-money';
+import { legalCommand, detail } from "@erpx/legal-server/public/legal/service";
+import { uploadDocument, documentAccess, documentBytes } from "@erpx/legal-server/public/legal/documents";
+import { queueInspection } from "@erpx/legal-server/public/legal/processing";
+import { LocalFileStore } from "@erpx/platform-runtime-server/adapters/runtime/filesystem";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import {seedFinanceExpansionRehearsal} from "../../../fixtures/finance/expansion";
-import {exportFinancialReport} from "@erpx/server-finance/public/finance-planning";
-import {groupReportEditionExport} from "@erpx/server-finance/public/finance-group-editions";
-import {pmsCommand,loadPms} from "../../../packages/server-pms/src/public/pms";
-import {pmsAccountKeys,records,record,type Config} from "@erpx/server-pms/public/rules/pms";
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({runtimeEnv:async()=>env,holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES})}));
+import {exportFinancialReport} from "@erpx/finance-server/public/finance-planning";
+import {groupReportEditionExport} from "@erpx/finance-server/public/finance-group-editions";
+import {pmsCommand,loadPms} from "../../../modules/pms/server/src/public/pms";
+import {pmsAccountKeys,records,record,type Config} from "@erpx/pms-server/public/rules/pms";
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({runtimeEnv:async()=>env,holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES})}));
 // Immutable Legal recovery uses a declared scanner fixture. Compiled browser UAT
 // exercises the actual scanner/OCR binaries before production acceptance.
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:"recovery scanner fixture",definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:"recovery scanner fixture",definitionUpdatedAt:Date.now()})}));
-vi.mock("@erpx/server-files/public/attachments/preview",()=>({attachmentPreviewReadiness:async()=>({ready:true,error:null}),detectedAttachmentMediaType:(_bytes:Uint8Array,type:string)=>type,sanitizedAttachmentPreview:async()=>null}));
+vi.mock("@erpx/files-server/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:"recovery scanner fixture",definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:"recovery scanner fixture",definitionUpdatedAt:Date.now()})}));
+vi.mock("@erpx/files-server/public/attachments/preview",()=>({attachmentPreviewReadiness:async()=>({ready:true,error:null}),detectedAttachmentMediaType:(_bytes:Uint8Array,type:string)=>type,sanitizedAttachmentPreview:async()=>null}));
 
 const execute = promisify(execFile);
 const hash = (bytes:string|Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -67,7 +67,7 @@ it("encrypts a complete isolated snapshot, restores immutable money and files, a
     const db=env[`${holding}_DB`],files=env[`${holding}_FILES`],fixture=await seedExpenseCompany(db,files),sourceId=crypto.randomUUID(),objectKey=`recovery/${fixture.company}/${sourceId}`,bytes=`Immutable ${holding} Company original`;
     await files.put(objectKey,bytes,{onlyIf:{etagDoesNotMatch:"*"}});
     const money=await snapshotMoney(db,fixture.owner,{sourceType:"engineering_recovery",sourceId,amountKind:"total",currency:"THB",transactionDate:"2026-10-03",amountUnits:"67890"});
-    await executeCommand(db,fixture.owner,sourceId,"engineering.recovery-secondary",{objectKey},sourceId,1,{id:sourceId,version:1},[money.statement]);
+    await nativeWorkflowCommit(db,fixture.owner,sourceId,"engineering.recovery-secondary",{objectKey},sourceId,1,{id:sourceId,version:1},[money.statement]);
     secondary[holding]={companyId:fixture.company,sourceId,objectKey,checksum:hash(bytes)};
   }
   const f = await seedExpenseCompany(env.H001_DB,env.H001_FILES), key = crypto.randomUUID();
@@ -75,7 +75,7 @@ it("encrypts a complete isolated snapshot, restores immutable money and files, a
   const objectKey = `recovery/${f.company}/${key}`, originalBytes = "Source revision one; synthetic recovery evidence";
   await env.H001_FILES.put(objectKey,originalBytes,{onlyIf:{etagDoesNotMatch:"*"}});
   const money = await snapshotMoney(env.H001_DB,f.owner,{sourceType:"engineering_recovery",sourceId:key,amountKind:"total",currency:"THB",transactionDate:"2026-10-03",amountUnits:"12345"});
-  await executeCommand(env.H001_DB,f.owner,key,"engineering.recovery-record",{objectKey},key,1,{id:key,version:1},[
+  await nativeWorkflowCommit(env.H001_DB,f.owner,key,"engineering.recovery-record",{objectKey},key,1,{id:key,version:1},[
     env.H001_DB.prepare("INSERT INTO engineering_recovery_evidence VALUES(?,1,?)").bind(key,objectKey),money.statement,
   ]);
   const legalOwner=await f.member("recovery-legal-owner","legal_manager"),legalReviewer=await f.member("recovery-legal-reviewer","legal_counsel"),legalOutsider=await f.member("recovery-legal-outsider","legal_counsel");

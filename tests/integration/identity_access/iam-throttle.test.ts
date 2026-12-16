@@ -1,10 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { beforeAll, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
-import { iamThrottle } from "@erpx/server-identity_access/public/iam-throttle";
+import { iamThrottle } from "@erpx/identity-access-server/public/iam-throttle";
 
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({ runtimeEnv: async () => env }));
-beforeAll(() => applyMigrations(env.CONTROL_DB, env.CONTROL_TEST_MIGRATIONS));
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ runtimeEnv: async () => env }));
+export const postgresFixtureSlots = ['CONTROL_DB', 'H001_DB', 'H001_READ_DB'] as const;
+// The native proxy server is bound to the declared H001 slot, so this suite
+// requires the staff (holding-write) schema there as well as Control. Naming
+// STAFF_TEST_MIGRATIONS makes catalogue inference template-clone H001_DB
+// migrated instead of replaying every holding migration inside the hook.
+beforeAll(async () => {
+  await applyMigrations(env.CONTROL_DB, env.CONTROL_TEST_MIGRATIONS);
+  await applyMigrations(env.H001_DB, env.STAFF_TEST_MIGRATIONS);
+});
 
 it("allows exactly the configured number of concurrent attempts across one PostgreSQL counter", async () => {
   const identity = `${randomUUID()}@example.test`, category = `login-${randomUUID()}`;

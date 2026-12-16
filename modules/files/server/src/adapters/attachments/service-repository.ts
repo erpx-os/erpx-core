@@ -1,0 +1,899 @@
+import { nativeFilesGuard, nativeFilesRead, nativeFilesReadAll, nativeWrite } from '../native-files-command';
+import { hospitalityOwnerProjectionSources as legalProjectionSources } from "@erpx/legal-server/public/hospitality-owner-projection-sources";
+import "server-only";
+import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import type { AttachmentSourceState, AttachmentComponentKind } from "@erpx/files-server/domain/attachments/types";
+import type { SetRow, LinkRow } from "@erpx/files-server/domain/attachments/service-models";
+export function repository(db: SqlDatabase) {
+    const advisory = (key: string) => nativeFilesRead('RD_FILES_ADVISORY', [key], db).then(() => ({ results: [] as Record<string, unknown>[] }));
+    const native = (kind: string, values: unknown[], companyId?: string) => ({
+        first: <T = Record<string, unknown>>(column?: string): Promise<T | null> =>
+            nativeFilesRead<T & Record<string, unknown>>(kind, values, db, companyId).then(row => {
+                if (!row) return null;
+                return (column ? (row as Record<string, unknown>)[column] : row) as T;
+            }),
+        all: <T = Record<string, unknown>>() => nativeFilesReadAll<T>(kind, values, db, companyId),
+    });
+    return {
+        readAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string}) => native('RD_FILES_SET_ALIAS', [`set-alias-${facts.id}`,facts.companyId,facts.userId,facts.id], facts.companyId).first<SetRow>(),
+        stepAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;setId:string;now:number}) => nativeWrite('SR_001', [`set-alias-${facts.id}`,facts.userId,facts.id,facts.now,facts.setId,facts.companyId,facts.userId]),
+        readAttachmentSets1: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+        readAttachmentLinks5: (facts: {
+            id: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_SET_LINK_ROWS', [facts.id, facts.companyId], facts.companyId).all<LinkRow & {
+                intent_original_name: string | null;
+                intent_media_type: string | null;
+            }>();
+        },
+        readAttachmentEvents6: (facts: {
+            id: string;
+            company_id: string;
+        }) => {
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_SANITIZATION_ATTESTED', [facts.id, facts.company_id], db, facts.company_id);
+        },
+        readAttachmentSets7: (facts: {
+            actor: WorkContext;
+            input: {
+                targetType: string;
+                targetId: string;
+                purposeKey?: string;
+                componentKind?: AttachmentComponentKind;
+                expectedTargetVersion?: number;
+            };
+            readOnly: boolean;
+            leaveReview: boolean;
+        }) => {
+            const { actor, input, readOnly, leaveReview } = facts;
+            const optional = [input.purposeKey || null, input.componentKind || null, input.expectedTargetVersion || null];
+            const kind = readOnly ? 'RD_FILES_SETS_BOUND' : leaveReview ? 'RD_FILES_SETS_OPEN' : 'RD_FILES_SETS_OWN';
+            const values = readOnly || leaveReview
+                ? [actor.companyId, input.targetType, input.targetId, ...optional]
+                : [actor.companyId, input.targetType, input.targetId, actor.userId, ...optional];
+            return native(kind, values, actor.companyId).all<SetRow>();
+        },
+        lock8: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readAttachmentSets9: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+        readAttachmentEvents10: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return native('RD_FILES_COMPAT_SET_CREATED', [facts.id, facts.companyId], facts.companyId).first(); },
+        readAttachmentSets11: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+            componentKind: "record" | "action" | "line" | "event" | "message" | "publication";
+            componentRef: string | null;
+            purposeKey: string;
+            expectedTargetVersion: number;
+            userId: string;
+            arg9: boolean;
+        }) => {
+            return native('RD_FILES_DRAFT_SET', [facts.companyId, facts.targetType, facts.targetId, facts.componentKind, facts.componentRef, facts.purposeKey, facts.expectedTargetVersion, facts.userId, facts.arg9], facts.companyId).first<SetRow>();
+        },
+        stepAttachmentSets12: (facts: {
+            id: string;
+            companyId: string;
+            branchId: string | null;
+            departmentId: string | null;
+            targetType: string;
+            targetId: string;
+            componentKind: "record" | "action" | "line" | "event" | "message" | "publication";
+            componentRef: string | null;
+            purposeKey: string;
+            expectedTargetVersion: number;
+            version: number;
+            classification: import("@erpx/files-server/domain/attachments/types").AttachmentClassification;
+            arg13: string;
+            key: string | null;
+            versionValue15: number | null;
+            retainUntil: null;
+            destructionMode: "review" | null;
+            requiredCount: number;
+            maxFiles: number;
+            userId: string;
+            now: number;
+        }) => {
+            return nativeWrite('SR_002', [facts.id, facts.companyId, facts.branchId, facts.departmentId, facts.targetType, facts.targetId, facts.componentKind, facts.componentRef, facts.purposeKey, facts.expectedTargetVersion, facts.version, facts.classification, facts.arg13, facts.key, facts.versionValue15, facts.retainUntil, facts.destructionMode, facts.requiredCount, facts.maxFiles, facts.userId, facts.now, facts.now]);
+        },
+        stepAttachmentEvents13: (facts: {
+            arg1: string;
+            companyId: string;
+            id: string;
+            userId: string;
+            arg5: "set.created";
+            arg6: string;
+            now: number;
+        }) => { return nativeWrite('SR_003', [facts.arg1, facts.companyId, facts.id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
+        readAttachmentLinks14: (facts: {
+            supersedesLinkId: string;
+            companyId: string;
+            target_type: string;
+            target_id: string;
+            purpose_key: string;
+        }) => { return native('RD_FILES_SUPERSEDES_LINK', [facts.supersedesLinkId, facts.companyId, facts.target_type, facts.target_id, facts.purpose_key], facts.companyId).first(); },
+        lock15: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readUploadIntents16: (facts: {
+            token: string;
+            companyId: string;
+            userId: string;
+        }) => {
+            return native('RD_FILES_UPLOAD_INTENT_LINK', [facts.token, facts.companyId, facts.userId], facts.companyId).first<{
+                attachment_set_id: string;
+                attachment_link_id: string;
+                original_name: string;
+                media_type: string;
+                declared_bytes: number;
+                expires_at: number;
+                caption: string | null;
+                supersedes_link_id: string | null;
+            }>();
+        },
+        readAttachmentLinks17: (facts: {
+            setId: string;
+            companyId: string;
+        }) => { return nativeFilesRead<{ count: number | string }>('RD_FILES_DRAFT_LINK_COUNT', [facts.setId, facts.companyId], db, facts.companyId); },
+        readAttachmentStorageLedger18: (facts: {
+            companyId: string;
+        }) => { return nativeFilesRead<Record<string,unknown>>('RD_FILES_USED_STORAGE',[facts.companyId],db,facts.companyId); },
+        readUploadIntents19: (facts: {
+            companyId: string;
+            now: number;
+        }) => { return nativeFilesRead<Record<string,unknown>>('RD_FILES_PENDING_STORAGE',[facts.companyId,facts.now],db,facts.companyId); },
+        stepAttachmentLinks21: (facts: {
+            linkId: string;
+            setId: string;
+            caption: string | null;
+            arg4: string | null;
+            userId: string;
+            now: number;
+            draftExpires: number;
+        }) => { return nativeWrite('SR_004', [facts.linkId, facts.setId, facts.caption, facts.arg4, facts.userId, facts.now, facts.draftExpires]); },
+        stepUploadIntents22: (facts: {
+            token: string;
+            target_type: string;
+            target_id: string;
+            purpose_key: string;
+            filename: string;
+            mediaType: string;
+            bytes: number;
+            objectKey: string;
+            arg9: "pending";
+            userId: string;
+            reserveExpires: number;
+            now: number;
+            expected_target_version: number;
+            setId: string;
+            linkId: string;
+            companyId: string;
+        }) => {
+            return nativeWrite('SR_005', [facts.token, facts.target_type, facts.target_id, facts.purpose_key, facts.filename, facts.mediaType, facts.bytes, facts.objectKey, facts.arg9, facts.userId, facts.reserveExpires, facts.now, facts.now, facts.expected_target_version, facts.setId, facts.linkId, facts.companyId, facts.objectKey]);
+        },
+        stepAttachmentLinks23: (facts: {
+            token: string;
+            linkId: string;
+        }) => { return nativeWrite('SR_006', [facts.token, facts.linkId]); },
+        stepAttachmentEvents24: (facts: {
+            arg1: string;
+            companyId: string;
+            linkId: string;
+            setId: string;
+            userId: string;
+            arg6: "file.reserved";
+            arg7: string;
+            now: number;
+        }) => { return nativeWrite('SR_007', [facts.arg1, facts.companyId, facts.linkId, facts.setId, facts.userId, facts.arg6, facts.arg7, facts.now]); },
+        readUploadIntents25: (facts: {
+            uploadIntentId: string;
+            userId: string;
+            companyId: string;
+            arg4: number;
+        }) => {
+            return native('RD_FILES_UPLOAD_INTENT_READY', [facts.uploadIntentId, facts.userId, facts.companyId, facts.arg4], facts.companyId).first<Record<string, unknown>>();
+        },
+        readAttachments26: (facts: {
+            attachmentId: string;
+            companyId: string;
+        }) => { return nativeFilesRead<{ checksum_sha256: string; source_state: AttachmentSourceState }>('RD_FILES_ATTACHMENT_CHECKSUM', [facts.attachmentId, facts.companyId], db, facts.companyId); },
+        lock27: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readUploadIntents28: (facts: {
+            uploadIntentId: string;
+            userId: string;
+            companyId: string;
+        }) => { return native('RD_FILES_UPLOAD_INTENT_FOR_SET_LOCK', [facts.uploadIntentId, facts.userId, facts.companyId], facts.companyId).first<Record<string, unknown>>(); },
+        readAttachments29: (facts: {
+            attachmentId: string;
+            companyId: string;
+        }) => { return nativeFilesRead<{ checksum_sha256: string; source_state: AttachmentSourceState }>('RD_FILES_ATTACHMENT_CHECKSUM', [facts.attachmentId, facts.companyId], db, facts.companyId); },
+        readAttachmentLinks30: (facts: {
+            attachment_link_id: unknown;
+            attachment_set_id: unknown;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_LINK_ATTACHMENT_ID', [facts.attachment_link_id, facts.attachment_set_id, facts.companyId], facts.companyId).first<{
+                attachment_id: string | null;
+            }>();
+        },
+        readAttachmentLinks31: (facts: {
+            attachment_link_id: unknown;
+            attachment_set_id: unknown;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_LINK_STATE_LOCK', [facts.attachment_link_id, facts.attachment_set_id, facts.companyId], facts.companyId).first<{
+                state: string;
+                set_id: string;
+            }>();
+        },
+        readAttachmentSets32: (facts: {
+            attachment_set_id: unknown;
+            companyId: string;
+        }) => { return nativeFilesRead<{ state: string }>('RD_FILES_SET_LOCK', [facts.attachment_set_id, facts.companyId], db, facts.companyId); },
+        stepAttachments33: (facts: {
+            attachmentId: string;
+            uploadIntentId: string;
+            owner_type: unknown;
+            owner_id: unknown;
+            purpose: unknown;
+            objectKey: string;
+            revision: unknown;
+            original_name: unknown;
+            media_type: unknown;
+            byteLength: number;
+            checksum: string;
+            userId: string;
+            now: number;
+            companyId: string;
+            detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        }) => {
+            return nativeWrite('SR_008', [facts.attachmentId, facts.uploadIntentId, facts.owner_type, facts.owner_id, facts.purpose, facts.objectKey, facts.revision, facts.original_name, facts.media_type, facts.byteLength, facts.checksum, facts.userId, facts.now, facts.companyId, facts.detected]);
+        },
+        stepUploadIntents34: (facts: {
+            byteLength: number;
+            checksum: string;
+            detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            objectKey: string;
+            now: number;
+            uploadIntentId: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_009', [facts.byteLength, facts.checksum, facts.detected, facts.objectKey, facts.now, facts.uploadIntentId, facts.companyId]); },
+        stepAttachmentLinks35: (facts: {
+            attachmentId: string;
+            attachment_link_id: unknown;
+            companyId: string;
+            ownerType: unknown;
+        }) => {
+            const kind = facts.ownerType === "leave_request" ? 'SR_057' : 'SR_056';
+            return nativeWrite(kind, [facts.attachmentId, facts.attachment_link_id, facts.companyId]);
+        },
+        stepAttachmentScanAttempts36: (facts: {
+            arg1: string;
+            attachmentId: string;
+            now: number;
+        }) => { return nativeWrite('SR_010', [facts.arg1, facts.attachmentId, facts.now]); },
+        stepAttachmentStorageLedger37: (facts: {
+            arg1: string;
+            companyId: string;
+            attachmentId: string;
+            objectKey: string;
+            byteLength: number;
+            now: number;
+        }) => { return nativeWrite('SR_011', [facts.arg1, facts.companyId, facts.attachmentId, facts.objectKey, facts.byteLength, facts.now]); },
+        stepAttachmentEvents38: (facts: {
+            arg1: string;
+            companyId: string;
+            attachmentId: string;
+            attachment_link_id: unknown;
+            attachment_set_id: unknown;
+            userId: string;
+            arg7: "file.quarantined";
+            arg8: string;
+            now: number;
+        }) => { return nativeWrite('SR_012', [facts.arg1, facts.companyId, facts.attachmentId, facts.attachment_link_id, facts.attachment_set_id, facts.userId, facts.arg7, facts.arg8, facts.now]); },
+        readAttachmentLinks39: (facts: {
+            linkId: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_LINK_PROJECTION', [facts.linkId, facts.companyId], facts.companyId).first<Record<string, unknown>>();
+        },
+        readAttachmentScanAttempts40: (facts: {
+            attachment_id: unknown;
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_SCAN_ATTEMPT', [facts.attachment_id], db); },
+        writeAttachmentAccessEvents41: (facts: {
+            arg1: string;
+            companyId: string;
+            attachment_id: unknown;
+            linkId: string;
+            userId: string;
+            arg6: number;
+        }) => { return nativeWrite('SR_013', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.arg6, facts.attachment_id]).withContext({db}).run(); },
+        readAttachmentLinks42: (facts: {
+            linkId: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_LINK_SOURCE', [facts.linkId, facts.companyId], facts.companyId).first<Record<string, unknown>>();
+        },
+        writeAttachmentAccessEvents43: (facts: {
+            arg1: string;
+            companyId: string;
+            attachment_id: unknown;
+            linkId: string;
+            userId: string;
+            variant: "original" | "preview";
+            arg7: number;
+        }) => { return nativeWrite('SR_014', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.variant, facts.arg7]).withContext({db}).run(); },
+        writeAttachmentAccessEvents44: (facts: {
+            arg1: string;
+            companyId: string;
+            attachment_id: unknown;
+            linkId: string;
+            userId: string;
+            variant: "original" | "preview";
+            arg7: string;
+            arg8: number;
+        }) => { return nativeWrite('SR_015', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.variant, facts.arg7, facts.arg8]).withContext({db}).run(); },
+        lock49: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readAttachmentEvents50: (facts: {
+            eventId: string;
+            companyId: string;
+            userId: string;
+        }) => { return native('RD_FILES_SANITIZATION_EVENT', [facts.eventId, facts.companyId, facts.userId], facts.companyId).first<{
+            set_id: string | null;
+            details_json: string;
+        }>(); },
+        readAttachmentSets51: (facts: {
+            setId: string;
+            companyId: string;
+        }) => { return nativeFilesRead<{ state: string }>('RD_FILES_SET_LOCK', [facts.setId, facts.companyId], db, facts.companyId); },
+        readAttachmentLinks52: (facts: {
+            setId: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_DRAFT_LINKS', [facts.setId, facts.companyId], facts.companyId).all<{
+                id: string;
+                source_id: string | null;
+                original_name: string | null;
+                checksum_sha256: string | null;
+                media_type: string | null;
+                bytes: number | null;
+                source_state: AttachmentSourceState | null;
+                caption: string | null;
+            }>();
+        },
+        stepAttachmentEvents53: (facts: {
+            eventId: string;
+            companyId: string;
+            setId: string;
+            userId: string;
+            arg5: "sanitization.attested";
+            details: string;
+            now: number;
+        }) => { return nativeWrite('SR_016', [facts.eventId, facts.companyId, facts.setId, facts.userId, facts.arg5, facts.details, facts.now]); },
+        stepAttachmentSets54: (facts: {
+            now: number;
+            setId: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_017', [facts.now, facts.setId, facts.companyId]); },
+        readAttachmentLinks55: (facts: {
+            sourceLinkId: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_LINK_SOURCE_STATE', [facts.sourceLinkId, facts.companyId], facts.companyId).first<Record<string, unknown>>();
+        },
+        lock56: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readAttachmentSets57: (facts: {
+            setId: string;
+            companyId: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID_FOR_UPDATE', [facts.setId, facts.companyId], db, facts.companyId); },
+        readAttachmentLinks58: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return native('RD_FILES_LINK_CAPTION', [facts.id, facts.companyId], facts.companyId).first<{
+            set_id: string;
+            attachment_id: string;
+            caption: string | null;
+        }>(); },
+        readAttachmentLinks59: (facts: {
+            setId: string;
+            attachment_id: unknown;
+            companyId: string;
+        }) => { return native('RD_FILES_LINK_BY_ATTACHMENT', [facts.setId, facts.attachment_id, facts.companyId], facts.companyId).first<{
+            id: string;
+        }>(); },
+        readAttachmentLinks60: (facts: {
+            setId: string;
+            companyId: string;
+        }) => { return nativeFilesRead<{ count: number | string }>('RD_FILES_DRAFT_LINK_COUNT', [facts.setId, facts.companyId], db, facts.companyId); },
+        stepAttachmentLinks61: (facts: {
+            id: string;
+            setId: string;
+            attachment_id: unknown;
+            caption: string | null;
+            userId: string;
+            now: number;
+            arg7: number;
+        }) => { return nativeWrite('SR_018', [facts.id, facts.setId, facts.attachment_id, facts.caption, facts.userId, facts.now, facts.arg7]); },
+        stepAttachmentEvents62: (facts: {
+            arg1: string;
+            companyId: string;
+            attachment_id: unknown;
+            id: string;
+            setId: string;
+            userId: string;
+            arg7: "link.reused";
+            arg8: string;
+            now: number;
+        }) => { return nativeWrite('SR_019', [facts.arg1, facts.companyId, facts.attachment_id, facts.id, facts.setId, facts.userId, facts.arg7, facts.arg8, facts.now]); },
+        readAttachmentSets63: (facts: {
+            companyId: string;
+            setIds: (string)[];
+        }) => {
+            return native('RD_FILES_DRAFT_SET_COUNT', [facts.companyId, JSON.stringify(facts.setIds)], facts.companyId).first("count");
+        },
+        readAttachmentLinks64: (facts: {
+            id: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_DRAFT_LINK_ROWS', [facts.id, facts.companyId], facts.companyId).all<{
+                link_id: string;
+                attachment_id: string | null;
+                checksum_sha256: string | null;
+                media_type: string | null;
+                bytes: number | null;
+                source_state: AttachmentSourceState | null;
+            }>();
+        },
+        readAttachmentEvents65: (facts: {
+            id: string;
+            companyId: string;
+        }) => {
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_SANITIZATION_ATTESTED', [facts.id, facts.companyId], db, facts.companyId);
+        },
+        stepAttachmentLinks66: (facts: {
+            now: number;
+            bindingType: string;
+            bindingId: string;
+            link_id: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_058', [facts.now, facts.bindingType, facts.bindingId, facts.link_id, facts.companyId]); },
+        stepAttachmentSets67: (facts: {
+            now: number;
+            commandId: string;
+            id: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_020', [facts.now, facts.commandId, facts.now, facts.id, facts.companyId]); },
+        stepAttachmentEvents68: (facts: {
+            arg1: string;
+            companyId: string;
+            id: string;
+            userId: string;
+            arg5: "set.bound";
+            arg6: string;
+            now: number;
+        }) => { return nativeWrite('SR_021', [facts.arg1, facts.companyId, facts.id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
+        readAttachmentLinks75: (facts: {
+            sourceLinkId: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_BOUND_LINK_SOURCE', [facts.sourceLinkId, facts.companyId], facts.companyId).first<Record<string, unknown>>();
+        },
+        readAttachmentPublications76: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+        lock77: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readAttachmentPublications78: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+        readAttachmentPublications79: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+        }) => { return native('RD_FILES_PUBLICATION_NEXT_REVISION', [facts.companyId, facts.targetType, facts.targetId], facts.companyId).first("next_revision"); },
+        stepAttachmentPublications80: (facts: {
+            id: string;
+            companyId: string;
+            sourceLinkId: string;
+            targetType: string;
+            targetId: string;
+            key: string;
+            preview_media_type: unknown;
+            checksum: string;
+            byteLength: number;
+            alt: string;
+            ordinal: number;
+            revision: number;
+            userId: string;
+            now: number;
+        }) => {
+            return nativeWrite('SR_022', [facts.id, facts.companyId, facts.sourceLinkId, facts.targetType, facts.targetId, facts.key, facts.preview_media_type, facts.checksum, facts.byteLength, facts.alt, facts.ordinal, facts.revision, facts.userId, facts.now]);
+        },
+        stepAttachmentPublicationOrders81: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+            userId: string;
+            now: number;
+        }) => { return nativeWrite('SR_023', [facts.companyId, facts.targetType, facts.targetId, facts.userId, facts.now]); },
+        stepAttachmentStorageLedger82: (facts: {
+            arg1: string;
+            companyId: string;
+            attachment_id: unknown;
+            key: string;
+            byteLength: number;
+            now: number;
+        }) => { return nativeWrite('SR_024', [facts.arg1, facts.companyId, facts.attachment_id, facts.key, facts.byteLength, facts.now]); },
+        stepAttachmentEvents83: (facts: {
+            arg1: string;
+            companyId: string;
+            attachment_id: unknown;
+            sourceLinkId: string;
+            userId: string;
+            arg6: "publication.created";
+            arg7: string;
+            now: number;
+        }) => { return nativeWrite('SR_025', [facts.arg1, facts.companyId, facts.attachment_id, facts.sourceLinkId, facts.userId, facts.arg6, facts.arg7, facts.now]); },
+        readAttachmentPublications84: (facts: {
+            id: string;
+        }) => { return native('RD_FILES_PUBLICATION_DERIVATIVE_BY_ID', [facts.id], undefined).first<Record<string, unknown>>(); },
+        readAttachmentPublications85: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+            canManage: boolean;
+        }) => {
+            return (facts.canManage
+                ? native('RD_FILES_PUBLICATION_LIST_MANAGE', [facts.companyId, facts.targetType, facts.targetId], facts.companyId)
+                : native('RD_FILES_PUBLICATION_LIST_APPROVED', [facts.companyId, facts.targetType, facts.targetId], facts.companyId)).all<Record<string, unknown>>();
+        },
+        readAttachmentPublicationOrders86: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+        }) => { return nativeFilesRead<{ version: number }>('RD_FILES_PUBLICATION_ORDER_VERSION', [facts.companyId, facts.targetType, facts.targetId], db, facts.companyId); },
+        readPublicationRevocation: (facts:{eventId:string;companyId:string;userId:string;publicationId:string;reason:string;}) => native('RD_FILES_PUBLICATION_REVOCATION_EVENT', [facts.publicationId,facts.reason,facts.eventId,facts.companyId,facts.userId], facts.companyId).first<{id:string}>(),
+        readAttachmentPublications87: (facts: {
+            id: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_PUBLICATION_SETTINGS', [facts.id, facts.companyId], facts.companyId).first<Record<string, unknown>>();
+        },
+        readAttachmentPublications88: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE', [facts.id, facts.companyId], db, facts.companyId); },
+        stepAttachmentPublications89: (facts: {
+            userId: string;
+            now: number;
+            text: string;
+            id: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_026', [facts.userId, facts.now, facts.text, facts.id, facts.companyId]); },
+        stepAttachmentEvents90: (facts: {
+            arg1: string;
+            companyId: string;
+            source_link_id: unknown;
+            userId: string;
+            arg5: "publication.revoked";
+            arg6: string;
+            now: number;
+        }) => { return nativeWrite('SR_027', [facts.arg1, facts.companyId, facts.source_link_id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
+        lock92: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        readAttachmentEvents93: (facts: {
+            eventId: string;
+            companyId: string;
+            userId: string;
+        }) => { return native('RD_FILES_PUBLICATION_REORDER_EVENT', [facts.eventId, facts.companyId, facts.userId], facts.companyId).first<{
+            details_json: string;
+        }>(); },
+        readAttachmentPublicationOrders94: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+        }) => { return native('RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE', [facts.companyId, facts.targetType, facts.targetId], facts.companyId).first<{
+            version: number;
+        }>(); },
+        readAttachmentPublications95: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+        }) => { return native('RD_FILES_PUBLICATION_IDS', [facts.companyId, facts.targetType, facts.targetId], facts.companyId).all<{
+            id: string;
+        }>(); },
+        stepAttachmentPublications96: (facts: {
+            ordinal: number;
+            id: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_028', [facts.ordinal, facts.id, facts.companyId]); },
+        stepAttachmentPublicationOrders97: (facts: {
+            companyId: string;
+            targetType: string;
+            targetId: string;
+            userId: string;
+            now: number;
+            expectedVersion: number;
+        }) => { return nativeWrite('SR_029', [facts.companyId, facts.targetType, facts.targetId, facts.userId, facts.now, facts.expectedVersion]); },
+        stepAttachmentEvents98: (facts: {
+            eventId: string;
+            companyId: string;
+            userId: string;
+            arg4: "publication.reordered";
+            arg5: string;
+            now: number;
+        }) => { return nativeWrite('SR_030', [facts.eventId, facts.companyId, facts.userId, facts.arg4, facts.arg5, facts.now]); },
+        readAttachmentPublications99: (facts: {
+            id: string;
+            companyId: string;
+        }) => {
+            return native('RD_FILES_PUBLICATION_DETAIL', [facts.id, facts.companyId], facts.companyId).first<Record<string, unknown>>();
+        },
+        readAttachmentPublications100: (facts: {
+            id: string;
+            companyId: string;
+        }) => { return native('RD_FILES_PUBLICATION_STATE_LOCK', [facts.id, facts.companyId], facts.companyId).first<{
+            state: string;
+        }>(); },
+        stepAttachmentPublications102: (facts: {
+            userId: string;
+            now: number;
+            id: string;
+            companyId: string;
+        }) => { return nativeWrite('SR_031', [facts.userId, facts.now, facts.id, facts.companyId]); },
+        stepAttachmentEvents103: (facts: {
+            arg1: string;
+            companyId: string;
+            source_link_id: unknown;
+            userId: string;
+            arg5: "publication.approved";
+            arg6: string;
+            now: number;
+        }) => { return nativeWrite('SR_032', [facts.arg1, facts.companyId, facts.source_link_id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
+        readAttachmentPublications105: (facts: {
+            id: string;
+        }) => { return native('RD_FILES_PUBLICATION_APPROVED_DERIVATIVE', [facts.id], undefined).first<{
+            derivative_object_key: string;
+            derivative_media_type: string;
+            derivative_checksum_sha256: string;
+            alt_text: string;
+            revision: number;
+        }>(); },
+        legacyScanGuard: (facts: {sourceId:string;jobId:string;lease:string}) => nativeWrite('RD_FILES_ASSERT_LEGACY_SCAN',[facts.sourceId,facts.jobId,facts.lease]).withContext({db}),
+        legacyScanMark: (facts: {sourceId:string}) => nativeWrite('SR_033', [facts.sourceId]),
+        readAttachmentScanAttempts106: (facts: {
+            now: number;
+            arg2: number;
+            lease: string;
+            arg4: string | null;
+            arg5: string | null;
+        }) => {
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_CLAIM_LEGACY_SCAN',[facts.now, facts.arg2, facts.lease, facts.arg4],db);
+        },
+        readAttachments107: (facts: {
+            attachment_id: unknown;
+        }) => { return native('RD_FILES_ATTACHMENT_STAR', [facts.attachment_id], undefined).first<Record<string, unknown>>(); },
+        stepAttachmentScanAttempts109: (facts: {
+            engine: string;
+            signature: string | null;
+            definitionUpdatedAt: number;
+            arg4: number;
+            id: unknown;
+            lease: string;
+        }) => { return nativeWrite('SR_034', [facts.engine, facts.signature, facts.definitionUpdatedAt, facts.arg4, facts.id, facts.lease]); },
+        stepAttachments110: (facts: {
+            detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            arg2: number;
+            definitionUpdatedAt: number;
+            id: unknown;
+        }) => { return nativeWrite('SR_035', [facts.detected, facts.arg2, facts.definitionUpdatedAt, facts.id]); },
+        stepAttachmentEvents111: (facts: {
+            arg1: string;
+            company_id: unknown;
+            id: unknown;
+            arg4: "system:jobs";
+            arg5: "scan.malware_rejected";
+            arg6: string;
+            arg7: number;
+        }) => { return nativeWrite('SR_036', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.arg7]); },
+        stepAttachmentScanAttempts112: (facts: {
+            engine: string;
+            definitionUpdatedAt: number;
+            completed: number;
+            id: unknown;
+            lease: string;
+        }) => { return nativeWrite('SR_037', [facts.engine, facts.definitionUpdatedAt, facts.completed, facts.id, facts.lease]); },
+        stepAttachments113: (facts: {
+            detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            completed: number;
+            definitionUpdatedAt: number;
+            previewKey: string | null;
+            arg5: "image/jpeg" | "image/webp" | null;
+            previewChecksum: string | null;
+            arg7: number | null;
+            id: unknown;
+        }) => { return nativeWrite('SR_038', [facts.detected, facts.completed, facts.definitionUpdatedAt, facts.previewKey, facts.arg5, facts.previewChecksum, facts.arg7, facts.id]); },
+        stepUploadIntents114: (facts: {
+            completed: number;
+            upload_id: unknown;
+        }) => { return nativeWrite('SR_039', [facts.completed, facts.upload_id]); },
+        stepAttachmentLinks115: (facts: {
+            arg1: number;
+            upload_id: unknown;
+        }) => { return nativeWrite('SR_040', [facts.arg1, facts.upload_id]); },
+        stepAttachmentEvents116: (facts: {
+            arg1: string;
+            company_id: unknown;
+            id: unknown;
+            arg4: "system:jobs";
+            arg5: "scan.available";
+            arg6: string;
+            completed: number;
+        }) => { return nativeWrite('SR_041', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed]); },
+        stepAttachmentStorageLedger117: (facts: {
+            arg1: string;
+            company_id: unknown;
+            id: unknown;
+            previewKey: string;
+            byteLength: number;
+            completed: number;
+        }) => { return nativeWrite('SR_042', [facts.arg1, facts.company_id, facts.id, facts.previewKey, facts.byteLength, facts.completed]); },
+        stepAttachmentScanAttempts118: (facts: {
+            code: string;
+            completed: number;
+            id: unknown;
+            lease: string;
+        }) => { return nativeWrite('SR_043', [facts.code, facts.completed, facts.id, facts.lease]); },
+        stepAttachments119: (facts: {
+            id: unknown;
+        }) => { return nativeWrite('SR_044', [facts.id]); },
+        stepAttachmentEvents120: (facts: {
+            arg1: string;
+            company_id: unknown;
+            id: unknown;
+            arg4: "system:jobs";
+            arg5: "scan.error";
+            arg6: string;
+            completed: number;
+        }) => { return nativeWrite('SR_045', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed]); },
+        stepAttachmentScanAttempts121: (facts: {
+            arg1: string;
+            id: unknown;
+            arg3: number;
+            arg4: number;
+        }) => { return nativeWrite('SR_046', [facts.arg1, facts.id, facts.arg3, facts.arg4]); },
+        readAttachments122: (facts: {
+            attachmentId: string;
+        }) => { return native('RD_FILES_SOURCE_STATE', [facts.attachmentId], undefined).first<{
+            source_state: AttachmentSourceState;
+        }>(); },
+        readAttachments123: (facts: {
+            attachmentId: string;
+        }) => { return native('RD_FILES_SOURCE_STATE_HOLD', [facts.attachmentId], undefined).first<{
+            source_state: string;
+            legal_hold: number;
+        }>(); },
+        readAttachmentLinks124: (facts: {
+            now: number;
+            attachmentId: string;
+        }) => {
+            return native('RD_FILES_LINK_RETENTION', [facts.now, facts.attachmentId], undefined).first<{
+                active_links: number;
+                closed_due_links: number;
+                review_obligations: number;
+                retain_until: number | null;
+            }>();
+        },
+        readAttachmentSets126: (facts: {
+            now: number;
+            arg2: number;
+        }) => {
+            return native('RD_FILES_DRAFT_SET_TARGETS', [facts.now, facts.arg2], undefined).all<{
+                company_id: string;
+                target_id: string;
+            }>();
+        },
+        readAttachments138: (facts: {
+            now: number;
+        }) => {
+            return nativeFilesReadAll<{id:string}>('RD_FILES_ORPHAN_CLEANUP_CANDIDATES',[facts.now, facts.now],db);;
+        },
+        lock139: (facts: {
+            arg1: string;
+        }) => { return advisory(facts.arg1); },
+        lock140: () => { return nativeFilesRead('RD_FILES_LEGAL_ADVISORY', [], db).then(() => ({ results: [] as Record<string, unknown>[] })); },
+        readAttachments141: (facts: {
+            id: string;
+        }) => { return native('RD_FILES_ATTACHMENT_AVAILABLE_LOCK', [facts.id], undefined).first<{
+            id: string;
+        }>(); },
+        readAttachments142: (facts: {
+            now: number;
+            id: string;
+        }) => { return nativeWrite('SR_051', [facts.now, facts.id]).withContext({db}).first<{
+            company_id: string;
+        }>(); },
+        writeAttachmentStorageLedger143: (facts: {
+            now: number;
+            id: string;
+        }) => { return nativeWrite('SR_052', [facts.now, facts.id]).withContext({db}).run(); },
+        writeAttachmentEvents144: (facts: {
+            arg1: string;
+            company_id: string;
+            id: string;
+            now: number;
+        }) => { return nativeWrite('SR_053', [facts.arg1, facts.company_id, facts.id, facts.now]).withContext({db}).run(); },
+        readAttachments145: () => {
+            return native('RD_FILES_ATTACHMENT_OBJECT_KEYS', [], undefined).all<{
+                id: string;
+                company_id: string;
+                object_key: string;
+                preview_object_key: string | null;
+            }>();
+        },
+        readAttachments148: (facts: {
+            id: string;
+        }) => { return native('RD_FILES_ATTACHMENT_LOCK', [facts.id], undefined).first<{
+            company_id: string;
+            object_key: string;
+            preview_object_key: string | null;
+            source_state: string;
+            legal_hold: number;
+        }>(); },
+        readAttachmentEvents149: (facts: {
+            id: string;
+        }) => { return native('RD_FILES_SOURCE_BYTES_DELETED', [facts.id], undefined).first(); },
+        readAttachmentStorageLedger150: (facts: {
+            id: string;
+        }) => { return native('RD_FILES_LEDGER_OBJECT_KEYS', [facts.id], undefined).all<{
+            object_key: string;
+        }>(); },
+        writeAttachmentEvents151: (facts: {
+            eventId: string;
+            company_id: string;
+            id: string;
+            arg4: number;
+        }) => { return nativeWrite('SR_054', [facts.eventId, facts.company_id, facts.id, facts.arg4]).withContext({db}).run(); },
+        writeAttachmentEvents152: (facts: {
+            arg1: string;
+            id: string;
+            arg3: string;
+            arg4: number;
+        }) => { return nativeWrite('SR_055', [facts.arg1, facts.id, facts.arg3, facts.arg4, facts.id]).withContext({db}).run(); },
+        bindingGuard1: (facts: {
+            commandId: string;
+            step: string;
+            values: (string | number | null)[];
+        }) => nativeFilesGuard('files_guard_binding_sanitization', facts.commandId, facts.step, facts.values),
+        bindingGuard2: (facts: {
+            commandId: string;
+            step: string;
+            values: (string | number | null)[];
+            historicalLeave: boolean;
+        }) => nativeFilesGuard(facts.historicalLeave ? 'files_guard_binding_set_version_le' : 'files_guard_binding_set_version', facts.commandId, facts.step, facts.values),
+        bindingGuard3: (facts: {
+            commandId: string;
+            step: string;
+            values: (string | number | null)[];
+        }) => nativeFilesGuard('files_guard_binding_link_attachment', facts.commandId, facts.step, facts.values) };
+}

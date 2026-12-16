@@ -1,0 +1,1 @@
+export {lockBenefitPeoplePackageObligationSources,assertBenefitPeoplePackageObligationSources,benefitPeoplePackageObligations} from "@erpx/people-payroll-server/adapters/benefits-package-obligations";

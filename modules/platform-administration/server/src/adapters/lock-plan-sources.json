@@ -1,0 +1,9 @@
+{
+  "pl_lock_scheduled_release_sources": "LOCK TABLE company_release_acceptances,company_release_gate_reviews,company_release_revisions,company_legal_release_revisions,engineering_verification_contexts IN SHARE MODE",
+  "pl_lock_release_attachment_sources": "LOCK TABLE company_release_acceptances,company_release_gate_reviews,company_release_events,company_release_revisions IN SHARE ROW EXCLUSIVE MODE",
+  "pl_lock_release_row": "SELECT id FROM company_release_acceptances WHERE company_id=? AND id=? FOR UPDATE",
+  "pl_lock_release_revision_share": "SELECT revision FROM company_release_revisions WHERE company_id=? FOR SHARE",
+  "pl_lock_legal_release_revision_share": "SELECT revision FROM company_legal_release_revisions WHERE company_id=? FOR SHARE",
+  "pl_lock_release_acceptance_share": "SELECT id FROM company_release_acceptances WHERE id=? FOR SHARE",
+  "pl_lock_engineering_reply": "SELECT company_id FROM engineering_verification_contexts WHERE company_id=? FOR SHARE"
+}

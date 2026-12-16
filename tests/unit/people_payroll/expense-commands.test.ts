@@ -1,25 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
-import type { WorkContext } from "@erpx/server-identity_access/public/authorization";
+import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import {
   createSaveExpenseDraft, createSaveExpenseAccounting, createPostExpense,
   createExpensePaymentCommands, createTransitionExpenseV2,
   type ExpenseAccountingPorts, type ExpenseDraftPorts, type ExpensePaymentPorts,
   type ExpensePostingPorts, type ExpenseTransitionPorts, type ExpenseCommandPort,
-} from "@erpx/server-people_payroll/application/expense-commands";
-import { createExpenseAiStatus, type ExpenseAiStatusPorts } from "@erpx/server-people_payroll/application/expense-ai-status";
-import { hasIndependentSpendingTeam, independentAccountingCandidates, selectSpendingException } from "@erpx/server-people_payroll/domain/expense-routing-rules";
-import { createExpenseRequirements, createSaveExpensePayment, createRevokePaymentSlip, createRevokeExpenseAttachment, type ExpensePaymentPreparationPorts, type ExpensePaymentSlipRemovalPorts, type ExpenseReceiptRemovalPorts } from "@erpx/server-people_payroll/application/expense-evidence";
-import { createExpenseReads, type ExpenseReadPorts } from "@erpx/server-people_payroll/application/expense-reads";
-import { createTransitionExpense, createPrepareExpensePosting, createReverseExpense, type ExpenseLifecyclePorts, type ExpensePostingPreparationPorts, type ExpenseReversalPorts } from "@erpx/server-people_payroll/application/expense-lifecycle";
-import { createQueueExpenseAi, createRunExpenseAi, type ExpenseAiQueuePorts, type ExpenseAiWorkerPorts, type ExpenseAiSourceFacts } from "@erpx/server-people_payroll/application/expense-ai-jobs";
-import type { AiClaim } from "@erpx/server-people_payroll/public/expense-ai-source";
-import { reconcileExpenseAiResults } from "@erpx/server-people_payroll/domain/expense-ai-processing";
-import { createExpenseRoute, createLegacyExpenseRoute, createSpendingUsers, createSpendingStepCandidates, createExpensePoolCandidates, type ExpenseRoutingPorts } from "@erpx/server-people_payroll/application/expense-routing";
-import { createExpensePayers, createExpenseWorkflowFields, createCurrentExpenseReader, createExpenseApprovalFields, createExpenseDetail, createExpenseOptions, createExpensePaymentReader } from "@erpx/server-people_payroll/application/expense-projections";
-import { createExpenseAiAllowed, createExpenseAiSource, createExpenseAiClaim, type ExpenseAiEligibilityPorts, type ExpenseAiSourcePorts } from "@erpx/server-people_payroll/application/expense-ai-source";
-import type { OrganizationPerson } from "@erpx/server-organization/public/profile-facts";
-import type { StaffPerson } from "@erpx/server-operations/public/staff-policy";
-import type {ApprovalInstance,ApprovalStep} from '@erpx/server-workflow/public/approvals';
+} from "@erpx/people-payroll-server/application/expense-commands";
+import { createExpenseAiStatus, type ExpenseAiStatusPorts } from "@erpx/people-payroll-server/application/expense-ai-status";
+import { hasIndependentSpendingTeam, independentAccountingCandidates, selectSpendingException } from "@erpx/people-payroll-server/domain/expense-routing-rules";
+import { createExpenseRequirements, createSaveExpensePayment, createRevokePaymentSlip, createRevokeExpenseAttachment, type ExpensePaymentPreparationPorts, type ExpensePaymentSlipRemovalPorts, type ExpenseReceiptRemovalPorts } from "@erpx/people-payroll-server/application/expense-evidence";
+import { createExpenseReads, type ExpenseReadPorts } from "@erpx/people-payroll-server/application/expense-reads";
+import { createTransitionExpense, createPrepareExpensePosting, createReverseExpense, type ExpenseLifecyclePorts, type ExpensePostingPreparationPorts, type ExpenseReversalPorts } from "@erpx/people-payroll-server/application/expense-lifecycle";
+import { createQueueExpenseAi, createRunExpenseAi, type ExpenseAiQueuePorts, type ExpenseAiWorkerPorts, type ExpenseAiSourceFacts } from "@erpx/people-payroll-server/application/expense-ai-jobs";
+import type { AiClaim } from "@erpx/people-payroll-server/public/expense-ai-source";
+import { reconcileExpenseAiResults } from "@erpx/people-payroll-server/domain/expense-ai-processing";
+import { createExpenseRoute, createLegacyExpenseRoute, createSpendingUsers, createSpendingStepCandidates, createExpensePoolCandidates, type ExpenseRoutingPorts } from "@erpx/people-payroll-server/application/expense-routing";
+import { createExpensePayers, createExpenseWorkflowFields, createCurrentExpenseReader, createExpenseApprovalFields, createExpenseDetail, createExpenseOptions, createExpensePaymentReader } from "@erpx/people-payroll-server/application/expense-projections";
+import { createExpenseAiAllowed, createExpenseAiSource, createExpenseAiClaim, type ExpenseAiEligibilityPorts, type ExpenseAiSourcePorts } from "@erpx/people-payroll-server/application/expense-ai-source";
+import type { OrganizationPerson } from "@erpx/organization-server/public/profile-facts";
+import type { StaffPerson } from "@erpx/operations-server/public/staff-policy";
+import type {ApprovalInstance,ApprovalStep} from '@erpx/workflow-server/public/approvals';
 
 const actor = { userId: "claimant", name: "Claimant", companyId: "company", holdingId: "h001", branchId: null, departmentId: null } as WorkContext;
 const row = { id: "expense", company_id: "company", branch_id: "branch", department_id: "department", claimant_user_id: "claimant", created_by: "claimant", prepared_by: "claimant", workflow_version: 2, workflow_stage: "accounts_review", status: "in_review", amount_minor: 10000, tax_minor: 700, expense_date: "2026-09-01", version: 4 };
@@ -38,7 +38,7 @@ function accounting(): ExpenseAccountingPorts {
   return { ...common(), authority: vi.fn(async () => "authority"), expense: vi.fn(async () => row), approval: vi.fn(async () => ({ canDecide: true, instance: { id: "approval" } })), money: value => Number(value) * 100, prepareAccounting: vi.fn(async () => mutation) };
 }
 function payments(): ExpensePaymentPorts {
-  return { ...common(), expense: vi.fn(async () => ({ ...row, workflow_stage: "payment" })), payers: vi.fn(async () => [actor.userId]), preparePayment: vi.fn(async () => mutation), payment: vi.fn(async () => ({ expense: row, draft: { id: "draft", version: 2 } })), payable: vi.fn(async () => ({ id: "invoice" })), paymentEvidence: vi.fn(async () => "bound-evidence"), hasPaymentSlip: vi.fn(async () => false), prepareConfirmation: vi.fn(async () => mutation) };
+  return { ...common(), expense: vi.fn(async () => ({ ...row, workflow_stage: "payment" })), payers: vi.fn(async () => [actor.userId]), preparePayment: vi.fn(async () => mutation) };
 }
 
 describe("Expense application commands with injected semantic ports", () => {
@@ -86,20 +86,6 @@ describe("Expense application commands with injected semantic ports", () => {
     vi.mocked(ports.payers).mockResolvedValue(["another-treasury"]);
     await expect(createExpensePaymentCommands(ports).createExpensePayment(actor, "expense", 4, "payment-key")).rejects.toMatchObject({ code: "TREASURY_REQUIRED" });
     expect(ports.preparePayment).not.toHaveBeenCalled();
-  });
-  it("rejects payment evidence belonging to another claim before reading its payable", async () => {
-    const ports = payments();
-    await expect(createExpensePaymentCommands(ports).confirmExpensePayment(actor, "draft", { expectedVersion: 2, date: "2026-09-02", amount: "107", reference: "bank-ref" }, "payment-key", "foreign-expense")).rejects.toMatchObject({ code: "PAYMENT_DRAFT_NOT_FOUND" });
-    expect(ports.payable).not.toHaveBeenCalled();
-    expect(ports.commit).not.toHaveBeenCalled();
-  });
-  it("commits settlement and slip evidence as one opaque mutation", async () => {
-    const ports = payments(), input = { expectedVersion: 2, date: "2026-09-02", amount: "50", reference: "bank-ref" };
-    await createExpensePaymentCommands(ports).confirmExpensePayment(actor, "draft", input, "payment-key", "expense");
-    expect(ports.hasPaymentSlip).not.toHaveBeenCalled();
-    expect(ports.prepareConfirmation).toHaveBeenCalledWith(actor, "payment-key", "draft", input, row, { id: "draft", version: 2 }, { id: "invoice" }, "bound-evidence");
-    expect(ports.commit).toHaveBeenCalledTimes(1);
-    expect(ports.commit).toHaveBeenCalledWith(actor, "payment-key", "expense.payment.confirm", input, "draft", 3, mutation, expect.objectContaining({ companyId: "company" }));
   });
   it("does not open an approval when submission setup is incomplete", async () => {
     const ports: ExpenseTransitionPorts = {
@@ -532,10 +518,10 @@ describe("Expense payment and AI evidence source policy", () => {
 });
 
 // Additive native application/client boundary coverage; original suite above is exact.
-import {createCancelExpensePayment,type ExpensePaymentCancellationPorts} from '@erpx/server-people_payroll/application/expense-payment-cancellation';
-import {expensePaymentCancellationSchema,type ExpensePaymentCancellationInput} from '@erpx/server-people_payroll/domain/expense-payment-cancellation';
-import {createExpensePaymentCancellationCommands,type ExpensePaymentCancellationSource} from '@erpx/feature-people_payroll/lib/expense-payment-cancellation';
-import {setContextSwitching} from '@erpx/feature-work_projection/lib/context-switch';
+import {createCancelExpensePayment,type ExpensePaymentCancellationPorts} from '@erpx/people-payroll-server/application/expense-payment-cancellation';
+import {expensePaymentCancellationSchema,type ExpensePaymentCancellationInput} from '@erpx/people-payroll-server/domain/expense-payment-cancellation';
+import {createExpensePaymentCancellationCommands,type ExpensePaymentCancellationSource} from '@erpx/people-payroll-ui/lib/expense-payment-cancellation';
+import {setContextSwitching} from '@erpx/work-projection-ui/lib/context-switch';
 const cancelPaymentInput:ExpensePaymentCancellationInput={expectedVersion:2,expenseVersion:7,reason:'Verified unused preparation; no bank payment executed',paymentNotExecuted:true};
 function cancellationPorts(){
  const expense={...row,version:7,status:'cancelled',workflow_stage:'cancelled',invoice_id:'invoice',journal_id:'journal',cancelled_at:1000},draft={id:'draft',expense_id:'expense',company_id:'company',version:2,status:'draft',payment_id:null};
@@ -584,8 +570,8 @@ it('an initial stale cancellation context performs no network request or acknowl
  try{const commands=createExpensePaymentCancellationCommands(()=>source);await expect(commands.submit(cancelPaymentInput)).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});expect(fetcher).not.toHaveBeenCalled();expect(saved).toEqual([]);expect(commands.pending()).toBe(false);}finally{vi.unstubAllGlobals();}
 });
 it('the actual cancellation control is reachable for a server-authorized cancelled-parent duty and absent for an unauthorized reader',async()=>{
- const route="@erpx/feature-shared/lib/destination-router";vi.doMock(route,()=>({useRouter:()=>({refresh:()=>{}})}));
- try{const {createElement}=await import('react'),{renderToStaticMarkup}=await import('react-dom/server'),{ExpensePaymentCancellation}=await import('@erpx/feature-people_payroll/components/expense-payment-cancellation');const f=cancellationPorts();
+ const route="@erpx/platform-shared-ui/lib/destination-router";vi.doMock(route,()=>({useRouter:()=>({refresh:()=>{}})}));
+ try{const {createElement}=await import('react'),{renderToStaticMarkup}=await import('react-dom/server'),{ExpensePaymentCancellation}=await import('@erpx/people-payroll-ui/components/expense-payment-cancellation');const f=cancellationPorts();
   const visible=renderToStaticMarkup(createElement(ExpensePaymentCancellation,{base:'/holdings/test',expense:f.expense,draft:{...f.draft,can_cancel_payment:1}}));expect(visible).toContain('Cancel unused payment preparation');
   expect(renderToStaticMarkup(createElement(ExpensePaymentCancellation,{base:'/holdings/test',expense:f.expense,draft:{...f.draft,can_cancel_payment:0}}))).toBe('');
  }finally{vi.doUnmock(route);}

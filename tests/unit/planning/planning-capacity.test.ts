@@ -1,6 +1,9 @@
-import { expect, it } from "vitest";
-import { createCapacityPlanner, type CapacityRepository } from "@erpx/server-planning/application/capacity";
-import type { CapacityOperation } from "@erpx/server-planning/domain/capacity";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { createCapacityPlanner } from "@erpx/planning-server/application/capacity";
+type CapacityRepository = Parameters<typeof createCapacityPlanner>[0]["repository"];
+import type { CapacityOperation } from "@erpx/planning-server/domain/capacity";
 
 const operation = (overrides: Partial<CapacityOperation> = {}): CapacityOperation => ({ id: "cut", name: "Cut", resource_id: "machine", status: "active", branch_id: "branch", setup_minutes: 15, run_minutes_per_batch: 100, work_weekdays_json: "[1,2,3,4,5]", daily_minutes: 120, resource_version: 7, ...overrides });
 const input = { specificationId: "spec", branchId: "branch", factor: 1.5, startDate: "2026-10-02", dueDate: "2026-10-04" };
@@ -27,4 +30,37 @@ it("rejects stale resource eligibility and unavailable capacity; an unconfigured
   await expect(planner([operation({ branch_id: "foreign" })])("company", input)).rejects.toThrow("PLANNING_RESOURCE_CHANGED");
   await expect(planner([operation({ daily_minutes: 0 })])("company", input)).rejects.toThrow("PLANNING_CAPACITY_UNAVAILABLE");
   await expect(planner([])("company", input)).resolves.toBeNull();
+});
+
+describe("planning metric native registry cutover", () => {
+  const source = (path: string) => resolve(process.cwd(), path);
+  it("dispatches the census kinds with the exact enforced-mode gate and no TS SQL", async () => {
+    const { readExecutiveMetricProjection } = await import("@erpx/planning-server/adapters/executive-metric-projections");
+    expect(typeof readExecutiveMetricProjection).toBe("function");
+    const text = readFileSync(source("modules/planning/server/src/adapters/executive-metric-projections.ts"), "utf8");
+    expect(text.match(/\.prepare\(/g) ?? []).toHaveLength(0);
+    expect(text).not.toContain("planningBranchDisplayLabelSql");
+    expect(text).not.toContain("metricLabelCountProjection");
+    expect(text).toContain("execMetricKind(id, breakdown, enforced)");
+    expect(text).toContain('await manufacturingPackageEnforcementMode() === "enforced"');
+    expect(text).toContain("[...(enforced ? [a.departmentId, a.assignmentId, a.userId, a.role] : []), a.companyId, a.branchId, a.branchId, f.from, f.to]");
+    expect(text.match(/await requireManufacturingPurchasedRead/g) ?? []).toHaveLength(2);
+    expect(text).not.toContain("manufacturingMetricSource");
+    expect(text.match(/SELECT/g) ?? []).toHaveLength(0);
+    expect(text).toContain("nativePlanningPlan(kind, values)");
+    for (const kind of [
+      "executive-metrics.planning-shortage-scenarios.open.month", "executive-metrics.planning-shortage-scenarios.open.status", "executive-metrics.planning-shortage-scenarios.open.branch",
+      "executive-metrics.proposed-planning-recommendations.open.month", "executive-metrics.proposed-planning-recommendations.open.status", "executive-metrics.proposed-planning-recommendations.open.branch",
+      "executive-metrics.capacity-feasible-recommendations.open.month", "executive-metrics.capacity-feasible-recommendations.open.status", "executive-metrics.capacity-feasible-recommendations.open.branch",
+      "executive-metrics.planning-shortage-scenarios.enforced.month", "executive-metrics.planning-shortage-scenarios.enforced.status", "executive-metrics.planning-shortage-scenarios.enforced.branch",
+      "executive-metrics.proposed-planning-recommendations.enforced.month", "executive-metrics.proposed-planning-recommendations.enforced.status", "executive-metrics.proposed-planning-recommendations.enforced.branch",
+      "executive-metrics.capacity-feasible-recommendations.enforced.month", "executive-metrics.capacity-feasible-recommendations.enforced.status", "executive-metrics.capacity-feasible-recommendations.enforced.branch",
+    ]) expect(text).toContain(kind);
+  });
+  it("registers the branch label in exactly the six branch variants of the Rust tail registry", () => {
+    const registry = readFileSync(source("modules/planning/server/src/public/read_source.rs"), "utf8");
+    expect(registry.match(/executive-metrics\./g) ?? []).toHaveLength(18);
+    expect(registry.match(/SELECT n\.display_name FROM/g) ?? []).toHaveLength(6);
+    expect(registry).toContain("assert_eq!(TAIL_PLANS.len(), 30);");
+  });
 });

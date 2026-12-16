@@ -1,0 +1,755 @@
+[package]
+name = "erpx-platform-composition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["../../fixtures/field_service/service-count-generic-action-zod-oracle.v1.json", "../../scripts/testing/fixtures/generate-service-count-generic-action-zod-oracle.ts", "../../scripts/testing/fixtures/generate-service-count-update-zod-oracle.ts", "../../fixtures/field_service/service-count-update-zod-oracle.v1.json", "../../scripts/docs/export-field-service-initial-count-contracts.rs", "../../scripts/docs/generate-field-service-initial-count-contracts.ts", "../contracts/src/field-service-initial-count.generated.ts", "../../docs/contracts/next/field-service-initial-count.openapi.generated.json", "../../scripts/docs/export-directory-source-contracts.rs", "../../scripts/docs/generate-directory-source-contracts.ts", "../contracts/src/directory-source-admin.generated.ts", "../../docs/contracts/next/directory-source-admin.openapi.generated.json", "../../scripts/testing/fixtures/generate-directory-review-reason-oracle.ts", "../../tests/support/files/system-scan-facts.rs", "../../tests/support/files/files-held-tool.rs", "../../scripts/docs/export-finance-journal-read-contracts.rs", "../../scripts/docs/generate-finance-journal-read-contracts.ts", "../contracts/src/finance-journal-read.generated.ts", "../../docs/contracts/next/finance-journal-read.openapi.generated.json", "../../tests/support/finance/native-journal-client.mjs", "../../fixtures/field_service/rust-http", "../runtime/server/src/adapters/http.ts", "../shared/server/src/domain/error.ts", "../shared/server/src/domain/consumption-lot.ts", "../../modules/workflow/server/src/application/commands.ts", "../../modules/workflow/server/src/domain/commands.ts", "../../modules/identity-access/ui/src/lib/guest-account-compat.ts", "../../modules/manage-erpx/server/src/adapters/public-origin.ts", "../../modules/manage-erpx/server/src/domain/public-origin.ts", "../../modules/field-service/ui/src/lib/command.ts", "../../modules/work-projection/ui/src/lib/work-fetch.ts", "../contracts/src/holding-fetch.ts", "../../scripts/docs/export-commercial-service-contracts.rs", "../../scripts/docs/generate-commercial-service-contracts.ts", "../contracts/src/commercial-service.generated.ts", "../../docs/contracts/next/commercial-service.openapi.generated.json"]
+
+[features]
+default = ["existing-business"]
+field-service = ["dep:base64", "dep:time", "dep:erpx-work-projection-server", "dep:erpx-pos-server", "dep:erpx-operations-server", "dep:erpx-manage-erpx-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server", "dep:erpx-records-server", "dep:erpx-learning-server", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server"]
+field-service-http = ["field-service"]
+existing-business = ["dep:ring", "field-service", "erpx-legal-server/trust-materials", "dep:erpx-brand-server", "finance-field-write", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-manage-erpx-server", "dep:erpx-records-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-maintenance-server", "dep:erpx-manufacturing-server", "dep:erpx-marketing-server", "dep:erpx-customer-360-server", "dep:erpx-customer-authority-server", "dep:erpx-ecommerce-server", "dep:erpx-talent-server", "dep:erpx-sales-server", "dep:erpx-benefits-server", "dep:erpx-learning-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-legal-server", "erpx-collaboration-server/push-provider", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server"]
+module-example = []
+records-command = ["dep:erpx-records-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector"]
+field-push-worker = ["field-service", "erpx-collaboration-server/push-provider"]
+files-scan-worker = ["field-service", "erpx-files-server/preview-provider"]
+position-gpo-connector = ["existing-business", "erpx-identity-access-server/position-gpo-connector"]
+directory-ldaps = ["existing-business", "erpx-identity-access-server/directory-ldaps"]
+contracts = ["erpx-commercial-server/contracts", "existing-business", "dep:ts-rs", "dep:utoipa", "erpx-finance-server/contracts", "erpx-field-service-server/contracts", "erpx-identity-access-server/contracts", "erpx-work-projection-server/contracts"]
+finance-field-read = ["field-service-http"]
+finance-field-write = ["finance-field-read"]
+private-field-api = ["finance-field-write", "position-gpo-connector"]
+private-development-api = ["private-field-api", "existing-business", "business-http"]
+production-api = ["private-field-api", "existing-business", "business-http"]
+business-http = ["existing-business", "legal-queue", "field-service-http"]
+legal-queue = ["existing-business", ]
+legal-pdf-worker = ["existing-business", "erpx-legal-server/pdf-verifier"]
+legal-document-worker = ["existing-business", "erpx-legal-server/document-provider"]
+legal-processing-worker = ["existing-business", "legal-pdf-worker","legal-document-worker"]
+
+[[bin]]
+name = "erpx-server"
+path = "src/main.rs"
+
+[dependencies]
+erpx-work-projection-server = { workspace = true, optional = true }
+erpx-brand-server = { workspace = true, optional = true }
+erpx-pos-server = { workspace = true, optional = true }
+erpx-operations-server = { workspace = true, optional = true }
+erpx-manage-erpx-server = { workspace = true, optional = true }
+erpx-organization-server = { workspace = true, optional = true }
+erpx-quality-server = { workspace = true, optional = true }
+erpx-billing-server = { workspace = true, optional = true }
+erpx-crm-server = { workspace = true, optional = true }
+erpx-procurement-server = { workspace = true, optional = true }
+erpx-projects-server = { workspace = true, optional = true }
+erpx-field-service-server = { workspace = true, optional = true }
+erpx-support-server = { workspace = true, optional = true }
+erpx-assets-server = { workspace = true, optional = true }
+erpx-collaboration-server = { workspace = true, optional = true }
+erpx-commerce-server = { workspace = true, optional = true }
+erpx-inventory-server = { workspace = true, optional = true }
+erpx-maintenance-server = { workspace = true, optional = true }
+erpx-manufacturing-server = { workspace = true, optional = true }
+erpx-planning-server = { workspace = true }
+erpx-agent-server = { workspace = true }
+erpx-marketing-server = { workspace = true, optional = true }
+erpx-customer-360-server = { workspace = true, optional = true }
+erpx-customer-authority-server = { workspace = true, optional = true }
+erpx-ecommerce-server = { workspace = true, optional = true }
+erpx-talent-server = { workspace = true, optional = true }
+erpx-sales-server = { workspace = true, optional = true }
+ts-rs = { workspace = true, optional = true }
+utoipa = { workspace = true, optional = true }
+erpx-people-payroll-server = { workspace = true, optional = true }
+erpx-platform-runtime-server.workspace = true
+erpx-workflow-server = { workspace = true, optional = true }
+erpx-platform-shared-server.workspace = true
+erpx-identity-access-server = { workspace = true, optional = true }
+erpx-legal-server = { workspace = true, optional = true }
+erpx-files-server = { workspace = true, optional = true }
+erpx-records-server = { workspace = true, optional = true }
+erpx-learning-server = { workspace = true, optional = true }
+erpx-finance-server = { workspace = true, optional = true }
+erpx-commercial-server = { workspace = true, optional = true }
+erpx-platform-administration-server = { workspace = true, optional = true }
+erpx-pms-server = { workspace = true, optional = true }
+erpx-benefits-server = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+sqlx.workspace = true
+axum.workspace = true
+tower.workspace = true
+url.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+tracing.workspace = true
+nix.workspace = true
+reqwest.workspace = true
+ring = { workspace = true, optional = true }
+rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+tracing.workspace = true
+bytes.workspace = true
+ldap3_proto.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+time.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "composition"
+path = "../../tests/unit/shared.architecture/rust-composition.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "jobs_projection_postgres"
+path = "../../tests/integration/shared.runtime/rust-jobs-projection-postgres.test.rs"
+required-features = ["private-development-api"]
+
+[[test]]
+name = "legal_queued_authority"
+path = "../../tests/integration/legal/rust-queued-authority-composition.test.rs"
+required-features = ["legal-pdf-worker", "legal-document-worker", "legal-queue"]
+
+[[test]]
+name = "legal_worker_bootstrap"
+path = "../../tests/unit/legal/rust-worker-bootstrap.test.rs"
+required-features = ["legal-document-worker"]
+
+[[test]]
+name = "legal_worker_provider"
+path = "../../tests/provider/legal/rust-worker-bootstrap.test.rs"
+required-features = ["legal-pdf-worker", "legal-document-worker", "legal-queue"]
+
+[[test]]
+name = "maintenance_settlement_references"
+path = "../../tests/integration/maintenance/rust-settlement-references-postgres.test.rs"
+required-features = ["existing-business"]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "generic_payment_http_postgres"
+path = "../../tests/integration/finance/rust-generic-payment-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "bank_reconciliation_http_postgres"
+path = "../../tests/integration/finance/rust-bank-reconciliation-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "bank_reconciliation_postgres"
+path = "../../tests/integration/finance/rust-bank-reconciliation-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "bank_workspace_postgres"
+path = "../../tests/integration/finance/rust-bank-workspace-postgres.test.rs"
+# The target imports private_development_api, which src/lib.rs gates behind
+# private-field-api. Declaring only existing-business let a plain workspace
+# build compile the target and fail E0432; required-features is an AND gate, so
+# listing both keeps the registered suite (which enables both) building it while
+# a default-feature workspace build skips it.
+required-features = ["existing-business", "private-field-api"]
+
+[[test]]
+name = "organization_http_postgres"
+path = "../../tests/integration/organization/rust-organization-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "supplier_promise_staged_composition_postgres"
+path = "../../tests/integration/procurement/rust-supplier-promise-staged-composition-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "marketing_work_context_postgres"
+path = "../../tests/integration/marketing/rust-marketing-work-context-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "customer_360_final_root_timeline_postgres"
+path = "../../tests/integration/customer_360/rust-customer-final-root-timeline-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "portal_mode"
+path = "../../tests/integration/customer_360/rust-portal-mode.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "portal_lock_chain_postgres"
+path = "../../tests/integration/customer_360/rust-portal-lock-chain-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "portal_command_owner_composition_postgres"
+path = "../../tests/integration/customer_360/rust-portal-command-owner-composition-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "portal_control_holding_lease_postgres"
+path = "../../tests/integration/customer_360/rust-portal-control-holding-lease-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "portal_notification_owner_composition_postgres"
+path = "../../tests/integration/customer_360/rust-portal-notification-owner-composition-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "payroll_history_http_postgres"
+path = "../../tests/integration/people_payroll/rust-payroll-history-http-postgres.test.rs"
+required-features = ["business-http"]
+
+[[test]]
+name = "inventory_landed_cost_http_postgres"
+path = "../../tests/integration/inventory/rust-inventory-landed-cost-http-postgres.test.rs"
+required-features = ["business-http"]
+
+[[test]]
+name = "inventory_stock_http_postgres"
+path = "../../tests/integration/inventory/rust-inventory-stock-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "asset_cost_composition_postgres"
+path = "../../tests/integration/assets/rust-asset-cost-composition-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "project_read_purchase_postgres"
+path = "../../tests/integration/projects/rust-project-read-purchase-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "brand_identity_http_postgres"
+path = "../../tests/integration/brand/rust-brand-identity-http-postgres.test.rs"
+# Same gate as bank_workspace_postgres: the target imports private_development_api
+# behind private-field-api, and its registered suite already enables both features.
+required-features = ["existing-business", "private-field-api"]
+
+[[test]]
+name = "generic_payment_postgres"
+path = "../../tests/integration/finance/rust-generic-payment-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "payment_correction_postgres"
+path = "../../tests/integration/finance/rust-payment-correction-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_ticket_read_postgres"
+path = "../../tests/integration/support/rust-support-ticket-read-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_sla_alert_work_postgres"
+path = "../../tests/integration/support/rust-support-sla-alert-work-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "finance_root_r3_postgres"
+path = "../../tests/integration/finance/rust-finance-root-r3-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "finance_journal_review"
+path = "../../tests/integration/finance/rust-journal-review-composition.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "business_http_postgres"
+path = "../../tests/integration/finance/rust-business-http-postgres.test.rs"
+required-features = ["business-http"]
+
+[[test]]
+name = "private_development_api"
+path = "../../tests/unit/identity_access/rust-private-development-api.test.rs"
+required-features = ["private-development-api"]
+
+[[test]]
+name = "private_session_api_postgres"
+path = "../../tests/integration/identity_access/rust-private-session-api-postgres.test.rs"
+required-features = ["private-development-api"]
+
+[[test]]
+name = "private_session_http_provider"
+path = "../../tests/provider/identity_access/rust-native-session-http.test.rs"
+required-features = ["private-development-api"]
+
+[[example]]
+name = "export-finance-journal-read-contracts"
+path = "../../scripts/docs/export-finance-journal-read-contracts.rs"
+required-features = ["contracts"]
+
+[[test]]
+name = "finance_journal_detail_postgres"
+path = "../../tests/integration/finance/rust-journal-detail-postgres.test.rs"
+required-features = ["business-http"]
+
+[[test]]
+name = "finance_journal_detail_http_provider"
+path = "../../tests/provider/finance/rust-journal-detail-http.test.rs"
+required-features = ["business-http"]
+
+[[test]]
+name = "finance_directory_composition"
+path = "../../tests/integration/finance/rust-directory-journal-composition.test.rs"
+required-features = ["business-http", "directory-ldaps"]
+
+[[test]]
+name = "work_source"
+path = "../../tests/integration/maintenance/rust-work-source-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "crm_recipient_composition_postgres"
+path = "../../tests/integration/crm/rust-crm-recipient-composition-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "issue_part_command"
+path = "../../tests/integration/maintenance/rust-issue-part-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "directory_source_admin_postgres"
+path = "../../tests/integration/identity_access/rust-directory-source-admin-postgres.test.rs"
+required-features = ["directory-ldaps"]
+
+[[test]]
+name = "finance_maintenance_parts_postgres"
+path = "../../tests/integration/finance/rust-maintenance-parts-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "files_system_scan_postgres"
+path = "../../tests/integration/files/rust-system-scan-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "files_system_scan_provider"
+path = "../../tests/provider/files/rust-system-scan-provider.test.rs"
+required-features = ["files-scan-worker", "contracts"]
+
+[[bin]]
+name = "erpx-files-scan-held-tool"
+path = "../../tests/support/files/files-held-tool.rs"
+required-features = ["files-scan-worker", "contracts"]
+
+[[test]]
+name = "maintenance_transitions"
+path = "../../tests/integration/maintenance/rust-transitions-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[example]]
+name = "export-directory-source-contracts"
+path = "../../scripts/docs/export-directory-source-contracts.rs"
+required-features = ["contracts", "directory-ldaps"]
+
+[[test]]
+name = "directory_source_http_postgres"
+path = "../../tests/integration/identity_access/rust-directory-source-http-postgres.test.rs"
+required-features = ["business-http", "directory-ldaps"]
+
+[[test]]
+name="field_service_parts_postgres"
+path="../../tests/integration/field_service/rust-parts-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "field_service_http_parity"
+path = "../../tests/unit/field_service/rust-http-parity.test.rs"
+required-features = ["business-http"]
+
+[[test]]
+name = "field_service_http_parity_postgres"
+path = "../../tests/integration/field_service/rust-http-parity-postgres.test.rs"
+required-features = ["finance-field-write"]
+
+[[example]]
+name = "native-finance-development"
+path = "../../scripts/seed/native-finance-development.rs"
+required-features = ["private-development-api"]
+
+[[example]]
+name = "export-finance-journal-post-contracts"
+path = "../../scripts/docs/export-finance-journal-post-contracts.rs"
+required-features = ["contracts"]
+
+[[example]]
+name = "export-finance-journal-create-contracts"
+path = "../../scripts/docs/export-finance-journal-create-contracts.rs"
+required-features = ["contracts"]
+
+[[example]]
+name = "export-finance-journal-edit-contracts"
+path = "../../scripts/docs/export-finance-journal-edit-contracts.rs"
+required-features = ["contracts"]
+
+[[example]]
+name = "export-field-service-reserve-contracts"
+path = "../../scripts/docs/export-field-service-reserve-contracts.rs"
+required-features = ["contracts"]
+
+[[example]]
+name = "native-field-service-development"
+path = "../../scripts/seed/native-field-service-development.rs"
+required-features = ["private-development-api"]
+
+[[example]]
+name = "export-field-attachment-contracts"
+path = "../../scripts/docs/export-field-attachment-contracts.rs"
+required-features = ["contracts"]
+
+[[test]]
+name = "module_assembly"
+path = "../../tests/unit/shared.architecture/rust-module-assembly.test.rs"
+
+[[test]]
+name = "private_field_only_postgres"
+path = "../../tests/integration/field_service/rust-private-field-only-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "service_initial_physical_stock_postgres"
+path = "../../tests/integration/field_service/rust-service-initial-physical-stock-postgres.test.rs"
+required-features = ["field-service"]
+
+[[example]]
+name = "export-field-service-initial-count-contracts"
+path = "../../scripts/docs/export-field-service-initial-count-contracts.rs"
+required-features = ["contracts"]
+
+[[test]]
+name = "field_files_intake_postgres"
+path = "../../tests/integration/field_service/rust-files-intake-postgres.test.rs"
+required-features = ["field-service"]
+
+[[test]]
+name = "field_files_intake_owner_proof_postgres"
+path = "../../tests/integration/field_service/rust-files-intake-owner-proof-postgres.test.rs"
+required-features = ["field-service"]
+
+[[test]]
+name = "field_files_intake_command_postgres"
+path = "../../tests/integration/field_service/rust-files-intake-command-postgres.test.rs"
+required-features = ["field-service"]
+
+[[test]]
+name = "service_initial_count_update_postgres"
+path = "../../tests/integration/field_service/rust-service-initial-count-update-postgres.test.rs"
+required-features = ["field-service-http", "existing-business"]
+
+[[test]]
+name = "service_count_outbox_postgres"
+path = "../../tests/integration/workflow/rust-service-count-outbox-postgres.test.rs"
+required-features = ["field-service"]
+
+[[test]]
+name = "service_count_company_postgres"
+path = "../../tests/integration/field_service/rust-service-count-company-postgres.test.rs"
+required-features = ["field-service-http"]
+
+[[test]]
+name = "service_count_worker_cli_postgres"
+path = "../../tests/integration/field_service/rust-service-count-worker-cli-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "field_files_intake_http_postgres"
+path = "../../tests/integration/field_service/rust-files-intake-http-postgres.test.rs"
+required-features = ["field-service-http", "existing-business"]
+
+[[example]]
+name = "export-field-service-attachment-intake-contracts"
+path = "../../scripts/docs/export-field-service-attachment-intake-contracts.rs"
+required-features = ["contracts"]
+
+[[test]]
+name = "files_reservation_postgres"
+path = "../../tests/integration/field_service/rust-files-reservation-postgres.test.rs"
+required-features = ["field-service", "business-http"]
+
+[[test]]
+name = "field_files_private_api_provider"
+path = "../../tests/provider/files/rust-field-files-private-api-provider.test.rs"
+required-features = ["private-field-api", "files-scan-worker"]
+
+[[example]]
+name = "field_files_vitest_held_provider"
+path = "../../tests/support/files/rust-field-files-vitest-held-provider.rs"
+required-features = ["private-field-api", "files-scan-worker", "existing-business"]
+
+[[test]]
+name = "field_collaboration_selected_postgres"
+path = "../../tests/integration/collaboration/rust-field-collaboration-selected-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[example]]
+name = "export-commercial-service-contracts"
+path = "../../scripts/docs/export-commercial-service-contracts.rs"
+required-features = ["contracts", "field-service-http"]
+
+[[test]]
+name = "support_ticket_command_postgres"
+path = "../../tests/integration/support/rust-support-ticket-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_incident_command_postgres"
+path = "../../tests/integration/support/rust-support-incident-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_session_command_postgres"
+path = "../../tests/integration/support/rust-support-session-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "records_write_postgres"
+path = "../../tests/integration/shared.records/rust-record-write-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "records_employee_request_save_postgres"
+path = "../../tests/integration/shared.records/rust-employee-request-save-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "records_employee_request_read_postgres"
+path = "../../tests/integration/shared.records/rust-employee-request-read-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "records_request_ai_queue_status_postgres"
+path = "../../tests/integration/shared.records/rust-request-ai-queue-status-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "native_handover_ack_postgres"
+path = "../../tests/integration/operations/rust-native-handover-ack-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "records_employee_request_preview_postgres"
+path = "../../tests/integration/shared.records/rust-employee-request-preview-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_sla_command_postgres"
+path = "../../tests/integration/support/rust-support-sla-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_evidence_command_postgres"
+path = "../../tests/integration/support/rust-support-evidence-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "ticket_portal_postgres"
+path = "../../tests/integration/support/rust-ticket-portal-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "inventory_reservation_alerts_postgres"
+path = "../../tests/integration/inventory/rust-inventory-reservation-alerts-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "inventory_availability_read_postgres"
+path = "../../tests/integration/inventory/rust-inventory-availability-read-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "inventory_movements_postgres"
+path = "../../tests/integration/inventory/rust-inventory-movements-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "journal_list_postgres"
+path = "../../tests/integration/finance/rust-journal-list-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "sales_invoice_list_postgres"
+path = "../../tests/integration/finance/rust-sales-invoice-list-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "sales_invoice_create_postgres"
+path = "../../tests/integration/finance/rust-sales-invoice-create-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "sales_defaults_postgres"
+path = "../../tests/integration/finance/rust-sales-defaults-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "sales_receipt_postgres"
+path = "../../tests/integration/finance/rust-sales-receipt-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "sales_invoice_edit_postgres"
+path = "../../tests/integration/finance/rust-sales-invoice-edit-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "invoice_read_postgres"
+path = "../../tests/integration/finance/rust-invoice-read-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "finance_setup_postgres"
+path = "../../tests/integration/finance/rust-finance-setup-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "finance_report_postgres"
+path = "../../tests/integration/finance/rust-finance-report-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "finance_opening_postgres"
+path = "../../tests/integration/finance/rust-finance-opening-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "supplier_bill_postgres"
+path = "../../tests/integration/finance/rust-supplier-bill-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "period_close_postgres"
+path = "../../tests/integration/finance/rust-period-close-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "quality_http_postgres"
+path = "../../tests/integration/quality/rust-quality-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "quality_commands_postgres"
+path = "../../tests/integration/quality/rust-quality-commands-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "maintenance_http_postgres"
+path = "../../tests/integration/maintenance/rust-maintenance-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "marketing_lead_http_postgres"
+path = "../../tests/integration/marketing/rust-marketing-lead-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "benefits_command_composed_http_postgres"
+path = "../../tests/integration/benefits/rust-benefits-command-composed-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_command_composed_http_postgres"
+path = "../../tests/integration/pos/rust-pos-command-composed-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_stripe_composed_http_postgres"
+path = "../../tests/integration/pos/rust-pos-stripe-composed-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "quality_count_origin_postgres"
+path = "../../tests/integration/inventory/rust-quality-count-origin-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "quality_count_purchase_http_postgres"
+path = "../../tests/integration/inventory/rust-quality-count-purchase-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "commerce_selected_http_postgres"
+path = "../../tests/integration/commerce/rust-commerce-selected-http-postgres.test.rs"
+required-features = ["existing-business", "private-field-api"]
+
+[[test]]
+name = "rfq_notice_composed_postgres"
+path = "../../tests/integration/procurement/rust-rfq-notice-composed-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "rfq_receipt_composed_postgres"
+path = "../../tests/integration/procurement/rust-rfq-receipt-composed-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "rfq_target_composed_postgres"
+path = "../../tests/integration/procurement/rust-rfq-target-composed-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "rfq_team_handlers_postgres"
+path = "../../tests/integration/procurement/rust-rfq-team-handlers-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "learning_executive_http_postgres"
+path = "../../tests/integration/learning/rust-learning-executive-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "executive_generation_queue_postgres"
+path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "executive_generation_worker_postgres"
+path = "../../tests/integration/shared.executive/rust-executive-generation-worker-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "staff_task_alert_postgres"
+path = "../../tests/integration/operations/rust-staff-task-alert-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[example]]
+name = "staff_task_alert_worker_fixture"
+path = "../../tests/support/operations/rust-staff-task-alert-worker.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "agent_ai_transport_postgres"
+path = "../../tests/integration/agent/rust-agent-ai-transport-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "media_publications_postgres"
+path = "../../tests/integration/files/rust-media-publications-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "generic_bind_parity_postgres"
+path = "../../tests/integration/files/rust-generic-bind-parity.test.rs"
+required-features = ["existing-business"]

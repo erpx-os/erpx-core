@@ -1,0 +1,1 @@
+export {lockManufacturingPackageObligationSources,assertManufacturingPackageObligationSources,manufacturingPackageObligations} from "@erpx/manufacturing-server/adapters/package-obligations";

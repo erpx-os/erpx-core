@@ -1,112 +1,128 @@
-import {afterAll,afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest';
-import {randomUUID} from 'node:crypto';
-import {hashPassword} from 'better-auth/crypto';
-import {PDFDocument} from 'pdf-lib';
-import {applyMigrations,env} from '../../support/runtime-env';
-import {seedExpenseCompany} from '../../../fixtures/expenses/company';
-const requestContext=vi.hoisted(()=>({headers:new Headers()}));
-vi.mock('next/headers',()=>({headers:async()=>requestContext.headers}));
-vi.mock("@erpx/server-runtime/adapters/runtime",async original=>({...await original<typeof import("@erpx/server-runtime/adapters/runtime")>(),runtimeEnv:async()=>env,holdingBindingBySlug:async(slug:string)=>{if(slug!=='test')throw Error('Original declared test Holding required');return {id:'h001',slug:'test',displayName:'Test'};},holdingResources:async(id:string)=>{if(id!=='h001')throw Error('Original declared test Holding required');return {write:env.H001_DB,files:env.H001_FILES};}}));
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'isolated scanner fixture',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'isolated scanner fixture',definitionUpdatedAt:Date.now()})}));
-vi.mock("@erpx/server-files/public/attachments/preview",()=>({attachmentPreviewReadiness:async()=>({ready:true,error:null}),detectedAttachmentMediaType:(bytes:Uint8Array,type:string)=>type==='application/pdf'&&Buffer.from(bytes.subarray(0,5)).toString()==='%PDF-'?type:null,sanitizedAttachmentPreview:async()=>null}));
-import {POST} from '@erpx/feature-legal-portal/routes/api/legal-portal/[holdingSlug]/[[...path]]/route';
-import {legalCommand,detail} from '@erpx/server-legal/public/legal/service';
-import {access} from '@erpx/server-legal/public/legal/access';
-import {uploadDocument} from '@erpx/server-legal/public/legal/documents';
-import {createAuth} from '@erpx/server-identity_access/public/auth';
-import {productSsoRequest,productSignOut} from '@erpx/server-identity_access/public/product-sso';
-import {createLegalPortalCommandClient} from '@erpx/feature-legal/lib/portal-command-client';
-const holding=env.H001_DB,control=env.CONTROL_DB,issuer='https://account-dev-erpx.jesadakorn.com',portal='https://legal-portal-dev-erpx.jesadakorn.com',password='Fictional-Legal-Portal-Fixture-2026!';
-beforeAll(async()=>{await applyMigrations(control,env.CONTROL_TEST_MIGRATIONS);await applyMigrations(holding,env.STAFF_TEST_MIGRATIONS);vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');vi.stubEnv('ERPX_LEGAL_PACKAGE_ENFORCEMENT','disabled');});
-beforeEach(()=>vi.stubEnv('ERPX_LEGAL_PACKAGE_ENFORCEMENT','disabled'));
-afterEach(()=>vi.restoreAllMocks());
-afterAll(()=>vi.unstubAllEnvs());
-function request(origin:string,path:string,cookie='',method='GET',body?:unknown){return new Request(origin+path,{method,headers:{host:new URL(origin).host,origin,cookie,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});}
-const cookies=(response:Response)=>response.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ');
-async function normalPortalAccount(){
- const userId=randomUUID(),email=userId+'@example.test',now=Date.now();await control.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,1,?,?)').bind(userId,'Original external counsel',email,now,now).run();await control.prepare('INSERT INTO account(id,"accountId","providerId","userId",password,"createdAt","updatedAt") VALUES(?,?,\'credential\',?,?,?,?)').bind(randomUUID(),userId,userId,await hashPassword(password),now,now).run();
- return signInPortalAccount({userId,email});
-}
-async function signInPortalAccount({userId,email}:{userId:string;email:string}){
- const auth=await createAuth(issuer),signedIn=await auth.handler(request(issuer,'/api/auth/sign-in/email','','POST',{email,password}));expect(signedIn.status).toBe(200);const central=cookies(signedIn),start=await productSsoRequest(request(portal,'/sso/start?next='+encodeURIComponent('/legal-portal/test')),'start');expect(start.status).toBe(303);const authorizeUrl=new URL(start.headers.get('location')!),authorize=await productSsoRequest(request(issuer,authorizeUrl.pathname+authorizeUrl.search,central),'authorize');expect(authorize.status).toBe(303);const callbackUrl=new URL(authorize.headers.get('location')!),callback=await productSsoRequest(request(portal,callbackUrl.pathname+callbackUrl.search,cookies(start)),'callback');expect(callback.status).toBe(303);const cookie=cookies(callback),session=await(await createAuth(portal)).api.getSession({headers:request(portal,'/',cookie).headers});expect(session?.user.id).toBe(userId);expect(await holding.prepare('SELECT 1 FROM assignments WHERE user_id=?').bind(userId).first()).toBeNull();expect(await control.prepare('SELECT 1 FROM platform_assignments WHERE user_id=?').bind(userId).first()).toBeNull();if(!session)throw Error('Actual normal Legal SSO required');return {userId,email,cookie,central,sessionId:session.session.id};
-}
-async function sharedOriginal(email:string){
- const f=await seedExpenseCompany(holding,env.H001_FILES),owner=await f.member('legal-original-owner','legal_manager');await legalCommand(holding,owner,{action:'settings',enabled:true},randomUUID());const created=await legalCommand(holding,owner,{action:'create',item:{kind:'contract',classification:'confidential',title:'Actual isolated shared original',ownerId:owner.userId,data:{contractType:'Synthetic',parties:'Company and original external counsel'}}},randomUUID()),pdf=await PDFDocument.create();pdf.addPage([100,100]);const bytes=await pdf.save();await uploadDocument(holding,env.H001_FILES,owner,created.id,1,'original-shared.pdf','application/pdf',bytes,randomUUID());const document=(await detail(holding,owner,created.id)).documents[0];await legalCommand(holding,owner,{action:'share',id:created.id,expectedVersion:(await access(holding,owner,created.id)).version,documentId:document.id,email,expiresAt:Date.now()+86400000},randomUUID());const share=(await detail(holding,owner,created.id)).shares[0];return {documentId:document.id,documentVersion:document.version,documentChecksum:document.checksum,shareId:share.id,itemId:created.id,companyId:f.company,bytes,owner};
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+
+// Bridge pins for the native Legal portal upload. The former TS session,
+// expiry, revocation-timing and recovery-witness cases retired with the
+// TS upload/snapshot chain; the native owner cases (stage, bind, receipt
+// replay and status-v1 recovery) cover those semantics owner-side. These
+// cases pin only the route bridge: exact forwarded wire, response-shape
+// validation, error-envelope mapping and fail-closed behavior.
+const native = vi.hoisted(() => ({
+  capture: null as null | { url: string; method?: string; headers: Record<string, string>; body?: string | Uint8Array },
+  reply: null as null | Response,
+  transportFails: false,
+}));
+vi.mock("@erpx/platform-runtime-server/public/native-http", () => ({
+  nativeRequest: async (url: URL, init: { method?: string; headers: Record<string, string>; body?: string | Uint8Array }) => {
+    native.capture = { url: url.href, method: init.method, headers: init.headers, body: init.body };
+    if (native.transportFails) throw Error('loopback down');
+    return native.reply!;
+  },
+}));
+import { POST } from '@erpx/product-legal-portal-ui/routes/api/legal-portal/[holdingSlug]/[[...path]]/route';
+const ORIGIN = 'https://legal-portal.example.test';
+const CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:4310', timeoutMs: 5000, holdings: [{ origin: ORIGIN, holdingSlug: 'test', holdingId: 'h001' }] });
+const shareId = 'share-1';
+const bytes = new TextEncoder().encode('%PDF-bridge-pin');
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+beforeEach(() => {
+  native.capture = null; native.reply = null; native.transportFails = false;
+  vi.stubEnv('ERPX_NATIVE_LEGAL_PORTAL_CONFIG', CONFIG);
+  vi.stubEnv('ERPX_PUBLIC_ORIGIN', ORIGIN);
+});
+afterEach(() => vi.unstubAllEnvs());
+function send(makeReply: (key: string) => Response, opts: { origin?: string; omitKey?: boolean; name?: string; body?: Uint8Array } = {}) {
+  const key = randomUUID();
+  native.reply = makeReply(key);
+  const headers: Record<string, string> = { host: 'legal-portal.example.test', origin: opts.origin ?? ORIGIN, cookie: 'session=abc', 'content-type': 'application/pdf', 'x-file-name': opts.name ?? encodeURIComponent('Réply v2.pdf'), 'x-legal-upload-recovery': 'status-v1' };
+  if (!opts.omitKey) headers['idempotency-key'] = key;
+  const req = new Request(`${ORIGIN}/api/legal-portal/test/${shareId}/upload`, { method: 'POST', headers, body: new Uint8Array(opts.body ?? bytes) });
+  return { key, response: POST(req, { params: Promise.resolve({ holdingSlug: 'test', path: [shareId, 'upload'] }) }) };
 }
 
-it('legalUploadControl refuses a real normally revoked Legal SSO family after a slow bounded body before any File stage or Legal receipt',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),command=randomUUID();let bodyStarted!:()=>void,controller!:ReadableStreamDefaultController<Uint8Array>,putCalls=0;const ready=new Promise<void>(resolve=>{bodyStarted=resolve;}),stream=new ReadableStream<Uint8Array>({start(value){controller=value;},pull(){bodyStarted();return new Promise<void>(()=>{});}},{highWaterMark:0}),put=env.H001_FILES.put.bind(env.H001_FILES),spy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{putCalls++;return put(...args);});
- const init={method:'POST',headers:{host:new URL(portal).host,origin:portal,cookie:account.cookie,'content-type':'application/pdf','content-length':String(source.bytes.byteLength),'X-File-Name':'actual-new-upload.pdf','Idempotency-Key':command},body:stream,duplex:'half'},req=new Request(portal+`/api/legal-portal/test/${source.shareId}/upload`,init);requestContext.headers=req.headers;
- const uploading=POST(req,{params:Promise.resolve({holdingSlug:'test',path:[source.shareId,'upload']})});await Promise.race([ready,uploading.then(response=>{throw Error('Expected bounded Legal upload body, got '+response.status);})]);try{expect((await productSignOut(request(portal,'/api/auth/sign-out',account.cookie,'POST')))?.status).toBe(200);}finally{controller.enqueue(source.bytes);controller.close();}
- try{const response=await uploading;expect(response.status).toBe(401);expect(putCalls).toBe(0);expect(await holding.prepare('SELECT 1 FROM legal_portal_receipts WHERE id=?').bind(command).first()).toBeNull();expect(await holding.prepare('SELECT 1 FROM legal_external_uploads WHERE id=?').bind(command).first()).toBeNull();expect(await holding.prepare('SELECT 1 FROM attachments WHERE upload_id=?').bind('attachment-upload-legal-portal-'+command).first()).toBeNull();expect(await holding.prepare('SELECT 1 FROM attachment_sets WHERE id=?').bind('attachment-set-legal-portal-'+command).first()).toBeNull();}finally{spy.mockRestore();}
+it('forwards the exact upload wire and returns the applied receipt', async () => {
+  const { key, response } = send(k => json(200, { data: { id: k } }));
+  const res = await response;
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ data: { id: key } });
+  expect(native.capture?.url).toBe(`http://127.0.0.1:4310/api/legal-portal/test/${shareId}/upload`);
+  expect(native.capture?.method).toBe('POST');
+  expect(native.capture?.headers).toMatchObject({
+    host: 'legal-portal.example.test',
+    origin: ORIGIN,
+    cookie: 'session=abc',
+    'content-type': 'application/pdf',
+    'x-file-name': encodeURIComponent('Réply v2.pdf'),
+    'idempotency-key': key,
+    'x-legal-upload-recovery': 'status-v1',
+  });
+  expect(Buffer.from(native.capture?.body as Uint8Array).equals(Buffer.from(bytes))).toBe(true);
 });
 
-function upload(account:{cookie:string},source:{shareId:string;bytes:Uint8Array},command:string,origin=portal,name='actual-original-upload.pdf'){
- const req=new Request(origin+`/api/legal-portal/test/${source.shareId}/upload`,{method:'POST',headers:{host:new URL(origin).host,origin,cookie:account.cookie,'content-type':'application/pdf','content-length':String(source.bytes.byteLength),'X-File-Name':encodeURIComponent(name),'Idempotency-Key':command},body:new Uint8Array(source.bytes)});requestContext.headers=req.headers;return POST(req,{params:Promise.resolve({holdingSlug:'test',path:[source.shareId,'upload']})});
-}
-async function assertNoUploadBusiness(source:{itemId:string},command:string,version:number){
- expect(await holding.prepare('SELECT 1 FROM legal_portal_receipts WHERE id=?').bind(command).first()).toBeNull();expect(await holding.prepare('SELECT 1 FROM legal_external_uploads WHERE id=?').bind(command).first()).toBeNull();expect(await holding.prepare("SELECT 1 FROM legal_events WHERE item_id=? AND action='portal.upload'").bind(source.itemId).first()).toBeNull();for(const table of ['audit_events','outbox_events'])expect(await holding.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();expect(await holding.prepare('SELECT version FROM legal_items WHERE id=?').bind(source.itemId).first('version')).toBe(version);
-}
-async function stagedFile(command:string){return holding.prepare("SELECT s.state set_state,l.state link_state,a.source_state,a.object_key,a.id source_id,a.legal_hold FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id JOIN attachments a ON a.id=l.attachment_id WHERE s.id=?").bind('attachment-set-legal-portal-'+command).first<{set_state:string;link_state:string;source_state:string;object_key:string;source_id:string;legal_hold:number}>();}
-async function purchaseLegal(companyId:string,state:'active'|'draining'='active'){
- const {packageGrantStore,readCompanyPackageGrants}=await import('@erpx/server-commercial/public/package-grants'),prior=(await readCompanyPackageGrants(holding,companyId)).find(grant=>grant.packageId==='legal');return packageGrantStore(holding,{authorize:async()=>({userId:'isolated-legal-upload-provider'}),obligations:async()=>{throw Error('No synthetic withdrawal for isolated Legal upload');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:randomUUID(),grant:{companyId,packageId:'legal',packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:'Isolated real Legal upload capability',evidence:'test:legal-request-upload'}});
-}
-it('legalUploadControlFamily orders actual normal family revocation after original stage and complete Legal binding without deadlocks or retries',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),command=randomUUID(),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics');let entered!:()=>void,release!:()=>void,putCalls=0;const ready=new Promise<void>(resolve=>{entered=resolve;}),finish=new Promise<void>(resolve=>{release=resolve;}),put=env.H001_FILES.put.bind(env.H001_FILES),spy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{putCalls++;const result=await put(...args);entered();await finish;return result;});
- try{const measured=await measureReads(async()=>{const uploading=upload(account,source,command);await Promise.race([ready,uploading.then(response=>{throw Error('Expected actual Portal staging object, got '+response.status);})]);let revoked=false;const revoking=productSignOut(request(portal,'/api/auth/sign-out',account.cookie,'POST')).then(response=>{revoked=true;return response;});try{let waiting=false;for(let attempt=0;attempt<100&&!revoked;attempt++){waiting=!!await control.prepare("SELECT 1 FROM pg_locks WHERE relation='session'::regclass AND NOT granted LIMIT 1").first();if(waiting)break;await new Promise(resolve=>setTimeout(resolve,10));}expect({waiting,revoked}).toEqual({waiting:true,revoked:false});}finally{release();await Promise.allSettled([uploading,revoking]);}expect((await revoking)?.status).toBe(200);return uploading;});expect(measured.result.status).toBe(200);expect(await measured.result.json()).toEqual({data:{id:command}});expect(putCalls).toBe(1);expect(measured.metrics.deadlockFailures??0).toBe(0);expect(measured.metrics.serializationFailures??0).toBe(0);expect(measured.metrics.transactionRetries??0).toBe(0);expect(await stagedFile(command)).toMatchObject({set_state:'bound',link_state:'bound',source_state:'available'});expect(await holding.prepare('SELECT user_id FROM legal_portal_receipts WHERE id=?').bind(command).first('user_id')).toBe(account.userId);expect((await upload(account,source,command)).status).toBe(401);expect(putCalls).toBe(1);}finally{release();spy.mockRestore();}
-});
-it.each(['object','legal-effects'] as const)('legalUploadControlExpiry preserves the actual durable private staged file but rolls Legal binding back after session expiry during %s and recovers with normal reauthentication',async phase=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),command=randomUUID(),version=Number(await holding.prepare('SELECT version FROM legal_items WHERE id=?').bind(source.itemId).first('version')),deadline=Date.now()+1500,name='legal_upload_expiry_'+randomUUID().replaceAll('-',''),put=env.H001_FILES.put.bind(env.H001_FILES);let puts=0;
- await control.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(deadline).toISOString(),account.sessionId).run();const spy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{puts++;const result=await put(...args);if(phase==='object')await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now()+50)));return result;});
- if(phase==='legal-effects')await holding.exec(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(GREATEST(0,(${deadline}-floor(extract(epoch FROM clock_timestamp())*1000)::bigint)::numeric/1000)+0.05);RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${name} AFTER INSERT ON legal_external_uploads DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.id='${command}') EXECUTE FUNCTION ${name}()`);
- try{const denied=await upload(account,source,command);expect(denied.status).toBe(401);expect(await denied.json()).toMatchObject({error:{code:'SESSION_REVOKED'}});}finally{if(phase==='legal-effects')await holding.exec(`DROP TRIGGER ${name} ON legal_external_uploads;DROP FUNCTION ${name}()`);}
- await assertNoUploadBusiness(source,command,version);const retained=await stagedFile(command);expect(retained).toMatchObject({set_state:'draft',link_state:'draft',source_state:'available'});if(!retained)throw Error('Original durable staged file must remain tracked');const object=await env.H001_FILES.get(retained.object_key);expect(object).not.toBeNull();if(!object)throw Error('Original staged bytes must remain private');expect(new Uint8Array(await object.arrayBuffer())).toEqual(source.bytes);expect(puts).toBe(1);
- const recovered=await signInPortalAccount(account),retried=await upload(recovered,source,command);expect(retried.status).toBe(200);expect(await retried.json()).toEqual({data:{id:command}});expect(await stagedFile(command)).toMatchObject({set_state:'bound',link_state:'bound',source_state:'available'});expect(puts).toBe(1);const replay=await upload(recovered,source,command);expect(replay.status).toBe(200);expect(await replay.json()).toEqual({data:{id:command}});expect(puts).toBe(1);spy.mockRestore();
-});
-it('legalUploadControlReplay retains the exact original actor body receipt and staged source under draining and original Legal preservation after normal reauthentication',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),command=randomUUID();await purchaseLegal(source.companyId);vi.stubEnv('ERPX_LEGAL_PACKAGE_ENFORCEMENT','enforced');let puts=0;const put=env.H001_FILES.put.bind(env.H001_FILES),spy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{puts++;return put(...args);});
- try{const first=await upload(account,source,command);expect(first.status).toBe(200);expect(await first.json()).toEqual({data:{id:command}});const before=await stagedFile(command);if(!before)throw Error('Original bound upload must exist');await holding.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(before.source_id).run();await purchaseLegal(source.companyId,'draining');const second=await signInPortalAccount(account),replay=await upload(second,source,command);expect(replay.status).toBe(200);expect(await replay.json()).toEqual({data:{id:command}});expect(puts).toBe(1);expect(await stagedFile(command)).toMatchObject({source_id:before.source_id,set_state:'bound',link_state:'bound',legal_hold:1});const conflict=await upload(second,source,command,portal,'changed-body-name.pdf');expect(conflict.status).toBe(422);expect(puts).toBe(1);expect(await holding.prepare('SELECT count(*)::int n FROM legal_external_uploads WHERE id=?').bind(command).first('n')).toBe(1);expect(await holding.prepare("SELECT count(*)::int n FROM legal_events WHERE item_id=? AND action='portal.upload'").bind(source.itemId).first('n')).toBe(1);}finally{spy.mockRestore();}
+it('returns the status-v1 not-applied recovery outcome unchanged', async () => {
+  const fingerprint = 'ab'.repeat(32);
+  const { key, response } = send(k => json(200, { data: { uploadOutcome: { id: k, outcome: 'not-applied', requestFingerprint: fingerprint } } }));
+  const res = await response;
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ data: { uploadOutcome: { id: key, outcome: 'not-applied', requestFingerprint: fingerprint } } });
 });
 
-it('legalUploadStaleStage refuses to relabel an original durable draft after the normal Legal owner advances the source version',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),command=randomUUID(),version=(await access(holding,source.owner,source.itemId)).version,deadline=Date.now()+1200,put=env.H001_FILES.put.bind(env.H001_FILES);let puts=0;
- await control.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(deadline).toISOString(),account.sessionId).run();const spy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{puts++;const result=await put(...args);await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now()+50)));return result;});
- try{
-  expect((await upload(account,source,command)).status).toBe(401);await assertNoUploadBusiness(source,command,version);const staged=await stagedFile(command);expect(staged).toMatchObject({set_state:'draft',link_state:'draft',source_state:'available'});expect(await holding.prepare('SELECT expected_target_version FROM attachment_sets WHERE id=?').bind('attachment-set-legal-portal-'+command).first('expected_target_version')).toBe(version);
-  await legalCommand(holding,source.owner,{action:'hold.create',id:source.itemId,expectedVersion:version,reason:'Original owner preservation after durable intake'},randomUUID());const advanced=(await access(holding,source.owner,source.itemId)).version;expect(advanced).toBe(version+1);const before=await holding.prepare('SELECT row_to_json(s) image FROM attachment_sets s WHERE id=?').bind('attachment-set-legal-portal-'+command).first('image'),recovered=await signInPortalAccount(account),rejected=await upload(recovered,source,command);
-  expect(rejected.status).toBe(409);expect(await rejected.json()).toMatchObject({error:{code:'LEGAL_VERSION_CONFLICT'}});await assertNoUploadBusiness(source,command,advanced);expect(await holding.prepare('SELECT row_to_json(s) image FROM attachment_sets s WHERE id=?').bind('attachment-set-legal-portal-'+command).first('image')).toEqual(before);expect(await stagedFile(command)).toMatchObject({set_state:'draft',link_state:'draft',source_state:'available',source_id:staged?.source_id});expect(puts).toBe(1);
-  const replacementKey=randomUUID(),replacement=await upload(recovered,source,replacementKey);expect(replacement.status).toBe(200);expect(await replacement.json()).toEqual({data:{id:replacementKey}});expect(puts).toBe(2);expect(await stagedFile(command)).toMatchObject({set_state:'draft',link_state:'draft',source_state:'available',source_id:staged?.source_id});expect(await holding.prepare('SELECT expected_target_version FROM attachment_sets WHERE id=?').bind('attachment-set-legal-portal-'+command).first('expected_target_version')).toBe(version);expect(await holding.prepare('SELECT expected_target_version FROM attachment_sets WHERE id=?').bind('attachment-set-legal-portal-'+replacementKey).first('expected_target_version')).toBe(advanced);
- }finally{spy.mockRestore();}
+it('preserves the native error envelope status, code and message', async () => {
+  const message = 'The legal record changed while the upload was being scanned. Upload it again.';
+  const { response } = send(() => json(409, { error: { code: 'LEGAL_VERSION_CONFLICT', message } }));
+  const res = await response;
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual({ error: { code: 'LEGAL_VERSION_CONFLICT', message } });
 });
 
-it('legalUploadStagedBody refuses a changed filename for an uncompleted durable upload key and preserves exact original recovery',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),command=randomUUID(),version=(await access(holding,source.owner,source.itemId)).version,deadline=Date.now()+1200,put=env.H001_FILES.put.bind(env.H001_FILES);let puts=0;
- await control.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(deadline).toISOString(),account.sessionId).run();const spy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{puts++;const result=await put(...args);await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now()+50)));return result;});
- try{
-  expect((await upload(account,source,command)).status).toBe(401);await assertNoUploadBusiness(source,command,version);expect(await stagedFile(command)).toMatchObject({set_state:'draft',link_state:'draft',source_state:'available'});const original=await holding.prepare('SELECT a.original_name source_name,i.original_name upload_name FROM attachments a JOIN upload_intents i ON i.id=a.upload_id WHERE a.upload_id=?').bind('attachment-upload-legal-portal-'+command).first();expect(original).toEqual({source_name:'actual-original-upload.pdf',upload_name:'actual-original-upload.pdf'});
-  const recovered=await signInPortalAccount(account),changed=await upload(recovered,source,command,portal,'changed-original-name.pdf');expect(changed.status).toBe(409);expect(await changed.json()).toMatchObject({error:{code:'IDEMPOTENCY_CONFLICT'}});await assertNoUploadBusiness(source,command,version);expect(puts).toBe(1);expect(await holding.prepare('SELECT a.original_name source_name,i.original_name upload_name FROM attachments a JOIN upload_intents i ON i.id=a.upload_id WHERE a.upload_id=?').bind('attachment-upload-legal-portal-'+command).first()).toEqual(original);
-  const exact=await upload(recovered,source,command);expect(exact.status).toBe(200);expect(await exact.json()).toEqual({data:{id:command}});expect(puts).toBe(1);expect(await holding.prepare('SELECT name FROM legal_external_uploads WHERE id=?').bind(command).first('name')).toBe('actual-original-upload.pdf');
- }finally{spy.mockRestore();}
+it('fails closed on a drifted native reply shape and on transport failure', async () => {
+  const drifted = await send(() => json(200, { data: { id: 'different-key' } })).response;
+  expect(drifted.status).toBe(503);
+  expect(await drifted.json()).toMatchObject({ error: { code: 'NATIVE_LEGAL_PORTAL_RESPONSE_INVALID' } });
+  native.transportFails = true;
+  const failed = await send(k => json(200, { data: { id: k } })).response;
+  expect(failed.status).toBe(503);
+  expect(await failed.json()).toMatchObject({ error: { code: 'NATIVE_LEGAL_PORTAL_UNAVAILABLE' } });
 });
 
-it.each(['legacy','confirmed','no-purchase','revoked-share','expired-control'] as const)('legalUploadUnknown retains uncertainty unless its fresh owner confirms not-applied (%s)',async policy=>{
- const confirmation=policy!=='legacy',confirmed=policy==='confirmed';
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),version=(await access(holding,source.owner,source.itemId)).version,store=new Map<string,string>(),keys:string[]=[],names:string[]=[],put=env.H001_FILES.put.bind(env.H001_FILES),originalFetch=globalThis.fetch;let puts=0,currentAccount=account,drop=true,observedProof:unknown;
- if(confirmed||policy==='revoked-share'||policy==='expired-control')await purchaseLegal(source.companyId);const deadline=Date.now()+1200;
- vi.stubGlobal('sessionStorage',{getItem:(key:string)=>store.get(key)??null,setItem:(key:string,value:string)=>store.set(key,value),removeItem:(key:string)=>store.delete(key)});await control.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(deadline).toISOString(),account.sessionId).run();const putSpy=vi.spyOn(env.H001_FILES,'put').mockImplementation(async(...args)=>{puts++;const result=await put(...args);await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now()+50)));return result;});
- const transport=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{const path=typeof input==='string'?input:input instanceof URL?input.href:input.url;if(!path.startsWith('/api/legal-portal/test/'))return originalFetch(input,init);const headers=new Headers(init?.headers);if(confirmation)headers.set('X-Legal-Upload-Recovery','status-v1');else headers.delete('X-Legal-Upload-Recovery');headers.set('host',new URL(portal).host);headers.set('origin',portal);headers.set('cookie',currentAccount.cookie);keys.push(headers.get('Idempotency-Key')??'');names.push(headers.get('X-File-Name')??'');const req=new Request(portal+path,{...init,headers});requestContext.headers=req.headers;const response=await POST(req,{params:Promise.resolve({holdingSlug:'test',path:[source.shareId,'upload']})});if(drop){drop=false;expect(response.status).toBe(401);throw new TypeError('Actual expiry response lost after durable staging');}if(response.status===200){const payload=await response.clone().json();if(payload.data?.uploadOutcome)observedProof=payload;}return response;});
- try{
-  const client=createLegalPortalCommandClient('/api/legal-portal/test',randomUUID()),file=new File([new Uint8Array(source.bytes)],'Unknown original.pdf',{type:'application/pdf'}),target={shareId:source.shareId,version:source.documentVersion,checksum:source.documentChecksum};await expect(client.upload(target,file)).rejects.toThrow('Actual expiry response lost');expect(client.pending()).toMatchObject({kind:'upload',shareId:source.shareId,needsFile:false});expect(keys).toHaveLength(1);await assertNoUploadBusiness(source,keys[0],version);
-  await legalCommand(holding,source.owner,{action:'hold.create',id:source.itemId,expectedVersion:version,reason:'Original source advances while the previous tab retains an unknown result'},randomUUID());
-  if(policy==='revoked-share')await legalCommand(holding,source.owner,{action:'share.revoke',id:source.itemId,expectedVersion:(await access(holding,source.owner,source.itemId)).version,shareId:source.shareId},randomUUID());
-  const retainedVersion=(await access(holding,source.owner,source.itemId)).version;currentAccount=await signInPortalAccount(account);
-  if(policy==='expired-control'){
-   const expires=Date.now()+1200;await control.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(expires).toISOString(),currentAccount.sessionId).run();const gate=await holding.pool.connect();await gate.query('BEGIN');await gate.query('LOCK TABLE legal_items IN ACCESS EXCLUSIVE MODE');const recovering=client.recover().then(()=>null,error=>error);let waiting=false;
-   try{for(let attempt=0;attempt<100;attempt++){waiting=!!await holding.prepare("SELECT 1 FROM pg_locks WHERE relation='legal_items'::regclass AND NOT granted LIMIT 1").first();if(waiting)break;await new Promise(resolve=>setTimeout(resolve,10));}expect(waiting).toBe(true);await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+50)));}finally{await gate.query('COMMIT');gate.release();}
-   const denied=await recovering;expect(denied).toBeInstanceOf(Error);expect((denied as Error).message).toContain('Sign in again');
-  }else await expect(client.recover()).rejects.toThrow(confirmed?'not applied':confirmation?'share expired or is unavailable':'legal record changed');
-  expect(keys).toEqual([keys[0],keys[0]]);expect(names).toEqual([encodeURIComponent(file.name),encodeURIComponent(file.name)]);await assertNoUploadBusiness(source,keys[0],retainedVersion);expect(await stagedFile(keys[0])).toMatchObject({set_state:'draft',link_state:'draft',source_state:'available'});expect(puts).toBe(1);
-  const revised=new File([new Uint8Array(source.bytes)],'Different revised.pdf',{type:'application/pdf'});
-  if(confirmed){expect(observedProof).toEqual({data:{uploadOutcome:{id:keys[0],requestFingerprint:expect.stringMatching(/^[a-f0-9]{64}$/),outcome:'not-applied'}}});expect(client.pending()).toBeNull();const saved=await client.upload(target,revised);expect(saved.data.id).toBe(keys[2]);expect(keys[2]).not.toBe(keys[0]);expect(puts).toBe(2);expect(await holding.prepare('SELECT 1 FROM legal_portal_receipts WHERE id=?').bind(keys[0]).first()).toBeNull();expect(await holding.prepare('SELECT 1 FROM legal_portal_receipts WHERE id=?').bind(keys[2]).first()).not.toBeNull();}else{expect(observedProof).toBeUndefined();expect(client.pending()).toMatchObject({kind:'upload',shareId:source.shareId});await expect(client.upload(target,revised)).rejects.toThrow('uncertain result');expect(transport).toHaveBeenCalledTimes(2);}
- }finally{transport.mockRestore();putSpy.mockRestore();vi.unstubAllGlobals();}
+it('keeps origin and command-key precedence before any native call', async () => {
+  const badOrigin = await send(k => json(200, { data: { id: k } }), { origin: 'https://evil.example.test' }).response;
+  expect(badOrigin.status).toBe(403);
+  expect(await badOrigin.json()).toMatchObject({ error: { code: 'ORIGIN_FORBIDDEN' } });
+  expect(native.capture).toBeNull();
+  const missingKey = await send(k => json(200, { data: { id: k } }), { omitKey: true }).response;
+  expect(missingKey.status).toBe(422);
+  expect(await missingKey.json()).toMatchObject({ error: { code: 'COMMAND_KEY_REQUIRED' } });
+  expect(native.capture).toBeNull();
+});
+
+it('keeps the TS 10 MiB bound and decoded-name failure before any native call', async () => {
+  const oversize = new Uint8Array(10 * 1024 * 1024 + 1);
+  oversize.set(new TextEncoder().encode('%PDF-'));
+  const tooLarge = await send(k => json(200, { data: { id: k } }), { body: oversize }).response;
+  expect(tooLarge.status).toBe(413);
+  expect(await tooLarge.json()).toMatchObject({ error: { code: 'BODY_TOO_LARGE' } });
+  expect(native.capture).toBeNull();
+  const malformed = await send(k => json(200, { data: { id: k } }), { name: '%E0%A4%A' }).response;
+  expect(malformed.status).toBe(500);
+  expect(native.capture).toBeNull();
+});
+
+it('fails the upload route closed without native config instead of serving a TS upload', async () => {
+  vi.stubEnv('ERPX_NATIVE_LEGAL_PORTAL_CONFIG', '');
+  const { response } = send(k => json(200, { data: { id: k } }));
+  const res = await response;
+  expect(res.status).toBe(503);
+  expect(await res.json()).toMatchObject({ error: { code: 'NATIVE_LEGAL_PORTAL_CONFIGURATION_INVALID' } });
+  expect(native.capture).toBeNull();
+});
+
+it('retires the TS upload-request chain behind the native bridge (deletion pins)', async () => {
+  const portal = await import('@erpx/legal-server/adapters/legal/portal');
+  expect(portal).not.toHaveProperty('portalUploadRecovery');
+  for (const path of [
+    '../../../modules/legal/server/src/adapters/portal-upload-request.ts',
+    '../../../modules/legal/server/src/public/portal-upload-request.ts',
+  ]) expect(existsSync(new URL(path, import.meta.url))).toBe(false);
 });

@@ -1,37 +1,36 @@
-import {afterEach,describe,expect,test,vi} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,test,vi} from 'vitest';
 import {createElement,isValidElement,type ComponentProps,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ProjectPurchaseProvider,useProjectPurchases} from '@erpx/feature-projects/components/purchase-context';
-import {ProjectMilestoneConsole} from '@erpx/feature-projects/components/project-milestones';
-import {ProjectActualsConsole} from '@erpx/feature-projects/components/project-actuals';
-import {ProjectStructureConsole} from '@erpx/feature-projects/components/project-structure-console';
-import {createProjectCommandFetch,projectFormUnchanged} from '@erpx/feature-projects/lib/project-command';
-import type {ProjectPurchaseControls} from '@erpx/feature-projects/lib/purchase-controls';
-import type {ProjectGraph} from '@erpx/server-projects/public/project-structure';
+import {ProjectPurchaseProvider,useProjectPurchases} from '@erpx/projects-ui/components/purchase-context';
+import {ProjectMilestoneConsole} from '@erpx/projects-ui/components/project-milestones';
+import {ProjectActualsConsole} from '@erpx/projects-ui/components/project-actuals';
+import {ProjectStructureConsole} from '@erpx/projects-ui/components/project-structure-console';
+import {createProjectCommandFetch,projectFormUnchanged} from '@erpx/projects-ui/lib/project-command';
+import type {ProjectPurchaseControls} from '@erpx/projects-ui/lib/purchase-controls';
+import type {ProjectGraph} from '@erpx/projects-server/public/project-structure';
 const projectPageReads=vi.hoisted(()=>({presentation:vi.fn(),graph:vi.fn(),handoffs:vi.fn(),costs:vi.fn(),sources:vi.fn()}));
-vi.mock("@erpx/server-work_projection/public/presentation-context-queries",()=>({staffPresentationQueries:()=>projectPageReads.presentation()}));
-vi.mock("@erpx/server-projects/public/project-structure",()=>({projectGraph:(...args:unknown[])=>projectPageReads.graph(...args),projectHandoffs:(...args:unknown[])=>projectPageReads.handoffs(...args)}));
-vi.mock("@erpx/server-projects/public/project-actuals",()=>({listProjectCostAllocations:(...args:unknown[])=>projectPageReads.costs(...args),listProjectCostSources:(...args:unknown[])=>projectPageReads.sources(...args)}));
-import ProjectDetailPage from '@erpx/workplace/routes/holdings/[holdingSlug]/_presenters/projects/[id]/screen';
-import ProjectCollectionPage from '@erpx/workplace/routes/holdings/[holdingSlug]/_presenters/projects/screen';
-import {ProjectEditor,StaffPicker} from '@erpx/feature-work_projection/components/staff-work-controls';
-import {ProjectEditor as LoadedProjectEditor} from '@erpx/feature-records/components/loaders/modules--staff-work-controls';
-import {ProjectMilestoneConsole as LoadedProjectMilestoneConsole} from '@erpx/feature-records/components/loaders/modules--project-milestones';
-import {ProjectStructureConsole as LoadedProjectStructureConsole} from '@erpx/feature-records/components/loaders/modules--project-structure-console';
+vi.mock("@erpx/work-projection-server/public/presentation-context-queries",()=>({staffPresentationQueries:()=>projectPageReads.presentation()}));
+vi.mock("@erpx/projects-server/public/project-structure",()=>({projectGraph:(...args:unknown[])=>projectPageReads.graph(...args),projectHandoffs:(...args:unknown[])=>projectPageReads.handoffs(...args)}));
+vi.mock("@erpx/projects-server/public/project-actuals",()=>({listProjectCostAllocations:(...args:unknown[])=>projectPageReads.costs(...args),listProjectCostSources:(...args:unknown[])=>projectPageReads.sources(...args)}));
+vi.mock("@erpx/projects-ui/public/native-project-wbs-owned",()=>({ownedProjectWbs:async()=>undefined,ownedProjectHandoffs:async()=>[]}));
+import ProjectDetailPage from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/projects/[id]/screen';
+import ProjectCollectionPage from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/projects/screen';
+import {ProjectEditor,StaffPicker} from '@erpx/work-projection-ui/components/staff-work-controls';
+import {ProjectEditor as LoadedProjectEditor} from '@erpx/records-ui/components/loaders/modules--staff-work-controls';
+import {ProjectMilestoneConsole as LoadedProjectMilestoneConsole} from '@erpx/records-ui/components/loaders/modules--project-milestones';
+import {ProjectStructureConsole as LoadedProjectStructureConsole} from '@erpx/records-ui/components/loaders/modules--project-structure-console';
 vi.mock('next/navigation',()=>({useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}),usePathname:()=>'/holdings/holding/projects/project',useSearchParams:()=>new URLSearchParams(),forbidden:()=>{throw Error('Forbidden page');},notFound:()=>{throw Error('Page not found');},redirect:()=>{throw Error('Redirect page');},unstable_rethrow:()=>{}}));
 afterEach(()=>vi.unstubAllGlobals());
 test('keeps the Projects purchase provider DOM-free for specialized descendants while passing only its original owner controls',()=>{
  const child=createElement('section',{className:'retained-specialized-project'},createElement('form',{className:'retained-project-form'},createElement('input',{name:'projectDraft',defaultValue:'Retained project draft'}))),expected=renderToStaticMarkup(child);
  for(const purchases of [undefined,projectControls(),projectControls(false,true),projectControls(false,false)]){let received:ProjectPurchaseControls|undefined;function Child(){received=useProjectPurchases();return child;}const props={purchases,children:createElement(Child)},html=renderToStaticMarkup(createElement(ProjectPurchaseProvider,props));expect(html).toBe(expected);expect(received).toBe(purchases);expect(html).not.toContain('public-project-observation');expect(html).not.toContain('company_package_grants');}
 });
-import type {WorkContext} from "@erpx/server-identity_access/public/authorization";
-import type {StaffActor,StaffPerson} from "@erpx/server-operations/public/staff-policy";
-import {projectSchema,type ProjectRow} from "@erpx/server-projects/domain/staff-projects";
-import {createStaffProjectsApplication,type StaffProjectsPorts,type StaffProjectsRepository} from "@erpx/server-projects/application/staff-projects";
-import {createProjectMilestoneApplication,type ProjectMilestonePorts,type ProjectMilestoneRepository} from "@erpx/server-projects/application/milestones";
-import {createProjectActualsApplication,type ProjectActualsPorts,type ProjectActualsRepository} from "@erpx/server-projects/application/actuals";
-import {createProjectStructureApplication,type ProjectStructurePorts,type ProjectStructureRepository} from "@erpx/server-projects/application/structure";
-import {projectMilestoneSchema,type ProjectMilestoneRow} from "@erpx/server-projects/domain/milestones";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import type {StaffActor,StaffPerson} from "@erpx/operations-server/public/staff-policy";
+import {projectSchema,type ProjectRow} from "@erpx/projects-server/domain/staff-projects";
+import {createStaffProjectsApplication,type StaffProjectsRepository} from "@erpx/projects-server/application/staff-projects";
+import {projectMilestoneSchema,type ProjectMilestoneRow} from "@erpx/projects-server/domain/milestones";
+type StaffProjectsPorts<Effect> = Parameters<typeof createStaffProjectsApplication<Effect>>[0];
 const actor:WorkContext={userId:'owner',name:'Owner',email:'owner@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['projects','finance'],assignments:[],workspaces:[]};
 const project:ProjectRow={id:'project',company_id:'company',branch_id:'branch',department_id:'department',title:'Owned implementation',description:'Approved work',owner_user_id:'owner',lifecycle_status:'active',version:4,updated_at:1};
 const staff:StaffPerson={company_id:'company',branch_id:'branch',department_id:'department',person_id:'person',user_id:'owner',legal_name:'Owner',engagement_id:'engagement',engagement_version:2,worker_type:'employee',start_date:'2026-01-01',end_date:null,manager_person_id:null,level_id:null,level_name:null,level_rank:null};
@@ -41,46 +40,15 @@ function common(calls:string[]){return {clock:{now:()=>Date.parse('2026-10-06T00
 function brief(facts:Partial<StaffProjectsRepository<string>>={}){const calls:string[]=[],ports:StaffProjectsPorts<string>={...common(calls),repository:repository<StaffProjectsRepository<string>>({visibleProject:async()=>({...project}),...facts},calls)};return {calls,ports,app:createStaffProjectsApplication(ports)};}
 const milestone:ProjectMilestoneRow={id:'milestone',company_id:'company',project_id:'project',parent_milestone_id:null,ordinal_position:0,title:'Delivery',description:'',due_at:1,owner_user_id:'member',owner_name:'Member',state:'planned',version:1,created_by:'owner',completed_at:null,created_at:1,updated_at:1,depends_on_ids:[],depends_on_titles:[],blocked_by_titles:[],blocked_by_count:0};
 const milestoneInput=projectMilestoneSchema.parse({title:'Delivery',dueAt:'2026-10-08T12:00:00Z',ownerUserId:'member'});
-function milestones(facts:Partial<ProjectMilestoneRepository<string>>={}){const calls:string[]=[],ports:ProjectMilestonePorts<string>={...common(calls),repository:repository<ProjectMilestoneRepository<string>>({isProjectMember:async()=>({}),milestone:async()=>({...milestone}),previousDependencies:async()=>({results:[]}),referencedDependencies:async()=>({results:[]}),incompletePrerequisites:async()=>({results:[]}),...facts},calls)};return {calls,ports,app:createProjectMilestoneApplication(ports)};}
 const time={id:'time',project_id:'project',user_id:'member',work_date:'2026-10-05',minutes:30,state:'submitted' as const,version:1,reviewed_by:null,rejection_reason:'',created_at:1,updated_at:1,is_actor:false,can_review:true};
-function actuals(facts:Partial<ProjectActualsRepository<string>>={}){const calls:string[]=[],ports:ProjectActualsPorts<string>={...common(calls),repository:repository<ProjectActualsRepository<string>>({commandReceipt:async()=>null,costCommandReceipt:async()=>null,workLogForDate:async()=>null,dailyMinutes:async()=>({minutes:'0'}),workLog:async()=>({...time}),expenseLine:async()=>({id:'line',debit_minor:'10000',currency:'THB',entry_date:'2026-10-05',journal_status:'posted',category:'expense'}),existingAllocation:async()=>null,allocationReviewFacts:async()=>({id:'allocation',company_id:'company',project_id:'project',branch_id:'branch',department_id:'department',created_by:'preparer',state:'draft',version:1,journal_status:'posted',journal_line_id:'line',amount_minor:'100'}),...facts},calls)};return {calls,ports,app:createProjectActualsApplication(ports)};}
-function structure(facts:Partial<ProjectStructureRepository<string>>={}){const calls:string[]=[],ports:ProjectStructurePorts<string>={...common(calls),repository:repository<ProjectStructureRepository<string>>({currentProjectAuthority:async()=>({}),currentWorkAuthority:async()=>({}),graphTasks:async()=>({results:[]}),graphActuals:async()=>({results:[]}),handoffReadiness:async()=>({ready:true}),currentTask:async()=>({id:'task',version:2,project_id:'project'}),taskBinding:async()=>null,currentHandoff:async()=>({id:'handoff',status:'pending',version:1,recipient_id:'recipient',prepared_by:'owner',snapshot_sha256:'digest'}),...facts},calls),listMilestones:async()=>[],sha256:async(value)=>{calls.push('hash:'+JSON.parse(value).project.id);return 'digest';}};return {calls,ports,app:createProjectStructureApplication(ports)};}
-const handoff={action:'prepare-handoff',expectedVersion:4,recipientId:'recipient',evidence:'Completed evidence',reason:'Independent review required'};
 describe('Project brief and member ownership',()=>{
- test('deduplicates members and stages owner/member fences with the current staff scope',async()=>{const f=brief();await f.app.saveProject(actor,null,projectSchema.parse({title:'Concrete delivery',memberUserIds:['member','member']}),'key');expect(f.calls.filter(c=>c==='staff:member')).toHaveLength(1);expect(f.calls.at(-1)).toContain('commit:project.create:staff:owner:,prepareProject,prepareMemberReplacement,staff:member:member-0,prepareMember:');expect(f.calls.at(-1)).toContain('"branchId":"branch"');});
- test('receipt replay happens before current staff or project reads',async()=>{const f=brief();f.ports.commands.replay=async<Result>()=>({id:'existing',version:2}as Result);expect(await f.app.saveProject(actor,'project',projectSchema.parse({title:'Replay retained'}),'key')).toEqual({id:'existing',version:2});expect(f.calls).toEqual([]);});
- test('another member cannot replace the owner brief',async()=>{const f=brief();await expect(f.app.saveProject({...actor,userId:'member'},'project',projectSchema.parse({title:'Forbidden edit'}),'key')).rejects.toMatchObject({code:'PROJECT_OWNER_REQUIRED'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('issued handoff freezes membership before querying proposed new members',async()=>{const f=brief({visibleProject:async()=>({...project,lifecycle_status:'handoff_pending'})});await expect(f.app.saveProject(actor,'project',projectSchema.parse({title:'Frozen brief',memberUserIds:['new-member']}),'key')).rejects.toMatchObject({code:'PROJECT_STRUCTURE_FROZEN'});expect(f.calls).not.toContain('staff:new-member');});
- test('missing current visible project keeps the existing 404 behavior',async()=>{const f=brief({visibleProject:async()=>null});await expect(f.app.getProject(actor,'missing')).rejects.toMatchObject({status:404,code:'PROJECT_NOT_FOUND'});});
+     test('missing current visible project keeps the existing 404 behavior',async()=>{const f=brief({visibleProject:async()=>null});await expect(f.app.getProject(actor,'missing')).rejects.toMatchObject({status:404,code:'PROJECT_NOT_FOUND'});});
 });
 describe('Milestone dependency and lifecycle decisions',()=>{
- test('the owner must select a current active project member',async()=>{const f=milestones({isProjectMember:async()=>null});await expect(f.app.saveProjectMilestone(actor,'project',null,milestoneInput,'key')).rejects.toMatchObject({code:'PROJECT_MEMBER_REQUIRED'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('self prerequisite is rejected before repository cycle checks',async()=>{const f=milestones();await expect(f.app.saveProjectMilestone(actor,'project','milestone',{...milestoneInput,dependsOnMilestoneIds:['milestone']},'key')).rejects.toMatchObject({code:'PROJECT_DEPENDENCY_CYCLE'});});
- test('scoped dependency cycles never prepare a graph change',async()=>{const f=milestones({referencedDependencies:async()=>({results:[{id:'prerequisite',state:'planned'}]}),dependencyCycle:async()=>({cyclic:true})});await expect(f.app.saveProjectMilestone(actor,'project',null,{...milestoneInput,dependsOnMilestoneIds:['prerequisite']},'key')).rejects.toMatchObject({code:'PROJECT_DEPENDENCY_CYCLE'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('blocked completion explains the current prerequisites',async()=>{const f=milestones({incompletePrerequisites:async()=>({results:[{title:'Independent acceptance'}]})});await expect(f.app.transitionProjectMilestone(actor,'project','milestone',{action:'complete',expectedVersion:1,reason:'Reviewed work'},'key')).rejects.toMatchObject({code:'PROJECT_DEPENDENCIES_INCOMPLETE',message:'Complete these prerequisites first: Independent acceptance.'});});
- test('a completed dependent blocks prerequisite reopening',async()=>{const f=milestones({milestone:async()=>({...milestone,state:'completed'}),completedSuccessor:async()=>({})});await expect(f.app.transitionProjectMilestone(actor,'project','milestone',{action:'reopen',expectedVersion:1,reason:'Rework approved'},'key')).rejects.toMatchObject({code:'PROJECT_MILESTONE_DEPENDENT_COMPLETED'});});
- test('durable graph constraint becomes a lifecycle error with the exact original cause',()=>{const f=milestones(),cause=Object.assign(new Error('PROJECT_EXECUTION_GRAPH_CYCLE'),{code:'23514'});try{f.app.projectConstraint(cause);}catch(error){expect(error).toMatchObject({code:'PROJECT_EXECUTION_GRAPH_CYCLE',status:409,cause});}});
+ test('durable graph constraint becomes a lifecycle error with the exact original cause',async()=>{const {readFileSync}=await import('node:fs');const {resolve}=await import('node:path');const root=resolve(__dirname,'../../../modules/projects/server/src');expect(()=>readFileSync(resolve(root,'application','milestones.ts'),'utf8')).toThrow();const rs=readFileSync(resolve(root,'adapters','project_commands.rs'),'utf8');expect(rs).toContain('"23514"');expect(rs).toContain('"PROJECT_EXECUTION_GRAPH_CYCLE" => Some(BusinessError::new(');expect(rs).toContain('FailureKind::Conflict');});
 });
-describe('Project actual time and Finance cost sources',()=>{
- test('injected clock and engagement bounds reject future and pre-engagement work',async()=>{for(const workDate of ['2026-10-07','2025-12-31']){const f=actuals();await expect(f.app.saveProjectWorkLog(actor,'project',{workDate,minutes:10},'key')).rejects.toMatchObject({code:'PROJECT_WORK_DATE_INVALID'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);}});
- test('daily submitted plus approved time cannot exceed 1440 minutes',async()=>{const f=actuals({dailyMinutes:async()=>({minutes:'1440'})});await expect(f.app.saveProjectWorkLog(actor,'project',{workDate:'2026-10-05',minutes:1},'key')).rejects.toMatchObject({code:'PROJECT_TIME_DAILY_LIMIT'});});
- test('the contributor cannot approve their own time',async()=>{const f=actuals({workLog:async()=>({...time,user_id:'owner'})});await expect(f.app.decideProjectWorkLog(actor,'project','time',{action:'approve',expectedVersion:1,reason:'Review complete'},'key')).rejects.toMatchObject({code:'SELF_REVIEW_FORBIDDEN'});});
- test('time revisions require rejected state and the current version',async()=>{const f=actuals({workLogForDate:async()=>({...time,state:'rejected',version:2})});await expect(f.app.saveProjectWorkLog(actor,'project',{workDate:'2026-10-05',minutes:20,expectedVersion:1},'key')).rejects.toMatchObject({code:'PROJECT_TIME_NOT_EDITABLE'});});
- test('a non-posted or non-expense debit cannot become a project cost',async()=>{const f=actuals({expenseLine:async()=>({id:'line',debit_minor:'100',currency:'THB',entry_date:'2026-10-05',journal_status:'draft',category:'expense'})});await expect(f.app.createProjectCostAllocation(actor,{projectId:'project',sourceLineId:'line',amount:'1'},'key')).rejects.toMatchObject({code:'PROJECT_COST_SOURCE_INVALID'});});
- test('cost authority and current branch restrict access before Finance source lookup',async()=>{const f=actuals();await expect(f.app.createProjectCostAllocation({...actor,branchId:'another'},{projectId:'project',sourceLineId:'line',amount:'1'},'key')).rejects.toMatchObject({code:'PROJECT_NOT_FOUND'});expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('posted expense allocation stages exact minor units and same scope with source/capacity guards',async()=>{const f=actuals();await f.app.createProjectCostAllocation(actor,{projectId:'project',sourceLineId:'line',amount:'75.01'},'key');expect(f.calls.find(c=>c.startsWith('prepareAllocation:'))).toContain(',7501,');expect(f.calls.at(-1)).toContain('guardCostScope,guardExpenseSource,guardAllocationCap,guardUniqueAllocation,prepareAllocation,prepareActualEvent');});
- test('source reversal prevents approval but still permits independent rejection',async()=>{const f=actuals({allocationReviewFacts:async()=>({id:'allocation',company_id:'company',project_id:'project',branch_id:'branch',department_id:'department',created_by:'preparer',state:'draft',version:1,journal_status:'reversed'})});await expect(f.app.decideProjectCostAllocation(actor,'allocation',{action:'approve',expectedVersion:1,reason:'Review current source'},'key')).rejects.toMatchObject({code:'PROJECT_COST_SOURCE_STALE'});expect(await f.app.decideProjectCostAllocation(actor,'allocation',{action:'reject',expectedVersion:1,reason:'Source is reversed'},'other')).toMatchObject({state:'rejected',version:2});});
-});
-describe('Project graph and independent receiving handoff',()=>{
- test('revoked current authority prevents graph facts and command replay',async()=>{const f=structure({currentProjectAuthority:async()=>null});await expect(f.app.projectStructureCommand(actor,'project',handoff,'key')).rejects.toMatchObject({code:'PROJECT_NOT_FOUND'});expect(f.calls).not.toContain('replay');});
- test('receipt replay precedes lock and newer project version checks',async()=>{const f=structure();f.ports.commands.replay=async<Result>()=>({id:'project',status:'handoff_pending',version:5}as Result);expect(await f.app.projectStructureCommand(actor,'project',{...handoff,expectedVersion:3},'key')).toMatchObject({version:5});expect(f.calls.some(c=>c.startsWith('lockProject'))).toBe(false);});
- test('the supplied transaction lock is acquired before rechecking the current version',async()=>{const f=structure();await expect(f.app.projectStructureCommand(actor,'project',{...handoff,expectedVersion:3},'key')).rejects.toMatchObject({code:'CONFLICT'});expect(f.calls.some(c=>c.startsWith('lockProject:'))).toBe(true);expect(f.calls.some(c=>c.startsWith('prepare'))).toBe(false);});
- test('handoff to the owner is forbidden before readiness facts',async()=>{const f=structure();await expect(f.app.projectStructureCommand(actor,'project',{...handoff,recipientId:'owner'},'key')).rejects.toMatchObject({code:'INDEPENDENT_HANDOFF_REQUIRED'});});
- test('incomplete tasks or actuals prevent frozen evidence and notification',async()=>{const f=structure({handoffReadiness:async()=>({ready:false})});await expect(f.app.projectStructureCommand(actor,'project',handoff,'key')).rejects.toMatchObject({code:'PROJECT_HANDOFF_INCOMPLETE'});expect(f.calls.some(c=>c.startsWith('prepareHandoff'))).toBe(false);});
- test('handoff evidence hashes the full graph and shares one staged commit with its notice',async()=>{const f=structure();expect(await f.app.projectStructureCommand(actor,'project',handoff,'key')).toMatchObject({handoffId:'project-handoff-key',status:'handoff_pending',snapshotSha256:'digest'});expect(f.calls).toContain('hash:project');expect(f.calls.at(-1)).toContain('prepareHandoff,prepareHandoffNotice,prepareLifecycle,preparePackageEvent');});
- test('a stale task or binding cannot alter its package',async()=>{const f=structure();await expect(f.app.projectStructureCommand(actor,'project',{action:'assign-task',expectedVersion:4,taskId:'task',taskVersion:1,milestoneId:'milestone',milestoneVersion:1,bindingVersion:0,reason:'Current task required'},'key')).rejects.toMatchObject({code:'PROJECT_TASK_BINDING_CHANGED'});expect(f.calls.some(c=>c.startsWith('prepareTask'))).toBe(false);});
- test('only the independent named receiver can accept issued work',async()=>{const f=structure();f.ports.getProject=async()=>({...project,lifecycle_status:'handoff_pending'});await expect(f.app.projectStructureCommand(actor,'project',{action:'accept-handoff',expectedVersion:4,handoffId:'handoff',handoffVersion:1,reason:'Named receiver review'},'key')).rejects.toMatchObject({code:'PROJECT_RECIPIENT_REQUIRED'});});
- test('oversized graph rejects a handoff before reading its actuals',async()=>{const f=structure({graphTasks:async()=>({results:Array.from({length:1001},(_,i)=>({id:'task'+i,title:'Task',state:'completed',version:1,assignee_user_id:'owner',milestone_id:null,binding_version:null}))})});await expect(f.app.projectGraph(actor,'project')).rejects.toMatchObject({code:'PROJECT_GRAPH_TOO_LARGE'});});
+describe('Project graph reads',()=>{
+ test('TS graph application is retired in favor of the native graph read',async()=>{const {readFileSync}=await import('node:fs');const {resolve}=await import('node:path');const root=resolve(__dirname,'../../../modules/projects/server/src');expect(()=>readFileSync(resolve(root,'application','graph.ts'),'utf8')).toThrow();expect(readFileSync(resolve(root,'application','structure.ts'),'utf8')).not.toContain('createProjectGraphApplication');expect(readFileSync(resolve(root,'domain','graph.ts'),'utf8')).not.toContain('buildProjectGraph');expect(readFileSync(resolve(root,'adapters','native-project-graph.ts'),'utf8')).toContain('nativeProjectGraph');});
 });
 
 
@@ -122,13 +90,13 @@ describe('Projects-only server presentation',()=>{
  });
 });
 
-import {projectTaskSourceEntry} from '@erpx/server-projects/public/rules/product-entry';
+import {projectTaskSourceEntry} from '@erpx/projects-server/public/rules/product-entry';
 describe('Included Project task entry parser',()=>{
  test('accepts only canonical existing Task overview paths',()=>{expect(projectTaskSourceEntry('projects-routines/tasks/actual-task')).toEqual({kind:'task',id:'actual-task'});expect(projectTaskSourceEntry('projects-routines/tasks/actual-task/overview')).toEqual({kind:'task',id:'actual-task'});});
  test('rejects collections, creation, unrelated Work and malformed or query-labelled sources',()=>{for(const path of ['projects-routines/tasks','projects-routines/tasks/new','projects-routines/tasks/../overview','projects-routines/tasks/actual-task/history','work/actions','projects-routines/tasks/actual-task?projectId=claimed','projects-routines/tasks/actual-task#claimed','projects-routines/tasks/bad\\id','projects-routines/tasks/actual-task/overview/extra'])expect(projectTaskSourceEntry(path)).toBeNull();});
 });
 
-import {TaskEditor} from '@erpx/feature-work_projection/components/staff-work-controls';
+import {TaskEditor} from '@erpx/work-projection-ui/components/staff-work-controls';
 describe('Project-native Task form',()=>{
  test('pins the actual source Project and omits standalone and routine creation without changing the task owner form',()=>{const html=projectHtml(createElement(TaskEditor,{base:'/holdings/holding',options:{people:[staff],levels:[],departments:[]},projects:[{id:'project',title:'Actual source Project'}],userId:'owner',fixedProjectId:'project'}),projectControls());expect(html).toContain('Actual source Project');expect(html).toContain('name="projectId"');expect(html).not.toContain('Standalone work');expect(html).not.toContain('Reusable routine template');expect(html).toContain('Create task');expect(html).toContain('Accountable assignee');});
  test('keeps the original standalone/routine choices on the normal Task creator',()=>{const html=projectHtml(createElement(TaskEditor,{base:'/holdings/holding',options:{people:[staff],levels:[],departments:[]},projects:[],userId:'owner'}));expect(html).toContain('Standalone work');expect(html).toContain('Reusable routine template');});
@@ -173,14 +141,14 @@ describe('Project worker display boundaries',()=>{
 
 // Project worker startup: real React SSR, original strict inputs, actual request
 // handlers and native Response bodies through explicit request/UI ports.
-import {ProjectWorkerStartup,ProjectWorkerFields,projectWorkerPrepareBody,projectWorkerPlacementBody} from '@erpx/feature-projects/components/worker-startup';
-import {createProjectWorkerCommands,readProjectWorkerAccounts,previewProjectWorker,validProjectWorkerView,type ProjectWorkerSource} from '@erpx/feature-projects/lib/worker-startup-command';
-import {projectWorkerSelectionSchema,projectWorkerAccountsSchema,projectWorkerPrepareSchema,projectWorkerPlacementSchema,projectWorkerPlacementSubmitSchema,projectWorkerPlacementCancelSchema,type ProjectWorkerStartupView} from '@erpx/server-people_payroll/domain/project-worker-startup';
-import {AccountPreferencesContext} from '@erpx/feature-identity_access/components/account-preferences-context';
-import {setContextSwitching} from '@erpx/feature-work_projection/lib/context-switch';
-import {ApiError,errorResponse} from '@erpx/server-runtime/public/http';
-import EmptyProjectWorkerRecord from '@erpx/feature-projects/routes/holdings/[holdingSlug]/@record/projects-routines/projects/settings/workers/page';
-import EmptyProjectWorkerDetailRecord from '@erpx/feature-projects/routes/holdings/[holdingSlug]/@record/projects-routines/projects/settings/workers/[personId]/page';
+import {ProjectWorkerStartup,ProjectWorkerFields,projectWorkerPrepareBody,projectWorkerPlacementBody} from '@erpx/projects-ui/components/worker-startup';
+import {createProjectWorkerCommands,readProjectWorkerAccounts,previewProjectWorker,validProjectWorkerView,type ProjectWorkerSource} from '@erpx/projects-ui/lib/worker-startup-command';
+import {projectWorkerSelectionSchema,projectWorkerAccountsSchema,projectWorkerPrepareSchema,projectWorkerPlacementSchema,projectWorkerPlacementSubmitSchema,projectWorkerPlacementCancelSchema,type ProjectWorkerStartupView} from '@erpx/people-payroll-server/domain/project-worker-startup';
+import {AccountPreferencesContext} from '@erpx/identity-access-ui/components/account-preferences-context';
+import {setContextSwitching} from '@erpx/work-projection-ui/lib/context-switch';
+import {ApiError,errorResponse} from '@erpx/platform-runtime-server/public/http';
+import EmptyProjectWorkerRecord from '@erpx/projects-ui/routes/holdings/[holdingSlug]/@record/projects-routines/projects/settings/workers/page';
+import EmptyProjectWorkerDetailRecord from '@erpx/projects-ui/routes/holdings/[holdingSlug]/@record/projects-routines/projects/settings/workers/[personId]/page';
 const workerBase='/holdings/acme';
 function workerView():ProjectWorkerStartupView{return {companyId:'company',available:true,schemaAvailable:true,contextKey:'a'.repeat(64),account:{id:'actual-company-account',name:'Actual Company member',email:'member@example.test'},person:null,engagement:null,placement:null,readiness:'person-required',canPrepare:true,canLink:false,canPreviewPlacement:false,canSubmitPlacement:false,canCancelPlacement:false,branches:[{id:'branch',name:'Actual Company Branch'}],departments:[{id:'department',branchId:'branch',name:'Actual Department'}],levels:[{id:'level',name:'Actual staff level'}],positions:[{id:'position',title:'Actual Project worker position',branchId:'branch',departmentId:'department',levelId:'level',isCeo:false}],managers:[{id:'manager',name:'Actual manager'}]};}
 const workerAccounts={companyId:'company',accounts:[{id:'actual-company-account',name:'Actual Company member',email:'member@example.test'}]};
@@ -216,7 +184,7 @@ test('Project worker filtered Account read and keyless placement preview publish
 test('Project worker original cancellation receipt accepts no invented version and keeps its exact case/key through a malformed acknowledgement',async()=>{
  const b=workerBrowser(),seed=savedWorker('person');seed.placement={id:'actual-case',status:'scheduled',version:3,effectiveAt:Date.parse('2026-10-18T02:00Z')};seed.canCancelPlacement=true;const commands=createProjectWorkerCommands(()=>workerSource(seed)),keys:string[]=[];vi.stubGlobal('fetch',async(_url:RequestInfo|URL,init?:RequestInit)=>{if(init?.method!=='POST')return Response.json({data:{...seed,placement:{...seed.placement,status:'cancelled'}}});keys.push(new Headers(init.headers).get('Idempotency-Key')!);return Response.json({data:{id:keys.length===1?'other-case':'actual-case',status:'cancelled'}});});await expect(commands.submit({kind:'cancel',personId:'person',caseId:'actual-case',body:{expectedVersion:3}})).rejects.toThrow('acknowledgement is incomplete');expect(b.events).toEqual([]);const result=await commands.retry();expect(result.receipt).toEqual({id:'actual-case',status:'cancelled'});expect(result.acknowledge()).toBe(true);expect(new Set(keys).size).toBe(1);
 });
-async function actualWorkerSubmit(name='submit'){const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-projects/src/components/worker-startup.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('actual-worker-startup.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),found:import('typescript').FunctionDeclaration[]=[];const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)found.push(node);ts.forEachChild(node,visit);};visit(file);expect(found).toHaveLength(1);return ts.transpileModule(found[0].getText(file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;}
+async function actualWorkerSubmit(name='submit'){const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/projects/ui/src/components/worker-startup.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('actual-worker-startup.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),found:import('typescript').FunctionDeclaration[]=[];const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text===name)found.push(node);ts.forEachChild(node,visit);};visit(file);expect(found).toHaveLength(1);return ts.transpileModule(found[0].getText(file),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;}
 test('Project worker actual drawer submit retries original body despite invalid newer entries and retains saved link without clearing the draft',async()=>{
  const b=workerBrowser(),seed=workerView(),source=workerSource(seed),commands={current:createProjectWorkerCommands(()=>source)},fields={...workerFields},revision={current:0},state:Record<string,unknown[]>={},set=(name:string)=>(v:unknown)=>{(state[name]??=[]).push(v);};let edit='original';const form={isConnected:true,getAttribute:()=>edit} as unknown as HTMLFormElement,calls:{key:string;body:BodyInit|null|undefined}[]=[],router={refresh:vi.fn()},code=await actualWorkerSubmit(),ports={inFlight:{current:false},setBusy:set('busy'),setError:set('error'),revision,allowed:true,mode:'create',fields,effective:{base:workerBase,view:seed},preview:null,projectWorkerPrepareBody,projectWorkerPlacementBody,commands,setRefreshed:set('refreshed'),setUncertain:set('uncertain'),setNotice:set('notice'),setEdited:set('edited'),setFields:set('fields'),setMode:set('mode'),setPreview:set('preview'),owner:(value:ProjectWorkerSource)=>JSON.stringify([value.base,value.companyId,value.accountId,value.personId]),sourceOf:(_base:string,view:ProjectWorkerStartupView)=>workerSource(view),base:workerBase,initial:seed,router,t:(_thai:string,en:string)=>en},submit=new Function(...Object.keys(ports),`${code}\nreturn submit;`)(...Object.values(ports)) as (form:HTMLFormElement,retry?:boolean)=>Promise<void>;
  vi.stubGlobal('fetch',async(_url:RequestInfo|URL,init?:RequestInit)=>{if(init?.method!=='POST')return Response.json({data:savedWorker(`person-${calls[0].key}`)});const key=new Headers(init.headers).get('Idempotency-Key')!;calls.push({key,body:init.body});if(calls.length===1)throw Error('Original response lost');return Response.json({data:{id:`person-${key}`,version:1}});});await submit(form);fields.employmentType='invalid newer unsent entry';edit='newer';revision.current++;await submit(form,true);expect(calls[1]).toEqual(calls[0]);expect(state.fields).toBeUndefined();expect(state.edited).toBeUndefined();expect(state.mode).toBeUndefined();expect(state.notice.at(-1)).toMatchObject({personId:`person-${calls[0].key}`,text:'The original request was saved. Your newer draft remains.'});expect(router.refresh).not.toHaveBeenCalled();expect(b.events[0].detail).toMatchObject({form,formEditVersion:'original'});
@@ -225,25 +193,22 @@ test('Project worker actual drawer submit retries original body despite invalid 
 
 type WorkerRouteContext={params:Promise<{holdingSlug:string;path?:string[]}>};
 type WorkerRouteHandler=(request:Request,context:WorkerRouteContext)=>Promise<Response>;
-async function actualWorkerRoute(){const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),text=await readFile(new URL("../../../packages/feature-projects/src/routes/api/v1/holdings/[holdingSlug]/people/project-worker-startup/[[...path]]/route.ts",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-worker-route.ts',text,ts.ScriptTarget.Latest,true),code=ts.transpileModule(tree.statements.filter(x=>!ts.isImportDeclaration(x)).map(x=>x.getText(tree)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,actor={id:'normal-server-context'},calls:{name:string;args:unknown[]}[]=[],port=(name:string,result:unknown)=>async(...args:unknown[])=>{calls.push({name,args});return result;},ports={ApiError,errorResponse,requireWorkContext:async(slug:string)=>{expect(slug).toBe('acme');return actor;},requestPublicOrigin:(request:Request)=>new URL(request.url).origin,projectWorkerStartupWorkspace:port('workspace',workerView()),projectWorkerStartupAccounts:port('accounts',workerAccounts),prepareProjectWorkerStartup:port('prepare',{id:'person-route-key',version:1}),previewProjectWorkerPlacement:port('preview',{token:'c'.repeat(64),ready:true,blockers:[]}),submitProjectWorkerPlacement:port('submit',{id:'lifecycle-route-key',version:1,status:'scheduled'}),cancelProjectWorkerPlacement:port('cancel',{id:'case-real',status:'cancelled'}),projectWorkerSelectionSchema,projectWorkerAccountsSchema,projectWorkerPrepareSchema,projectWorkerPlacementSchema,projectWorkerPlacementSubmitSchema,projectWorkerPlacementCancelSchema},handlers=new Function(...Object.keys(ports),`const exports={};${code}\nreturn {GET,POST};`)(...Object.values(ports)) as {GET:WorkerRouteHandler;POST:WorkerRouteHandler};return{handlers,calls,actor};}
 const workerRouteContext=(path:string[]=[]):WorkerRouteContext=>({params:Promise.resolve({holdingSlug:'acme',path})});
 function workerRequest(path:string[]=[],body?:unknown,query=''){return new Request(`https://projects.example.test/api/v1/holdings/acme/people/project-worker-startup${path.length?`/${path.join('/')}`:''}${query}`,{method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json','Idempotency-Key':'route-key',Origin:'https://projects.example.test'},...(body===undefined?{}:{body:JSON.stringify(body)})});}
-test('Project worker actual controller closes generic People actions and preserves the exact normal read/prepare/preview/submit/cancel ports',async()=>{
- const c=await actualWorkerRoute();for(const [path,query] of [[[], ''],[[],'?accountId=actual-company-account'],[['accounts'],'?query=member']] as const){const response=await c.handlers.GET(workerRequest([...path],undefined,query),workerRouteContext([...path]));expect(response.status).toBe(200);expect(response.headers.get('cache-control')).toBe('private, no-store');}expect(c.calls.map(x=>x.name)).toEqual(['workspace','workspace','accounts']);expect(c.calls[1].args).toEqual([c.actor,{accountId:'actual-company-account'}]);
- const placement=projectWorkerPlacementBody({positionId:'position',effectiveLocal:'2026-10-18T09:00',timezone:'Asia/Bangkok',reason:'Reviewed future placement'},savedWorker('person'));
- for(const [path,body,status,name] of [[['prepare'],projectWorkerPrepareBody('create',workerFields,workerView()),201,'prepare'],[['person','placement','preview'],placement,200,'preview'],[['person','placement','submit'],{...placement,token:'c'.repeat(64)},201,'submit'],[['person','placements','case-real','cancel'],{expectedVersion:3},200,'cancel']] as const){const request=workerRequest([...path],body);if(name==='preview')request.headers.delete('Idempotency-Key');const response=await c.handlers.POST(request,workerRouteContext([...path]));expect(response.status,name).toBe(status);expect(c.calls.at(-1)?.name).toBe(name);if(name==='cancel')expect(await response.json()).toEqual({data:{id:'case-real',status:'cancelled'}});}
-});
-test('Project worker controller rejects broader selectors, duplicate query, foreign origin, missing key and schema expansion without owner calls',async()=>{
- const c=await actualWorkerRoute();for(const [path,query,status] of [[['person'],'',404],[['accounts','person'],'',404],[[],'?accountId=a&accountId=b',422],[['accounts'],'?personId=person',422],[[],'?query=member',422]] as const)expect((await c.handlers.GET(workerRequest([...path],undefined,query),workerRouteContext([...path]))).status).toBe(status);for(const path of [[],['accounts'],['prepare','placement','submit'],['person','process-due'],['person','placement','approve'],['person','placements','case','cancel','extra']])expect((await c.handlers.POST(workerRequest(path,{}),workerRouteContext(path))).status).toBe(404);
- const input=projectWorkerPrepareBody('create',workerFields,workerView()),foreign=workerRequest(['prepare'],input);foreign.headers.set('Origin','https://foreign.test');expect((await c.handlers.POST(foreign,workerRouteContext(['prepare']))).status).toBe(403);const keyless=workerRequest(['prepare'],input);keyless.headers.delete('Idempotency-Key');expect((await c.handlers.POST(keyless,workerRouteContext(['prepare']))).status).toBe(422);expect((await c.handlers.POST(workerRequest(['prepare'],{...input,input:{...('input'in input?input.input:{}),acceptRecommendedLeave:true}}),workerRouteContext(['prepare']))).status).toBe(422);expect(c.calls).toEqual([]);
+test('Project worker startup route retired: TS handlers absent and gateway pins live',async()=>{
+ const {existsSync}=await import('node:fs'),{readFile}=await import('node:fs/promises');
+ expect(existsSync(new URL("../../../modules/projects/ui/src/routes/api/v1/holdings/[holdingSlug]/people/project-worker-startup/[[...path]]/route.ts",import.meta.url))).toBe(false);
+ expect(existsSync(new URL("../../../apps/projects/src/app/api/v1/holdings/[holdingSlug]/people/project-worker-startup/[[...path]]/route.ts",import.meta.url))).toBe(false);
+ const pins=JSON.parse(await readFile(new URL("../../../scripts/local/native-api-paths.json",import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[]},have=new Set(pins.holdingPaths.map(x=>x.method+' '+x.path));
+ for(const p of ['GET people/project-worker-startup','POST people/project-worker-startup','GET people/project-worker-startup/accounts','POST people/project-worker-startup/prepare','GET people/project-worker-startup/people','POST people/project-worker-startup/{personId}/placement/preview','POST people/project-worker-startup/{personId}/placement/submit','POST people/project-worker-startup/{personId}/placements/{caseId}/cancel'])expect(have.has(p),p).toBe(true);
 });
 test('Project worker actual canonical server page reads only named minimal seeds once and suppresses Account reader for an unauthorized role',async()=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-projects/src/routes/holdings/[holdingSlug]/projects-routines/projects/settings/workers/page.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-worker-page.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text==='Page');expect(fn).toBeDefined();const code=ts.transpileModule(fn!.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,view=workerView(),calls:string[]=[],ports={createElement,ProjectWorkerStartup,projectWorkerSelectionSchema,requireWorkContext:async()=>({companyId:'company'}),publicScope:()=>({}),workspaceBase:()=>workerBase,pageError:(error:unknown)=>{throw error;},projectWorkerStartupWorkspace:async(_actor:unknown,selection:unknown)=>{expect(selection).toEqual({});calls.push('workspace');return view;},projectWorkerStartupAccounts:async()=>{calls.push('accounts');return workerAccounts;}},Page=new Function(...Object.keys(ports),`const exports={};${code}\nreturn Page;`)(...Object.values(ports)) as (props:{params:Promise<{holdingSlug:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>})=>Promise<ReactElement>;
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/projects/ui/src/routes/holdings/[holdingSlug]/projects-routines/projects/settings/workers/page.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-worker-page.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text==='Page');expect(fn).toBeDefined();const code=ts.transpileModule(fn!.getText(tree),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,view=workerView(),calls:string[]=[],ports={createElement,ProjectWorkerStartup,projectWorkerSelectionSchema,requireWorkContext:async()=>({companyId:'company'}),publicScope:()=>({}),workspaceBase:()=>workerBase,pageError:(error:unknown)=>{throw error;},projectWorkerStartupWorkspace:async(_actor:unknown,selection:unknown)=>{expect(selection).toEqual({});calls.push('workspace');return view;},projectWorkerStartupAccounts:async()=>{calls.push('accounts');return workerAccounts;}},Page=new Function(...Object.keys(ports),`const exports={};${code}\nreturn Page;`)(...Object.values(ports)) as (props:{params:Promise<{holdingSlug:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>})=>Promise<ReactElement>;
  const props={params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({})},element=await Page(props);expect(calls).toEqual(['workspace','accounts']);expect(element.props).toMatchObject({base:workerBase,initial:view,initialAccounts:workerAccounts});view.available=false;await Page(props);expect(calls).toEqual(['workspace','accounts','workspace']);
 });
 
 test('Project worker actual Account reselection does not carry the previous Account Person into a different worker',async()=>{
- workerBrowser();const view=savedWorker('old-person'),current=workerSource(view),source={current},calls:string[]=[],state:Record<string,unknown[]>={},set=(name:string)=>(value:unknown)=>{(state[name]??=[]).push(value);},next={...workerView(),account:{id:'different-account',name:'Different actual Company member',email:'different@example.test'}},code=await actualWorkerSubmit('review'),ports={inFlight:{current:false},dirty:false,commands:{current:{pending:()=>false}},readId:{current:0},setReading:set('reading'),setError:set('error'),view,accountId:'different-account',accounts:[next.account],readProjectWorker:async(get:()=>ProjectWorkerSource|null,selection:unknown)=>{calls.push(JSON.stringify(selection));const {readProjectWorker}=await import('@erpx/feature-projects/lib/worker-startup-command');return readProjectWorker(get,selection as {accountId?:string;personId?:string});},live:source,t:(_thai:string,en:string)=>en,setRefreshed:set('refreshed'),base:workerBase,initial:view},review=new Function(...Object.keys(ports),`${code}
+ workerBrowser();const view=savedWorker('old-person'),current=workerSource(view),source={current},calls:string[]=[],state:Record<string,unknown[]>={},set=(name:string)=>(value:unknown)=>{(state[name]??=[]).push(value);},next={...workerView(),account:{id:'different-account',name:'Different actual Company member',email:'different@example.test'}},code=await actualWorkerSubmit('review'),ports={inFlight:{current:false},dirty:false,commands:{current:{pending:()=>false}},readId:{current:0},setReading:set('reading'),setError:set('error'),view,accountId:'different-account',accounts:[next.account],readProjectWorker:async(get:()=>ProjectWorkerSource|null,selection:unknown)=>{calls.push(JSON.stringify(selection));const {readProjectWorker}=await import('@erpx/projects-ui/lib/worker-startup-command');return readProjectWorker(get,selection as {accountId?:string;personId?:string});},live:source,t:(_thai:string,en:string)=>en,setRefreshed:set('refreshed'),base:workerBase,initial:view},review=new Function(...Object.keys(ports),`${code}
 return review;`)(...Object.values(ports)) as (reload?:boolean)=>Promise<void>;
  vi.stubGlobal('fetch',async(url:RequestInfo|URL)=>{expect(String(url)).toBe('/api/v1/holdings/acme/people/project-worker-startup?accountId=different-account');return Response.json({data:next});});await review();expect(calls).toEqual([JSON.stringify({accountId:'different-account'})]);expect(state.refreshed?.at(-1)).toMatchObject({view:next});
 });
@@ -254,8 +219,8 @@ test.each(['en','th'] as const)('Projects worker explicit Person picker renders 
 });
 
 
-import {readProjectWorkerPeople,validProjectWorkerPeople} from '@erpx/feature-projects/lib/worker-startup-command';
-import {projectWorkerPeopleSchema} from '@erpx/server-people_payroll/domain/project-worker-startup';
+import {readProjectWorkerPeople,validProjectWorkerPeople} from '@erpx/projects-ui/lib/worker-startup-command';
+import {projectWorkerPeopleSchema} from '@erpx/people-payroll-server/domain/project-worker-startup';
 const unlinkedWorkerPeople={companyId:'company',people:[{id:'unlinked-native-person',legalName:'Actual unlinked employee',version:7,engagementId:'actual-native-engagement',engagementVersion:4}]};
 test('Projects worker ordinary role cannot see supplied Person choices or the new profile search',()=>{
  const seed:ProjectWorkerStartupView={...workerView(),available:false,contextKey:null,account:null,person:null,engagement:null,placement:null,readiness:'authority-required',canPrepare:false,canLink:false,canPreviewPlacement:false,canSubmitPlacement:false,canCancelPlacement:false,branches:[],departments:[],levels:[],positions:[],managers:[]},html=renderToStaticMarkup(createElement(ProjectWorkerStartup,{base:workerBase,initial:seed,initialAccounts:workerAccounts,initialPeople:unlinkedWorkerPeople}));expect(html).not.toContain('Actual unlinked employee');expect(html).not.toContain('Search eligible employee profiles');
@@ -264,17 +229,13 @@ test.each(['stale','removed'] as const)('Projects named employee picker original
  const b=workerBrowser(),current=workerSource(),calls:string[]=[];let started!:()=>void,release!:()=>void;const decoding=new Promise<void>(resolve=>{started=resolve;}),pause=new Promise<void>(resolve=>{release=resolve;});class OriginalBody extends Response{override async json(){started();await pause;return super.json();}}vi.stubGlobal('fetch',async(url:RequestInfo|URL)=>{calls.push(String(url));return new OriginalBody(JSON.stringify({data:unlinkedWorkerPeople}));});const pending=readProjectWorkerPeople(()=>current,'Actual employee');await decoding;if(change==='stale')b.node.dataset.workStale='true';else b.remove();release();await expect(pending).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});expect(calls).toEqual(['/api/v1/holdings/acme/people/project-worker-startup/people?query=Actual+employee']);expect(b.events).toEqual([]);expect(validProjectWorkerPeople(unlinkedWorkerPeople,'company')).toBe(true);expect(validProjectWorkerPeople(unlinkedWorkerPeople,'foreign-company')).toBe(false);expect(validProjectWorkerPeople({...unlinkedWorkerPeople,people:Array.from({length:51},()=>unlinkedWorkerPeople.people[0])},'company')).toBe(false);
 });
 test('Projects actual human review selects exact Account and Person then links the newly read owner versions instead of stale picker versions',async()=>{
- workerBrowser();const view=workerView(),live={current:workerSource(view)},state:Record<string,unknown[]>={},set=(name:string)=>(value:unknown)=>{(state[name]??=[]).push(value);},next=savedWorker('unlinked-native-person');next.person!.version=8;next.engagement!.version=5;next.canLink=true;next.readiness='link-required';const code=await actualWorkerSubmit('review'),ports={inFlight:{current:false},dirty:false,commands:{current:{pending:()=>false}},readId:{current:0},setReading:set('reading'),setError:set('error'),view,accountId:'actual-company-account',accounts:workerAccounts.accounts,people:unlinkedWorkerPeople.people,readProjectWorker:async(get:()=>ProjectWorkerSource|null,selection:{accountId?:string;personId?:string})=>{const {readProjectWorker}=await import('@erpx/feature-projects/lib/worker-startup-command');return readProjectWorker(get,selection);},live,t:(_thai:string,en:string)=>en,setRefreshed:set('refreshed'),base:workerBase,initial:view},review=new Function(...Object.keys(ports),`${code}
+ workerBrowser();const view=workerView(),live={current:workerSource(view)},state:Record<string,unknown[]>={},set=(name:string)=>(value:unknown)=>{(state[name]??=[]).push(value);},next=savedWorker('unlinked-native-person');next.person!.version=8;next.engagement!.version=5;next.canLink=true;next.readiness='link-required';const code=await actualWorkerSubmit('review'),ports={inFlight:{current:false},dirty:false,commands:{current:{pending:()=>false}},readId:{current:0},setReading:set('reading'),setError:set('error'),view,accountId:'actual-company-account',accounts:workerAccounts.accounts,people:unlinkedWorkerPeople.people,readProjectWorker:async(get:()=>ProjectWorkerSource|null,selection:{accountId?:string;personId?:string})=>{const {readProjectWorker}=await import('@erpx/projects-ui/lib/worker-startup-command');return readProjectWorker(get,selection);},live,t:(_thai:string,en:string)=>en,setRefreshed:set('refreshed'),base:workerBase,initial:view},review=new Function(...Object.keys(ports),`${code}
 return review;`)(...Object.values(ports)) as (reload:boolean,personId:string,accountId:string)=>Promise<void>,calls:string[]=[];vi.stubGlobal('fetch',async(url:RequestInfo|URL)=>{calls.push(String(url));return Response.json({data:next});});await review(false,'unlinked-native-person','actual-company-account');expect(calls).toEqual(['/api/v1/holdings/acme/people/project-worker-startup?accountId=actual-company-account&personId=unlinked-native-person']);expect(state.refreshed?.at(-1)).toMatchObject({view:next});const linked=projectWorkerPrepareBody('link',{reason:'Explicit human selection of the original employee'},next);expect(linked).toMatchObject({mode:'link',personId:'unlinked-native-person',expectedVersion:8,expectedEngagementVersion:5,accountId:'actual-company-account'});expect(projectWorkerPrepareSchema.safeParse(linked).success).toBe(true);
  await review(false,'not-in-authorized-choices','actual-company-account');expect(calls).toHaveLength(1);
 });
 test('Projects actual drawer start refuses an unreviewed changed human selection despite prior creation permission',async()=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-projects/src/components/worker-startup.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-worker-start.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),found:import('typescript').FunctionDeclaration[]=[];const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='start')found.push(node);ts.forEachChild(node,visit);};visit(tree);expect(found).toHaveLength(1);const setters=vi.fn(),error=vi.fn(),ports={selectionChanged:true,setError:error,t:(_thai:string,en:string)=>en,dirty:false,busy:false,commands:{current:{pending:()=>false}},setSeed:setters,base:workerBase,view:workerView(),setMode:setters,setFields:setters,setEdited:setters,setPreview:setters,revision:{current:0}},code=ts.transpileModule(found[0].getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,start=new Function(...Object.keys(ports),`${code}
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/projects/ui/src/components/worker-startup.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-worker-start.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),found:import('typescript').FunctionDeclaration[]=[];const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='start')found.push(node);ts.forEachChild(node,visit);};visit(tree);expect(found).toHaveLength(1);const setters=vi.fn(),error=vi.fn(),ports={selectionChanged:true,setError:error,t:(_thai:string,en:string)=>en,dirty:false,busy:false,commands:{current:{pending:()=>false}},setSeed:setters,base:workerBase,view:workerView(),setMode:setters,setFields:setters,setEdited:setters,setPreview:setters,revision:{current:0}},code=ts.transpileModule(found[0].getText(tree),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,start=new Function(...Object.keys(ports),`${code}
 return start;`)(...Object.values(ports)) as (mode:string)=>void;start('create');expect(setters).not.toHaveBeenCalled();expect(error).toHaveBeenCalledWith('Review the selected Account and Person before starting this request.');
-});
-test('Projects actual controller exposes only the named HR employee picker GET and rejects query/path/method expansion',async()=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),text=await readFile(new URL("../../../packages/feature-projects/src/routes/api/v1/holdings/[holdingSlug]/people/project-worker-startup/[[...path]]/route.ts",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-people-picker-route.ts',text,ts.ScriptTarget.Latest,true),code=ts.transpileModule(tree.statements.filter(x=>!ts.isImportDeclaration(x)).map(x=>x.getText(tree)).join(String.fromCharCode(10)),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,actor={id:'normal-hr-org-context'},calls:unknown[][]=[],ports={ApiError,errorResponse,requireWorkContext:async()=>actor,requestPublicOrigin:(request:Request)=>new URL(request.url).origin,projectWorkerPeopleSchema,projectWorkerStartupPeople:async(...args:unknown[])=>{calls.push(args);return unlinkedWorkerPeople;}},route=new Function(...Object.keys(ports),`const exports={};${code}
-return {GET,POST};`)(...Object.values(ports)) as {GET:WorkerRouteHandler;POST:WorkerRouteHandler},response=await route.GET(workerRequest(['people'],undefined,'?query=Actual'),workerRouteContext(['people']));expect(response.status).toBe(200);expect(await response.json()).toEqual({data:unlinkedWorkerPeople});expect(calls).toEqual([[actor,{query:'Actual'}]]);expect(response.headers.get('cache-control')).toBe('private, no-store');for(const query of ['?query=a&query=b','?accountId=raw-account','?query='+('x'.repeat(121))])expect((await route.GET(workerRequest(['people'],undefined,query),workerRouteContext(['people']))).status).toBe(422);expect((await route.GET(workerRequest(['people','native-id']),workerRouteContext(['people','native-id']))).status).toBe(404);for(const path of [['people'],['people','placement','submit']])expect((await route.POST(workerRequest(path,{}),workerRouteContext(path))).status).toBe(404);expect(calls).toHaveLength(1);
 });
 
 
@@ -284,7 +245,7 @@ test('Projects retained future cancel closes original uncertainty after target m
  await expect(commands.submit({kind:'cancel',personId:'retained-person',caseId:'retained-case',body:{expectedVersion:3}},{form,formEditVersion:'original'})).rejects.toThrow('lost');edit='newer';const result=await commands.retry();expect(result.view.account?.id).toBe('actual-company-account');expect(result.unchanged()).toBe(false);expect(result.acknowledge()).toBe(true);expect(commands.pending()).toBe(false);expect(calls[1]).toEqual(calls[0]);expect(reads).toEqual(['/api/v1/holdings/acme/people/project-worker-startup?personId=retained-person']);expect(b.events[0].detail).toMatchObject({form,formEditVersion:'original'});
 });
 test('Projects actual retained-person Refresh ignores membership selector while preserving a newer unreviewed human choice',async()=>{
- workerBrowser();const view=savedWorker('retained-person'),live={current:workerSource(view)},state:Record<string,unknown[]>={},set=(name:string)=>(value:unknown)=>{(state[name]??=[]).push(value);},choice=vi.fn(),code=await actualWorkerSubmit('review'),ports={inFlight:{current:false},dirty:false,commands:{current:{pending:()=>false}},readId:{current:0},setReading:set('reading'),setError:set('error'),view,accountId:'newer-unreviewed-account',accounts:[],people:[],setAccountId:choice,setPersonId:choice,readProjectWorker:async(get:()=>ProjectWorkerSource|null,selection:{accountId?:string;personId?:string})=>{const {readProjectWorker}=await import('@erpx/feature-projects/lib/worker-startup-command');return readProjectWorker(get,selection);},live,t:(_thai:string,en:string)=>en,setRefreshed:set('refreshed'),base:workerBase,initial:view},review=new Function(...Object.keys(ports),`${code}
+ workerBrowser();const view=savedWorker('retained-person'),live={current:workerSource(view)},state:Record<string,unknown[]>={},set=(name:string)=>(value:unknown)=>{(state[name]??=[]).push(value);},choice=vi.fn(),code=await actualWorkerSubmit('review'),ports={inFlight:{current:false},dirty:false,commands:{current:{pending:()=>false}},readId:{current:0},setReading:set('reading'),setError:set('error'),view,accountId:'newer-unreviewed-account',accounts:[],people:[],setAccountId:choice,setPersonId:choice,readProjectWorker:async(get:()=>ProjectWorkerSource|null,selection:{accountId?:string;personId?:string})=>{const {readProjectWorker}=await import('@erpx/projects-ui/lib/worker-startup-command');return readProjectWorker(get,selection);},live,t:(_thai:string,en:string)=>en,setRefreshed:set('refreshed'),base:workerBase,initial:view},review=new Function(...Object.keys(ports),`${code}
 return review;`)(...Object.values(ports)) as (reload:boolean,personId:string,accountId:string)=>Promise<void>,reads:string[]=[];
  vi.stubGlobal('fetch',async(url:RequestInfo|URL)=>{reads.push(String(url));const selected=new URL(String(url),'https://projects.example.test');return Response.json({data:selected.searchParams.has('accountId')?{...view,account:null,person:null,engagement:null,contextKey:null,readiness:'account-required'}:view});});await review(true,'newer-unreviewed-person','newer-unreviewed-account');expect(reads).toEqual(['/api/v1/holdings/acme/people/project-worker-startup?personId=retained-person']);expect(state.refreshed?.at(-1)).toMatchObject({view});expect(choice).not.toHaveBeenCalled();
 });
@@ -293,9 +254,9 @@ test('Projects retained history refresh still refuses a different Account for th
 });
 
 async function actualProjectWorkerHandoffPage(current:WorkContext,source:WorkContext=actor,ownerAvailable=true,hasStaff=false){
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),text=await readFile(new URL("../../../packages/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/screen.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-project-handoff.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Projects');expect(fn).toBeDefined();
- const code=ts.transpileModule(fn!.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,
-  {SectionWorkspace}=await import('@erpx/workplace/components/section-workspace'),{RecordLink}=await import('@erpx/feature-records/components/record-link'),{ListFilters}=await import('@erpx/ui/components/list-filters'),{default:WorkspaceLink}=await import('@erpx/workplace/components/workspace-link'),{canonicalUiHref}=await import('@erpx/feature-work_projection/lib/destination-registry'),{projectPurchased}=await import('@erpx/feature-projects/lib/purchase-controls'),{projectMemberPickerOptions}=await import('@erpx/feature-projects/lib/worker-display'),{hasPermission}=await import('@erpx/feature-identity_access/lib/permissions'),{routeContextHref}=await import('@erpx/feature-shared/lib/route-context'),{workspaceSearchContext}=await import('@erpx/feature-work_projection/lib/section-workspaces');
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),text=await readFile(new URL("../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/screen.tsx",import.meta.url),'utf8'),tree=ts.createSourceFile('actual-project-handoff.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Projects');expect(fn).toBeDefined();
+ const code=ts.transpileModule(fn!.getText(tree),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,
+  {SectionWorkspace}=await import('@erpx/platform-workplace/components/section-workspace'),{RecordLink}=await import('@erpx/records-ui/components/record-link'),{ListFilters}=await import('@erpx/platform-ui/components/list-filters'),{default:WorkspaceLink}=await import('@erpx/platform-workplace/components/workspace-link'),{canonicalUiHref}=await import('@erpx/work-projection-ui/lib/destination-registry'),{projectPurchased}=await import('@erpx/projects-ui/lib/purchase-controls'),{projectMemberPickerOptions}=await import('@erpx/projects-ui/lib/worker-display'),{hasPermission}=await import('@erpx/identity-access-ui/lib/permissions'),{routeContextHref}=await import('@erpx/platform-shared-ui/lib/route-context'),{workspaceSearchContext}=await import('@erpx/work-projection-ui/lib/section-workspaces');
  const reads:{scope:string[];owner:{actor:WorkContext;selection:unknown}[];purchases:number}={scope:[],owner:[],purchases:0},ports={createElement,ProjectPurchaseProvider,SectionWorkspace,Link:RecordLink,ListFilters,ProjectEditor,WorkspaceLink,canonicalUiHref,projectPurchased,projectMemberPickerOptions,hasPermission,routeContextHref,workspaceSearchContext,
   staffPresentationQueries:async(slug:string)=>{expect(slug).toBe('holding');return {actor:source,base:'/holdings/holding',projects:[project],staff:hasStaff?staff:null,options:privateWorkerOptions(),queries:{projectPurchases:async()=>{reads.purchases++;return projectControls();}}};},
   requireWorkContext:async(slug:string)=>{reads.scope.push(slug);return current;},projectWorkerStartupWorkspace:async(owner:WorkContext,selection:unknown)=>{reads.owner.push({actor:owner,selection});return {companyId:owner.companyId,available:ownerAvailable};}};
@@ -319,13 +280,13 @@ describe('Actual Projects collection worker-startup handoff',()=>{
 
 // The real WBS presenter retains specialized graph geometry while its actual
 // controls and long handoff editor use the ordinary product foundation.
-import * as wbsFoundation from '@erpx/ui/components/foundation';
-import {FormDisclosure as WbsDisclosure} from '@erpx/ui/components/form-disclosure';
-import {RecordLink as WbsRecordLink} from '@erpx/feature-records/components/record-link';
-import {TimeText as WbsTimeText} from '@erpx/feature-people_payroll/components/time/time-preference-context';
-import {minorToDecimal as wbsMinorToDecimal} from '@erpx/feature-finance/lib/finance-money';
-import {canonicalUiHref as wbsCanonical} from '@erpx/feature-work_projection/lib/destination-registry';
-import {projectPurchased as wbsPurchased,projectStructurePurchased as wbsStructurePurchased} from '@erpx/feature-projects/lib/purchase-controls';
+import * as wbsFoundation from '@erpx/platform-ui/components/foundation';
+import {FormDisclosure as WbsDisclosure} from '@erpx/platform-ui/components/form-disclosure';
+import {RecordLink as WbsRecordLink} from '@erpx/records-ui/components/record-link';
+import {TimeText as WbsTimeText} from '@erpx/people-payroll-ui/components/time/time-preference-context';
+import {minorToDecimal as wbsMinorToDecimal} from '@erpx/finance-ui/lib/finance-money';
+import {canonicalUiHref as wbsCanonical} from '@erpx/work-projection-ui/lib/destination-registry';
+import {projectPurchased as wbsPurchased,projectStructurePurchased as wbsStructurePurchased} from '@erpx/projects-ui/lib/purchase-controls';
 function wbsGraph():ProjectGraph {
  const graph=graphForUi();return {...graph,packages:[graph.packages[0],{...graph.packages[0],id:'nested-package',title:'Nested delivery',wbs:'1.1',depth:2,parent_milestone_id:'milestone',tasks:[],depends_on_ids:['milestone'],depends_on_titles:['Delivery']}],tasks:[...graph.tasks,{...graph.tasks[0],id:'unassigned-task',title:'Unassigned reviewed task',version:7,milestone_id:null,binding_version:null}],edges:[{from:'milestone',to:'nested-package',kind:'contains'},{from:'milestone',to:'nested-package',kind:'requires'}]};
 }
@@ -334,8 +295,8 @@ function wbsNodes(value:ReactNode,result:ReactElement<Record<string,unknown>>[]=
 }
 function wbsField(tree:ReactNode,label:string){const field=wbsNodes(tree).find(node=>node.type===wbsFoundation.Field&&Array.isArray(node.props.children)&&node.props.children.includes(label));if(!field)throw Error('The actual WBS field is missing: '+label);return field;}
 async function mountedWbs(initial:ComponentProps<typeof ProjectStructureConsole>,purchases=projectControls()){
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),path='packages/feature-projects/src/components/project-structure-console.tsx',text=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),source=ts.createSourceFile('actual-standard-wbs.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),statements=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&(node.name?.text==='costs'||node.name?.text==='ProjectStructureConsole'));
- const code=ts.transpileModule(statements.map(node=>node.getText(source)).join('\n'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,values:unknown[]=[];let cursor=0,props=initial;
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),path='modules/projects/ui/src/components/project-structure-console.tsx',text=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),source=ts.createSourceFile('actual-standard-wbs.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),statements=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&(node.name?.text==='costs'||node.name?.text==='ProjectStructureConsole'));
+ const code=ts.transpileModule(statements.map(node=>node.getText(source)).join('\n'),{compilerOptions:{esModuleInterop: false, module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,values:unknown[]=[];let cursor=0,props=initial;
  const useState=(initial:unknown)=>{const at=cursor++;if(!(at in values))values[at]=typeof initial==='function'?initial():initial;return [values[at],(value:unknown)=>{values[at]=typeof value==='function'?value(values[at]):value;}];},useRef=(initial:unknown)=>{const [ref]=useState(()=>({current:initial}));return ref;},send=vi.fn(async()=>({id:'project',version:5})),ports={createElement,useState,useRef,...wbsFoundation,Link:WbsRecordLink,TimeText:WbsTimeText,minorToDecimal:wbsMinorToDecimal,canonicalUiHref:wbsCanonical,FormDisclosure:WbsDisclosure,styles:new Proxy({}, {get:(_target,name)=>String(name)}),projectPurchased:wbsPurchased,projectStructurePurchased:wbsStructurePurchased,useProjectPurchases:()=>purchases,useProjectCommand:()=>({send,busy:false,error:''}),useProjectStructureCommand:()=>({send,busy:false,error:'',pending:false,pendingAction:null,retry:async()=>null,notice:''}),ProjectStructureRecovery:()=>null};
  const owner=new Function(...Object.keys(ports),`const exports={};${code}\nreturn ProjectStructureConsole;`)(...Object.values(ports)) as (props:ComponentProps<typeof ProjectStructureConsole>)=>ReactElement<Record<string,unknown>>;
  return {send,render:()=>{cursor=0;return owner(props);},props:(next:ComponentProps<typeof ProjectStructureConsole>)=>{props=next;}};
@@ -360,9 +321,9 @@ test('the actual WBS handoff keeps its standard right-drawer owner fields and co
 
 // Closed WBS recovery is deliberately independent from the legacy generic
 // Project command callers, whose remaining migration is recorded separately.
-import {createProjectStructureCommands,type ProjectStructureCurrent} from '@erpx/feature-projects/lib/project-structure-command';
-import {ProjectStructureRecovery as WbsRecovery} from '@erpx/feature-projects/components/project-structure-recovery';
-import {hasUnsavedWork as wbsHasUnsavedWork} from '@erpx/feature-work_projection/lib/context-switch';
+import {createProjectStructureCommands,type ProjectStructureCurrent} from '@erpx/projects-ui/lib/project-structure-command';
+import {ProjectStructureRecovery as WbsRecovery} from '@erpx/projects-ui/components/project-structure-recovery';
+import {hasUnsavedWork as wbsHasUnsavedWork} from '@erpx/work-projection-ui/lib/context-switch';
 function wbsCurrent():ProjectStructureCurrent{return {base:'/holdings/holding',graph:graphForUi(),handoffs:[],actorId:'owner',canWriteCosts:false,people:[{user_id:'member',legal_name:'Receiver'}],members:['member'],workLogs:[],costAllocations:[],purchases:projectControls(true,true,false),draftVersion:1};}
 const wbsTaskInput={action:'assign-task',expectedVersion:4,taskId:'task',taskVersion:1,milestoneId:'milestone',milestoneVersion:1,bindingVersion:1,reason:'Reviewed exact task and package versions'};
 function wbsNative(input:Record<string,unknown>,key:string){return {id:'project',version:Number(input.expectedVersion)+1,status:input.action==='prepare-handoff'?'handoff_pending':input.action==='accept-handoff'?'completed':'active',...(input.action==='assign-task'||input.action==='unassign-task'?{taskId:input.taskId,bindingVersion:input.action==='assign-task'?Number(input.bindingVersion)+1:0}:{}),...(input.action==='link-actual'?{actualId:`project-package-actual-${key}`}:{}) ,...(input.action==='prepare-handoff'?{handoffId:`project-handoff-${key}`,snapshotSha256:'a'.repeat(64)}:{})};}
@@ -380,11 +341,11 @@ test('closed WBS rejects a different native Project receipt and a later owner-so
  const browser=workerBrowser();browser.node.dataset.workUser='owner';let current=wbsCurrent(),call=0;const commands=createProjectStructureCommands(async(_url,init)=>{const input=JSON.parse(String(init?.body)),key=new Headers(init?.headers).get('Idempotency-Key')!;return ++call===1?Response.json({data:{...wbsNative(input,key),id:'foreign-project'}}):wbsReply(input,key);});commands.bind(()=>current);await expect(commands.send(wbsTaskInput)).rejects.toThrow('acknowledgement');expect(commands.hasPending()).toBe(true);const result=await commands.retry();current={...current,graph:{...current.graph,project:{...project,version:5}}};expect(()=>result.acknowledge()).toThrow('Project source');expect(commands.hasPending()).toBe(true);expect((await commands.retry()).acknowledge()).toBe(true);
 });
 async function mountedWbsRecovery(initial:ComponentProps<typeof ProjectStructureConsole>){
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),paths=['packages/feature-projects/src/components/use-project-structure-command.ts','packages/feature-projects/src/components/project-structure-console.tsx'],values:unknown[]=[],effects=new Map<number,{dependencies?:unknown[];cleanup?:()=>void}>();let cursor=0,props=initial,purchases=projectControls(true,true,false);
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),paths=['modules/projects/ui/src/components/use-project-structure-command.ts','modules/projects/ui/src/components/project-structure-console.tsx'],values:unknown[]=[],effects=new Map<number,{dependencies?:unknown[];cleanup?:()=>void}>();let cursor=0,props=initial,purchases=projectControls(true,true,false);
  const useState=(initial:unknown)=>{const at=cursor++;if(!(at in values))values[at]=typeof initial==='function'?initial():initial;return [values[at],(value:unknown)=>{values[at]=typeof value==='function'?value(values[at]):value;}];},useRef=(initial:unknown)=>{const [ref]=useState(()=>({current:initial}));return ref;},effect=(run:()=>void|(()=>void),dependencies?:unknown[])=>{const at=cursor++,old=effects.get(at);if(!old||!dependencies||dependencies.some((value,index)=>value!==old.dependencies?.[index])){old?.cleanup?.();effects.set(at,{dependencies,cleanup:run()||undefined});}},router={refresh:vi.fn()};
- const {announceWorkChange}=await import('@erpx/feature-work_projection/lib/work-refresh'),{registerUnsavedWork,contextIsSwitching}=await import('@erpx/feature-work_projection/lib/context-switch'),parts:string[]=[];
+ const {announceWorkChange}=await import('@erpx/work-projection-ui/lib/work-refresh'),{registerUnsavedWork,contextIsSwitching}=await import('@erpx/work-projection-ui/lib/context-switch'),parts:string[]=[];
  for(const path of paths){const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),file=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);parts.push(...file.statements.filter(node=>ts.isFunctionDeclaration(node)).map(node=>node.getText(file)));}
- const code=ts.transpileModule(parts.join('\n'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,ports={createElement,useState,useRef,useEffect:effect,useLayoutEffect:effect,useTransition:()=>[false,(run:()=>void)=>run()],useRouter:()=>router,createProjectStructureCommands,announceWorkChange,registerUnsavedWork,contextIsSwitching,...wbsFoundation,Link:WbsRecordLink,TimeText:WbsTimeText,minorToDecimal:wbsMinorToDecimal,canonicalUiHref:wbsCanonical,FormDisclosure:WbsDisclosure,ProjectStructureRecovery:WbsRecovery,styles:new Proxy({}, {get:(_target,name)=>String(name)}),projectPurchased:wbsPurchased,projectStructurePurchased:wbsStructurePurchased,useProjectPurchases:()=>purchases},owner=new Function(...Object.keys(ports),`const exports={};${code}\nreturn ProjectStructureConsole;`)(...Object.values(ports)) as (props:ComponentProps<typeof ProjectStructureConsole>)=>ReactElement<Record<string,unknown>>;
+ const code=ts.transpileModule(parts.join('\n'),{compilerOptions:{esModuleInterop: false, module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,ports={createElement,useState,useRef,useEffect:effect,useLayoutEffect:effect,useTransition:()=>[false,(run:()=>void)=>run()],useRouter:()=>router,createProjectStructureCommands,announceWorkChange,registerUnsavedWork,contextIsSwitching,...wbsFoundation,Link:WbsRecordLink,TimeText:WbsTimeText,minorToDecimal:wbsMinorToDecimal,canonicalUiHref:wbsCanonical,FormDisclosure:WbsDisclosure,ProjectStructureRecovery:WbsRecovery,styles:new Proxy({}, {get:(_target,name)=>String(name)}),projectPurchased:wbsPurchased,projectStructurePurchased:wbsStructurePurchased,useProjectPurchases:()=>purchases},owner=new Function(...Object.keys(ports),`const exports={};${code}\nreturn ProjectStructureConsole;`)(...Object.values(ports)) as (props:ComponentProps<typeof ProjectStructureConsole>)=>ReactElement<Record<string,unknown>>;
  return {router,render:()=>{cursor=0;return owner(props);},props:(next:ComponentProps<typeof ProjectStructureConsole>,nextPurchases=purchases)=>{props=next;purchases=nextPurchases;},close:()=>effects.forEach(effect=>effect.cleanup?.())};
 }
 test('actual closed WBS drawer retains a newer form across unknown close/reopen, revoked role and original native replay without reset or navigation',async()=>{
@@ -420,10 +381,10 @@ test.each([false,true])('closed WBS releases only its first proven incomplete ha
 // Closed Milestones and Actuals recovery. The original generic Project helper
 // remains covered above for its still-unmigrated editors.
 import {Fragment as recordFragment} from 'react';
-import {createProjectRecordCommands,type ProjectRecordCurrent,type ProjectRecordOwner} from '@erpx/feature-projects/lib/project-record-command';
-import {ProjectRecordRecovery as RecordRecovery} from '@erpx/feature-projects/components/project-record-recovery';
-import type {ProjectCostAllocationRow,ProjectCostSourceRow} from '@erpx/server-projects/public/rules/record-command-inputs';
-import {ProjectActualsConsole as LoadedProjectActualsConsole} from '@erpx/feature-records/components/loaders/modules--project-actuals';
+import {createProjectRecordCommands,type ProjectRecordCurrent,type ProjectRecordOwner} from '@erpx/projects-ui/lib/project-record-command';
+import {ProjectRecordRecovery as RecordRecovery} from '@erpx/projects-ui/components/project-record-recovery';
+import type {ProjectCostAllocationRow,ProjectCostSourceRow} from '@erpx/projects-server/public/rules/record-command-inputs';
+import {ProjectActualsConsole as LoadedProjectActualsConsole} from '@erpx/records-ui/components/loaders/modules--project-actuals';
 const recordOwner:ProjectRecordOwner={companyId:'company',actorId:'owner',projectId:'project',version:4,lifecycleStatus:'active',isProjectOwner:true,canWriteCosts:true,canApproveCosts:true};
 const recordCost:ProjectCostAllocationRow={id:'actual-cost',project_id:'project',journal_line_id:'actual-line',amount_minor:'100',amount:'1.00',state:'draft',version:3,created_by:'other-finance',approved_by:null,rejection_reason:'',created_at:1,updated_at:1,journal_id:'actual-journal',journal_number:'J-1',entry_date:'2026-10-05',currency:'THB',journal_status:'posted',account_code:'5000',account_name:'Expense',can_review:true,is_creator:false};
 const recordCostSource:ProjectCostSourceRow={source_line_id:'actual-line',journal_id:'actual-journal',journal_number:'J-1',entry_date:'2026-10-05',currency:'THB',account_id:'expense',account_code:'5000',account_name:'Expense',description:'Original posted source',debit_minor:'10000',remaining_minor:'10000',debit:'100.00',remaining:'100.00'};
@@ -465,11 +426,11 @@ test.each([false,true])('closed first known pre-effect time error permits correc
  const browser=workerBrowser();browser.node.dataset.workUser='owner';let call=0,key=0;const current=recordSource('time'),commands=createProjectRecordCommands(async(_url,init)=>{call++;if(unknown&&call===1)throw Error('Lost original receipt');return call===(unknown?2:1)?Response.json({error:{code:'PROJECT_TIME_DAILY_LIMIT',message:'Correct the daily minutes'}},{status:422}):Response.json({data:recordReply('time',new Headers(init?.headers).get('Idempotency-Key')!)});},()=>`time-${++key}`);commands.bind(()=>current);const request=recordRequest('time');if(unknown)await expect(commands.send(request.path,request.body)).rejects.toThrow('Lost');await expect(unknown?commands.retry():commands.send(request.path,request.body)).rejects.toThrow('Correct');expect(commands.hasPending()).toBe(unknown);expect(browser.events).toEqual([]);if(unknown)expect((await commands.retry()).acknowledge()).toBe(true);else expect((await commands.send(request.path,{workDate:'2026-10-06',minutes:30})).acknowledge()).toBe(true);expect(key).toBe(unknown?1:2);
 });
 async function mountedProjectRecords<Props extends ComponentProps<typeof ProjectMilestoneConsole>|ComponentProps<typeof ProjectActualsConsole>>(name:'ProjectMilestoneConsole'|'ProjectActualsConsole',initial:Props){
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),paths=['packages/feature-projects/src/components/use-project-record-command.ts',name==='ProjectMilestoneConsole'?'packages/feature-projects/src/components/project-milestones.tsx':'packages/feature-projects/src/components/project-actuals.tsx'],values:unknown[]=[],effects=new Map<number,{dependencies?:unknown[];cleanup?:()=>void}>();let cursor=0,props=initial,purchases=projectControls();
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),paths=['modules/projects/ui/src/components/use-project-record-command.ts',name==='ProjectMilestoneConsole'?'modules/projects/ui/src/components/project-milestones.tsx':'modules/projects/ui/src/components/project-actuals.tsx'],values:unknown[]=[],effects=new Map<number,{dependencies?:unknown[];cleanup?:()=>void}>();let cursor=0,props=initial,purchases=projectControls();
  const useState=(initial:unknown)=>{const at=cursor++;if(!(at in values))values[at]=typeof initial==='function'?initial():initial;return [values[at],(value:unknown)=>{values[at]=typeof value==='function'?value(values[at]):value;}];},useRef=(initial:unknown)=>{const [ref]=useState(()=>({current:initial}));return ref;},effect=(run:()=>void|(()=>void),dependencies?:unknown[])=>{const at=cursor++,old=effects.get(at);if(!old||!dependencies||dependencies.some((value,index)=>value!==old.dependencies?.[index])){old?.cleanup?.();effects.set(at,{dependencies,cleanup:run()||undefined});}},router={refresh:vi.fn()};
- const {announceWorkChange}=await import('@erpx/feature-work_projection/lib/work-refresh'),{registerUnsavedWork,contextIsSwitching}=await import('@erpx/feature-work_projection/lib/context-switch'),{localDateTimeCandidates,localMinuteAt}=await import('@erpx/feature-work_projection/lib/calendar-timeline'),{utcOffset}=await import('@erpx/feature-shared/lib/ui-format'),parts:string[]=[];
+ const {announceWorkChange}=await import('@erpx/work-projection-ui/lib/work-refresh'),{registerUnsavedWork,contextIsSwitching}=await import('@erpx/work-projection-ui/lib/context-switch'),{localDateTimeCandidates,localMinuteAt}=await import('@erpx/work-projection-ui/lib/calendar-timeline'),{utcOffset}=await import('@erpx/platform-shared-ui/lib/ui-format'),parts:string[]=[];
  for(const path of paths){const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),file=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);parts.push(...file.statements.filter(node=>ts.isFunctionDeclaration(node)).map(node=>node.getText(file)));}
- const code=ts.transpileModule(parts.join('\n'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement',jsxFragmentFactory:'recordFragment'}}).outputText,ports={createElement,recordFragment,useState,useRef,useEffect:effect,useLayoutEffect:effect,useTransition:()=>[false,(run:()=>void)=>run()],useRouter:()=>router,createProjectRecordCommands,announceWorkChange,registerUnsavedWork,contextIsSwitching,...wbsFoundation,FormDisclosure:WbsDisclosure,ProjectRecordRecovery:RecordRecovery,projectPurchased:wbsPurchased,useProjectPurchases:()=>purchases,useDisplayTimeZone:()=>({timeZone:'UTC'}),localDateTimeCandidates,localMinuteAt,utcOffset,TimeText:WbsTimeText},owner=new Function(...Object.keys(ports),`const exports={};${code}\nreturn ${name};`)(...Object.values(ports)) as (props:Props)=>ReactElement<Record<string,unknown>>;
+ const code=ts.transpileModule(parts.join('\n'),{compilerOptions:{esModuleInterop: false, module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement',jsxFragmentFactory:'recordFragment'}}).outputText,ports={createElement,recordFragment,useState,useRef,useEffect:effect,useLayoutEffect:effect,useTransition:()=>[false,(run:()=>void)=>run()],useRouter:()=>router,createProjectRecordCommands,announceWorkChange,registerUnsavedWork,contextIsSwitching,...wbsFoundation,FormDisclosure:WbsDisclosure,ProjectRecordRecovery:RecordRecovery,projectPurchased:wbsPurchased,useProjectPurchases:()=>purchases,useDisplayTimeZone:()=>({timeZone:'UTC'}),localDateTimeCandidates,localMinuteAt,utcOffset,TimeText:WbsTimeText},owner=new Function(...Object.keys(ports),`const exports={};${code}\nreturn ${name};`)(...Object.values(ports)) as (props:Props)=>ReactElement<Record<string,unknown>>;
  return {router,render:()=>{cursor=0;return owner(props);},props:(next:Props,nextPurchases=purchases)=>{props=next;purchases=nextPurchases;},close:()=>effects.forEach(effect=>effect.cleanup?.())};
 }
 function recordForm(tree:ReactNode,label:string){const form=wbsNodes(tree).find(node=>(node.type==='form'||node.type===wbsFoundation.FormLayout)&&wbsNodes(node).some(child=>child.type===wbsFoundation.Button&&child.props.children===label));if(!form)throw Error('The actual Project form is missing: '+label);return form;}
@@ -507,7 +468,7 @@ test('closed record ACK rechecks fresh owner after native decoding and missing S
 // Final original generic Project callers now use fixed editor recovery. Ordinary
 // standalone Staff commands retain their existing owner transport unchanged.
 import {cloneElement as editorCloneElement} from 'react';
-import {createProjectEditorCommands,type ProjectEditorCurrent,type ProjectEditorScope} from '@erpx/feature-projects/lib/project-editor-command';
+import {createProjectEditorCommands,type ProjectEditorCurrent,type ProjectEditorScope} from '@erpx/projects-ui/lib/project-editor-command';
 const editorScope:ProjectEditorScope={companyId:'company',actorId:'owner',available:true,record:null};
 function editorCurrent(kind:'project'|'task'):ProjectEditorCurrent{return {base:'/holdings/holding',kind,scope:editorScope,record:null,projects:[{id:'project',title:'Actual Project'}],options:{people:[{user_id:'owner',legal_name:'Owner'}],levels:[],departments:[]},members:[],purchases:projectControls(),draftVersion:1,dirty:false};}
 const editorProjectBody={title:'Original Project',description:'Original brief',memberUserIds:['member'],expectedVersion:1};
@@ -537,9 +498,9 @@ test('closed editor binds actual Project/task/routine revisions and clone receip
 async function mountedProjectEditor(name:'ProjectEditor'|'TaskEditor',initial:ComponentProps<typeof ProjectEditor>|ComponentProps<typeof TaskEditor>){
  const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),values:unknown[]=[],effects=new Map<number,{dependencies?:unknown[];cleanup?:()=>void}>();let cursor=0,props=initial,purchases=projectControls(),scope=editorScope;const active=vi.fn();
  const useState=(initial:unknown)=>{const at=cursor++;if(!(at in values))values[at]=typeof initial==='function'?initial():initial;return [values[at],(value:unknown)=>{values[at]=typeof value==='function'?value(values[at]):value;}];},useRef=(initial:unknown)=>{const [ref]=useState(()=>({current:initial}));return ref;},effect=(run:()=>void|(()=>void),dependencies?:unknown[])=>{const at=cursor++,old=effects.get(at);if(!old||!dependencies||dependencies.some((value,index)=>value!==old.dependencies?.[index])){old?.cleanup?.();effects.set(at,{dependencies,cleanup:run()||undefined});}},router={refresh:vi.fn(),push:vi.fn()},ordinary=vi.fn(async()=>({id:'ordinary-original'}));
- const {announceWorkChange}=await import('@erpx/feature-work_projection/lib/work-refresh'),{registerUnsavedWork,contextIsSwitching}=await import('@erpx/feature-work_projection/lib/context-switch'),{localMinuteAt}=await import('@erpx/feature-work_projection/lib/calendar-timeline'),parts:string[]=[];
- for(const path of ['packages/feature-projects/src/components/use-project-editor-command.ts','packages/feature-work_projection/src/components/staff-work-controls.tsx']){const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),file=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);parts.push(...file.statements.filter(node=>ts.isFunctionDeclaration(node)).map(node=>node.getText(file)));}
- const code=ts.transpileModule(parts.join('\n'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement',jsxFragmentFactory:'recordFragment'}}).outputText;
+ const {announceWorkChange}=await import('@erpx/work-projection-ui/lib/work-refresh'),{registerUnsavedWork,contextIsSwitching}=await import('@erpx/work-projection-ui/lib/context-switch'),{localMinuteAt}=await import('@erpx/work-projection-ui/lib/calendar-timeline'),parts:string[]=[];
+ for(const path of ['modules/projects/ui/src/components/use-project-editor-command.ts','modules/work-projection/ui/src/components/staff-work-controls.tsx']){const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),file=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);parts.push(...file.statements.filter(node=>ts.isFunctionDeclaration(node)).map(node=>node.getText(file)));}
+ const code=ts.transpileModule(parts.join('\n'),{compilerOptions:{esModuleInterop: false, module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement',jsxFragmentFactory:'recordFragment'}}).outputText;
  class SubmittedFormData{constructor(private form:{values:Record<string,string>}){}get(name:string){return this.form.values[name]??null;}}
  const ports={createElement,recordFragment,useState,useRef,useEffect:effect,useLayoutEffect:effect,useTransition:()=>[false,(run:()=>void)=>run()],useRouter:()=>router,createProjectEditorCommands,useProjectEditorBoundary:()=>({source:scope,active}),announceWorkChange,registerUnsavedWork,contextIsSwitching,canonicalUiHref:wbsCanonical,...wbsFoundation,FormDisclosure:WbsDisclosure,useProjectPurchases:()=>purchases,projectPurchased:wbsPurchased,useStaffCommand:()=>({send:ordinary,busy:false,error:''}),useDisplayTimeZone:()=>({timeZone:'UTC',ready:true}),localMinuteAt,FormData:SubmittedFormData,PreferredDateTimeField:()=>null,readGuidedIntakeHandoff:()=>null,clearGuidedIntakeHandoff:()=>{},preparedTaskFields:()=>({})},owner=new Function(...Object.keys(ports),`const exports={};${code}\nreturn {Owner:${name},Recovery:ProjectEditorRecovery};`)(...Object.values(ports)) as {Owner:(props:typeof initial)=>ReactElement<Record<string,unknown>>;Recovery:ReactElement['type']};
  return {router,ordinary,active,Recovery:owner.Recovery,render:()=>{cursor=0;return owner.Owner(props);},props:(next:typeof initial,nextScope=scope,nextPurchases=purchases)=>{props=next;scope=nextScope;purchases=nextPurchases;},close:()=>effects.forEach(effect=>effect.cleanup?.())};
@@ -565,7 +526,7 @@ test('actual Project Task editor cannot switch an unknown request to standalone/
  }finally{component.close();}
 });
 test('actual opt-in Project owner boundary retains the same mounted editor only after real dirty/command admission; initial unavailable remains empty',async()=>{
- const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../packages/feature-projects/src/components/project-editor-boundary.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('boundary.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=file.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ProjectEditorBoundary')!,code=ts.transpileModule(fn.getText(file),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,values:unknown[]=[];let cursor=0;const context='actual-project-context',useState=(initial:unknown)=>{const at=cursor++;if(!(at in values))values[at]=initial;return [values[at],(value:unknown)=>{values[at]=typeof value==='function'?value(values[at]):value;}];},Boundary=new Function('createElement','useState','useCallback','cloneElement','isValidElement','ProjectEditorContext',`const exports={};${code}\nreturn ProjectEditorBoundary;`)(createElement,useState,(callback:unknown)=>callback,editorCloneElement,isValidElement,context) as (props:{source:ProjectEditorScope;children:ReactNode})=>ReactElement<{value:{source:ProjectEditorScope;active:(value:boolean)=>void};children:ReactNode}>,child=createElement('form',{key:'project-editor-id','data-owner-id':'same-native-editor'}),render=(source:ProjectEditorScope,children:ReactNode)=>{cursor=0;return Boundary({source,children});};
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/projects/ui/src/components/project-editor-boundary.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('boundary.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=file.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ProjectEditorBoundary')!,code=ts.transpileModule(fn.getText(file),{compilerOptions:{esModuleInterop: false, module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'createElement'}}).outputText,values:unknown[]=[];let cursor=0;const context='actual-project-context',useState=(initial:unknown)=>{const at=cursor++;if(!(at in values))values[at]=initial;return [values[at],(value:unknown)=>{values[at]=typeof value==='function'?value(values[at]):value;}];},Boundary=new Function('createElement','useState','useCallback','cloneElement','isValidElement','ProjectEditorContext',`const exports={};${code}\nreturn ProjectEditorBoundary;`)(createElement,useState,(callback:unknown)=>callback,editorCloneElement,isValidElement,context) as (props:{source:ProjectEditorScope;children:ReactNode})=>ReactElement<{value:{source:ProjectEditorScope;active:(value:boolean)=>void};children:ReactNode}>,child=createElement('form',{key:'project-editor-id','data-owner-id':'same-native-editor'}),render=(source:ProjectEditorScope,children:ReactNode)=>{cursor=0;return Boundary({source,children});};
  let tree=render({...editorScope,available:false},null);expect(tree.props.children).toBeNull();tree=render(editorScope,child);tree=render(editorScope,child);tree.props.value.active(true);tree=render({...editorScope,available:false},null);expect(tree.props.children).toBe(child);expect(tree.props.value.source.available).toBe(false);const refreshed=createElement('form',{key:'standalone-version-2','data-owner-id':'same-native-editor'});tree=render({...editorScope,available:true},refreshed);expect(isValidElement(tree.props.children)&&tree.props.children.key).toBe(child.key);tree.props.value.active(false);tree=render(editorScope,refreshed);expect(tree.props.children).toBe(refreshed);tree=render({...editorScope,available:false},null);expect(tree.props.children).toBeNull();
 });
 
@@ -581,4 +542,279 @@ test.each([
  if(scenario.unknown){await expect(commands.send(scenario.path,corrected)).rejects.toThrow('Recover the original');expect((await commands.retry()).acknowledge()).toBe(true);expect(calls[2]).toEqual(calls[0]);expect(key).toBe(1);}
  else{expect((await commands.send(scenario.path,corrected)).acknowledge()).toBe(true);expect(calls[1].key).not.toBe(calls[0].key);expect(calls[1].body).not.toBe(calls[0].body);expect(key).toBe(2);}
  expect(browser.events).toEqual([]);
+});
+
+import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {nativeProjectCommand} from '../../../modules/projects/server/src/public/native-project-commands';
+vi.mock('server-only',()=>({}));
+describe('Native Projects command transport',()=>{
+ const reserved=new Set([3000,3001,3100,3101,3103,5432,5433,5435,8080]);
+ const projectContext=(overrides:Record<string,unknown>={})=>({userId:'user',holdingId:'h001',companyId:'company',branchId:null,departmentId:null,branchSlug:null,departmentSlug:null,assignmentId:'assignment',assignmentVersion:3,revision:7,role:'owner',assignmentScopeKind:'holding',modules:['projects'],permissions:['records.write'],expiresAt:Date.now()+60_000,...overrides});
+ const projectHeaders=()=>new Headers({host:'acme.example.com',origin:'https://acme.example.com',cookie:'__Host-erpx-product=session','idempotency-key':'command-key-1234','x-erpx-context-company':'company','x-erpx-context-assignment':'assignment','x-erpx-context-revision':'7','x-erpx-context-assignment-version':'3'});
+ const projectRequest=()=>new Request('https://acme.example.com/api/v1/holdings/acme/projects/project/work-logs',{method:'POST',headers:projectHeaders(),body:JSON.stringify({workDate:'2026-09-12',minutes:45})});
+ const command=()=>nativeProjectCommand(projectRequest(),'acme',{operation:'work-log.save',projectId:'project',key:'command-key-1234',body:{workDate:'2026-09-12',minutes:45}});
+ let server:ReturnType<typeof createServer>|undefined,received:{url?:string;headers?:IncomingMessage['headers'];body?:string}|undefined;
+ beforeEach(async()=>{
+  received=undefined;
+  const handler=async(req:IncomingMessage,res:ServerResponse)=>{
+   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+   received={url:req.url,headers:req.headers,body:Buffer.concat(chunks).toString('utf8')};
+   const reply=await (globalThis as unknown as {__projectCommandReply?:()=>Promise<{status:number;value:unknown}>}).__projectCommandReply?.();
+   const {status,value}=reply??{status:200,value:{data:{id:'project-time-command-key-1234',version:1,state:'submitted'},context:projectContext()}};
+   res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));
+  };
+  for(;;){
+   server=createServer((req,res)=>{void handler(req,res);});
+   await new Promise<void>(resolve=>server!.listen(0,'127.0.0.1',resolve));
+   const port=(server.address() as AddressInfo).port;
+   if(!reserved.has(port)&&!(port>=3200&&port<=3299)){
+    process.env.ERPX_NATIVE_PROJECTS_CONFIG=JSON.stringify({privateBaseUrl:`http://127.0.0.1:${port}`,timeoutMs:1000,holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}]});break;
+   }
+   await new Promise<void>(resolve=>server!.close(()=>resolve()));
+  }
+ });
+ afterEach(async()=>{
+  delete process.env.ERPX_NATIVE_PROJECTS_CONFIG;
+  delete (globalThis as unknown as {__projectCommandReply?:unknown}).__projectCommandReply;
+  if(server)await new Promise<void>(resolve=>server!.close(()=>resolve()));
+ });
+ it('forwards the exact owner path, cookie, origin, context and command key',async()=>{
+  const receipt=await command();
+  expect(receipt).toEqual({id:'project-time-command-key-1234',version:1,state:'submitted'});
+  expect(received?.url).toBe('/api/v1/holdings/acme/projects/project/work-logs');
+  expect(received?.headers?.cookie).toBe('__Host-erpx-product=session');
+  expect(received?.headers?.origin).toBe('https://acme.example.com');
+  expect(received?.headers?.['idempotency-key']).toBe('command-key-1234');
+  expect(received?.headers?.['x-erpx-context-company']).toBe('company');
+  expect(received?.headers?.['x-erpx-context-revision']).toBe('7');
+  expect(received?.body).toBe(JSON.stringify({workDate:'2026-09-12',minutes:45}));
+ });
+ it('rejects a changed native context and a mismatched receipt identity',async()=>{
+  (globalThis as unknown as {__projectCommandReply?:()=>Promise<{status:number;value:unknown}>}).__projectCommandReply=async()=>({status:200,value:{data:{id:'project-time-command-key-1234',version:1,state:'submitted'},context:projectContext({revision:8})}});
+  await expect(command()).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED',status:409});
+  (globalThis as unknown as {__projectCommandReply?:()=>Promise<{status:number;value:unknown}>}).__projectCommandReply=async()=>({status:200,value:{data:{id:'different',version:1,state:'submitted'},context:projectContext()}});
+  await expect(command()).rejects.toMatchObject({code:'NATIVE_PROJECTS_UNAVAILABLE',status:503});
+ });
+ it('surfaces a bounded owner denial without accepting its body as a receipt',async()=>{
+  (globalThis as unknown as {__projectCommandReply?:()=>Promise<{status:number;value:unknown}>}).__projectCommandReply=async()=>({status:422,value:{error:{code:'PROJECT_TIME_DAILY_LIMIT',message:'Total submitted and approved project time cannot exceed 24 hours.'}}});
+  await expect(command()).rejects.toMatchObject({code:'PROJECT_TIME_DAILY_LIMIT',status:422});
+ });
+ it('refuses an unconfigured Holding origin and a short command key before sending',async()=>{
+  const foreign=new Request('https://other.example.com/api/v1/holdings/acme/projects/project/work-logs',{method:'POST',headers:new Headers({...Object.fromEntries(projectHeaders()),host:'other.example.com'})});
+  await expect(nativeProjectCommand(foreign,'acme',{operation:'work-log.save',projectId:'project',key:'command-key-1234',body:{}})).rejects.toMatchObject({code:'NOT_FOUND',status:404});
+  await expect(nativeProjectCommand(projectRequest(),'acme',{operation:'work-log.save',projectId:'project',key:'short',body:{}})).rejects.toMatchObject({code:'PROJECTS_REQUEST_INVALID',status:422});
+ });
+});
+it('keeps one fixed Projects executive-evidence projection for the search and by-id readers',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/executive-main-evidence-sources.ts',import.meta.url),'utf8');
+ expect(source).toContain('projects_rd_exec_milestone_search_open');
+ expect(source).toContain('projects_rd_exec_dependency_search_open');
+ expect(source).not.toContain('const milestoneEvidenceSelect');
+ expect(source).not.toContain('const dependencyEvidenceSelect');
+ await expect(readFile(new URL('../../../modules/projects/server/src/adapters/read-tail-r38.ts',import.meta.url),'utf8')).rejects.toThrow();
+ expect(source).not.toContain("const milestoneEvidenceSelect = evidenceProjectionHead('milestone');");
+ expect(source).not.toContain("const dependencyEvidenceSelect = evidenceProjectionHead('dependency');");
+ expect(source).not.toContain('SELECT m.id,m.project_id,p.title project_title');
+ expect(source.match(/projects_rd_exec_milestone_search_/g)).toHaveLength(8);
+ expect(source.match(/projects_rd_exec_dependency_search_/g)).toHaveLength(8);
+});
+it('keeps one byte-identical literal per Projects actual-evidence and blocker family',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/executive-main-evidence-sources.ts',import.meta.url),'utf8');
+ const count=(token:string)=>source.split(token).length-1;
+ await expect(readFile(new URL('../../../modules/projects/server/src/adapters/read-tail-r38.ts',import.meta.url),'utf8')).rejects.toThrow();
+ expect(count('const projectActualHoursEvidenceFrom =')).toBe(0);
+ expect(count('projectActualHoursEvidenceFrom(projectSource.sql)')).toBe(0);
+ expect(count('const projectPostedCostEvidenceHead =')).toBe(0);
+ expect(count('${projectPostedCostEvidenceHead}')).toBe(0);
+ expect(source).toContain('projects_rd_exec_actual_hours_search_open');
+ expect(source).toContain('projects_rd_exec_posted_cost_search_open');
+ expect(count('const projectDependencyBlockerLateral =')).toBe(0);
+ expect(count('projectDependencyBlockerLateral(projectSource.sql)')).toBe(0);
+ expect(source).not.toContain('SELECT l.id,l.project_id,p.title project_title');
+ expect(source).not.toContain('SELECT a.id,a.project_id,p.title project_title');
+ expect(count("SELECT jsonb_agg(jsonb_build_object('id',pr.id")).toBe(0);
+ const native=await readFile(new URL('../../../modules/projects/server/src/adapters/native_read_sql.rs',import.meta.url),'utf8');
+ expect(native).toContain("SELECT jsonb_agg(jsonb_build_object('id',pr.id,'title',pr.title,'state',pr.state,'version',pr.version) ORDER BY pr.due_at,pr.title) items");
+ expect(native).toContain('SELECT l.id,l.project_id,p.title project_title');
+ expect(native).toContain('SELECT a.id,a.project_id,p.title project_title');
+});
+it('keeps one shared definition per byte-identical Projects collaboration-home SQL family',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/collaboration-home-sources.ts',import.meta.url),'utf8');
+ const count=(token:string)=>source.split(token).length-1;
+ expect(source).not.toContain('projectMemberScopeGuard(projectMemberScopeSql)');
+ expect(source).toContain('projects_guard_member_scope');
+ expect(source).not.toContain("import {projectAssignmentScopeSql} from '@erpx/projects-server/adapters/package-obligations';");
+ expect(source).not.toContain("import {membersJsonSql} from '@erpx/projects-server/adapters/social-purchase-sources';");
+ expect(source).not.toContain('const workforceActorScope');
+ expect(source).not.toContain('const projectAudienceClock');
+ expect(count('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?))')).toBe(0);
+ expect(count('CROSS JOIN (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope')).toBe(0);
+ expect(count("'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id)")).toBe(0);
+ expect(count('WITH project_audience_clock AS MATERIALIZED(${clockNowMsHead()})')).toBe(0);
+ expect(count('WITH project_audience_clock AS MATERIALIZED(SELECT ${packageClockSql} now_ms)')).toBe(0);
+ expect(source).not.toContain("import {clockNowMsHead} from './read-tail-r41';");
+ expect(count('${projectMemberScopeSql}')).toBe(0);
+ expect(source).not.toContain('p.company_id=workforce_actor_scope.company_id');
+ expect(source).not.toContain('scope.where');
+ expect(source).not.toContain('.prepare(');
+ expect(source).toContain('projects_rd_collaboration_home_projects');
+ expect(source).toContain('nativeProjectReadFirst<{image:string}>(dispatch.kind');
+ expect(count('${workforceActorScope}')).toBe(0);
+ expect(count('${projectAudienceClock}')).toBe(0);
+ expect(count('${membersJsonSql}')).toBe(0);
+ expect(count("projectAssignmentScopeSql('workforce_actor_scope')")).toBe(0);
+ expect(count("const projectsIdTitleOptions = 'SELECT p.id,p.title FROM staff_projects p';")).toBe(0);
+ expect(count('SELECT p.id,p.title FROM staff_projects p')).toBe(0);
+ expect(count('${projectsIdTitleOptions}')).toBe(0);
+});
+it('retires the TS member-scope fragments behind the native member-scope guard',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const count=(text:string,token:string)=>text.split(token).length-1;
+ const defs=await readFile(new URL('../../../modules/projects/server/src/adapters/project-read-projections.ts',import.meta.url),'utf8');
+ const home=await readFile(new URL('../../../modules/projects/server/src/adapters/collaboration-home-sources.ts',import.meta.url),'utf8');
+ const ops=await readFile(new URL('../../../modules/projects/server/src/adapters/operations-staff-tasks-facts.ts',import.meta.url),'utf8');
+ expect(count(defs,'export const projectMemberScopeGuard =')).toBe(0);
+ expect(count(defs,'export const projectMemberScopeSql =')).toBe(0);
+ expect(count(home,'projects_guard_member_scope')).toBe(1);
+ expect(count(ops,'projects_guard_member_scope')).toBe(1);
+ expect(count(home,'projectMemberScopeGuard(projectMemberScopeSql)')).toBe(0);
+ expect(count(ops,'projectMemberScopeGuard(projectMemberScopeSql)')).toBe(0);
+ expect(count(home,'EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND ${projectMemberScopeSql})')).toBe(0);
+ expect(count(ops,'EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND (p.owner_user_id=?')).toBe(0);
+});
+it('retires the TS row-source prefix with the native settlement read (lane 902)',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/package-obligations.ts',import.meta.url),'utf8');
+ const count=(token:string)=>source.split(token).length-1;
+ // The dead SELECT * prefix and its projectRowsSql export are gone; the
+ // settlement read runs through the Rust projects_rd_package_obligations kind.
+ expect(count('SELECT * FROM ')).toBe(0);
+ expect(count('tableRowsSql')).toBe(0);
+ expect(count('projectRowsSql')).toBe(0);
+ expect(source).toContain('projects_rd_package_obligations');
+});
+
+it('keeps one byte-identical alias-parameterized family for the Projects closed root-owner projections',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ process.env.ERPX_NATIVE_PROJECTS_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3198',timeoutMs:1000,holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}]});
+ const {setNativeProjectReadTransportForTest}=await import('../../../modules/projects/server/src/adapters/native-projects-read');
+ const oracle:Record<string,string>={projects_rd_final_root_members:"SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members",projects_rd_final_root_projects:"SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects"};
+ setNativeProjectReadTransportForTest(async(_url,init)=>{const body=JSON.parse(String(init.body)) as {kind:string;values:unknown[]};const sql=oracle[body.kind];if(!sql)throw new Error(`unstubbed fragment kind ${body.kind}`);return new Response(JSON.stringify({data:{statements:[{sql,values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});});
+ const {finalRootOwnerProjectionSources}=await import('../../../modules/projects/server/src/adapters/final-root-owner-projection-sources');
+ const sources=await finalRootOwnerProjectionSources();
+ expect(sources.staff_project_members).toBe('SELECT "project_id","user_id","added_by","created_at" FROM staff_project_members');
+ expect(sources.staff_projects).toBe('SELECT "id","company_id","branch_id","department_id","title","description","owner_user_id","version","created_at","updated_at","lifecycle_status" FROM staff_projects');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/final-root-owner-projection-sources.ts',import.meta.url),'utf8');
+ const count=(token:string)=>source.split(token).length-1;
+ expect(count('const quotedProjection =')).toBe(0);
+ expect(count('projects_rd_final_root_')).toBe(2);
+ expect(count('SELECT "project_id"')).toBe(0);
+ expect(count('SELECT "id"')).toBe(0);
+});
+it('keeps one byte-identical native-source identity probe for the Projects record readers',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/record-purchases.ts',import.meta.url),'utf8');
+ const count=(token:string)=>source.split(token).length-1;
+ // Fam3: the TS nativeSourceIdentity fill retired; each surface fetches
+ // its byte-identical registered fragment kind exactly once.
+ expect(count('const nativeSourceIdentity =')).toBe(0);
+ expect(count('nativeSourceIdentity(')).toBe(0);
+ expect(count('projects_rd_native_source_identity')).toBe(0);
+ expect(count('projects_rd_fragment_record_identity_records')).toBe(1);
+ expect(count('projects_rd_fragment_record_identity_staff')).toBe(1);
+ expect(count('projects_rd_fragment_record_identity_inbox')).toBe(1);
+ expect(count('projects_rd_fragment_record_relevant_staff')).toBe(1);
+ expect(count('projects_rd_fragment_record_relevant_inbox')).toBe(1);
+ expect(source).not.toContain('EXISTS(SELECT 1 FROM (${nativeSources}) project_source_identity WHERE project_source_identity.id=${id})');
+ expect(source).not.toContain('database.prepare(`SELECT 1 FROM (${nativeSources}) native WHERE id=?`)');
+});
+it('retires the TS record source visibility read for the Rust native kind (R8W297)',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const read=async(name:string)=>readFile(new URL(`../../../modules/projects/server/src/${name}`,import.meta.url),'utf8');
+ const purchases=await read('adapters/record-purchases.ts'),bridge=await read('adapters/native-projects-read.ts'),readsRs=await read('adapters/native_read_sql.rs'),pubRs=await read('public/native_read_sql.rs');
+ const count=(src:string,token:string)=>src.split(token).length-1;
+ // TS copy is gone: no workspace-record visibility function and no SQL
+ // composed on either allowed TS surface; the single-record gate runs
+ // through the Rust kind from the composition consumer.
+ expect(count(purchases,'requireProjectWorkspaceRecordRead')).toBe(0);
+ expect(count(purchases,'project_source_viewer')).toBe(0);
+ expect(purchases.split('SELECT ').length-1).toBe(0);
+ expect(bridge.split('SELECT ').length-1).toBe(0);
+ expect(count(bridge,'projects_rd_record_source_visibility')).toBe(0);
+ // Rust owns the read: kind, seven binds, byte pin and the public port.
+ expect(readsRs).toContain('pub const RD_RECORD_SOURCE_VISIBILITY: &str = "projects_rd_record_source_visibility";');
+ expect(readsRs).toContain('kind: RD_RECORD_SOURCE_VISIBILITY, sql: SQL_RD_RECORD_SOURCE_VISIBILITY, bind_count: 7');
+ expect(readsRs).toContain('fn record_source_visibility_matches_the_retired_render()');
+ expect(readsRs).toContain('assert_eq!(read.sql.len(), 15940);');
+ expect(pubRs).toContain('pub use crate::adapters::native_read_sql::*;');
+});
+it('retires the grouped metric projection family for the Projects executive reads (all-native census dispatch)',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../../../modules/projects/server/src/adapters/executive-metric-projections.ts',import.meta.url),'utf8');
+ const count=(token:string)=>source.split(token).length-1;
+ expect(count('const groupedMetricSelect =')).toBe(0);
+ expect(count('groupedMetricSelect(label,')).toBe(0);
+ expect(count('SELECT min(${label}) label,count(*)::text value,count(*)::text count_value')).toBe(0);
+ expect(count('SELECT min(${label}) label,(sum(l.minutes::numeric)*60000)::text value,count(*)::text count_value')).toBe(0);
+ expect(count('SELECT min(${label}) label,sum(a.amount_minor::numeric)::text value,count(*)::text count_value')).toBe(0);
+});
+it('pins the exec-metric census dispatch against the Rust registry, posted-cost binds and fail-closed shapes (OCW1001)',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const read=async(name:string)=>readFile(new URL(`../../../modules/projects/server/src/adapters/${name}`,import.meta.url),'utf8');
+ const exec=await read('executive-metric-projections.ts');
+ const bridge=await read('native-projects-read.ts');
+ const readsRs=await read('native_read_sql.rs');
+ const planRs=await read('native_read_plan.rs');
+ // No TS-composed SQL remains in either allowed TS file: every statement
+ // crosses as a typed kind to the Rust planner and runs on the caller's unit.
+ expect(exec.split('SELECT ').length-1).toBe(0);
+ expect(bridge.split('SELECT ').length-1).toBe(0);
+ expect(exec.split('.prepare(').length-1).toBe(0);
+ expect(bridge.split('.prepare(').length-1).toBe(0);
+ // The 56 dispatched kinds are an exact bijection with the Rust registry:
+ // 42 fixed kinds in native_read_sql.rs plus the 14 engineering templates.
+ const tsKinds=new Set([...exec.matchAll(/projects_rd_exec_metric_[a-z0-9_]+/g)].map(m=>m[0]));
+ const rsKinds=(src:string)=>new Set([...src.matchAll(/pub const RD_[A-Z0-9_]+: &str = "(projects_rd_exec_metric_[a-z0-9_]+)";/g)].map(m=>m[1]));
+ const fixed=rsKinds(readsRs), eng=rsKinds(planRs);
+ expect(fixed.size).toBe(42);
+ expect(eng.size).toBe(14);
+ expect([...eng].every(k=>k.endsWith('_eng'))).toBe(true);
+ expect(tsKinds).toEqual(new Set([...fixed,...eng]));
+ // Posted-cost binds keep the retired order: 10 open (scope+currency+range),
+ // 16 enforced/prod (the 6-arg purchase-source prefix adds the finance arm).
+ const kindOfConst=new Map([...readsRs.matchAll(/pub const (RD_[A-Z0-9_]+): &str = "(projects_rd_[a-z0-9_]+)";/g)].map(m=>[m[1],m[2]]));
+ const binds=new Map([...readsRs.matchAll(/NativeReadStatement \{ kind: (RD_[A-Z0-9_]+), sql: [A-Z0-9_]+, bind_count: (\d+) \}/g)].map(m=>[kindOfConst.get(m[1])!,Number(m[2])]));
+ for(const shape of ['default','month','project']){
+  expect(binds.get(`projects_rd_exec_metric_posted_cost_open_${shape}`)).toBe(10);
+  expect(binds.get(`projects_rd_exec_metric_posted_cost_enforced_${shape}`)).toBe(16);
+  expect(binds.get(`projects_rd_exec_metric_posted_cost_enforced_${shape}_prod`)).toBe(16);
+ }
+ // Fallback shapes are census-collapsed kinds, never a TS render: unknown
+ // breakdowns fall to DEFAULT (posted-cost/actual-hours/dependency) or OTHER
+ // (overdue), and an unknown metric fails closed before any execution.
+ expect(exec).toContain("breakdown === 'default' ? 'DEFAULT' : 'OTHER'");
+ expect(exec).toContain("sel('projects_rd_exec_metric_posted_cost_open_default'");
+ expect(exec.split('return null;').length-1).toBe(1);
+ expect(exec).toContain("if(!planned)throw new ApiError(503,'PROJECTS_NATIVE_READ_UNAVAILABLE'");
+ expect(exec).not.toContain('groupedMetricSelect');
+});
+it('retirement:ts-statements stays strictly below the r23 BEFORE=125 baseline',async()=>{
+ const {readFileSync,readdirSync}=await import('node:fs');
+ const {resolve}=await import('node:path');
+ const root=resolve(__dirname,'../../../modules/projects/server/src');
+ let total=0;
+ const walk=(dir:string)=>{
+  for(const entry of readdirSync(dir,{withFileTypes:true})){
+   const path=resolve(dir,entry.name);
+   if(entry.isDirectory())walk(path);
+   else if(entry.name.endsWith('.ts'))total+=(readFileSync(path,'utf8').match(/SELECT /g)??[]).length;
+  }
+ };
+ walk(root);
+ expect(total).toBeLessThan(125);
+ expect(total).toBeLessThanOrEqual(124);
 });

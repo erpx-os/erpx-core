@@ -1,3 +1,0 @@
-// App-owned entry; shared payloads do not import another application.
-export { default } from "@erpx/feature-legal/routes/holdings/[holdingSlug]/@record/services/legal/template/[id]/page";
-

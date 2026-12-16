@@ -1,0 +1,3 @@
+{
+  "ppRd32TwoColProjection": "SELECT {cols} FROM {table} WHERE {c1}=? AND {c2}=?"
+}

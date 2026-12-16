@@ -1,42 +1,27 @@
 import {describe,expect,test} from "vitest";
-import {createAgreementApplication,type AgreementPorts} from "@erpx/server-field_service/application/agreement";
-import {createDuplicateRequestApplication,type DuplicateRequestPorts} from "@erpx/server-customer_authority/application/duplicate-request";
-import {createQueuePolicyApplication,type QueuePolicyPorts} from "@erpx/server-operations/application/queue-policy";
-import {createAssetApplication,type AssetPorts} from "@erpx/server-marketing/application/asset";
-import {formRequiresConsent} from "@erpx/server-marketing/domain/asset";
-import {nextOccurrence,wallClock} from "@erpx/server-maintenance/domain/recurrence";
-import {createMarketingApplication,type MarketingRepository,type MarketingMutation} from "@erpx/server-marketing/application/marketing";
-import {createMarketingCampaignApplication} from "@erpx/server-marketing/application/campaigns";
-import {createMarketingPresentationApplication,type MarketingPresentationPorts} from "@erpx/server-marketing/application/public-form";
+import {createAssetApplication,type AssetPorts} from "@erpx/marketing-server/application/asset";
+import {formRequiresConsent} from "@erpx/marketing-server/domain/asset";
+import {createMarketingApplication,type MarketingRepository,type MarketingMutation} from "@erpx/marketing-server/application/marketing";
+import {createMarketingCampaignApplication} from "@erpx/marketing-server/application/campaigns";
+import {createMarketingPresentationApplication} from "@erpx/marketing-server/application/public-form";
+type MarketingPresentationPorts = Parameters<typeof createMarketingPresentationApplication>[0];
 
-type Command=Parameters<AgreementPorts["persist"]>[0]|Parameters<DuplicateRequestPorts["persist"]>[0]|Parameters<QueuePolicyPorts["persist"]>[0]|Parameters<AssetPorts["persist"]>[0];
+type Command=Parameters<AssetPorts["persist"]>[0];
 function fixture(){const commands:Command[]=[],calls:string[]=[];const ports={clock:{now:()=>42},branchId:"actor-branch" as string|null,departmentId:"actor-department" as string|null,companyScope:true,async authorize(){calls.push("authorize");},validatePresentation(){calls.push("presentation");},async replay():Promise<{id:string;version:number;status:string}|null>{calls.push("replay");return null;},async persist(command:Command):Promise<{id:string;version:number;status:string}>{commands.push(command);return {id:command.id,version:1,status:"draft"};}};return {ports,calls,commands};}
-const agreement={branchId:"input-branch",departmentId:"input-department",customerId:"customer",title:"Service agreement",startDate:"2026-10-01",endDate:"2026-10-31",currency:"thb",visitRateMinor:5000};
 
 describe("remaining business owners use semantic ports",()=>{
- test("Field Service retains selected assignment scope, normalized input and original receipt identity",async()=>{
-  const f=fixture();await createAgreementApplication(f.ports)(agreement,"receipt-key");
-  expect(f.commands[0]).toMatchObject({id:"service-agreement-receipt-key",operation:"field.agreement.create",branch:"actor-branch",department:"actor-department",now:42,input:{currency:"THB",warrantyDiscountBps:0}});
-  expect(f.calls).toEqual(["authorize","replay"]);
-  await expect(createAgreementApplication(f.ports)({...agreement,endDate:"2026-09-30"},"invalid")).rejects.toMatchObject({code:"FIELD_SERVICE_DATE_RANGE"});
-  expect(f.commands).toHaveLength(1);
- });
- test("Field Service validates date range before replay and uses input scope for a Company assignment",async()=>{
-  const f=fixture();f.ports.branchId=null;f.ports.departmentId=null;
-  await createAgreementApplication(f.ports)(agreement,"receipt-key");expect(f.commands[0]).toMatchObject({branch:"input-branch",department:"input-department"});
-  f.ports.replay=async()=>({id:"original",version:1,status:"draft"});
-  expect(await createAgreementApplication(f.ports)(agreement,"receipt-key")).toMatchObject({id:"original"});expect(f.commands).toHaveLength(1);
- });
- test("Customer Authority rejects non-Company scope and identical source records before receipt lookup",async()=>{
-  const f=fixture(),input={leftCustomerId:"z",rightCustomerId:"a",evidence:"Matching customer evidence"};f.ports.companyScope=false;
-  await expect(createDuplicateRequestApplication(f.ports)(input,"key")).rejects.toMatchObject({code:"CUSTOMER_COMPANY_REVIEW_REQUIRED"});expect(f.calls).toEqual(["authorize"]);
-  f.ports.companyScope=true;await expect(createDuplicateRequestApplication(f.ports)({...input,rightCustomerId:"z"},"key")).rejects.toThrow("Compare two different customer records.");
-  await createDuplicateRequestApplication(f.ports)(input,"key");expect(f.commands[0]).toMatchObject({id:"customer-duplicate-key",operation:"customer.duplicate.request",pair:["a","z"],input,now:42});
- });
- test("Operations normalizes only the persisted catalogue, retaining command fingerprint input",async()=>{
-  const f=fixture(),input={area:"safety",name:"Safety response",sourceKinds:["asset","staff_task","asset"],targetMinutes:60};
-  await createQueuePolicyApplication(f.ports)(input,"key");expect(f.commands[0]).toMatchObject({id:"queue-policy-key",operation:"operations.policy.draft",sourceKinds:["asset","staff_task"],input,now:42});
-  await expect(createQueuePolicyApplication(f.ports)({...input,sourceKinds:["unknown"]},"other")).rejects.toThrow();expect(f.commands).toHaveLength(1);
+ // Field agreement scope/input-normalization/receipt-identity and date-range
+ // validation now execute through native agreement create/activate/review
+ // commands (service-only, no-charge and startup native cases); the TS
+ // agreement application is retired with its producer. Customer Authority
+ // duplicate requests now run through the native owner (`customer_duplicate`
+ // request cases), so only the retained semantic ports below remain.
+ test("Operations queue policy is Rust-owned (operations_commands queue_policy)",async()=>{
+  const {readFileSync,existsSync}=await import("node:fs");
+  const rs=readFileSync(new URL('../../../modules/operations/server/src/application/operations_commands.rs',import.meta.url),'utf8');
+  expect(rs).toContain('queue_policy_record_id');
+  expect(rs).toContain('operations.policy.draft');
+  expect(existsSync(new URL('../../../modules/operations/server/src/application/queue-policy.ts',import.meta.url))).toBe(false);
  });
  test("Marketing validates presentation then explicit consent before replay",async()=>{
   const f=fixture(),input={kind:"form",name:"Contact form",configuration:{consentRequired:false},preview:{}};
@@ -44,21 +29,15 @@ describe("remaining business owners use semantic ports",()=>{
   await createAssetApplication(f.ports)({...input,configuration:{consentRequired:true}},"key");expect(f.commands[0]).toMatchObject({id:"marketing-form-key",operation:"marketing.asset.create",now:42,result:{status:"draft",version:1}});
   expect(formRequiresConsent('{"consentRequired":true}')).toBe(true);expect(formRequiresConsent("invalid")).toBe(false);expect(formRequiresConsent({consentRequired:"true"})).toBe(false);
  });
- test("revoked authority and lost-response replay cannot persist another owner command",async()=>{
-  const f=fixture();f.ports.authorize=async()=>{throw new Error("revoked");};
-  await expect(createQueuePolicyApplication(f.ports)({area:"safety",name:"Safety response",sourceKinds:["asset"],targetMinutes:60},"key")).rejects.toThrow("revoked");expect(f.commands).toEqual([]);
-  f.ports.authorize=async()=>{};f.ports.replay=async()=>({id:"original-duplicate",status:"pending",version:1});
-  expect(await createDuplicateRequestApplication(f.ports)({leftCustomerId:"a",rightCustomerId:"b",evidence:"Compare active sources"},"key")).toMatchObject({id:"original-duplicate"});expect(f.commands).toEqual([]);
- });
 });
 
-describe("Maintenance wall-clock recurrence",()=>{
- test("retains wall-clock definition while resolving a DST gap to the next valid minute",()=>{
-  expect(nextOccurrence("2026-03-07T02:30","America/New_York",1)).toEqual({local:"2026-03-08T02:30",resolvedLocal:"2026-03-08T03:00",at:Date.parse("2026-03-08T07:00:00Z")});
- });
- test("selects the first instant in a DST fold and keeps fixed-zone cadence",()=>{
-  expect(nextOccurrence("2026-10-31T01:30","America/New_York",1)).toEqual({local:"2026-11-01T01:30",resolvedLocal:"2026-11-01T01:30",at:Date.parse("2026-11-01T05:30:00Z")});
-  expect(wallClock(Date.parse("2026-10-05T00:00:00Z"),"Asia/Bangkok")).toBe("2026-10-05T07:00");
+describe("Maintenance wall-clock recurrence is Rust-owned",()=>{
+ test("retires the TS recurrence module; the Rust recurrence port owns DST resolution",()=>{
+  const ts=readFileSync(new URL('../../../modules/maintenance/server/src/domain/recurrence.ts',import.meta.url),'utf8');
+  expect(ts.trim()).toBe('export {};');
+  expect(ts).not.toContain('nextOccurrence');
+  const rs=readFileSync(new URL('../../../modules/maintenance/server/src/domain/recurrence.rs',import.meta.url),'utf8');
+  expect(rs).toContain('pub struct NextOccurrence');
  });
 });
 
@@ -66,7 +45,7 @@ function marketingFixture(overrides:Partial<MarketingRepository<string>>={}){
  const calls:string[]=[],mutations:MarketingMutation<string>[]=[];
  const repository:MarketingRepository<string>={
   async assets(){return [];},async candidates(){return [];},async branches(){return [];},async campaignSummary(){return [];},async campaigns(){return [];},async costSources(){return [];},
-  async formReadiness(){return {ready:true,blockers:[],content:null,media:null};},async publications(){return [];},async sourceForm(){return null;},preparePresentation(){return "presentation";},
+  async formReadiness(){return {ready:true,blockers:[],content:null,media:null};},async publications(){return [];},async sourceForm(){return null;},async preparePresentation(){return "presentation";},
   async asset(){return null;},async candidate(){return null;},async detail(){return null;},async history(){return [];},async workRows(){return [];},async evidence(){return null;},
   async replay(){return null;},async createCRMLead(){throw new Error("unexpected CRM handoff");},async commit(mutation,result){mutations.push(mutation);return result;},...overrides,
  };
@@ -142,26 +121,10 @@ describe("Marketing public form projection",()=>{
  });
 });
 
-import {createPublicMarketingSubmissionApplication,type PublicMarketingSubmissionUnit,type PublicMarketingSubmissionPorts} from "@erpx/server-marketing/application/public-submission";
-import type {PublicMarketingForm} from "@erpx/server-marketing/application/public-form";
-const submissionForm:PublicMarketingForm={id:'form',company_id:'company',name:'Reviewed form',version:2,preview_json:'{}',configuration_json:'{}'};
-const submissionBody={contactName:'Fictional visitor',contactDetail:'visitor@fixture.invalid',brief:'Fictional service inquiry',consentAccepted:true as const,source:'declared fixture'};
-function submissionFixture(overrides:Partial<PublicMarketingSubmissionUnit>={},outside:Partial<PublicMarketingSubmissionPorts>={}){
- const calls:string[]=[],times=[120000,121000];let clockCalls=0;
- const candidates:Parameters<PublicMarketingSubmissionUnit['candidate']>[]=[];
- const unit:PublicMarketingSubmissionUnit={receipt:async()=>{calls.push('receipt');return null;},current:async()=>{calls.push('current');return {id:'form'};},presentation:async()=>{calls.push('presentation');},limit:async(rate,bucket)=>{calls.push(`limit:${rate}:${bucket}`);return {count:1};},branch:async()=>{calls.push('branch');return {id:'branch'};},campaign:async()=>{calls.push('campaign');return true;},candidate:async(...args)=>{calls.push('candidate');candidates.push(args);},engagement:async()=>{calls.push('engagement');},retainReceipt:async()=>{calls.push('retain');},clearAssertions:async()=>{calls.push('clear');},...overrides};
- const ports:PublicMarketingSubmissionPorts={clock:{now:()=>times[clockCalls++]},identifiers:{next:()=>{calls.push('identifier');return 'source';}},hash:value=>value,transaction:async run=>{calls.push('transaction');const result=await run(unit);calls.push('commit');return result;},...outside};
- return {app:createPublicMarketingSubmissionApplication(ports),calls,candidates,clockCalls:()=>clockCalls};
-}
-describe('Public Marketing submission owns its transaction and injected time',()=>{
- test('versioned Forms reject omitted or stale consent revisions before rate charging or candidate allocation',async()=>{for(const [body,code] of [[submissionBody,'FORM_VERSION_REQUIRED'],[{...submissionBody,formVersion:1},'FORM_CHANGED']] as const){const f=submissionFixture();await expect(f.app.submitVersioned(submissionForm,body,'key','ip')).rejects.toMatchObject({code});expect(f.calls).toEqual(['transaction','receipt']);expect(f.clockCalls()).toBe(0);expect(f.candidates).toEqual([]);}});
- test('the versioned entry retains an exact prior legacy body receipt without inventing a current version or charging the visitor again',async()=>{const f=submissionFixture({receipt:async()=>({request_hash:JSON.stringify({formId:'form',formVersion:2,body:submissionBody}),candidate_id:'retained-legacy'})},{clock:{now(){throw Error('legacy replay clock');}},identifiers:{next(){throw Error('legacy replay identifier');}}});expect(await f.app.submitVersioned(submissionForm,submissionBody,'key','ip')).toEqual({id:'retained-legacy',status:'pending'});expect(f.calls).toEqual(['transaction','commit']);});
- test('versioned Forms retain the captured approved revision inside the exact consented request hash',async()=>{const body={...submissionBody,formVersion:2};let retainedHash='';const f=submissionFixture({retainReceipt:async(_key,hash)=>{retainedHash=hash;}});expect(await f.app.submitVersioned(submissionForm,body,'key','ip')).toEqual({id:'marketing-candidate-source',status:'pending'});expect(retainedHash).toBe(JSON.stringify({formId:'form',formVersion:2,body}));expect(f.candidates[0][2]).toEqual(body);});
- test('lost-response replay returns the retained candidate without a rate charge, clock or new identifier',async()=>{const f=submissionFixture({receipt:async()=>({request_hash:JSON.stringify({formId:'form',formVersion:2,body:submissionBody}),candidate_id:'retained'})},{clock:{now(){throw Error('replay clock');}},identifiers:{next(){throw Error('replay identifier');}}});expect(await f.app.submit(submissionForm,submissionBody,'key','ip')).toEqual({id:'retained',status:'pending'});expect(f.calls).toEqual(['transaction','commit']);});
- test('the same receipt cannot be reassigned to changed input',async()=>{const f=submissionFixture({receipt:async()=>({request_hash:'other',candidate_id:'retained'})});await expect(f.app.submit(submissionForm,submissionBody,'key','ip')).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});expect(f.candidates).toEqual([]);expect(f.clockCalls()).toBe(0);});
- test('an independently changed active form is rejected before rate charging',async()=>{const f=submissionFixture({current:async()=>null});await expect(f.app.submit(submissionForm,submissionBody,'key','ip')).rejects.toMatchObject({code:'FORM_CHANGED'});expect(f.calls).toEqual(['transaction','receipt']);expect(f.clockCalls()).toBe(0);});
- test('over-limit submissions cannot select a branch or allocate a candidate',async()=>{const f=submissionFixture({limit:async()=>({count:6})});await expect(f.app.submit(submissionForm,submissionBody,'key','ip')).rejects.toMatchObject({code:'FORM_RATE_LIMIT'});expect(f.calls).toEqual(['transaction','receipt','current','presentation']);expect(f.clockCalls()).toBe(1);});
- test('a removed receiving branch refuses candidate creation',async()=>{const f=submissionFixture({branch:async()=>null});await expect(f.app.submit(submissionForm,submissionBody,'key','ip')).rejects.toMatchObject({code:'FORM_BRANCH_REQUIRED'});expect(f.candidates).toEqual([]);expect(f.calls).not.toContain('identifier');expect(f.calls).not.toContain('commit');});
- test('a foreign campaign is rejected before candidate identity and creation time',async()=>{const f=submissionFixture({campaign:async()=>null});await expect(f.app.submit(submissionForm,{...submissionBody,campaignId:'foreign'},'key','ip')).rejects.toMatchObject({code:'CAMPAIGN_UNKNOWN'});expect(f.clockCalls()).toBe(1);expect(f.calls).not.toContain('identifier');});
- test('rate buckets and retained consent use separate supplied instants and commit only after receipt clearing',async()=>{const f=submissionFixture();expect(await f.app.submit(submissionForm,submissionBody,'key','ip')).toEqual({id:'marketing-candidate-source',status:'pending'});expect(f.candidates[0]).toMatchObject(['marketing-candidate-source',submissionForm,submissionBody,'branch',JSON.stringify({campaignId:'',source:'declared fixture',capture:'public_form',formId:'form',formVersion:2}),121000]);expect(f.calls).toEqual(['transaction','receipt','current','presentation','limit:form:ip:2','branch','identifier','candidate','engagement','retain','clear','commit']);expect(f.clockCalls()).toBe(2);});
+import {existsSync,readFileSync} from 'node:fs';
+describe('Public Marketing submission TS application is retired (native owner)',()=>{
+ test('application and adapter public-submission modules are deleted; the native public-submission route owns submission',()=>{
+  expect(existsSync(new URL('../../../modules/marketing/server/src/application/public-submission.ts',import.meta.url))).toBe(false);
+  expect(existsSync(new URL('../../../modules/marketing/server/src/adapters/public-submission.ts',import.meta.url))).toBe(false);
+ });
 });

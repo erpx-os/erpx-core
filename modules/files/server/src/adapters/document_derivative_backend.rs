@@ -1,0 +1,297 @@
+//! Concrete in-crate HTTP backend for the document-page derivative command.
+//!
+//! Mirrors the retained TypeScript composition: the bridge
+//! (`native-document-derivative.ts`) carries the raw JPEG body plus typed
+//! context headers (`x-erpx-context-company/user/assignment`,
+//! `x-erpx-workspace-branch/department`, cookie) and this backend opens one
+//! serializable unit (`run_once`: the byte-store write is an external effect
+//! that must never be replayed by a transaction retry), resolves the current
+//! actor through the composition resolver port, and runs the application
+//! against the Postgres ports with the in-crate expense authority. The
+//! resolver stays a composition seam (session resolution is not Files-owned);
+//! its default fails loud so an unbound backend can never mint an actor.
+use crate::adapters::document_derivative_authority::PgExpenseDerivativeAuthority;
+use crate::adapters::document_derivative_byte_store::UnavailableDocumentDerivativeByteStore;
+use crate::adapters::document_derivative_http::{
+    DerivativeHttpFuture, DocumentDerivativeBackend, DocumentDerivativeReply,
+    DocumentDerivativeSaveRequest, unique_header,
+};
+use crate::adapters::document_derivative_postgres::PgDocumentDerivativePorts;
+use crate::application::document_derivative::{
+    DocumentDerivativeByteStore, SaveDocumentPage, save_document_page,
+};
+use erpx_platform_runtime_server::public::http_support::{HeaderName, header};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_workflow_server::public::commands::CommandActor;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Typed bridge facts handed to the composition actor resolver. Values are
+/// the exact `x-erpx-context-*` / `x-erpx-workspace-*` header facts the
+/// retained bridge sent; the resolver must bind the returned actor to them.
+pub struct DocumentDerivativeActorContext<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub company_id: Option<&'a str>,
+    pub user_id: Option<&'a str>,
+    pub assignment_id: Option<&'a str>,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub cookie: Option<&'a str>,
+}
+
+/// Composition-owned current-actor resolution (session → `CommandActor`).
+/// The default fails loud: an unbound resolver never fabricates an actor.
+pub trait DocumentDerivativeActorResolver: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        _context: DocumentDerivativeActorContext<'a>,
+    ) -> DerivativeHttpFuture<'a, CommandActor> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "DOCUMENT_ACTOR_UNAVAILABLE",
+                "The native document writer is unavailable.",
+            ))
+        })
+    }
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "DOCUMENT_DERIVATIVE_UNAVAILABLE",
+        "The native document writer is unavailable.",
+    )
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Postgres-backed derivative backend: one serializable unit per save, the
+/// in-crate expense authority, and the composition byte store. `holding_id`
+/// is the registered Holding identity used in the derivative object key
+/// (`{holdingId}/document-pages/{id}`), exactly as the retained route built
+/// it from the actor's Holding.
+pub struct PgDocumentDerivativeBackend {
+    pool: DatabasePool,
+    ports: Arc<PgDocumentDerivativePorts<PgExpenseDerivativeAuthority>>,
+    store: Arc<dyn DocumentDerivativeByteStore>,
+    resolver: Arc<dyn DocumentDerivativeActorResolver>,
+    holding_id: String,
+}
+
+impl PgDocumentDerivativeBackend {
+    pub fn new(
+        pool: DatabasePool,
+        ports: PgDocumentDerivativePorts<PgExpenseDerivativeAuthority>,
+        store: Arc<dyn DocumentDerivativeByteStore>,
+        resolver: Arc<dyn DocumentDerivativeActorResolver>,
+        holding_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            pool,
+            ports: Arc::new(ports),
+            store,
+            resolver,
+            holding_id: holding_id.into(),
+        }
+    }
+
+    /// Fail-closed construction until composition binds the durable
+    /// Postgres/MinIO byte store: every save fails unavailable at the
+    /// store instead of discarding or pretending to persist page bytes.
+    pub fn new_fail_closed(
+        pool: DatabasePool,
+        ports: PgDocumentDerivativePorts<PgExpenseDerivativeAuthority>,
+        resolver: Arc<dyn DocumentDerivativeActorResolver>,
+        holding_id: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            pool,
+            ports,
+            Arc::new(UnavailableDocumentDerivativeByteStore),
+            resolver,
+            holding_id,
+        )
+    }
+}
+
+const CONTEXT_COMPANY: &str = "x-erpx-context-company";
+const CONTEXT_USER: &str = "x-erpx-context-user";
+const CONTEXT_ASSIGNMENT: &str = "x-erpx-context-assignment";
+const WORKSPACE_BRANCH: &str = "x-erpx-workspace-branch";
+const WORKSPACE_DEPARTMENT: &str = "x-erpx-workspace-department";
+
+impl DocumentDerivativeBackend for PgDocumentDerivativeBackend {
+    fn save<'a>(
+        &'a self,
+        request: DocumentDerivativeSaveRequest<'a>,
+    ) -> DerivativeHttpFuture<'a, DocumentDerivativeReply> {
+        Box::pin(async move {
+            let headers = request.headers;
+            let context = DocumentDerivativeActorContext {
+                host: request.host,
+                holding_slug: request.holding_slug,
+                company_id: unique_header(headers, HeaderName::from_static(CONTEXT_COMPANY))?,
+                user_id: unique_header(headers, HeaderName::from_static(CONTEXT_USER))?,
+                assignment_id: unique_header(headers, HeaderName::from_static(CONTEXT_ASSIGNMENT))?,
+                branch_id: unique_header(headers, HeaderName::from_static(WORKSPACE_BRANCH))?,
+                department_id: unique_header(
+                    headers,
+                    HeaderName::from_static(WORKSPACE_DEPARTMENT),
+                )?,
+                cookie: unique_header(headers, header::COOKIE)?,
+            };
+            let expected_company = context.company_id.map(str::to_owned);
+            let expected_user = context.user_id.map(str::to_owned);
+            let expected_assignment = context.assignment_id.map(str::to_owned);
+            let actor = self.resolver.resolve(context).await?;
+            // Fail closed when the bridge context facts contradict the
+            // resolved actor; the retained bridge selected the target by
+            // the same company identity.
+            let mismatch = |expected: &Option<String>, actual: &str| {
+                expected.as_deref().is_some_and(|value| value != actual)
+            };
+            if mismatch(&expected_company, actor.company_id.as_str())
+                || mismatch(&expected_user, actor.user_id.as_str())
+                || mismatch(&expected_assignment, actor.assignment_id.as_str())
+            {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "DOCUMENT_ACTOR_CONTEXT_MISMATCH",
+                    "The document actor does not match the request context.",
+                ));
+            }
+            let unit = PgUnitOfWork::new(self.pool.clone());
+            let attachment_id = request.attachment_id.to_owned();
+            let original_checksum = request.original_checksum.to_owned();
+            let key = request.key.to_owned();
+            let bytes = request.bytes.to_vec();
+            let page = request.page;
+            let page_count = request.page_count;
+            let derivative_id = uuid::Uuid::new_v4().to_string();
+            let holding_id = self.holding_id.clone();
+            let ports = Arc::clone(&self.ports);
+            let store = Arc::clone(&self.store);
+            unit.run_once::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                Box::pin(async move {
+                    let command = SaveDocumentPage {
+                        actor: &actor,
+                        holding_id: &holding_id,
+                        attachment_id: &attachment_id,
+                        page,
+                        page_count,
+                        original_checksum: &original_checksum,
+                        bytes: &bytes,
+                        key: &key,
+                        derivative_id: &derivative_id,
+                        now: now_millis(),
+                    };
+                    let result =
+                        save_document_page(c, ports.as_ref(), store.as_ref(), &command).await?;
+                    Ok(DocumentDerivativeReply {
+                        id: result.id,
+                        page: result.page,
+                    })
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(e) => e,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::HeaderMap;
+
+    struct DefaultResolver;
+    impl DocumentDerivativeActorResolver for DefaultResolver {}
+
+    #[tokio::test]
+    async fn default_resolver_fails_closed_without_minting_an_actor() {
+        let resolver = DefaultResolver;
+        let headers = HeaderMap::new();
+        let context = DocumentDerivativeActorContext {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            company_id: Some("co-1"),
+            user_id: Some("user-1"),
+            assignment_id: Some("assignment-1"),
+            branch_id: None,
+            department_id: None,
+            cookie: None,
+        };
+        let _ = &headers;
+        let error = resolver.resolve(context).await.unwrap_err();
+        assert_eq!(error.code, "DOCUMENT_ACTOR_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn backend_new_wiring_compiles_with_real_resolver_and_store_types() {
+        use crate::adapters::document_derivative_byte_store::InMemoryDocumentDerivativeByteStore;
+        use crate::adapters::document_derivative_http::{
+            DocumentDerivativeTarget, document_derivative_router,
+        };
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool,
+        };
+        use std::time::Duration;
+
+        // Signature pin: `new`/`new_fail_closed` accept the exact swap
+        // types composition binds (real ports, byte store, resolver).
+        let _pin: fn(
+            DatabasePool,
+            PgDocumentDerivativePorts<PgExpenseDerivativeAuthority>,
+            Arc<dyn DocumentDerivativeByteStore>,
+            Arc<dyn DocumentDerivativeActorResolver>,
+            String,
+        ) -> PgDocumentDerivativeBackend = PgDocumentDerivativeBackend::new;
+
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let limits = PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_millis(50),
+        };
+        // Pool creation is lazy (no connection is opened); if a future
+        // sqlx change makes it eager, the signature pin above still
+        // verifies the wiring compiles.
+        if let Ok(pool) = connect_pool(&config, limits).await {
+            let backend = PgDocumentDerivativeBackend::new(
+                pool.clone(),
+                PgDocumentDerivativePorts::new(PgExpenseDerivativeAuthority, false, false),
+                Arc::new(InMemoryDocumentDerivativeByteStore::new()),
+                Arc::new(DefaultResolver),
+                "holding-1",
+            );
+            let _fail_closed = PgDocumentDerivativeBackend::new_fail_closed(
+                pool,
+                PgDocumentDerivativePorts::new(PgExpenseDerivativeAuthority, false, false),
+                Arc::new(DefaultResolver),
+                "holding-1",
+            );
+            let router = document_derivative_router(vec![DocumentDerivativeTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(backend),
+            }])
+            .unwrap();
+            let _ = router;
+        }
+    }
+}

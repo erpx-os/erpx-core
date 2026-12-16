@@ -42,8 +42,8 @@ test("isolated demo renders real chart and account setup controls", async ({ bro
     const chartId = chartsBody.data[0].id;
     const accountsResponse = await page.request.get(`/api/v1/holdings/simulation/finance/charts/${encodeURIComponent(chartId)}/accounts`);
     expect(accountsResponse.ok(), await accountsResponse.text()).toBe(true);
-    const accountsBody = await accountsResponse.json() as { data: Array<{ code: string }> };
-    expect(accountsBody.data.length).toBeGreaterThan(0);
+    const accountsBody = await accountsResponse.json() as { data: { accounts: Array<{ code: string }> } };
+    expect(accountsBody.data.accounts.length).toBeGreaterThan(0);
 
     await page.goto(`/holdings/simulation/finance/setup?step=chart&chart=${encodeURIComponent(chartId)}&refresh=${Date.now()}`, { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("heading", { name: "Charts of accounts", exact: true })).toBeVisible();
@@ -128,7 +128,7 @@ test("isolated demo renders real chart and account setup controls", async ({ bro
     await expect(accountRow.getByText("inactive", { exact: true })).toBeVisible();
     const persisted = await page.request.get(`/api/v1/holdings/simulation/finance/charts/${encodeURIComponent(chartId)}/accounts`);
     expect(persisted.ok()).toBe(true);
-    const persistedAccounts = (await persisted.json()).data as Array<{code:string;status:string;version:number;name:string}>;
+    const persistedAccounts = (await persisted.json()).data.accounts as Array<{code:string;status:string;version:number;name:string}>;
     expect(persistedAccounts.find(account => account.code === "9901")).toMatchObject({status:"inactive",version:4});
     expect(persistedAccounts.find(account => account.code === "9902")).toMatchObject({name:"Demo, imported account",status:"active"});
   } finally {

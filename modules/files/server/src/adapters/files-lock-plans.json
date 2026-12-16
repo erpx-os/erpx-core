@@ -1,0 +1,9 @@
+{
+  "files_lock_marketing_creative_sources": "LOCK TABLE attachment_publications,attachment_links,attachment_sets,attachments IN SHARE MODE",
+  "files_lock_marketing_publication_share": "SELECT id FROM attachment_publications WHERE id=? AND company_id=? FOR SHARE",
+  "files_lock_messaging_settlement_sources": "LOCK TABLE attachment_links,attachment_sets,attachments,attachment_events,upload_intents,attachment_scan_attempts IN SHARE MODE",
+  "files_lock_private_read_sources": "LOCK TABLE attachment_links,attachment_sets,attachments,upload_intents,attachment_scan_attempts IN SHARE ROW EXCLUSIVE MODE",
+  "files_lock_record_version_sources": "LOCK TABLE attachment_sets,attachment_events,command_receipts IN SHARE MODE",
+  "files_lock_social_agent_image_sources": "LOCK TABLE attachments,upload_intents,attachment_scan_attempts IN SHARE ROW EXCLUSIVE MODE",
+  "files_lock_task_private_sources": "LOCK TABLE attachment_links,attachment_sets,attachments IN SHARE MODE"
+}

@@ -1,0 +1,606 @@
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
+import type { DirectHoldingResource, HoldingNativeWorkspace, ShellPreference } from "./native-cutover-routes";
+
+/** Development-only direct transport to the native owner service. No business
+ * logic: the gateway preserves Host/cookies and streams the request. */
+export function nativeApiBase(environment: NodeJS.ProcessEnv): URL | undefined {
+  const raw = environment.ERPX_DEV_NATIVE_API;
+  if (raw === undefined || raw === "") return undefined;
+  let base: URL;
+  try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_NATIVE_API"); }
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "") throw new Error("INVALID_DEV_NATIVE_API");
+  return base;
+}
+
+export function readinessPath(url: string): boolean {
+  return url.split("?", 1)[0] === "/api/ready";
+}
+
+/** Stripe deliveries carry no ERPX cookie; the beta webhook is verified by
+ * HMAC in the owner, never by session context. */
+export function isBetaStripeWebhookPath(url: string, method?: string, host?: string): boolean {
+  return method === "POST" && host === "admin.jesadakorn.com" && url.split("?", 1)[0] === "/api/v1/stripe/webhook";
+}
+
+/** The Rust listener accepts readiness only on its loopback authority. */
+export async function proxyOperatorReadiness(
+  base: URL,
+  method: string | undefined,
+  response: ServerResponse,
+) {
+  const allow = "GET, HEAD, OPTIONS";
+  if (method === "OPTIONS") {
+    response.writeHead(204, { Allow: allow });
+    response.end();
+    return;
+  }
+  if (method !== "GET" && method !== "HEAD") {
+    response.writeHead(405, { Allow: allow });
+    response.end();
+    return;
+  }
+  const target = new URL("/internal/operator-readiness", base);
+  target.hostname = "127.0.0.1";
+  let status = 503;
+  try {
+    const upstream = await fetch(target, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    await upstream.body?.cancel();
+    if (upstream.status === 200) status = 200;
+  } catch {
+    status = 503;
+  }
+  response.writeHead(status, { "Cache-Control": "no-store", "Content-Type": "application/json" });
+  response.end(method === "HEAD" ? undefined : JSON.stringify({ status: status === 200 ? "ready" : "unavailable" }));
+}
+
+function matchesNativeTemplate(template: string, path: string): boolean {
+  if (!template.startsWith("/api/")) return false;
+  const pattern = template.split("/");
+  const segments = path.split("/");
+  return pattern.length === segments.length && pattern.every((part, index) => {
+    const segment = segments[index]!;
+    if (!/^\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(part)) return part === segment;
+    try {
+      const decoded = decodeURIComponent(segment);
+      return !!decoded && decoded !== "." && decoded !== ".." && !/[/\\]/.test(decoded);
+    } catch { return false; }
+  });
+}
+
+export function nativeApiPath(environment: NodeJS.ProcessEnv, url: string, host?: string, method?: string): boolean {
+  const path = url.split("?")[0];
+  return (environment.ERPX_DEV_NATIVE_PATHS ?? "").split(",").filter(Boolean).some(entry => {
+    const fields = entry.split("|");
+    if (fields.length === 3) {
+      const [entryHost, entryMethod, template] = fields;
+      return !!entryHost && entryHost === host && !!entryMethod && entryMethod === method && matchesNativeTemplate(template!, path);
+    }
+    if (fields.length > 3) return false;
+    const separator = entry.indexOf("|");
+    const entryHost = separator < 0 ? undefined : entry.slice(0, separator);
+    const prefix = separator < 0 ? entry : entry.slice(separator + 1);
+    if (entryHost !== undefined && entryHost !== host) return false;
+    return path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : prefix + "/");
+  });
+}
+
+export function isPlatformBillingForecastPath(url: string): boolean {
+  return url.split("?", 1)[0] === "/api/v1/platform/billing/forecast";
+}
+
+export function nativeApiRewrite(environment: NodeJS.ProcessEnv, url: string): string {
+  for (const entry of (environment.ERPX_DEV_NATIVE_REWRITES ?? "").split(",").filter(Boolean)) {
+    const [from, to] = entry.split("=");
+    if (from && to && url.includes(from)) return url.replace(from, to);
+  }
+  return url;
+}
+
+export type MarketingPublicRoute = { slug: string; formId: string; query: boolean };
+
+const marketingSlugPattern = /^[a-z0-9_-]{1,128}$/;
+const marketingFormPattern = /^[A-Za-z0-9_.:-]{1,200}$/;
+
+/** Extract the anonymous public-form URL `/api/public/marketing/{slug}/{formId}`.
+ * Segments are percent-decoded for validation; undecodable or dot segments
+ * stay raw so the bounded-id checks below reject them with the owner codes. */
+export function marketingPublicRoute(url: string): MarketingPublicRoute | undefined {
+  const match = /^\/api\/public\/marketing\/([^/]+)\/([^/]+)$/.exec(url.split("?")[0]!);
+  if (!match) return undefined;
+  const decode = (value: string) => {
+    try { return decodeURIComponent(value); } catch { return value; }
+  };
+  const slug = decode(match[1]!);
+  const formId = decode(match[2]!);
+  if (slug === "." || slug === ".." || formId === "." || formId === "..") return undefined;
+  return { slug, formId, query: url.includes("?") };
+}
+
+/** Anonymous ingress parity with the retired Forms public route, then straight
+ * to the native owner routes. The browser-facing checks keep the route's
+ * order and codes (ids/query, origin, content type, key, edge IP, body cap);
+ * host/origin are translated to the registered Holding target the native
+ * routers key on, the edge IP becomes `x-erpx-public-ip`, and `versioned`
+ * is injected because the native wire envelope requires it while anonymous
+ * clients never send it. No session context is read or forwarded. */
+export async function proxyNativeMarketingPublic(options: {
+  base: URL | undefined;
+  req: IncomingMessage;
+  res: ServerResponse;
+  route: MarketingPublicRoute;
+  host: string | undefined;
+  arrivingOrigin: string;
+  versioned: boolean;
+}): Promise<void> {
+  const { base, req, res, route, host } = options;
+  const invalidForm = () => nativeApiError(res, 422, "MARKETING_PUBLIC_FORM_INVALID", "Use a bounded public form id.");
+  const invalidSubmission = () => nativeApiError(res, 422, "MARKETING_PUBLIC_SUBMISSION_INVALID", "Use one bounded public form submission.");
+  if (!marketingSlugPattern.test(route.slug) || !marketingFormPattern.test(route.formId)) {
+    if (req.method === "POST") return invalidSubmission();
+    return invalidForm();
+  }
+  // Parity with route.ts POST: any query string fails closed before origin.
+  // GET keeps the route's query-ignoring behaviour; the forward drops it.
+  if (req.method === "POST" && route.query) return invalidSubmission();
+  let ip = "local";
+  if (req.method === "POST") {
+    if (req.headers.origin !== options.arrivingOrigin)
+      return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the form website.");
+    if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return nativeApiError(res, 415, "CONTENT_TYPE_UNSUPPORTED", "Use form submission JSON.");
+    const key = req.headers["idempotency-key"];
+    if (typeof key !== "string" || !/^[A-Za-z0-9:_.-]{8,180}$/.test(key))
+      return nativeApiError(res, 422, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.");
+    const cfIp = req.headers["cf-connecting-ip"];
+    ip = cfIp === undefined ? "local" : String(cfIp).trim();
+    if (!ip || ip.length > 200 || /[\s,\u0000-\u001f\u007f-\u009f]/.test(ip))
+      return invalidSubmission();
+  }
+  if (!host) return nativeApiError(res, 404, "NOT_FOUND", "Not found.");
+  if (!base) {
+    if (req.method === "POST")
+      return nativeApiError(res, 503, "MARKETING_PUBLIC_SUBMISSION_UNAVAILABLE", "The native Marketing public submission service is unavailable.");
+    return nativeApiError(res, 503, "MARKETING_PUBLIC_FORM_UNAVAILABLE", "The native Marketing form service is unavailable.");
+  }
+  let payload: Buffer | undefined;
+  if (req.method === "POST") {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let overflow = false;
+    for await (const chunk of req) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+      size += buffer.length;
+      if (size > 32768) overflow = true;
+      else if (!overflow) chunks.push(buffer);
+    }
+    if (overflow) return nativeApiError(res, 413, "BODY_TOO_LARGE", "Form submission is too large.");
+    payload = Buffer.concat(chunks);
+    try {
+      const parsed: unknown = JSON.parse(payload.toString("utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        payload = Buffer.from(JSON.stringify({ ...(parsed as Record<string, unknown>), versioned: options.versioned }));
+    } catch { /* forward verbatim: the native owner owns INVALID_JSON */ }
+  }
+  const suffix = req.method === "POST" ? "submissions" : "presentation";
+  const path = `/api/v1/holdings/${encodeURIComponent(route.slug)}/marketing/public-forms/${encodeURIComponent(route.formId)}/${suffix}`;
+  const headers: IncomingHttpHeaders = {
+    ...stripInternalHeaders(req.headers),
+    host,
+    "x-erpx-api-transport": "public",
+    ...(req.method === "POST" ? { origin: `https://${host}`, "x-erpx-public-ip": ip, "content-length": String(payload!.length) } : {}),
+  };
+  delete headers.cookie;
+  delete headers["transfer-encoding"];
+  if (req.method !== "POST") delete headers.origin;
+  const unavailable = () => {
+    if (req.method === "POST") nativeApiError(res, 503, "MARKETING_PUBLIC_SUBMISSION_UNAVAILABLE", "The native Marketing public submission service is unavailable.");
+    else nativeApiError(res, 503, "MARKETING_PUBLIC_FORM_UNAVAILABLE", "The native Marketing form service is unavailable.");
+  };
+  await new Promise<void>(done => {
+    const upstream = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: req.method,
+      path,
+      headers,
+    }, response => {
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+      response.once("end", done);
+      response.once("error", () => { res.destroy(); done(); });
+    });
+    upstream.once("error", () => {
+      if (res.headersSent) res.destroy();
+      else unavailable();
+      done();
+    });
+    upstream.end(payload);
+  });
+}
+
+/** The native service trusts only loopback callers and private context headers.
+ * Remove every browser-supplied internal header before adding resolved context. */
+export function stripInternalHeaders(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+  return Object.fromEntries(Object.entries(headers).filter(([key]) =>
+    !key.startsWith("x-erpx-") && !key.startsWith("x-forwarded-") && key !== "forwarded"));
+}
+
+class NativeSessionError extends Error {
+  constructor(readonly status: number, readonly body: string) {
+    super("NATIVE_CONTEXT_UNAVAILABLE");
+  }
+}
+
+export function nativeHandoverAckUnavailable(res: ServerResponse) {
+  nativeApiError(res, 503, "NATIVE_HANDOVER_ACK_UNAVAILABLE", "The native Handover acknowledgement service is unavailable.");
+}
+
+export function nativeApiError(res: ServerResponse, status: number, code: string, message: string): void {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "private, no-store" });
+  res.end(JSON.stringify({error: {code, message}}));
+}
+
+export function nativeQualityUnavailable(res: ServerResponse): void {
+  nativeApiError(res, 503, "NATIVE_QUALITY_UNAVAILABLE", "The native Quality service is unavailable.");
+}
+
+export function nativeMemberProfileUnavailable(res: ServerResponse): void {
+  nativeApiError(res, 503, "NATIVE_ORGANIZATION_UNAVAILABLE", "The native organization profile service is unavailable.");
+}
+
+export function nativeGuidedIntakeUnavailable(res: ServerResponse): void {
+  nativeApiError(res, 503, "NATIVE_GUIDED_INTAKE_UNAVAILABLE", "The native guided intake is unavailable.");
+}
+
+export function nativeSupplierBillPolicyUnavailable(res: ServerResponse): void {
+  nativeApiError(res, 503, "NATIVE_PROCUREMENT_UNAVAILABLE", "The native Procurement service is unavailable.");
+}
+
+export function nativeRequestPreviewUnavailable(res: ServerResponse): void {
+  nativeApiError(res, 503, "RECORDS_NATIVE_REQUEST_UNAVAILABLE", "The native employee-request service is unavailable.");
+}
+
+export async function nativeSessionContext(base: URL, req: IncomingMessage, url = req.url ?? "", workspace?: HoldingNativeWorkspace): Promise<Record<string, string>> {
+  const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(url)?.[1];
+  if (!slug || !req.headers.cookie) return {};
+  const requested = req.headers["x-erpx-requested-company"];
+  const target = `/internal/session-context?holding=${encodeURIComponent(slug)}`;
+  const body = await new Promise<string>((done, reject) => {
+    const call = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: "GET",
+      path: target,
+      headers: {
+        host: req.headers.host ?? base.host,
+        cookie: req.headers.cookie ?? "",
+        // The bridge is loopback-only and rejects browser origins. Host stays
+        // the exact Holding host; loopback is the transport proof.
+        origin: base.origin,
+        accept: "application/json",
+        ...(typeof requested === "string" ? { "x-erpx-requested-company": requested } : {}),
+        ...(workspace?.branch ? { "x-erpx-workspace-branch": workspace.branch } : {}),
+        ...(workspace?.department ? { "x-erpx-workspace-department": workspace.department } : {}),
+      },
+    }, response => {
+      let text = "";
+      response.setEncoding("utf8"); response.on("data", chunk => { text += chunk; });
+      response.once("end", () => {
+        const status = response.statusCode ?? 503;
+        if (status === 200) done(text);
+        else if ([401, 403, 404, 409, 422, 503].includes(status) && response.headers["content-type"]?.startsWith("application/json"))
+          reject(new NativeSessionError(status, text));
+        else reject(new Error("NATIVE_CONTEXT_UNAVAILABLE"));
+      });
+      response.once("error", reject);
+    });
+    call.setTimeout(5_000, () => call.destroy(new Error("NATIVE_CONTEXT_UNAVAILABLE")));
+    call.once("error", reject); call.end();
+  });
+  let data: unknown;
+  try { data = (JSON.parse(body) as { data?: unknown }).data; } catch { throw new Error("NATIVE_CONTEXT_UNAVAILABLE"); }
+  if (!data || typeof data !== "object") throw new Error("NATIVE_CONTEXT_UNAVAILABLE");
+  const value = data as Record<string, unknown>;
+  const text = (key: string) => typeof value[key] === "string" && value[key] !== "" ? String(value[key]) : undefined;
+  const usagePath = req.method === "GET"
+    && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(url.split("?")[0] ?? "");
+  const usageRead = usagePath && value.billingUsageRead === true;
+  const usageOwner = usageRead && text("role") === "holding_owner"
+    && text("assignmentScopeKind") === "holding";
+  const usageBranchId = text("branchId");
+  const usageBranch = usageRead && text("role") === "operations_manager"
+    && text("assignmentScopeKind") === "branch"
+    && usageBranchId !== undefined && text("scopeNodeId") === usageBranchId;
+  const headers: Record<string, string | undefined> = {
+    "x-erpx-context-company": text("companyId"),
+    "x-erpx-context-holding": text("holdingId"),
+    "x-erpx-context-user": text("userId"),
+    "x-erpx-context-assignment": text("assignmentId"),
+    "x-erpx-context-revision": typeof value.revision === "number" ? String(value.revision) : undefined,
+    "x-erpx-context-assignment-version": typeof value.assignmentVersion === "number" ? String(value.assignmentVersion) : undefined,
+    "x-erpx-context-role": text("role"),
+    "x-erpx-context-assignment-scope": text("assignmentScopeKind"),
+    "x-erpx-context-beta": text("beta"),
+    "x-erpx-context-modules": Array.isArray(value.modules) ? value.modules.filter((item): item is string => typeof item === "string").join(",") : undefined,
+    "x-erpx-workspace-branch": workspace ? workspace.branch : text("branchSlug"),
+    "x-erpx-workspace-department": workspace ? workspace.department : text("departmentSlug"),
+    ...(usageOwner ? { "x-erpx-context-scope": "holding" } : {}),
+    ...(usageBranch ? {
+      "x-erpx-context-scope": "branch",
+      "x-erpx-context-branch": usageBranchId,
+    } : {}),
+  };
+  return Object.fromEntries(Object.entries(headers).filter(([, item]) => item !== undefined)) as Record<string, string>;
+}
+
+export const renderedSelectionHeaders = [
+  "x-erpx-context-company",
+  "x-erpx-context-assignment",
+  "x-erpx-context-revision",
+  "x-erpx-context-assignment-version",
+] as const;
+export function workspacePreferencePreconditions(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+  return Object.fromEntries(renderedSelectionHeaders.filter(name => headers[name] !== undefined)
+    .map(name => [name, headers[name]]));
+}
+const commandContextAssertions = [
+  ...renderedSelectionHeaders,
+  "x-erpx-workspace-branch",
+  "x-erpx-workspace-department",
+] as const;
+const recordRequestHeaders = ["origin", "content-type", "idempotency-key", ...commandContextAssertions];
+
+export function nativeBrandingBrowserUnavailable(res: ServerResponse, method?: string): void {
+  nativeApiError(res, 503, "NATIVE_BRANDING_UNAVAILABLE",
+    method === "PATCH" ? "The native Branding writer is unavailable." : "The native Branding reader is unavailable.");
+}
+
+export function nativePortalTicketUnavailable(res: ServerResponse): void {
+  nativeApiError(res, 503, "NATIVE_CUSTOMER_TICKET_PORTAL_UNAVAILABLE", "The native customer ticket-portal service is unavailable.");
+}
+
+export function nativeHoldingRouteUnavailable(res: ServerResponse, resource: DirectHoldingResource): void {
+  if (resource === 'leave/calendar')
+    return nativeApiError(res, 503, "NATIVE_LEAVE_CALENDAR_UNAVAILABLE", "The native People Payroll leave-calendar service is unavailable.");
+  if (resource === 'customer-reviews/counts')
+    return nativeApiError(res, 503, "CUSTOMER_SALES_REVIEW_COUNTS_UNAVAILABLE", "The native sales customer review counts read is unavailable.");
+  if (resource === 'customer-access')
+    return nativeApiError(res, 503, "NATIVE_CUSTOMER_ACCESS_UNAVAILABLE", "The native Customer Authority service is unavailable.");
+  if (resource === 'finance-project-cost-sources')
+    return nativeApiError(res, 503, "PROJECT_ACTUALS_LANE27_UNAVAILABLE", "The native Projects actuals service is unavailable.");
+  if (resource === 'finance')
+    return nativeApiError(res, 503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance workspace is unavailable.");
+  if (resource === 'attachment-link-withdraw')
+    return nativeApiError(res, 503, "NATIVE_ATTACHMENT_WRITER_UNAVAILABLE", "The native file writer is unavailable.");
+  if (resource === 'agents')
+    return nativeApiError(res, 503, "NATIVE_AGENT_UNAVAILABLE", "The native Agent service is unavailable.");
+  if (resource === 'assets')
+    return nativeApiError(res, 503, "NATIVE_ASSETS_UNAVAILABLE", "The native Assets service is unavailable.");
+  if (resource === 'maintenance' || resource === 'maintenance/plans')
+    return nativeApiError(res, 503, "NATIVE_MAINTENANCE_UNAVAILABLE", "The native Maintenance service is unavailable.");
+  if (resource === 'staff-work')
+    return nativeApiError(res, 503, "NATIVE_STAFF_WORK_UNAVAILABLE", "The native Task owner is unavailable.");
+  nativeApiError(res, 503, "PEOPLE_PAYROLL_HOLDING_DIRECTORY_UNAVAILABLE", "The native People Payroll directory is unavailable.");
+}
+
+function directReadPreconditions(headers: IncomingHttpHeaders, workspace?: HoldingNativeWorkspace): IncomingHttpHeaders {
+  const preconditions = {
+    ...workspacePreferencePreconditions(headers),
+    "x-erpx-context-user": headers["x-erpx-context-user"],
+    "x-erpx-requested-company": headers["x-erpx-requested-company"],
+    "x-erpx-workspace-branch": workspace?.branch,
+    "x-erpx-workspace-department": workspace?.department,
+  };
+  return Object.fromEntries(Object.entries(preconditions).filter(([, value]) => value !== undefined));
+}
+
+function provisionPreconditions(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+  const assignment = headers["x-erpx-platform-assignment"];
+  return {
+    ...workspacePreferencePreconditions(headers),
+    ...(assignment === undefined ? {} : { "x-erpx-platform-assignment": assignment }),
+  };
+}
+
+export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
+  const { base, environment, req, res, recordAction, routineCommand, qualityRead, qualityCommand, qualityMissing, contextGuard } = options;
+  const requestPath = (options.url ?? req.url ?? "/").split("?")[0];
+  const leaveSummaryBase = (environment ?? process.env).ERPX_DEV_LEAVE_SUMMARY_API;
+  const upstreamBase = leaveSummaryBase && /^\/api\/v1\/holdings\/[^/]+\/leave\/summary$/.test(requestPath) ? new URL(leaveSummaryBase) : base;
+  const quality = qualityRead || qualityCommand || qualityMissing;
+  const requiresSession = options.requiresSession || quality || !!contextGuard;
+  const workspace = req.method === "OPTIONS" ? undefined : options.workspace;
+  const routineUnavailable = () => nativeApiError(res, 503, "NATIVE_ROUTINES_UNAVAILABLE", `The native Operations routine ${routineCommand ? "command" : "read"} is unavailable.`);
+  const unavailableContext = () => {
+    if (contextGuard === "social") return nativeApiError(res, 503, "NATIVE_SOCIAL_UNAVAILABLE", "The native Feed is unavailable.");
+    if (contextGuard === "request-preview") return nativeRequestPreviewUnavailable(res);
+    if (contextGuard === "handover-ack") return nativeHandoverAckUnavailable(res);
+    if (contextGuard === "member-profile") return nativeMemberProfileUnavailable(res);
+    if (contextGuard === "member-profile-view") return nativeMemberProfileUnavailable(res);
+    if (contextGuard === "guided-intake") return nativeGuidedIntakeUnavailable(res);
+    if (contextGuard === "supplier-bill-policy") return nativeSupplierBillPolicyUnavailable(res);
+    if (contextGuard === "quotation-summary") return nativeApiError(res, 503, "SALES_UNAVAILABLE", "The quotation count is unavailable.");
+    if (contextGuard === "commerce-order-transition") return nativeApiError(res, 503, "NATIVE_COMMERCE_ORDER_UNAVAILABLE", "The native Commerce order service is unavailable.");
+    if (contextGuard === "commerce-order-reservations") return nativeApiError(res, 503, "NATIVE_COMMERCE_ORDER_UNAVAILABLE", "The native Commerce order service is unavailable.");
+    if (contextGuard === "commerce-sales-service-products") return nativeApiError(res, 503, "COMMERCE_SALES_SERVICE_PRODUCTS_UNAVAILABLE", "The Sales service product catalogue is unavailable.");
+    if (contextGuard === "commerce-posting-setup") return nativeApiError(res, 503, "COMMERCE_POSTING_SETUP_UNAVAILABLE", "The Commerce posting setup is unavailable.");
+    if (contextGuard === "manufacturing-posting-setup") return nativeApiError(res, 503, "MANUFACTURING_POSTING_SETUP_UNAVAILABLE", "The Manufacturing posting setup is unavailable.");
+    if (contextGuard === "navigation-command") return nativeApiError(res, 503, "NATIVE_WORK_NAVIGATION_UNAVAILABLE", "The native Work navigation is unavailable.");
+    return nativeApiError(res, 503, "PLUGINS_UNAVAILABLE", "The native plugin catalogue is unavailable.");
+  };
+  const url = options.url ?? req.url ?? "/";
+  const queryStart = url.indexOf("?");
+  const apiPath = queryStart === -1 ? url : url.slice(0, queryStart);
+  const platformProvision = apiPath === "/api/v1/platform/operations/provision";
+  const platformForecast = isPlatformBillingForecastPath(url);
+  const betaWebhook = isBetaStripeWebhookPath(url, req.method, req.headers.host);
+  const brandingBrowser = options.brandingBrowser;
+  const directHoldingResource = options.directHoldingResource;
+  const withdrawal = directHoldingResource === "attachment-link-withdraw";
+  const staffWork = directHoldingResource === "staff-work";
+  const assetCommand = directHoldingResource === "assets";
+  const maintenance = directHoldingResource === "maintenance" || directHoldingResource === "maintenance/plans";
+  const maintenanceCommand = maintenance && req.method === "POST";
+  const customerAccess = directHoldingResource === "customer-access";
+  const customerAccessCommand = customerAccess && req.method === "POST";
+  const signedDirectRoute = withdrawal || staffWork || assetCommand || maintenance || customerAccess ||
+    directHoldingResource === "customer-reviews/counts" || directHoldingResource === "finance" ||
+    directHoldingResource === "finance-project-cost-sources" || directHoldingResource === "agents";
+  if (withdrawal) {
+    if (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`)
+      return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
+    const key = req.headers["idempotency-key"];
+    if (typeof key !== "string" || !/^[a-zA-Z0-9:_.-]{8,180}$/.test(key))
+      return nativeApiError(res, 422, "COMMAND_KEY_REQUIRED", "A valid Idempotency-Key is required.");
+  }
+  if (recordAction && (Buffer.byteLength(req.headers.cookie ?? "") > 8192 ||
+      recordRequestHeaders.some(name => Buffer.byteLength(String(req.headers[name] ?? "")) > 1024))) {
+    return nativeApiError(res, 503, "NATIVE_RECORD_REGISTRY_UNAVAILABLE", "The native Records registry service is unavailable.");
+  }
+  if (recordAction && queryStart !== -1 && url.length - queryStart > 4096)
+    return nativeApiError(res, 422, "RECORDS_REGISTRY_REQUEST_INVALID", "Choose a bounded Records query.");
+  const guidedIntake = contextGuard === "guided-intake";
+  const memberProfile = contextGuard === "member-profile";
+  const projectId = staffWork && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
+    ? new URLSearchParams(url.slice(queryStart + 1)).get("projectId") : null;
+  const id = maintenance && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
+    ? new URLSearchParams(url.slice(queryStart + 1)).get("id") : null;
+  let target = url;
+  if (staffWork) target = apiPath + (projectId ? `?projectId=${encodeURIComponent(projectId)}` : "");
+  else if (maintenance) target = apiPath + (id ? `?id=${encodeURIComponent(id)}` : "");
+  else if (queryStart !== -1 && (withdrawal || assetCommand || guidedIntake || memberProfile || (recordAction && req.method !== "DELETE")))
+    target = apiPath;
+  if (customerAccessCommand) {
+    target = apiPath;
+    if (req.headers.origin !== `https://${req.headers.host}`)
+      return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
+    if (!req.headers["idempotency-key"])
+      return nativeApiError(res, 422, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.");
+  } else if (customerAccess && queryStart !== -1 && new URLSearchParams(url.slice(queryStart + 1)).size === 0) {
+    target = apiPath;
+  }
+  if ((qualityCommand || memberProfile) && req.headers.origin !== undefined && req.headers.origin !== `https://${req.headers.host}`) {
+    return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
+  }
+  if (contextGuard === "supplier-bill-policy" || assetCommand || maintenanceCommand || (directHoldingResource === "agents" && req.method === "POST")) {
+    if (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`)
+      return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
+    if (!req.headers["idempotency-key"])
+      return nativeApiError(res, 422, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.");
+  }
+  if (guidedIntake) {
+    if (req.headers.origin !== `https://${req.headers.host}`)
+      return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
+    const key = req.headers["idempotency-key"];
+    if (req.method === "POST" && (typeof key !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(key)))
+      return nativeApiError(res, 422, "COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.");
+    const invalidSelection = renderedSelectionHeaders.some(name => {
+      const value = req.headers[name];
+      return typeof value !== "string" || !value || Buffer.byteLength(value) > 200;
+    });
+    if (invalidSelection)
+      return nativeApiError(res, 409, "WORK_CONTEXT_CHANGED", "Your work role changed. Reload before retrying.");
+    if (Buffer.byteLength(req.headers.cookie ?? "") > 8192)
+      return nativeApiError(res, 431, "NATIVE_GUIDED_INTAKE_COOKIE_LIMIT", "Use a smaller session cookie.");
+  }
+  if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.directHoldingResource && (requiresSession || routineCommand || workspace))) && !req.headers.cookie)
+    return nativeApiError(res, 401, "UNAUTHENTICATED", "Sign in to continue.");
+  let context: Record<string, string> = {};
+  try {
+    if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource)))
+      context = await nativeSessionContext(base, req, url, workspace);
+  } catch (error) {
+    if (signedDirectRoute || requiresSession || routineCommand || workspace) {
+      if (error instanceof NativeSessionError) {
+        res.writeHead(error.status, { "Content-Type": "application/json", "Cache-Control": "private, no-store" });
+        res.end(error.body);
+        return;
+      }
+      if (signedDirectRoute) return nativeHoldingRouteUnavailable(res, directHoldingResource);
+      if (quality) return nativeQualityUnavailable(res);
+      if (contextGuard) return unavailableContext();
+      if (requiresSession || routineCommand) return routineUnavailable();
+      return nativeApiError(res, 503, "NATIVE_RECORD_REGISTRY_UNAVAILABLE", "The native Records registry service is unavailable.");
+    }
+  }
+  if (signedDirectRoute) {
+    if (renderedSelectionHeaders.some(name => !context[name]))
+      return nativeHoldingRouteUnavailable(res, directHoldingResource);
+  }
+  if (directHoldingResource === "customer-reviews/counts" && queryStart !== -1
+      && new URLSearchParams(url.slice(queryStart + 1)).size !== 0)
+    return nativeApiError(res, 422, "CUSTOMER_SALES_REVIEW_COUNTS_REQUEST_INVALID", "Use one bounded sales customer review count read.");
+  if (contextGuard === "handover-ack" && (!context["x-erpx-context-company"] || !context["x-erpx-context-user"]))
+    return nativeHandoverAckUnavailable(res);
+  if (req.method === "GET"
+      && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(apiPath)
+      && context["x-erpx-context-scope"] === undefined)
+    return nativeApiError(res, 403, "FORBIDDEN", "Usage is unavailable in your current work role.");
+  if (qualityMissing) return nativeApiError(res, 404, "NOT_FOUND", "Quality route not found.");
+  const requiresRenderedSelection = guidedIntake || qualityCommand || contextGuard === "navigation-command" || contextGuard === "quotation-summary";
+  const missingSelection = requiresRenderedSelection && renderedSelectionHeaders.some(name => !req.headers[name]);
+  const guardedCommandMethod = ["POST", "PATCH", "DELETE"].includes(req.method ?? "")
+    || (!!contextGuard && req.method === "PUT");
+  const checkContext = signedDirectRoute || requiresRenderedSelection || routineCommand || ((recordAction || contextGuard) && guardedCommandMethod);
+  const staleContext = checkContext && commandContextAssertions.some(name =>
+    req.headers[name] !== undefined && req.headers[name] !== context[name]);
+  if (missingSelection || staleContext) {
+    return nativeApiError(res, 409, "WORK_CONTEXT_CHANGED", guidedIntake
+      ? "Your work role changed. Reload before retrying." : "The work context changed.");
+  }
+  // The handover version is a command precondition, never actor authority.
+  const handoverVersion = contextGuard === "handover-ack" && req.method === "POST"
+    ? req.headers["x-erpx-handover-version"]
+    : undefined;
+  await new Promise<void>(done => {
+    const upstream = httpRequest({
+      host: upstreamBase.hostname,
+      port: Number(upstreamBase.port || 80),
+      method: req.method,
+      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
+      headers: { ...stripInternalHeaders(req.headers), ...context,
+        ...(platformProvision ? provisionPreconditions(req.headers) : {}),
+        ...(brandingBrowser ? {
+          ...workspacePreferencePreconditions(req.headers),
+          ...(workspace?.branch ? {"x-erpx-workspace-branch": workspace.branch} : {}),
+          ...(workspace?.department ? {"x-erpx-workspace-department": workspace.department} : {}),
+        } : {}),
+        ...(platformForecast && req.headers["x-erpx-platform-assignment"] !== undefined
+          ? {"x-erpx-platform-assignment": req.headers["x-erpx-platform-assignment"]} : {}),
+        ...(options.shellPreference === "workspace" ? workspacePreferencePreconditions(req.headers) : {}),
+        ...(options.directHoldingResource && !signedDirectRoute ? directReadPreconditions(req.headers, workspace) : {}),
+        ...(withdrawal || assetCommand || maintenanceCommand || customerAccessCommand || (staffWork && req.method === "POST") ? { "content-type": "application/json" } : {}),
+        ...(maintenanceCommand ? { origin: req.headers.origin ?? `https://${req.headers.host}` } : {}),
+        ...(withdrawal && renderedSelectionHeaders.every(name => req.headers[name] === context[name])
+          ? { "x-erpx-withdraw-rendered": "1" } : {}),
+        ...(handoverVersion === undefined ? {} : { "x-erpx-handover-version": handoverVersion }),
+        "x-erpx-api-transport": "public" },
+    }, response => {
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+      response.once("end", done); response.once("error", () => { res.destroy(); done(); });
+    });
+    upstream.once("error", () => {
+      if (res.headersSent) res.destroy();
+      else if (brandingBrowser) nativeBrandingBrowserUnavailable(res, req.method);
+      else if (platformForecast) nativeApiError(res, 503, "NATIVE_BILLING_UNAVAILABLE", "The native Billing projection is temporarily unavailable.");
+      else if (options.portalTicketAcknowledgement) nativePortalTicketUnavailable(res);
+      else if (options.directHoldingResource) nativeHoldingRouteUnavailable(res, options.directHoldingResource);
+      else if (options.shellPreference) nativeApiError(res, 503, "NATIVE_PREFERENCES_UNAVAILABLE", "The native preference service is unavailable.");
+      else if (recordAction) nativeApiError(res, 503, "NATIVE_RECORD_REGISTRY_UNAVAILABLE", "The native Records registry service is unavailable.");
+      else if (quality) nativeQualityUnavailable(res);
+      else if (contextGuard) unavailableContext();
+      else if (routineCommand || requiresSession) routineUnavailable();
+      else {
+        res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" });
+        res.end("Bad Gateway\n");
+      }
+      done();
+    });
+    req.pipe(upstream);
+  });
+}

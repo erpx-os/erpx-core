@@ -1,0 +1,710 @@
+//! Owner-local HTTP ingress for the native Planning workspace read.
+//!
+//! Transport facts only: a registered Host/Holding target, exact origin
+//! validation, no query ambiguity and bounded JSON/error mapping. Normal
+//! Account session resolution, the selected Company/branch scope, package
+//! admission and the serializable owner read remain composition
+//! responsibilities behind [`PlanningHttpBackend`].
+use crate::domain::planning::source_invalid;
+use erpx_platform_runtime_server::public::http_support::{
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
+
+pub type PlanningHttpFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+pub struct PlanningHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanningHttpResponse {
+    /// Owner workspace data. The backend adds the validated current context.
+    pub data: serde_json::Value,
+    pub context: serde_json::Value,
+}
+
+impl PlanningHttpResponse {
+    pub fn value(self) -> serde_json::Value {
+        serde_json::json!({"data": self.data, "context": self.context})
+    }
+}
+
+/// Composition-owned Account session, scope and owner-unit adapter. The router
+/// never mints a session, actor, Company, permission or cross-owner label.
+pub trait PlanningHttpBackend: Send + Sync {
+    fn read<'a>(
+        &'a self,
+        request: PlanningHttpRequest<'a>,
+    ) -> PlanningHttpFuture<'a, PlanningHttpResponse>;
+}
+
+pub struct PlanningHttpTarget {
+    pub host: String,
+    pub holding_slug: String,
+    /// Exact browser origin for this registered Holding, for example
+    /// `https://acme.jesadakorn.com`.
+    pub origin: String,
+    pub backend: Arc<dyn PlanningHttpBackend>,
+}
+
+pub struct PlanningHttpState {
+    targets: BTreeMap<(String, String), PlanningHttpTarget>,
+}
+
+fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+pub(crate) fn request_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PLANNING_REQUEST_INVALID",
+        "Use one unambiguous Planning workspace request.",
+    )
+}
+
+fn configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PLANNING_CONFIGURATION_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(request_invalid());
+    }
+    first
+        .map(|value| value.to_str().map_err(|_| request_invalid()))
+        .transpose()
+}
+
+fn valid_origin(origin: &str) -> bool {
+    origin.strip_prefix("https://").is_some_and(|rest| {
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (rest, None),
+        };
+        !host.is_empty()
+            && !host
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && port.is_none_or(|port| {
+                (1..=5).contains(&port.len())
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|value| value > 0)
+            })
+    })
+}
+
+fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+fn valid_data(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == 5
+            && object
+                .get("scenarios")
+                .is_some_and(serde_json::Value::is_array)
+            && object
+                .get("recommendations")
+                .is_some_and(serde_json::Value::is_array)
+            && object
+                .get("resources")
+                .is_some_and(serde_json::Value::is_array)
+            && object
+                .get("calendar")
+                .is_some_and(serde_json::Value::is_array)
+            && object
+                .get("allocations")
+                .is_some_and(serde_json::Value::is_array)
+    })
+}
+
+impl PlanningHttpState {
+    pub fn new(targets: Vec<PlanningHttpTarget>) -> Result<Self, BusinessError> {
+        let mut configured = BTreeMap::new();
+        for target in targets {
+            if target.host.is_empty()
+                || !valid_slug(&target.holding_slug)
+                || !valid_origin(&target.origin)
+                || configured
+                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .is_some()
+            {
+                return Err(configuration_invalid());
+            }
+        }
+        Ok(Self {
+            targets: configured,
+        })
+    }
+
+    /// Exact GET handler used by both the Router and owner tests.
+    pub async fn read(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+    ) -> Response {
+        match self.read_inner(headers, holding_slug, query).await {
+            Ok(value) => bounded(value),
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn read_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+    ) -> Result<serde_json::Value, BusinessError> {
+        if query.is_some() {
+            return Err(request_invalid());
+        }
+        let host = unique_header(headers, header::HOST.as_str())?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(missing)?;
+        let target = self
+            .targets
+            .get(&(host.to_owned(), holding_slug.to_owned()))
+            .ok_or_else(missing)?;
+        let response = target
+            .backend
+            .read(PlanningHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers,
+            })
+            .await?;
+        if !valid_data(&response.data) || !response.context.is_object() {
+            return Err(source_invalid());
+        }
+        Ok(response.value())
+    }
+}
+
+pub fn planning_router(targets: Vec<PlanningHttpTarget>) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/planning/workspace",
+            get(read_workspace),
+        )
+        .with_state(Arc::new(PlanningHttpState::new(targets)?)))
+}
+
+async fn read_workspace(
+    State(state): State<Arc<PlanningHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    state
+        .read(request.headers(), &slug, request.uri().query())
+        .await
+}
+
+fn status(kind: FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+fn error_response(error: BusinessError) -> Response {
+    (
+        status(error.kind),
+        Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
+    )
+        .into_response()
+}
+
+fn bounded(value: serde_json::Value) -> Response {
+    let mut response = (StatusCode::OK, Json(value)).into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::serve;
+    use std::sync::Mutex;
+
+    fn valid_data_value() -> serde_json::Value {
+        serde_json::json!({
+            "scenarios": [],
+            "recommendations": [],
+            "resources": [],
+            "calendar": [],
+            "allocations": []
+        })
+    }
+
+    fn target(backend: Arc<dyn PlanningHttpBackend>) -> PlanningHttpTarget {
+        PlanningHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }
+    }
+
+    struct Fixed {
+        fail: Option<BusinessError>,
+        seen: Arc<Mutex<Vec<String>>>,
+        data: serde_json::Value,
+        context: serde_json::Value,
+    }
+
+    impl Fixed {
+        fn ok() -> Arc<dyn PlanningHttpBackend> {
+            Arc::new(Self {
+                fail: None,
+                seen: Arc::new(Mutex::new(Vec::new())),
+                data: valid_data_value(),
+                context: serde_json::json!({"userId": "planner"}),
+            })
+        }
+
+        fn failing(error: BusinessError) -> Arc<dyn PlanningHttpBackend> {
+            Arc::new(Self {
+                fail: Some(error),
+                seen: Arc::new(Mutex::new(Vec::new())),
+                data: valid_data_value(),
+                context: serde_json::json!({"userId": "planner"}),
+            })
+        }
+
+        fn with(
+            seen: Arc<Mutex<Vec<String>>>,
+            data: serde_json::Value,
+            context: serde_json::Value,
+        ) -> Arc<dyn PlanningHttpBackend> {
+            Arc::new(Self {
+                fail: None,
+                seen,
+                data,
+                context,
+            })
+        }
+    }
+
+    impl PlanningHttpBackend for Fixed {
+        fn read<'a>(
+            &'a self,
+            request: PlanningHttpRequest<'a>,
+        ) -> PlanningHttpFuture<'a, PlanningHttpResponse> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("{}|{}", request.host, request.holding_slug));
+            Box::pin(async move {
+                if let Some(error) = &self.fail {
+                    return Err(BusinessError::new(error.kind, error.code, error.message));
+                }
+                Ok(PlanningHttpResponse {
+                    data: self.data.clone(),
+                    context: self.context.clone(),
+                })
+            })
+        }
+    }
+
+    fn header_value(response: &Response, name: &str) -> Option<String> {
+        response
+            .headers()
+            .get(name)
+            .map(|value| value.to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn planning_transport_failures_serialize_exact_ts_error_bytes() {
+        let not_found = missing();
+        assert_eq!(
+            (not_found.kind, not_found.code, not_found.message),
+            (FailureKind::NotFound, "NOT_FOUND", "Not found.")
+        );
+        let invalid = request_invalid();
+        assert_eq!(
+            (invalid.kind, invalid.code, invalid.message),
+            (
+                FailureKind::InvalidInput,
+                "PLANNING_REQUEST_INVALID",
+                "Use one unambiguous Planning workspace request.",
+            )
+        );
+        let source = source_invalid();
+        assert_eq!(
+            (source.kind, source.code, source.message),
+            (
+                FailureKind::Unavailable,
+                "PLANNING_SOURCE_INVALID",
+                "The current planning workspace source is invalid.",
+            )
+        );
+        for (kind, expected_status) in [
+            (FailureKind::InvalidInput, StatusCode::UNPROCESSABLE_ENTITY),
+            (FailureKind::Unauthenticated, StatusCode::UNAUTHORIZED),
+            (FailureKind::Forbidden, StatusCode::FORBIDDEN),
+            (FailureKind::NotFound, StatusCode::NOT_FOUND),
+            (FailureKind::Conflict, StatusCode::CONFLICT),
+            (FailureKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            assert_eq!(status(kind), expected_status);
+        }
+        let response = error_response(source_invalid());
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            header_value(&response, "content-type").as_deref(),
+            Some("application/json")
+        );
+        // Success-only no-store headers: errors carry the JSON type alone,
+        // matching the retained TS errorResponse pass-through bytes.
+        assert_eq!(header_value(&response, "cache-control"), None);
+        assert_eq!(header_value(&response, "referrer-policy"), None);
+        assert_eq!(header_value(&response, "x-content-type-options"), None);
+    }
+
+    #[test]
+    fn planning_success_value_and_bounded_headers_match_ts_client_contract() {
+        let value = PlanningHttpResponse {
+            data: valid_data_value(),
+            context: serde_json::json!({"userId": "planner"}),
+        }
+        .value();
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            serde_json::to_string(&serde_json::json!({
+                "data": valid_data_value(),
+                "context": {"userId": "planner"},
+            }))
+            .unwrap()
+        );
+        let response = bounded(value);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            header_value(&response, "content-type").as_deref(),
+            Some("application/json")
+        );
+        assert_eq!(
+            header_value(&response, "cache-control").as_deref(),
+            Some("private, no-store")
+        );
+        assert_eq!(
+            header_value(&response, "referrer-policy").as_deref(),
+            Some("no-referrer")
+        );
+        assert_eq!(
+            header_value(&response, "x-content-type-options").as_deref(),
+            Some("nosniff")
+        );
+    }
+
+    #[test]
+    fn planning_origin_validation_requires_exact_https_browser_origin() {
+        for valid in [
+            "https://acme.example.test",
+            "https://acme.example.test:8443",
+            "https://acme.example.test:1",
+            "https://acme.example.test:65535",
+        ] {
+            assert!(valid_origin(valid), "{valid}");
+        }
+        for invalid in [
+            "http://acme.example.test",
+            "HTTPS://acme.example.test",
+            "https://",
+            "https://:8443",
+            "https://acme.example.test/",
+            "https://acme.example.test?view=all",
+            "https://acme.example.test#frag",
+            "https://user@acme.example.test",
+            "https://acme.example.test:0",
+            "https://acme.example.test:65536",
+            "https://acme.example.test:abc",
+            "https://acme.example.test:443:8443",
+            "https://acme.example.test:",
+            "acme.example.test",
+            "",
+        ] {
+            assert!(!valid_origin(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn planning_slug_validation_requires_bounded_lowercase_holding_slug() {
+        for valid in ["acme", "a", "acme-1_prod", &"a".repeat(128)] {
+            assert!(valid_slug(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "Bad Slug",
+            "ACME",
+            "acme.test",
+            "acme/test",
+            &"a".repeat(129),
+        ] {
+            assert!(!valid_slug(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn planning_unique_header_rejects_duplicates_and_non_text_values() {
+        fn outcome(headers: &HeaderMap) -> Result<Option<String>, (FailureKind, &'static str)> {
+            unique_header(headers, "host")
+                .map(|value| value.map(str::to_owned))
+                .map_err(|error| (error.kind, error.code))
+        }
+        assert_eq!(outcome(&HeaderMap::new()).unwrap(), None);
+
+        let mut single = HeaderMap::new();
+        single.insert("host", HeaderValue::from_static("acme.example.test"));
+        assert_eq!(
+            outcome(&single).unwrap(),
+            Some("acme.example.test".to_owned())
+        );
+
+        let mut duplicate = HeaderMap::new();
+        duplicate.append("host", HeaderValue::from_static("acme.example.test"));
+        duplicate.append("host", HeaderValue::from_static("acme.example.test"));
+        assert_eq!(
+            outcome(&duplicate),
+            Err((FailureKind::InvalidInput, "PLANNING_REQUEST_INVALID"))
+        );
+
+        let mut binary = HeaderMap::new();
+        binary.insert("host", HeaderValue::from_bytes(&[0xff]).unwrap());
+        assert_eq!(
+            outcome(&binary),
+            Err((FailureKind::InvalidInput, "PLANNING_REQUEST_INVALID"))
+        );
+    }
+
+    #[test]
+    fn planning_router_configuration_errors_use_exact_code() {
+        for targets in [
+            vec![PlanningHttpTarget {
+                host: String::new(),
+                ..target(Fixed::ok())
+            }],
+            vec![PlanningHttpTarget {
+                holding_slug: "Bad Slug".into(),
+                ..target(Fixed::ok())
+            }],
+            vec![PlanningHttpTarget {
+                origin: "http://acme.example.test".into(),
+                ..target(Fixed::ok())
+            }],
+            vec![target(Fixed::ok()), target(Fixed::ok())],
+        ] {
+            let error = planning_router(targets).unwrap_err();
+            assert_eq!(
+                (error.kind, error.code, error.message),
+                (
+                    FailureKind::InvalidInput,
+                    "PLANNING_CONFIGURATION_INVALID",
+                    "Use exact distinct registered Holding targets.",
+                )
+            );
+        }
+        assert!(planning_router(vec![target(Fixed::ok())]).is_ok());
+        assert!(planning_router(Vec::new()).is_ok());
+    }
+
+    #[test]
+    fn planning_valid_data_requires_exact_five_workspace_arrays() {
+        assert!(valid_data(&valid_data_value()));
+        for invalid in [
+            serde_json::json!({"scenarios": []}),
+            serde_json::json!({
+                "scenarios": [], "recommendations": [], "resources": [],
+                "calendar": [], "allocations": [], "extra": []
+            }),
+            serde_json::json!({
+                "scenarios": {}, "recommendations": [], "resources": [],
+                "calendar": [], "allocations": []
+            }),
+            serde_json::json!([]),
+            serde_json::Value::Null,
+        ] {
+            assert!(!valid_data(&invalid), "{invalid}");
+        }
+    }
+
+    async fn raw_http(addr: std::net::SocketAddr, raw: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    fn body_of(response: &str) -> &str {
+        response.split("\r\n\r\n").nth(1).unwrap_or("")
+    }
+
+    #[tokio::test]
+    async fn planning_socket_parity_exact_status_body_and_headers() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = planning_router(vec![
+            PlanningHttpTarget {
+                backend: Fixed::with(
+                    seen.clone(),
+                    valid_data_value(),
+                    serde_json::json!({"userId": "planner"}),
+                ),
+                ..target(Fixed::ok())
+            },
+            PlanningHttpTarget {
+                host: "fail.example.test".into(),
+                holding_slug: "fail".into(),
+                origin: "https://fail.example.test".into(),
+                backend: Fixed::failing(BusinessError::new(
+                    FailureKind::Conflict,
+                    "PLANNING_WORKSPACE_SOURCE_CHANGED",
+                    "Synthetic changed planning source.",
+                )),
+            },
+            PlanningHttpTarget {
+                host: "bad.example.test".into(),
+                holding_slug: "bad".into(),
+                origin: "https://bad.example.test".into(),
+                backend: Fixed::with(
+                    seen.clone(),
+                    serde_json::json!({"scenarios": []}),
+                    serde_json::json!({"userId": "planner"}),
+                ),
+            },
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let get = |path: &str, host: &str| {
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+        };
+        let path = "/api/v1/holdings/acme/planning/workspace";
+
+        let response = raw_http(addr, &get(path, "acme.example.test")).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let lowered = response.to_ascii_lowercase();
+        assert!(
+            lowered.contains("content-type: application/json"),
+            "{response}"
+        );
+        assert!(
+            lowered.contains("cache-control: private, no-store"),
+            "{response}"
+        );
+        assert!(
+            lowered.contains("referrer-policy: no-referrer"),
+            "{response}"
+        );
+        assert!(
+            lowered.contains("x-content-type-options: nosniff"),
+            "{response}"
+        );
+        assert_eq!(
+            body_of(&response),
+            serde_json::to_string(&serde_json::json!({
+                "data": valid_data_value(),
+                "context": {"userId": "planner"},
+            }))
+            .unwrap()
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?view=all"), "acme.example.test")).await;
+        assert!(response.starts_with("HTTP/1.1 422 "), "{response}");
+        assert_eq!(
+            body_of(&response),
+            r#"{"error":{"code":"PLANNING_REQUEST_INVALID","message":"Use one unambiguous Planning workspace request."}}"#
+        );
+
+        let response = raw_http(
+            addr,
+            &get(
+                "/api/v1/holdings/missing/planning/workspace",
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
+        assert_eq!(
+            body_of(&response),
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
+
+        let response = raw_http(
+            addr,
+            &get(
+                "/api/v1/holdings/fail/planning/workspace",
+                "fail.example.test",
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 409 "), "{response}");
+        assert_eq!(
+            body_of(&response),
+            r#"{"error":{"code":"PLANNING_WORKSPACE_SOURCE_CHANGED","message":"Synthetic changed planning source."}}"#
+        );
+
+        // Envelope-invalid backend data surfaces the exact source error.
+        let response = raw_http(
+            addr,
+            &get(
+                "/api/v1/holdings/bad/planning/workspace",
+                "bad.example.test",
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+        assert_eq!(
+            body_of(&response),
+            r#"{"error":{"code":"PLANNING_SOURCE_INVALID","message":"The current planning workspace source is invalid."}}"#
+        );
+
+        // Duplicate Host is rejected before the backend runs.
+        let seen_before = seen.lock().unwrap().len();
+        let response = raw_http(
+            addr,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            response.starts_with("HTTP/1.1 400")
+                || body_of(&response).contains("PLANNING_REQUEST_INVALID"),
+            "{response}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), seen_before);
+        server.abort();
+    }
+}

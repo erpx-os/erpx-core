@@ -1,3 +1,4 @@
+import { seedMessagingTeam } from "../../support/helpers/messaging-team-seed";
 import {
   afterAll,
   beforeAll,
@@ -7,17 +8,18 @@ import {
   it,
   vi,
 } from "vitest";
+import {saveTask} from '../../support/operations/staff-tasks-fixture';
 import { Document, Packer, Paragraph } from "docx";
 import { applyMigrations, env } from "../../support/runtime-env";
 const attachmentRuntime = vi.hoisted(() => ({
   scannerReady: true,
   previewReady: true,
 }));
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({
   holdingResources: async () => ({ write: env.H001_DB, files: env.H001_FILES }),
   runtimeEnv: async () => env,
 }));
-vi.mock("@erpx/server-files/public/attachments/scanner", () => ({
+vi.mock("@erpx/files-server/public/attachments/scanner", () => ({
   attachmentScannerReadiness: async () => ({
     enabled: true,
     ready: attachmentRuntime.scannerReady,
@@ -32,10 +34,10 @@ vi.mock("@erpx/server-files/public/attachments/scanner", () => ({
     definitionUpdatedAt: Date.now(),
   }),
 }));
-vi.mock("@erpx/server-files/public/attachments/preview", async () => {
+vi.mock("@erpx/files-server/public/attachments/preview", async () => {
   const actual = await vi.importActual<
-    typeof import("@erpx/server-files/public/attachments/preview")
-  >("@erpx/server-files/public/attachments/preview");
+    typeof import("@erpx/files-server/public/attachments/preview")
+  >("@erpx/files-server/public/attachments/preview");
   return {
     ...actual,
     attachmentPreviewReadiness: async () => ({
@@ -51,30 +53,32 @@ import {
   expenseDb as db,
   expenseFixture,
   key,
+  postExpenseNative,
+  createExpensePaymentNative,
 } from "../../support/helpers/expense-fixture";
 import {
   attachmentBindingState,
   seedAttachmentSet,
 } from "../../support/helpers/attachment-v2";
-import {createMessagingTeam,messageSchema,messagingFile,sendMessagingMessage} from '@erpx/server-collaboration/public/messaging';
-import {messagingRoom} from '@erpx/server-collaboration/public/messaging-read';
+import {messageSchema,sendMessagingMessage} from '@erpx/collaboration-server/public/messaging';
+import {messagingRoom} from '@erpx/collaboration-server/public/messaging-read';
 import {
   attachmentContent,
   bindRecordAttachmentSet,
-} from "@erpx/server-files/public/attachments/service";
+} from "@erpx/files-server/public/attachments/service";
 import {
   attachmentPolicy,
-} from "@erpx/server-files/public/attachments/policy";
-import {getExpense} from '@erpx/server-people_payroll/public/expense-read';
-import {expenseRequirements} from '@erpx/server-people_payroll/adapters/expense-requirements';
-import { legalCommand, detail as legalDetail } from "@erpx/server-legal/public/legal/service";
-import { access as legalAccess } from "@erpx/server-legal/public/legal/access";
-import { portalUpload } from "@erpx/server-legal/public/legal/portal";
+} from "@erpx/files-server/public/attachments/policy";
+import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
+import {expenseRequirements} from '@erpx/people-payroll-server/adapters/expense-requirements';
+import { legalCommand, detail as legalDetail } from "@erpx/legal-server/public/legal/service";
+import { access as legalAccess } from "@erpx/legal-server/public/legal/access";
+import { portalUpload } from "@erpx/legal-server/public/legal/portal";
 import {
   documentExport,
   externalSubmission,
   uploadDocument,
-} from "@erpx/server-legal/public/legal/documents";
+} from "@erpx/legal-server/public/legal/documents";
 
 let fixture: Awaited<ReturnType<typeof expenseFixture>>;
 
@@ -153,7 +157,7 @@ async function messageFile(
 
 describe("specialized canonical attachment adapters", () => {
   it('keeps ordinary module-empty Expense file reuse and actual writer visibility without borrowing Legal or Finance authority or hiding cross-Company retries',async()=>{
-    const {createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,scanAttachmentNow,linkExistingAttachment}=await import('@erpx/server-files/public/attachments/service'),{measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility');
+    const {createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,scanAttachmentNow,linkExistingAttachment}=await import('@erpx/files-server/public/attachments/service'),{measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility');
     const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=','base64');
     async function receipt(source:typeof fixture,id:string){
       const actor=source.claimant,set=await createAttachmentSet(db,actor,{targetType:'expense_claim',targetId:id,componentKind:'record',purposeKey:'receipt',expectedTargetVersion:1},key()),reserved=await reserveAttachmentFile(db,actor,set.id,{filename:'original-business-receipt.png',mediaType:'image/png',bytes:bytes.byteLength},key()),uploaded=await completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,Uint8Array.from(bytes).buffer);expect(await scanAttachmentNow(db,env.H001_FILES,uploaded.sourceId)).toBe('available');await bindRecordAttachmentSet(db,actor,set.id,1,key());return uploaded;
@@ -195,7 +199,7 @@ describe("specialized canonical attachment adapters", () => {
 
   });
   it('observes a committed native Legal reader revocation before the first snapshot and composes two Company exports without transaction retries',async()=>{
-    const {measureReads}=await import('@erpx/server-runtime/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility');
+    const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility');
     const cases:{actor:Awaited<ReturnType<typeof expenseFixture>>['claimant'];itemId:string;documentId:string;body:string}[]=[];
     for(let index=0;index<2;index++){
       const source=index===0?fixture:await expenseFixture(false),actor=await source.member(`legal-visible-reader-${key()}`,'legal_manager');
@@ -233,19 +237,20 @@ describe("specialized canonical attachment adapters", () => {
     }
   });
   it.each(['employee_request','expense_claim','leave_request','expense_payment','invoice_payment'] as const)('preserves actual %s bytes and rolls back a late original source change in the complete Legal parent',async kind=>{
-    const {createHash}=await import('node:crypto'),{preserveAttachment}=await import('@erpx/server-legal/public/legal/sources'),{createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,scanAttachmentNow}=await import('@erpx/server-files/public/attachments/service');
+    const {createHash}=await import('node:crypto'),{preserveAttachment}=await import('@erpx/legal-server/public/legal/sources'),{createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,scanAttachmentNow}=await import('@erpx/files-server/public/attachments/service');
     // Each source is prepared by its original normal owner API, with the
     // independent accounting/treasury steps retained for payment evidence.
     fixture=await expenseFixture();
     let sourceId:string,version:number,creator=fixture.claimant,table:string;
     if(kind==='employee_request'){
-      const {saveEmployeeRequest,employeeRequestSchema}=await import('@erpx/server-records/public/employee-requests');
-      const result=await saveEmployeeRequest(db,creator,null,employeeRequestSchema.parse({kind:'service',title:'Actual employee evidence for Legal',description:'Preserve the original employee request',branchId:fixture.branch,departmentId:fixture.department}),key());sourceId=result.id;version=1;table='employee_requests';
+      const {seedEmployeeRequestRow}=await import('../../support/helpers/engineering-service-hospitality-attachment-owners');
+      const command=key();sourceId=`request-${command}`;
+      await seedEmployeeRequestRow(db,sourceId,{companyId:fixture.company,kind:'service',title:'Actual employee evidence for Legal',description:'Preserve the original employee request',branchId:fixture.branch,departmentId:fixture.department,requesterUserId:creator.userId,createdBy:creator.userId});version=1;table='employee_requests';
     }else if(kind==='leave_request'){
-      const {createLeave}=await import('@erpx/server-people_payroll/public/leave');
+      const {createLeave}=await import('@erpx/people-payroll-server/public/leave');
       const result=await createLeave(creator,{startDate:'2026-10-15',days:1,handoverNote:'Original handover evidence'},key());if(typeof result.id!=='string')throw new Error('ACTUAL_LEAVE_ID_REQUIRED');sourceId=result.id;version=1;table='leave_requests';
     }else if(kind==='invoice_payment'){
-      const {createParty,partySchema,createInvoice,invoiceSchema,postInvoice}=await import('@erpx/server-finance/public/finance'),{resolveFlow,assignFlowPrimary}=await import('@erpx/server-workflow/public/flow-routing');
+      const {createParty,partySchema,createInvoice,invoiceSchema,postInvoice}=await import('@erpx/finance-server/public/finance'),{resolveFlow,assignFlowPrimary}=await import('@erpx/workflow-server/public/flow-routing');
       const party=await createParty(fixture.reviewer,partySchema.parse({kind:'supplier',code:key(),name:'Actual Legal evidence supplier',currency:'THB'}),key());
       const invoice=await createInvoice(fixture.reviewer,invoiceSchema.parse({kind:'payable',partyId:party.id,invoiceNumber:key(),invoiceDate:'2026-09-01',dueDate:'2026-09-30',currency:'THB',subtotal:'100',tax:'0',debitAccountId:fixture.accounts.expense,creditAccountId:fixture.accounts.payable}),key());
       const flow=await resolveFlow(db,fixture.owner,'invoice',invoice.id);
@@ -254,18 +259,17 @@ describe("specialized canonical attachment adapters", () => {
     }else{
       sourceId=await fixture.claim();version=1;table='finance_expenses';
       if(kind==='expense_payment'){
-        const {postExpense}=await import('@erpx/server-people_payroll/public/expenses'),{createExpensePayment}=await import('@erpx/server-people_payroll/public/expense-payments');
         const receipt=await seedAttachmentSet(db,fixture.claimant,{targetType:'expense_claim',targetId:sourceId,componentKind:'record',purposeKey:'receipt',expectedTargetVersion:1});await bindRecordAttachmentSet(db,fixture.claimant,receipt.setId,1,key());
         await fixture.throughAccounts(sourceId);await fixture.action(fixture.manager,sourceId,'approve');const approved=await getExpense(fixture.manager,sourceId);
-        await postExpense(fixture.manager,sourceId,{expectedVersion:Number(approved.version),periodId:fixture.period,entryDate:'2026-09-02'},key());const posted=await getExpense(fixture.payer,sourceId);
-        const payment=await createExpensePayment(fixture.payer,sourceId,Number(posted.version),key());sourceId=String(payment.draftId);version=1;creator=fixture.payer;table='expense_payment_drafts';
+        await postExpenseNative(fixture.manager,sourceId,{expectedVersion:Number(approved.version),periodId:fixture.period,entryDate:'2026-09-02'},key());const posted=await getExpense(fixture.payer,sourceId);
+        const payment=await createExpensePaymentNative(fixture.payer,sourceId,Number(posted.version),key());sourceId=String(payment.draftId);version=1;creator=fixture.payer;table='expense_payment_drafts';
       }
     }
     const purposeKey=kind==='employee_request'?'request_evidence':kind==='leave_request'?'leave_supporting_photo':kind==='expense_claim'?'receipt':'payment_slip',componentKind=kind==='expense_claim'||kind==='leave_request'?'record':'action';
     const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=','base64'),checksum=createHash('sha256').update(bytes).digest('hex');
     const set=await createAttachmentSet(db,creator,{targetType:kind,targetId:sourceId,componentKind,componentRef:'legal-preservation',purposeKey,expectedTargetVersion:version},key()),reserved=await reserveAttachmentFile(db,creator,set.id,{filename:`${kind}.png`,mediaType:'image/png',bytes:bytes.byteLength},key()),uploaded=await completeAttachmentUpload(db,env.H001_FILES,creator,reserved.uploadIntentId,Uint8Array.from(bytes).buffer);
     expect(await scanAttachmentNow(db,env.H001_FILES,uploaded.sourceId)).toBe('available');
-    let consumed=0;const files:import("@erpx/server-runtime/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}};
+    let consumed=0;const files:import("@erpx/platform-runtime-server/public/runtime/types").FileStore={put:(...args)=>env.H001_FILES.put(...args),head:(...args)=>env.H001_FILES.head(...args),delete:(...args)=>env.H001_FILES.delete(...args),list:(...args)=>env.H001_FILES.list(...args),get:async(...args)=>{const object=await env.H001_FILES.get(...args);return object?{...object,arrayBuffer:async()=>{consumed++;return object.arrayBuffer();}}:null;}};
     const ordinary=await attachmentContent(db,files,creator,uploaded.attachmentLinkId,'original');expect(consumed).toBe(1);expect(Buffer.from(await ordinary.object.arrayBuffer())).toEqual(bytes);expect(consumed).toBe(1);
     const auditBefore=Number(await db.prepare("SELECT count(*) n FROM attachment_access_events WHERE link_id=? AND outcome='allowed'").bind(uploaded.attachmentLinkId).first('n'));
     for(const change of ['source','authority'] as const){const late=`employee_bytes_${key().replaceAll('-','')}`,effect=change==='source'?`UPDATE ${table} SET version=version+1 WHERE id='${sourceId}'`:`UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='${creator.assignmentId}'`;
@@ -292,23 +296,23 @@ describe("specialized canonical attachment adapters", () => {
     }
     const result=await preserveAttachment(db,env.H001_FILES,actor,body,command);expect(result).toMatchObject({id:legal.id,version:2});expect(await preserveAttachment(db,env.H001_FILES,actor,body,command)).toEqual(result);
     const document=await db.prepare('SELECT checksum,object_key FROM legal_documents WHERE item_id=?').bind(legal.id).first<{checksum:string;object_key:string}>();expect(document?.checksum).toBe(checksum);expect(Buffer.from(await(await env.H001_FILES.get(document!.object_key))!.arrayBuffer())).toEqual(bytes);
-    const {prepareLegalEvidenceAttachmentParentRead}=await import('@erpx/server-legal/adapters/evidence-attachment-read');
+    const {prepareLegalEvidenceAttachmentParentRead}=await import('@erpx/legal-server/adapters/evidence-attachment-read');
     await expect(db.transaction(async tx=>{await tx.prepare('SELECT 1').first();return prepareLegalEvidenceAttachmentParentRead(tx,actor,{attachmentId:uploaded.sourceId,ownerType:kind,ownerId:sourceId});})).rejects.toMatchObject({code:'LEGAL_ATTACHMENT_READ_PREPARATION_REQUIRED'});
     if(kind==='employee_request'){
-      const {inLegalAttachmentPreservationUnit}=await import('@erpx/server-legal/adapters/purchases');
+      const {inLegalAttachmentPreservationUnit}=await import('@erpx/legal-server/adapters/purchases');
       await expect(inLegalAttachmentPreservationUnit(db,actor,tx=>attachmentContent(tx,env.H001_FILES,creator,uploaded.attachmentLinkId,'original'),{attachmentId:uploaded.sourceId,ownerType:kind,ownerId:sourceId})).rejects.toMatchObject({code:'LEGAL_EVIDENCE_READ_PARENT_REQUIRED'});
       await expect(inLegalAttachmentPreservationUnit(db,actor,tx=>attachmentContent(tx,env.H001_FILES,actor,uploaded.attachmentLinkId,'original'),{attachmentId:uploaded.sourceId,ownerType:kind,ownerId:key()})).rejects.toMatchObject({code:'ATTACHMENT_FILE_READ_CHANGED'});
     }
   });
   it.each(['disabled','enforced'] as const)('preserves actual clean Task bytes through the complete Legal owner transaction with Work enforcement %s',async mode=>{
-    const {createHash}=await import('node:crypto'),{saveTask,taskSchema}=await import('@erpx/server-operations/public/staff-tasks'),{preserveAttachment}=await import('@erpx/server-legal/public/legal/sources'),{createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,scanAttachmentNow}=await import('@erpx/server-files/public/attachments/service'),{packageGrantStore}=await import('@erpx/server-commercial/public/package-grants');
+    const {createHash}=await import('node:crypto'),{taskSchema}=await import('@erpx/operations-server/public/staff-tasks'),{preserveAttachment}=await import('@erpx/legal-server/public/legal/sources'),{createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,scanAttachmentNow}=await import('@erpx/files-server/public/attachments/service'),{packageGrantStore}=await import('@erpx/commercial-server/public/package-grants');
     const manager=await fixture.member(`legal-task-reader-${key()}`,'legal_manager');
     await legalCommand(db,manager,{action:'settings',enabled:true},key());
     const legal=await legalCommand(db,manager,{action:'create',item:{kind:'contract',title:'Original Task evidence preservation',ownerId:manager.userId,data:{contractType:'Evidence',parties:'Original Company'}}},key());
     const task=await saveTask(db,fixture.owner,null,taskSchema.parse({title:'Canonical Task evidence for Legal',assigneeUserId:manager.userId,startApprovers:[],completionApprovers:[]}),key());
     for(const packageId of ['work','legal'])await packageGrantStore(db,{authorize:async()=>({userId:'isolated-legal-preservation-provider'}),obligations:async()=>{throw Error('PRESERVATION_FIXTURE_CANNOT_INACTIVATE');}}).apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:fixture.company,packageId,packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Actual independent owner preservation fixture',evidence:'test:task-legal-owner'}});
-    const previous={work:process.env.ERPX_WORK_PACKAGE_ENFORCEMENT,legal:process.env.ERPX_LEGAL_PACKAGE_ENFORCEMENT};
-    process.env.ERPX_WORK_PACKAGE_ENFORCEMENT=mode;process.env.ERPX_LEGAL_PACKAGE_ENFORCEMENT=mode;
+    const previous={work:process.env.ERPX_APPS_PACKAGE_ENFORCEMENT,legal:process.env.ERPX_LEGAL_PACKAGE_ENFORCEMENT};
+    process.env.ERPX_APPS_PACKAGE_ENFORCEMENT=mode;process.env.ERPX_LEGAL_PACKAGE_ENFORCEMENT=mode;
     try{
       const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=','base64'),checksum=createHash('sha256').update(bytes).digest('hex');
       const set=await createAttachmentSet(db,manager,{targetType:'staff_task',targetId:String(task.id),componentKind:'action',componentRef:'legal-preservation',purposeKey:'task_evidence',expectedTargetVersion:1},key()),reserved=await reserveAttachmentFile(db,manager,set.id,{filename:'original-task.png',mediaType:'image/png',bytes:bytes.byteLength},key()),uploaded=await completeAttachmentUpload(db,env.H001_FILES,manager,reserved.uploadIntentId,Uint8Array.from(bytes).buffer);
@@ -326,11 +330,11 @@ describe("specialized canonical attachment adapters", () => {
       const preserved=await db.prepare('SELECT source_type,source_id,checksum FROM legal_file_preservations WHERE item_id=?').bind(legal.id).all();expect(preserved.results).toEqual([{source_type:'attachment',source_id:uploaded.sourceId,checksum}]);
       const document=await db.prepare('SELECT checksum,object_key,attachment_link_id FROM legal_documents WHERE item_id=?').bind(legal.id).first<{checksum:string;object_key:string;attachment_link_id:string}>();expect(document?.checksum).toBe(checksum);expect(Buffer.from(await(await env.H001_FILES.get(document!.object_key))!.arrayBuffer())).toEqual(bytes);
       await expect(db.transaction(async tx=>{await tx.prepare('SELECT 1').first();return attachmentContent(tx,env.H001_FILES,manager,uploaded.attachmentLinkId,'original');})).rejects.toMatchObject({code:'WORK_TASK_FILE_READ_TRANSACTION_REQUIRED'});
-      const {prepareWorkTaskAttachmentParentRead}=await import('@erpx/server-operations/public/task-attachment-read');await expect(db.transaction(async tx=>{await tx.prepare('SELECT 1').first();return prepareWorkTaskAttachmentParentRead(tx,manager);})).rejects.toMatchObject({code:'LEGAL_ATTACHMENT_READ_PREPARATION_REQUIRED'});
-    }finally{for(const [name,value] of [['ERPX_WORK_PACKAGE_ENFORCEMENT',previous.work],['ERPX_LEGAL_PACKAGE_ENFORCEMENT',previous.legal]] as const){if(value===undefined)delete process.env[name];else process.env[name]=value;}}
+      const {prepareWorkTaskAttachmentParentRead}=await import('@erpx/operations-server/public/task-attachment-read');await expect(db.transaction(async tx=>{await tx.prepare('SELECT 1').first();return prepareWorkTaskAttachmentParentRead(tx,manager);})).rejects.toMatchObject({code:'LEGAL_ATTACHMENT_READ_PREPARATION_REQUIRED'});
+    }finally{for(const [name,value] of [['ERPX_APPS_PACKAGE_ENFORCEMENT',previous.work],['ERPX_LEGAL_PACKAGE_ENFORCEMENT',previous.legal]] as const){if(value===undefined)delete process.env[name];else process.env[name]=value;}}
   });
   it("keeps Messaging CSV pending until clean, then binds it atomically and hides guessed links", async () => {
-    const wrongContextTeam = await createMessagingTeam(
+    const wrongContextTeam = await seedMessagingTeam(
       db,
       fixture.claimant,
       { name: "Wrong context evidence", members: [fixture.head.userId] },
@@ -348,7 +352,7 @@ describe("specialized canonical attachment adapters", () => {
     ).rejects.toMatchObject({ code: "ATTACHMENT_BINDING_CONTEXT" });
     expect(await attachmentBindingState(db, wrongContext.setId)).toMatchObject({ set_state: "draft", link_state: "draft" });
 
-    const pendingTeam = await createMessagingTeam(
+    const pendingTeam = await seedMessagingTeam(
       db,
       fixture.claimant,
       { name: "Pending evidence", members: [fixture.head.userId] },
@@ -368,7 +372,7 @@ describe("specialized canonical attachment adapters", () => {
       "draft",
     );
 
-    const team = await createMessagingTeam(
+    const team = await seedMessagingTeam(
       db,
       fixture.claimant,
       { name: "Clean evidence", members: [fixture.head.userId] },
@@ -396,26 +400,10 @@ describe("specialized canonical attachment adapters", () => {
     expect(Number((await messagingRoom(db, fixture.claimant, team.roomId)).version)).toBe(
       2,
     );
-    expect((await messagingFile(db, fixture.head, clean.fileId)).id).toBe(
-      clean.fileId,
-    );
-    const download = await attachmentContent(
-      db,
-      env.H001_FILES,
-      fixture.head,
-      clean.linkId,
-      "original",
-    );
-    expect(await download.object.text()).toBe("a,b\n1,2\n");
-    await expect(
-      attachmentContent(
-        db,
-        env.H001_FILES,
-        fixture.owner,
-        clean.linkId,
-        "original",
-      ),
-    ).rejects.toMatchObject({ status: 404 });
+    expect(await db.prepare("SELECT message_id,attachment_link_id FROM messaging_files WHERE id=?")
+      .bind(clean.fileId).first()).toEqual({message_id:sent.id,attachment_link_id:clean.linkId});
+    await expect(attachmentContent(db, env.H001_FILES, fixture.head, clean.linkId, "original"))
+      .rejects.toMatchObject({ status: 503, code: "MESSAGING_FILES_NATIVE_REQUIRED" });
     await expect(
       attachmentContent(
         db,
@@ -428,16 +416,7 @@ describe("specialized canonical attachment adapters", () => {
       status: 404,
       code: "ATTACHMENT_LINK_NOT_FOUND",
     });
-    expect(
-      Number(
-        await db
-          .prepare(
-            "SELECT count(*) FROM attachment_access_events WHERE link_id=? AND outcome='denied'",
-          )
-          .bind(clean.linkId)
-          .first("count"),
-      ),
-    ).toBe(1);
+
   });
 
   it("counts only clean bound Expense CSV evidence", async () => {

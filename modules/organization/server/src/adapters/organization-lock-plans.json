@@ -1,0 +1,15 @@
+{
+  "org_lock_attachment_read_sources": "LOCK TABLE organization_nodes,organization_node_changes,organization_node_change_events IN SHARE ROW EXCLUSIVE MODE",
+  "org_lock_foundation_attachment_source": "LOCK TABLE organization_nodes IN SHARE ROW EXCLUSIVE MODE",
+  "org_lock_talent_settlement_placements": "LOCK TABLE organization_nodes IN SHARE MODE",
+  "org_lock_legacy_authority": "LOCK TABLE organization_nodes,authority_seats,organization_positions IN SHARE MODE",
+  "org_lock_project_worker_sources": "LOCK TABLE organization_nodes,organization_positions,staff_levels,authority_seats IN SHARE MODE",
+  "org_lock_staff_history_share": "LOCK TABLE staff_organization_history,staff_level_history IN SHARE MODE",
+  "org_lock_staff_history_write": "LOCK TABLE staff_organization_history,staff_level_history IN SHARE ROW EXCLUSIVE MODE",
+  "org_lock_pms_branch_active": "SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch' AND status='active' FOR SHARE",
+  "org_lock_draft_drain_advisory": "SELECT pg_try_advisory_xact_lock(821039320) acquired",
+  "org_lock_draft_request": "SELECT * FROM organization_draft_requests WHERE id=? AND state IN ('scheduled','waiting_dependency','waiting_approval') FOR UPDATE",
+  "org_lock_pos_company": "SELECT id FROM organization_nodes WHERE id=? AND kind='company' FOR UPDATE",
+  "org_lock_finance_starter_company": "SELECT id FROM organization_nodes WHERE id=? AND kind='company' AND status='active' FOR UPDATE",
+  "org_lock_lifecycle_position_row": "SELECT * FROM organization_positions WHERE company_id=? AND id=? AND active=1 FOR UPDATE"
+}

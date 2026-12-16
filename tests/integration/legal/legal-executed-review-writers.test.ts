@@ -1,30 +1,30 @@
 import {afterAll,beforeAll,expect,it,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {hashPassword} from 'better-auth/crypto';
+import { nativeTestPasswordHash, nativeTestSsoRequest } from '../../support/native-account-sso';
 import {PDFDocument} from 'pdf-lib';
 import {env,applyMigrations} from '../../support/runtime-env';
 import {seedExpenseCompany} from '../../../fixtures/expenses/company';
 const requestContext=vi.hoisted(()=>({headers:new Headers()}));
 vi.mock('next/headers',()=>({headers:async()=>requestContext.headers}));
-vi.mock("@erpx/server-runtime/adapters/runtime",async original=>({...await original<typeof import("@erpx/server-runtime/adapters/runtime")>(),runtimeEnv:async()=>env,holdingBindingBySlug:async(slug:string)=>{if(slug!=='test')throw Error('Original test Holding required');return {id:'h001',slug:'test',displayName:'Test'};},holdingResources:async(id:string)=>{if(id!=='h001')throw Error('Original test Holding required');return {write:env.H001_DB,files:env.H001_FILES};}}));
-vi.mock("@erpx/server-files/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'isolated scanner fixture',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'isolated scanner fixture',definitionUpdatedAt:Date.now()})}));
-vi.mock("@erpx/server-files/public/attachments/preview",()=>({attachmentPreviewReadiness:async()=>({ready:true,error:null}),detectedAttachmentMediaType:(_bytes:Uint8Array,type:string)=>type,sanitizedAttachmentPreview:async()=>null}));
-import {POST} from '@erpx/feature-legal-portal/routes/api/legal-portal/[holdingSlug]/[[...path]]/route';
-import {createAuth} from '@erpx/server-identity_access/public/auth';
-import {productSsoRequest} from '@erpx/server-identity_access/public/product-sso';
-import {legalCommand,detail} from '@erpx/server-legal/public/legal/service';
-import {access} from '@erpx/server-legal/public/legal/access';
-import {importExecutedCopy} from '@erpx/server-legal/public/legal/documents';
-import {executedCopies,reviewExecutedCopy} from '@erpx/server-legal/public/legal/executed-copies';
-import {measureReads} from '@erpx/server-runtime/public/runtime/read-metrics';
+vi.mock("@erpx/platform-runtime-server/adapters/runtime",async original=>({...await original<typeof import("@erpx/platform-runtime-server/adapters/runtime")>(),runtimeEnv:async()=>env,holdingBindingBySlug:async(slug:string)=>{if(slug!=='test')throw Error('Original test Holding required');return {id:'h001',slug:'test',displayName:'Test'};},holdingResources:async(id:string)=>{if(id!=='h001')throw Error('Original test Holding required');return {write:env.H001_DB,files:env.H001_FILES};}}));
+vi.mock("@erpx/files-server/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'isolated scanner fixture',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'isolated scanner fixture',definitionUpdatedAt:Date.now()})}));
+vi.mock("@erpx/files-server/public/attachments/preview",()=>({attachmentPreviewReadiness:async()=>({ready:true,error:null}),detectedAttachmentMediaType:(_bytes:Uint8Array,type:string)=>type,sanitizedAttachmentPreview:async()=>null}));
+import {POST} from '@erpx/product-legal-portal-ui/routes/api/legal-portal/[holdingSlug]/[[...path]]/route';
+import {createAuth} from '@erpx/identity-access-server/public/auth';
+import {legalCommand,detail} from '@erpx/legal-server/public/legal/service';
+import {access} from '@erpx/legal-server/public/legal/access';
+import {importExecutedCopy} from '@erpx/legal-server/public/legal/documents';
+import {executedCopies,reviewExecutedCopy} from '@erpx/legal-server/public/legal/executed-copies';
+import {measureReads} from '@erpx/platform-runtime-server/public/runtime/read-metrics';
 const holding=env.H001_DB,control=env.CONTROL_DB,issuer='https://account-dev-erpx.jesadakorn.com',portal='https://legal-portal-dev-erpx.jesadakorn.com';
 beforeAll(async()=>{await applyMigrations(control,env.CONTROL_TEST_MIGRATIONS);await applyMigrations(holding,env.STAFF_TEST_MIGRATIONS);vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');vi.stubEnv('ERPX_LEGAL_PACKAGE_ENFORCEMENT','disabled');});
 afterAll(()=>vi.unstubAllEnvs());
 function request(origin:string,path:string,cookie='',method='GET',body?:unknown){return new Request(origin+path,{method,headers:{host:new URL(origin).host,origin,cookie,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});}
 const cookies=(response:Response)=>response.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ');
 async function normalPortalAccount(){
- const userId=randomUUID(),email=userId+'@example.test',now=Date.now(),password='Fictional-Executed-Review-Ordering-2026!';await control.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,1,?,?)').bind(userId,'Original external contract reviewer',email,now,now).run();await control.prepare('INSERT INTO account(id,"accountId","providerId","userId",password,"createdAt","updatedAt") VALUES(?,?,\'credential\',?,?,?,?)').bind(randomUUID(),userId,userId,await hashPassword(password),now,now).run();
- const signedIn=await(await createAuth(issuer)).handler(request(issuer,'/api/auth/sign-in/email','','POST',{email,password}));expect(signedIn.status).toBe(200);const central=cookies(signedIn),start=await productSsoRequest(request(portal,'/sso/start?next='+encodeURIComponent('/legal-portal/test')),'start');expect(start.status).toBe(303);const authorizeUrl=new URL(start.headers.get('location')!),authorized=await productSsoRequest(request(issuer,authorizeUrl.pathname+authorizeUrl.search,central),'authorize');expect(authorized.status).toBe(303);const callbackUrl=new URL(authorized.headers.get('location')!),callback=await productSsoRequest(request(portal,callbackUrl.pathname+callbackUrl.search,cookies(start)),'callback');expect(callback.status).toBe(303);expect(await holding.prepare('SELECT 1 FROM assignments WHERE user_id=?').bind(userId).first()).toBeNull();expect(await control.prepare('SELECT 1 FROM platform_assignments WHERE user_id=?').bind(userId).first()).toBeNull();return {userId,email,cookie:cookies(callback)};
+ const userId=randomUUID(),email=userId+'@example.test',now=Date.now(),password='Fictional-Executed-Review-Ordering-2026!';await control.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,1,?,?)').bind(userId,'Original external contract reviewer',email,now,now).run();await control.prepare('INSERT INTO account(id,"accountId","providerId","userId",password,"createdAt","updatedAt",issuer) VALUES(?,?,\'credential\',?,?,?,?,\'local:credential\')').bind(randomUUID(),userId,userId,await nativeTestPasswordHash(password),now,now).run();
+ const signedIn=await(await import("@erpx/identity-access-server/public/native-account-http")).nativeAccountHttp(request(issuer,'/api/auth/sign-in/email','','POST',{email,password}));expect(signedIn.status).toBe(200);const central=cookies(signedIn),start=await nativeTestSsoRequest(request(portal,'/sso/start?next='+encodeURIComponent('/legal-portal/test')),'start');expect(start.status).toBe(303);const authorizeUrl=new URL(start.headers.get('location')!),authorized=await nativeTestSsoRequest(request(issuer,authorizeUrl.pathname+authorizeUrl.search,central),'authorize');expect(authorized.status).toBe(303);const callbackUrl=new URL(authorized.headers.get('location')!),callback=await nativeTestSsoRequest(request(portal,callbackUrl.pathname+callbackUrl.search,cookies(start)),'callback');expect(callback.status).toBe(303);expect(await holding.prepare('SELECT 1 FROM assignments WHERE user_id=?').bind(userId).first()).toBeNull();expect(await control.prepare('SELECT 1 FROM platform_assignments WHERE user_id=?').bind(userId).first()).toBeNull();return {userId,email,cookie:cookies(callback)};
 }
 
 it('orders an actual independent disabled executed-copy review before its waiting normal Portal comment without a deadlock or hidden retry',async()=>{

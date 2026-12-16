@@ -1,0 +1,3 @@
+/** Compatibility entry; its legacy implementation is tracked in ownership.json. */
+export { vatEntrySchema, taxReviewSchema, vatCorrectionSchema, vatPackageSchema, vatFilingSchema, prepareVatEntry, reviewVatEntry, prepareVatCorrection, reviewVatCorrection, calculateVatCloseEvidence, prepareVatPackage, approveVatPackage, exportVatWorkpaper, recordVatFiling, supersedeVatPackage, vatWorkspace, vatCorrectionDetail, taxEntryDetail, vatPackageDetail, vatPackageExport } from "@erpx/finance-server/adapters/finance-tax-register";
+export type { TaxRow, VatCloseEvidence, VatCorrectionDetail } from "@erpx/finance-server/adapters/finance-tax-register";

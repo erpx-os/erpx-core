@@ -1,22 +1,59 @@
+import {seedCommerceFulfillment} from "./commerce-fulfillment-seed";
 import type {expenseFixture} from "./expense-fixture";
-import type {SqlDatabase} from "@erpx/server-runtime/adapters/runtime/types";
-import type {AttachmentPolicy,AttachmentComponentKind} from "@erpx/server-files/public/attachments/types";
+import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/adapters/runtime/types";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+import {prepareAttachmentBinding} from "@erpx/files-server/public/attachments/service";
+import {nativeWorkflowCommit,replayCommand} from "@erpx/workflow-server/public/commands";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
+import {BusinessRuleError} from "@erpx/platform-shared-server/index";
+import type {AttachmentPolicy,AttachmentComponentKind} from "@erpx/files-server/public/attachments/types";
 import {expect} from 'vitest';
-import {actRfq} from "@erpx/server-procurement/public/procurement-rfqs";
-import {fulfillOrder,requestCommerceReturn,decideCommerceReturn} from '@erpx/server-commerce/public/commerce';
-import {recordSupplierPromise} from "@erpx/server-procurement/public/supplier-promises";
-import {transitionCount} from "@erpx/server-inventory/public/inventory-counts";
-import {transitionTransfer} from "@erpx/server-inventory/public/inventory-transfers";
-import {dispatchTransit,receiveTransit,requestTransitLoss} from "@erpx/server-inventory/public/inventory-transit";
-import {inspectQualityHold,createQualityScrapDisposition} from "@erpx/server-quality/public/quality";
-import {changeManufacturingOrder} from "@erpx/server-manufacturing/public/production";
-import {createInvoice,invoiceSchema,postInvoice} from '@erpx/server-finance/public/finance';
-import {assignFlowPrimary,resolveFlow} from '@erpx/server-workflow/public/flow-routing';
+import {actRfq} from "@erpx/procurement-server/public/procurement-rfqs";
+import {requestCommerceReturn,decideCommerceReturn} from '@erpx/commerce-server/public/commerce';
+import {transitionCount} from "@erpx/inventory-server/public/inventory-counts";
+import {transitionTransfer} from "@erpx/inventory-server/public/inventory-transfers";
+import {dispatchTransit,receiveTransit,requestTransitLoss} from "../inventory/legacy-transit-writer";
+import {seedNativeQualityEvidence} from "../../../fixtures/quality/evidence";
+import {changeManufacturingOrder} from "@erpx/manufacturing-server/public/production";
+import {createInvoice,invoiceSchema,postInvoice} from '@erpx/finance-server/public/finance';
+import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 export const businessFileOwners=[
  'procurement_rfq','purchase_order','purchase_receipt','supplier_bill','supplier_bill_match','landed_cost','stock_count','inventory_stock_count','stock_transfer','inventory_transfer','inventory_transit','product','inventory_lot','quality_hold','inventory_quality_hold','inventory_quality_spec','commerce_order','commerce_order_delivery','commerce_fulfillment','commerce_return','crm_account','crm_opportunity','marketing_campaign','marketing_asset','asset','maintenance_work','field_service_visit','production_run','planning_scenario','manufacturing_spec','project','ecommerce_listing',
 ] as const;
 const modules=['sales','procurement','inventory','quality','assets','maintenance','field_service','manufacturing','planning','projects','crm','marketing','ecommerce'];
+async function commitNative<Result>(run:()=>Promise<Result>){try{return await run();}catch(error){const code=(error as {code?:unknown})?.code;if(code==='23514'||/constraint|UNIQUE/i.test(String(error))){const conflict=new ApiError(409,'CONFLICT','The record changed, a reference is unavailable, or this value already exists. Refresh and review again.');conflict.cause=error;throw conflict;}if(error instanceof BusinessRuleError){const native=new ApiError(error.status,error.code,error.message);native.cause=error.cause;throw native;}throw error;}}
 type Fixture=Awaited<ReturnType<typeof expenseFixture>>;
+type SupplierPromiseSeedReceipt={id:string;promiseId:string;version:number};
+/**
+ * Test-only seed oracle for the supplier-promise Files action binding. The
+ * production write is the native Rust POST command (see
+ * tests/integration/procurement/supplier-promises.test.ts); there is no live
+ * native server in this DB-direct lane, so this writes the same durable
+ * promise rows, order CAS bump, attachment binding and command receipt inside
+ * one locked owner transaction (the pattern of fixtures/quality/evidence.ts).
+ */
+async function seedSupplierPromise(db:SqlDatabase,actor:WorkContext,input:{orderId:string;orderLineId:string;supplierId:string;expectedVersion:number;setId:string;commandId:string}):Promise<SupplierPromiseSeedReceipt>{
+ if(!isTransactionalSqlDatabase(db))throw new Error('SUPPLIER_PROMISE_SEED_REQUIRES_TRANSACTION');
+ const promiseId=`supplier-promise-${input.commandId}`;
+ const command={expectedVersion:input.expectedVersion,kind:'confirmed',confirmationDate:'2026-09-12',supplierReference:'FIXTURE-SUPPLIER-PROMISE',evidence:'Actual scanned supplier confirmation',attachmentSetIds:[input.setId],lines:[{orderLineId:input.orderLineId,quantity:'1',promisedDate:'2026-09-20'}]};
+ return db.transaction(async tx=>{
+  const prior=await replayCommand<SupplierPromiseSeedReceipt>(tx,actor,input.commandId,'procurement.promise.record',input.orderId,command);
+  if(prior)return prior;
+  const binding=await prepareAttachmentBinding(tx,actor,{attachmentSetIds:[input.setId],bindingContract:{targetType:'purchase_order',bindingType:'supplier_promise',contexts:[{purposeKey:'supplier_promise',componentKind:'action',componentRef:'supplier-promise'}]},targetId:input.orderId,expectedTargetVersion:input.expectedVersion,commandId:input.commandId,bindingId:promiseId});
+  const order=await tx.prepare('SELECT currency,due_date,version FROM commerce_orders WHERE id=? AND company_id=? FOR UPDATE').bind(input.orderId,actor.companyId).first<{currency:string;due_date:string;version:number}>();
+  if(!order||Number(order.version)!==input.expectedVersion)throw new Error('SUPPLIER_PROMISE_SEED_ORDER_CHANGED');
+  const line=await tx.prepare('SELECT fulfilled_milli FROM commerce_order_lines WHERE id=? AND order_id=?').bind(input.orderLineId,input.orderId).first<{fulfilled_milli:number}>();
+  if(!line)throw new Error('SUPPLIER_PROMISE_SEED_LINE_NOT_FOUND');
+  const result:SupplierPromiseSeedReceipt={id:input.orderId,promiseId,version:input.expectedVersion+1};
+  return commitNative(()=>nativeWorkflowCommit(tx,actor,input.commandId,'procurement.promise.record',command,input.orderId,input.expectedVersion+1,result,[
+   ...(binding?.guards??[]),
+   tx.prepare("INSERT INTO procurement_delivery_promises(id,order_id,company_id,order_version,supplier_id,currency,required_date,kind,confirmation_date,supplier_reference,evidence,recorded_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(promiseId,input.orderId,actor.companyId,input.expectedVersion,input.supplierId,order.currency,order.due_date,'confirmed','2026-09-12','FIXTURE-SUPPLIER-PROMISE','Actual scanned supplier confirmation',actor.userId,Date.now()),
+   tx.prepare("INSERT INTO procurement_delivery_promise_lines(id,promise_id,order_line_id,ordinal,quantity_milli,fulfilled_snapshot_milli,promised_date) VALUES(?,?,?,?,?,?,?)").bind(`${promiseId}-0`,promiseId,input.orderLineId,0,1000,Number(line.fulfilled_milli),'2026-09-20'),
+   tx.prepare('UPDATE commerce_orders SET version=version+1,updated_at=? WHERE id=? AND version=?').bind(Date.now(),input.orderId,input.expectedVersion),
+   ...(binding?.steps??[]),
+  ]));
+ });
+}
 /** Fictional native owner rows; every file operation uses the real File Sources service. */
 export async function businessFileTarget(db:SqlDatabase,f:Fixture,policy:AttachmentPolicy,componentKind:AttachmentComponentKind='record'){
  let actor={...f.owner,modules};const now=Date.now(),id=()=>`business-file-${crypto.randomUUID()}`;
@@ -99,14 +136,14 @@ export async function businessFileTarget(db:SqlDatabase,f:Fixture,policy:Attachm
  }
  if(componentKind==='action'&&componentRef===null){
   if(['purchase_order','purchase_receipt','commerce_order','commerce_order_delivery'].includes(policy.targetType)){
-   if(policy.purposeKey==='supplier_promise'){componentRef='supplier-promise';bindingType='supplier_promise';bindAction=(set,command)=>recordSupplierPromise(actor,targetId,{expectedVersion:version,kind:'confirmed',confirmationDate:'2026-09-12',supplierReference:'FIXTURE-SUPPLIER-PROMISE',evidence:'Actual scanned supplier confirmation',attachmentSetIds:[set],lines:[{orderLineId:orderLine!,quantity:'1',promisedDate:'2026-09-20'}]},command);assertNative=async()=>{expect(await db.prepare('SELECT count(*) n FROM procurement_delivery_promises WHERE order_id=?').bind(targetId).first('n')).toBe(1);};}
-   else{const incoming=policy.targetType!=='commerce_order_delivery';componentRef=incoming?'goods-receipt':'delivery';bindingType=incoming?'purchase_receipt':'commerce_fulfillment';bindAction=(set,command)=>fulfillOrder(actor,targetId,{expectedVersion:version,date:'2026-09-12',lines:[{lineId:orderLine!,quantity:'1',allocations:[]}],evidenceNote:incoming?'': 'Independent customer receiver signed the actual scanned delivery evidence',evidenceIds:[],attachmentSetIds:[set]},command);assertNative=async()=>{expect(await db.prepare('SELECT fulfilled_milli FROM commerce_order_lines WHERE id=?').bind(orderLine).first('fulfilled_milli')).toBe(1000);expect(await db.prepare('SELECT count(*) n FROM commerce_fulfillments WHERE order_id=?').bind(targetId).first('n')).toBe(1);};}
+   if(policy.purposeKey==='supplier_promise'){componentRef='supplier-promise';bindingType='supplier_promise';bindAction=(set,command)=>seedSupplierPromise(db,actor,{orderId:targetId,orderLineId:orderLine!,supplierId:supplier,expectedVersion:version,setId:set,commandId:command});assertNative=async()=>{expect(await db.prepare('SELECT count(*) n FROM procurement_delivery_promises WHERE order_id=?').bind(targetId).first('n')).toBe(1);};}
+   else{const incoming=policy.targetType!=='commerce_order_delivery';componentRef=incoming?'goods-receipt':'delivery';bindingType=incoming?'purchase_receipt':'commerce_fulfillment';bindAction=(set,command)=>seedCommerceFulfillment(db, actor,targetId,{expectedVersion:version,date:'2026-09-12',lines:[{lineId:orderLine!,quantity:'1',allocations:[]}],evidenceNote:incoming?'': 'Independent customer receiver signed the actual scanned delivery evidence',evidenceIds:[],attachmentSetIds:[set]},command);assertNative=async()=>{expect(await db.prepare('SELECT fulfilled_milli FROM commerce_order_lines WHERE id=?').bind(orderLine).first('fulfilled_milli')).toBe(1000);expect(await db.prepare('SELECT count(*) n FROM commerce_fulfillments WHERE order_id=?').bind(targetId).first('n')).toBe(1);};}
   }else if(policy.targetType==='procurement_rfq'){
    const line=await insert('procurement_rfq_lines',{id:id(),rfq_id:targetId,product_id:product,description:'Fictional complete supplier demand',unit:'each',quantity_milli:1000,ordinal:0});componentRef='supplier-offer';bindingType='procurement_rfq_offer';bindAction=(set,command)=>actRfq(actor,targetId,{action:'offer',expectedVersion:version,supplierId:supplier,reference:'FIXTURE-QUOTATION',evidence:'Actual scanned supplier quotation source',arrivalDate:'2026-09-20',validUntil:'2030-12-31',lines:[{lineId:line,price:'1',taxBps:0}],attachmentSetIds:[set]},command);assertNative=async()=>{expect(await db.prepare('SELECT subtotal_minor FROM procurement_rfq_offers WHERE rfq_id=?').bind(targetId).first('subtotal_minor')).toBe(100);};
   }else if(['stock_count','inventory_stock_count'].includes(policy.targetType)){
    await insert('inventory_count_lines',{id:id(),count_id:targetId,product_id:product,product_version:1,description:'Fictional physical count',unit:'each',snapshot_quantity_milli:10000,snapshot_value_minor:1000,snapshot_version:1,counted_quantity_milli:10000,counted_value_minor:1000,ordinal:0});componentRef='submit';bindingType='stock_count_submission';bindAction=(set,command)=>transitionCount(actor,targetId,'submit',{expectedVersion:version,attachmentSetIds:[set]},command);assertNative=async()=>{expect(await db.prepare('SELECT status FROM inventory_counts WHERE id=?').bind(targetId).first('status')).toBe('submitted');};
   }else if(['quality_hold','inventory_quality_hold'].includes(policy.targetType)){
-   const scrap=policy.purposeKey==='disposition_evidence';componentRef=scrap?'disposition':'inspection';bindingType=scrap?'quality_disposition':'quality_inspection';bindAction=(set,command)=>scrap?createQualityScrapDisposition(actor,targetId,{expectedVersion:version,dispositionDate:'2026-09-12',quantity:'1',reason:'Independent manager reviewed the failed inspection and actual scanned disposal evidence',attachmentSetIds:[set]},command):inspectQualityHold(actor,targetId,{expectedVersion:version,result:'pass',evidence:'Independent inspector reviewed the actual scanned physical inspection',measurements:[],attachmentIds:[],attachmentSetIds:[set]},command);assertNative=async()=>{expect(await db.prepare('SELECT status FROM inventory_quality_holds WHERE id=?').bind(targetId).first('status')).toBe(scrap?'disposition_pending':'awaiting_release');expect(await db.prepare(`SELECT count(*) n FROM ${scrap?'inventory_quality_disposition_events':'inventory_quality_inspections'} WHERE hold_id=?`).bind(targetId).first('n')).toBe(1);};
+   const scrap=policy.purposeKey==='disposition_evidence';componentRef=scrap?'disposition':'inspection';bindingType=scrap?'quality_disposition':'quality_inspection';bindAction=(set,command)=>seedNativeQualityEvidence(db,{companyId:actor.companyId,holdId:targetId,actor,setId:set,command,purposeKey:policy.purposeKey,componentRef:componentRef!,kind:scrap?'disposition':'inspection',expectedVersion:version,reason:scrap?'Independent manager reviewed the failed inspection and actual scanned disposal evidence':'Independent inspector reviewed the actual scanned physical inspection'});assertNative=async()=>{expect(await db.prepare('SELECT status FROM inventory_quality_holds WHERE id=?').bind(targetId).first('status')).toBe(scrap?'disposition_pending':'awaiting_release');expect(await db.prepare(`SELECT count(*) n FROM ${scrap?'inventory_quality_disposition_events':'inventory_quality_inspections'} WHERE hold_id=?`).bind(targetId).first('n')).toBe(1);};
   }else if(policy.targetType==='commerce_return'){
    componentRef='return-review';bindingType='commerce_return_decision';bindAction=(set,command)=>decideCommerceReturn(actor,targetId,'reject',{expectedVersion:version,reason:'Independent manager rejects the unsupported return after reviewing the actual scanned source',attachmentSetIds:[set]},command);assertNative=async()=>{expect(await db.prepare('SELECT status FROM commerce_returns WHERE id=?').bind(targetId).first('status')).toBe('rejected');};
   }else if(policy.targetType==='commerce_fulfillment'){

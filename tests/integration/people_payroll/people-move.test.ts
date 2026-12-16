@@ -1,12 +1,19 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { env, applyMigrations } from "../../support/runtime-env";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
-import { loadPeopleMove, validatePeopleMoveTarget } from "@erpx/server-people_payroll/public/people-move";
-import {installStaffLevels} from '@erpx/server-organization/public/organization';
-import { createHash } from "node:crypto";
-import { placementBatchInput, previewPlacementBatch, submitPlacementBatch } from "@erpx/server-people_payroll/public/people-placement-batch";
+import { loadPeopleMove, validatePeopleMoveTarget } from "@erpx/people-payroll-server/public/people-move";
+import type { HoldingPeopleDirectory } from "@erpx/organization-server/public/holding-people-directory";
 
-vi.mock("@erpx/server-runtime/adapters/runtime", () => ({
+import {installStaffLevels} from '../../support/helpers/organization-levels';
+import { createHash } from "node:crypto";
+import { placementBatchInput, previewPlacementBatch, submitPlacementBatch } from "@erpx/people-payroll-server/public/people-placement-batch";
+
+const readArrangement = vi.hoisted(() => vi.fn());
+vi.mock("../../../modules/people-payroll/server/src/adapters/native-organization-access", () => ({
+  organizationAccessNativeFirst: readArrangement,
+}));
+
+vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({
   holdingBindingBySlug: async (slug: string) => {
     if (slug !== "test") throw new Error("HOLDING_NOT_FOUND");
     return { id: "h001", slug, displayName: "Test Holding" };
@@ -60,15 +67,53 @@ beforeEach(async () => {
     .bind(`org-level-${first.company}-5`, targetPosition).run();
   await db.prepare("UPDATE hr_engagements SET level_id=? WHERE id=?")
     .bind(`org-level-${first.company}-1`, `eng-${first.head.userId}`).run();
+  readArrangement.mockReset().mockResolvedValue({
+    canManage: true,
+    people: [{ engagement_id: `eng-${first.claimant.userId}`, status: "active" }],
+    positions: [{ id: currentPosition, active: true }],
+    nodes: [{ id: first.department, kind: "department", status: "active" }],
+  });
 });
 
+function readDirectoryFixture(foreignPosition?: string) {
+  return async (): Promise<HoldingPeopleDirectory> => {
+    const companyId = first.company;
+    const person = (fixture: typeof first, positionId: string | null) => {
+      const userId = fixture.claimant.userId;
+      const engagementId = `eng-${userId}`;
+      return { id: engagementId, engagementId, personId: `person-${userId}`, userId,
+        companyId: fixture.company, branchId: fixture.branch, departmentId: fixture.department,
+        positionId, legalName: "claimant", jobTitle: "Fixture role", workEmail: null, workPhone: null };
+    };
+    const position = (id: string, fixture: typeof first, departmentId: string, title: string, levelId: string) =>
+      ({ id, companyId: fixture.company, branchId: fixture.branch, departmentId, title, levelId, reportsToPositionId: null, isCeo: false });
+    const node = (id: string, kind: HoldingPeopleDirectory["nodes"][number]["kind"], branchId: string, parentId: string) =>
+      ({ id, companyId, kind, slug: id, name: id, parentId, branchId });
+    const number = 5;
+    const levelId = `org-level-${companyId}-${number}`;
+    return {
+      companies: [first, second].map(fixture => ({ id: fixture.company, slug: fixture.company, name: fixture.company })),
+      people: [person(first, currentPosition), person(second, null)],
+      nodes: [node(first.branch, "branch", first.branch, companyId), node(otherBranch, "branch", otherBranch, companyId),
+        node(headquarters, "headquarters", headquarters, companyId), node(first.department, "department", first.branch, first.branch),
+        node(first.accountsDepartment, "department", first.branch, first.branch)],
+      positions: [
+        position(currentPosition, first, first.department, "Current role", `${companyId}-level-1`),
+        position(targetPosition, first, first.accountsDepartment, "Destination role", levelId),
+        ...(foreignPosition ? [position(foreignPosition, second, second.department, "Other Company role", `${second.company}-level-1`)] : []),
+      ],
+      levels: [{ id: levelId, companyId, code: "L5", name: "Level Five", number }],
+    };
+  };
+}
+
 it("allows Company HR to choose active same-company destinations without expanding a tree", async () => {
-  const person = await loadPeopleMove(first.owner, "person", `eng-${first.claimant.userId}`);
+  const person = await loadPeopleMove(first.owner, "person", `eng-${first.claimant.userId}`, new Headers(), readDirectoryFixture());
   expect(person.source).toMatchObject({ kind: "person", label: "claimant", companyId: first.company });
   expect(validatePeopleMoveTarget(person, "position", targetPosition)).toMatchObject({ valid: true, targetName: "Destination role" });
   expect(validatePeopleMoveTarget(person, "position", currentPosition)).toMatchObject({ valid: false });
 
-  const position = await loadPeopleMove(first.owner, "position", currentPosition);
+  const position = await loadPeopleMove(first.owner, "position", currentPosition, new Headers(), readDirectoryFixture());
   expect(validatePeopleMoveTarget(position, "department", first.accountsDepartment).valid).toBe(true);
   const targetLevel = position.directory.levels.find(item => item.companyId === first.company && item.number === 5);
   expect(targetLevel).toBeTruthy();
@@ -77,16 +122,16 @@ it("allows Company HR to choose active same-company destinations without expandi
   expect(validatePeopleMoveTarget(position, "department", first.department).valid).toBe(false);
   expect(validatePeopleMoveTarget(position, "branch", otherBranch).valid).toBe(false);
 
-  const department = await loadPeopleMove(first.owner, "department", first.department);
+  const department = await loadPeopleMove(first.owner, "department", first.department, new Headers(), readDirectoryFixture());
   expect(validatePeopleMoveTarget(department, "branch", otherBranch).valid).toBe(true);
   expect(validatePeopleMoveTarget(department, "branch", first.branch).valid).toBe(false);
   expect(validatePeopleMoveTarget(department, "branch", headquarters).valid).toBe(false);
 });
 
 it("rejects an ordinary actor, another Company's source, and cross-Company targets", async () => {
-  await expect(loadPeopleMove(first.claimant, "person", `eng-${first.claimant.userId}`))
+  await expect(loadPeopleMove(first.claimant, "person", `eng-${first.claimant.userId}`, new Headers(), readDirectoryFixture()))
     .rejects.toMatchObject({ status: 403, code: "PERMISSION_REQUIRED" });
-  await expect(loadPeopleMove(first.owner, "person", `eng-${second.claimant.userId}`))
+  await expect(loadPeopleMove(first.owner, "person", `eng-${second.claimant.userId}`, new Headers(), readDirectoryFixture()))
     .rejects.toMatchObject({ status: 404, code: "MOVE_SOURCE_NOT_FOUND" });
   const foreignPosition = `${second.company}-position`;
   await db.prepare(`INSERT INTO organization_positions
@@ -94,10 +139,10 @@ it("rejects an ordinary actor, another Company's source, and cross-Company targe
     VALUES(?,?,?,?,?,?,?,1,1)`)
     .bind(foreignPosition, second.company, second.branch, second.department,
       "Other Company role", `${second.company}-level-1`, "fixture").run();
-  const context = await loadPeopleMove(first.owner, "person", `eng-${first.claimant.userId}`);
+  const context = await loadPeopleMove(first.owner, "person", `eng-${first.claimant.userId}`, new Headers(), readDirectoryFixture(foreignPosition));
   expect(context.directory.positions.some(item => item.id === foreignPosition)).toBe(true);
   expect(validatePeopleMoveTarget(context, "position", foreignPosition).valid).toBe(false);
-  await expect(loadPeopleMove(first.owner, "person", "missing-engagement"))
+  await expect(loadPeopleMove(first.owner, "person", "missing-engagement", new Headers(), readDirectoryFixture()))
     .rejects.toMatchObject({ status: 404, code: "MOVE_SOURCE_NOT_FOUND" });
 });
 

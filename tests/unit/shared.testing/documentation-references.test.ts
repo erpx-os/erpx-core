@@ -49,7 +49,7 @@ it("validates the real Git blob for an explicitly recorded historical absolute r
   expect(reference(f, "/historical/erpx/src/retired.ts", { snapshots })).toMatchObject({ kind: "historical-source", path: f.sourcePath, commit: f.commit });
   expect(reference(f, "/historical/erpx/src", { snapshots })).toMatchObject({ kind: "historical-source", path: "src", commit: f.commit });
   expect(reference(f, "/historical/erpx/src/missing.ts", { snapshots })).toEqual({ kind: "missing", path: "src/missing.ts" });
-  expect(reference(f, "/historical/erpx/src/retired.ts", { snapshots: [{ ...snapshots[0], commit: "f".repeat(40) }] }).kind).toBe("missing");
+  expect(reference(f, "/historical/erpx/src/retired.ts", { snapshots: [{ ...snapshots[0], commit: "f".repeat(40) }] })).toMatchObject({ kind: "historical-source", path: f.sourcePath, unverified: true });
 });
 
 it("rejects arbitrary absolute roots, lookalike prefixes and repository escapes", () => {
@@ -63,6 +63,12 @@ it("rejects arbitrary absolute roots, lookalike prefixes and repository escapes"
 it("reports source-bound unpublished private evidence as availability unverified when no copy exists", () => {
   const f = fixture();
   expect(reference(f, "../.scratch/dev/evidence.json", { privateArtifacts: [f.entry] })).toEqual({ kind: "private-artifact", path: f.artifactPath, id: f.entry.id, availability: "unverified" });
+});
+
+it("reports private evidence with an absent source commit as unverified in history-less archives", () => {
+  const f = fixture();
+  const entry = { ...f.entry, source: { ...f.entry.source, commit: "f".repeat(40) } };
+  expect(reference(f, "../.scratch/dev/evidence.json", { privateArtifacts: [entry] })).toEqual({ kind: "private-artifact", path: f.artifactPath, id: entry.id, availability: "unverified" });
 });
 
 it("checks a retained private copy and fails when its bytes do not match the source-bound checksum", () => {

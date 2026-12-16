@@ -1,0 +1,58 @@
+[package]
+name = "erpx-billing-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "billing_workspace"
+path = "../../../tests/unit/billing/rust-billing-workspace.test.rs"
+
+[[test]]
+name = "billing_commands"
+path = "../../../tests/unit/billing/rust-billing-commands.test.rs"
+
+[[test]]
+name = "billing_http"
+path = "../../../tests/unit/billing/rust-billing-http.test.rs"
+
+[[test]]
+name = "billing_holding_target_http"
+path = "tests/holding_target_http.rs"
+
+[[test]]
+name = "billing_invoice"
+path = "../../../tests/unit/billing/rust-billing-invoice.test.rs"
+
+[[test]]
+name = "billing_invoice_http"
+path = "../../../tests/unit/billing/rust-billing-invoice-http.test.rs"
+
+[[test]]
+name = "billing_invoice_postgres"
+path = "../../../tests/integration/billing/rust-billing-invoice-postgres.test.rs"
+
+[[test]]
+name = "billing_postgres"
+path = "../../../tests/integration/billing/rust-billing-postgres.test.rs"
+
+[lints]
+workspace = true

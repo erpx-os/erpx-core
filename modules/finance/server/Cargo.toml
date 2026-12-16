@@ -1,0 +1,172 @@
+[package]
+name = "erpx-finance-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["../../../fixtures/finance/rust-parts-draft", "../../../scripts/testing/fixtures/generate-finance-parts-draft-oracle.ts", "../../../fixtures/finance/rust-journal-wire", "../../../scripts/testing/fixtures/generate-business-http-wire-oracle.ts", "../../../fixtures/finance/rust-journal-review", "../../../scripts/testing/fixtures/generate-finance-journal-review-oracle.ts", "../../../platform/catalogue/src/iso-4217-current.json", "../../../fixtures/finance/rust-instruments", "../../../tests/support/finance", "../../../scripts/testing/fixtures/generate-finance-rust-goldens.ts", "../../../scripts/testing/fixtures/finance-node-oracle.ts"]
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+contracts = ["dep:ts-rs", "dep:utoipa"]
+
+[dependencies]
+sha2.workspace = true
+ts-rs = { workspace = true, optional = true }
+utoipa = { workspace = true, optional = true }
+time.workspace = true
+futures-util.workspace = true
+erpx-workflow-server.workspace = true
+erpx-collaboration-server.workspace = true
+tokio.workspace = true
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-platform-administration-server.workspace = true
+# Finance implements the Commerce returns journal/invoice ports. Commerce
+# lists Finance only as a dev-dependency, so this edge stays acyclic in
+# the library graph (same pattern as erpx-assets-server below).
+erpx-commerce-server.workspace = true
+sqlx.workspace = true
+icu_collator.workspace = true
+icu_locale.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+# The Finance asset accounting backend implements the Assets owner's
+# AssetAccountingBackend port. Assets lists Finance only as a
+# dev-dependency, so this normal edge plus that dev edge stays acyclic in
+# the library graph.
+erpx-assets-server.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+erpx-field-service-server.workspace = true
+
+[[test]]
+name = "instrument_policies"
+path = "../../../tests/unit/finance/rust-instrument-policies.test.rs"
+
+[[test]]
+name = "portal_commerce_locks_postgres"
+path = "../../../tests/integration/finance/rust-portal-commerce-locks-postgres.test.rs"
+
+[[test]]
+name = "journal_postgres"
+path = "../../../tests/integration/finance/rust-journal-postgres.test.rs"
+
+[[test]]
+name = "journal_review"
+path = "../../../tests/unit/finance/rust-journal-review.test.rs"
+
+[[test]]
+name = "journal_batch"
+path = "../../../tests/unit/finance/rust-journal-batch.test.rs"
+
+[[test]]
+name = "journal_batch_postgres"
+path = "../../../tests/integration/finance/rust-journal-batch-postgres.test.rs"
+
+[[test]]
+name = "journal_review_postgres"
+path = "../../../tests/integration/finance/rust-journal-review-postgres.test.rs"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "journal_source_postgres"
+path = "../../../tests/integration/finance/rust-journal-source-postgres.test.rs"
+
+[[test]]
+name = "inventory_consumption_postgres"
+path = "../../../tests/integration/finance/rust-inventory-consumption-postgres.test.rs"
+
+[[test]]
+name = "commerce_order_money_postgres"
+path = "../../../tests/integration/finance/rust-commerce-order-money-postgres.test.rs"
+
+[[test]]
+name = "sales_order_credit_postgres"
+path = "../../../tests/integration/finance/rust-sales-order-credit-postgres.test.rs"
+
+[[test]]
+name = "journal_wire"
+path = "../../../tests/unit/finance/rust-journal-wire.test.rs"
+
+[[test]]
+name = "parts_draft"
+path = "../../../tests/unit/finance/rust-parts-draft.test.rs"
+
+[[test]]
+name = "manual_draft_edit_postgres"
+path = "../../../tests/integration/finance/rust-manual-draft-edit-postgres.test.rs"
+
+[[test]]
+name = "initial_count_finance_postgres"
+path = "../../../tests/integration/finance/rust-initial-count-finance-postgres.test.rs"
+
+[[test]]
+name = "service_invoice_posting"
+path = "../../../tests/unit/finance/rust-service-invoice-posting.test.rs"
+
+[[test]]
+name = "commerce_goods_journal_postgres"
+path = "../../../tests/integration/finance/rust-commerce-goods-journal-postgres.test.rs"
+
+[[test]]
+name = "money_snapshot"
+path = "../../../tests/unit/finance/rust-money-snapshot.test.rs"
+
+[[test]]
+name = "money_snapshot_postgres"
+path = "../../../tests/integration/finance/rust-money-snapshot-postgres.test.rs"
+
+[[test]]
+name = "expense_settlement_postgres"
+path = "../../../tests/integration/finance/rust-expense-settlement-postgres.test.rs"
+
+[[test]]
+name = "pms_money_capture"
+path = "../../../tests/unit/finance/rust-pms-money-capture.test.rs"
+
+[[test]]
+name = "pms_money_capture_postgres"
+path = "../../../tests/integration/finance/rust-pms-money-capture-postgres.test.rs"
+
+[[test]]
+name = "pms_entry_money"
+path = "../../../tests/unit/finance/rust-pms-entry-money.test.rs"
+
+[[test]]
+name = "pms_entry_money_postgres"
+path = "../../../tests/integration/finance/rust-pms-entry-money-postgres.test.rs"
+
+[[test]]
+name = "due_draft_schedule_postgres"
+path = "../../../tests/integration/finance/rust-finance-due-draft-schedule-postgres.test.rs"
+
+[[test]]
+name = "attachment_version_postgres"
+path = "../../../tests/integration/finance/rust-attachment-version-postgres.test.rs"
+
+[[test]]
+name = "tax_register_read_parity_postgres"
+path = "../../../tests/integration/finance/rust-tax-register-read-parity-postgres.test.rs"
+
+[[test]]
+name = "asset_accounting_postgres"
+path = "tests/asset_accounting_postgres.test.rs"
+
+[[test]]
+name = "finance_chart_accounts_postgres"
+path = "tests/finance_chart_accounts_postgres.test.rs"

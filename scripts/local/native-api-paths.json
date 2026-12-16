@@ -1,0 +1,6021 @@
+{
+  "holdingPrefixes": [
+    "field-service",
+    "service-teams",
+    "pms/reports",
+    "records/search",
+    "benefits",
+    "stock-transfers",
+    "ai-providers",
+    "handbook",
+    "calendar"
+  ],
+  "holdingPaths": [
+    {
+      "method": "GET",
+      "path": "brand"
+    },
+    {
+      "method": "POST",
+      "path": "brand"
+    },
+    {
+      "method": "GET",
+      "path": "beta"
+    },
+    {
+      "method": "POST",
+      "path": "beta"
+    },
+    {
+      "method": "GET",
+      "path": "beta/settings"
+    },
+    {
+      "method": "POST",
+      "path": "beta/feedback"
+    },
+    {
+      "method": "POST",
+      "path": "beta/branches"
+    },
+    {
+      "method": "POST",
+      "path": "beta/invitations"
+    },
+    {
+      "method": "POST",
+      "path": "beta/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "beta/billing"
+    },
+    {
+      "method": "GET",
+      "path": "beta/home"
+    },
+    {
+      "method": "GET",
+      "path": "beta/meta"
+    },
+    {
+      "method": "GET",
+      "path": "beta/suggestions"
+    },
+    {
+      "method": "POST",
+      "path": "beta/drafts"
+    },
+    {
+      "method": "POST",
+      "path": "beta/drafts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "beta/drafts/{id}/publish"
+    },
+    {
+      "method": "POST",
+      "path": "beta/comment-uploads"
+    },
+    {
+      "method": "POST",
+      "path": "beta/comment-uploads/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "beta/post-edit-uploads"
+    },
+    {
+      "method": "POST",
+      "path": "beta/post-edit-uploads/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "beta/agent-replies/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "marketing/public-forms/{form_id}/presentation"
+    },
+    {
+      "method": "POST",
+      "path": "marketing/public-forms/{form_id}/submissions"
+    },
+    {
+      "method": "POST",
+      "path": "marketing"
+    },
+    {
+      "method": "GET",
+      "path": "marketing"
+    },
+    {
+      "method": "GET",
+      "path": "stock-transit"
+    },
+    {
+      "method": "GET",
+      "path": "stock-transit/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "stock-transit/{id}/{action}"
+    },
+    {
+      "method": "GET",
+      "path": "customer-followups"
+    },
+    {
+      "method": "POST",
+      "path": "customer-followups"
+    },
+    {
+      "method": "POST",
+      "path": "customer-followups/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "customer-followups/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "push"
+    },
+    {
+      "method": "DELETE",
+      "path": "push"
+    },
+    {
+      "method": "DELETE",
+      "path": "push/session"
+    },
+    {
+      "method": "POST",
+      "path": "billing/evidence/scans/drain"
+    },
+    {
+      "method": "GET",
+      "path": "procurement-rfqs"
+    },
+    {
+      "method": "POST",
+      "path": "procurement-rfqs"
+    },
+    {
+      "method": "GET",
+      "path": "procurement-rfqs/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "procurement-rfqs/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "attachments/{id}/derivatives"
+    },
+    {
+      "method": "GET",
+      "path": "record-details"
+    },
+    {
+      "method": "GET",
+      "path": "projects"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/milestones"
+    },
+    {
+      "method": "GET",
+      "path": "ecommerce/checkouts/{checkout_id}"
+    },
+    {
+      "method": "GET",
+      "path": "ecommerce"
+    },
+    {
+      "method": "POST",
+      "path": "ecommerce"
+    },
+    {
+      "method": "GET",
+      "path": "pos"
+    },
+    {
+      "method": "GET",
+      "path": "pos/checkout/return"
+    },
+    {
+      "method": "GET",
+      "path": "pos/startup/facts"
+    },
+    {
+      "method": "GET",
+      "path": "pos/startup"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/charts"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/periods"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/rates"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/mapping"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/products"
+    },
+    {
+      "method": "POST",
+      "path": "pos/startup/warehouses"
+    },
+    {
+      "method": "GET",
+      "path": "profiles/{userId}"
+    },
+    {
+      "method": "GET",
+      "path": "profiles/{userId}/media/{kind}"
+    },
+    {
+      "method": "POST",
+      "path": "profiles/me/media/{kind}"
+    },
+    {
+      "method": "DELETE",
+      "path": "profiles/me/media/{kind}"
+    },
+    {
+      "method": "GET",
+      "path": "billing/target"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/approve"
+    },
+    {
+      "method": "POST",
+      "path": "talent"
+    },
+    {
+      "method": "POST",
+      "path": "talent/owner-read"
+    },
+    {
+      "method": "GET",
+      "path": "customers"
+    },
+    {
+      "method": "GET",
+      "path": "crm/activities"
+    },
+    {
+      "method": "GET",
+      "path": "crm/activities/work"
+    },
+    {
+      "method": "POST",
+      "path": "crm/activities"
+    },
+    {
+      "method": "POST",
+      "path": "crm/identity/changes"
+    },
+    {
+      "method": "POST",
+      "path": "crm/leads"
+    },
+    {
+      "method": "GET",
+      "path": "crm"
+    },
+    {
+      "method": "POST",
+      "path": "crm"
+    },
+    {
+      "method": "GET",
+      "path": "customer-duplicates"
+    },
+    {
+      "method": "POST",
+      "path": "customer-duplicates"
+    },
+    {
+      "method": "GET",
+      "path": "customer-notes"
+    },
+    {
+      "method": "POST",
+      "path": "customer-notes"
+    },
+    {
+      "method": "GET",
+      "path": "customer-identity"
+    },
+    {
+      "method": "POST",
+      "path": "customer-identity"
+    },
+    {
+      "method": "POST",
+      "path": "stories/{id}/archive"
+    },
+    {
+      "method": "GET",
+      "path": "executive/connections"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/generate"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/jobs"
+    },
+    {
+      "method": "POST",
+      "path": "executive/connections"
+    },
+    {
+      "method": "GET",
+      "path": "executive"
+    },
+    {
+      "method": "POST",
+      "path": "executive"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/save"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/share"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/preview"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/transfer"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}/restore"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/recipients"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/preview-contexts"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/transfer-candidates"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/events"
+    },
+    {
+      "method": "POST",
+      "path": "executive/ezze-demo"
+    },
+    {
+      "method": "GET",
+      "path": "supplier-promises/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "pms/stripe-payments"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/structure"
+    },
+    {
+      "method": "GET",
+      "path": "attachment-links/{linkId}/status"
+    },
+    {
+      "method": "GET",
+      "path": "posts/{id}/revisions"
+    },
+    {
+      "method": "GET",
+      "path": "posts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "posts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "posts/{id}/task-source"
+    },
+    {
+      "method": "POST",
+      "path": "posts/{id}/task"
+    },
+    {
+      "method": "POST",
+      "path": "posts/{id}/ai-drafts"
+    },
+    {
+      "method": "GET",
+      "path": "pms/imports"
+    },
+    {
+      "method": "POST",
+      "path": "pms/imports"
+    },
+    {
+      "method": "GET",
+      "path": "pms"
+    },
+    {
+      "method": "POST",
+      "path": "pms"
+    },
+    {
+      "method": "GET",
+      "path": "pms/rooms"
+    },
+    {
+      "method": "GET",
+      "path": "pms/front-desk"
+    },
+    {
+      "method": "GET",
+      "path": "people/project-worker-startup/people"
+    },
+    {
+      "method": "GET",
+      "path": "people/project-worker-startup"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup"
+    },
+    {
+      "method": "GET",
+      "path": "people/project-worker-startup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/prepare"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/{personId}/placement/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/{personId}/placement/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/{personId}/placements/{caseId}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "people/learning-worker-startup"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup"
+    },
+    {
+      "method": "GET",
+      "path": "people/learning-worker-startup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/prepare"
+    },
+    {
+      "method": "GET",
+      "path": "people/learning-worker-startup/people"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/{personId}/placement/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/{personId}/placement/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/{personId}/placements/{caseId}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/drafts"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/acceptance"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/position-moves"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/position-moves/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/position-moves/submit"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/position-moves/{move_id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/position-moves/{move_id}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "pos/customers/search"
+    },
+    {
+      "method": "GET",
+      "path": "pos/room-charge-reversals"
+    },
+    {
+      "method": "GET",
+      "path": "hospitality/setup/properties"
+    },
+    {
+      "method": "GET",
+      "path": "hospitality/setup"
+    },
+    {
+      "method": "GET",
+      "path": "hospitality-tax-documents"
+    },
+    {
+      "method": "POST",
+      "path": "production"
+    },
+    {
+      "method": "GET",
+      "path": "billing/forecast"
+    },
+    {
+      "method": "POST",
+      "path": "billing/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "billing/evidence/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "pos/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "pos/catalogue-settings"
+    },
+    {
+      "method": "GET",
+      "path": "pos/backoffice-workspace"
+    },
+    {
+      "method": "GET",
+      "path": "pos/day-report"
+    },
+    {
+      "method": "GET",
+      "path": "pos/day/report"
+    },
+    {
+      "method": "POST",
+      "path": "pos/connection/oauth"
+    },
+    {
+      "method": "GET",
+      "path": "pos/connect/callback"
+    },
+    {
+      "method": "GET",
+      "path": "work/card-preferences"
+    },
+    {
+      "method": "POST",
+      "path": "work/card-preferences"
+    },
+    {
+      "method": "GET",
+      "path": "work/intake"
+    },
+    {
+      "method": "GET",
+      "path": "work/review"
+    },
+    {
+      "method": "GET",
+      "path": "page-layouts/{pageKey}"
+    },
+    {
+      "method": "POST",
+      "path": "page-layouts/{pageKey}"
+    },
+    {
+      "method": "GET",
+      "path": "me/page-layouts/{pageKey}"
+    },
+    {
+      "method": "POST",
+      "path": "me/page-layouts/{pageKey}"
+    },
+    {
+      "method": "GET",
+      "path": "leave/summary"
+    },
+    {
+      "method": "GET",
+      "path": "leave/admin"
+    },
+    {
+      "method": "POST",
+      "path": "leave/admin"
+    },
+    {
+      "method": "GET",
+      "path": "leave-requests"
+    },
+    {
+      "method": "POST",
+      "path": "leave-requests"
+    },
+    {
+      "method": "POST",
+      "path": "leave-requests/preview"
+    },
+    {
+      "method": "GET",
+      "path": "leave-requests/{id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "leave-requests/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "leave-requests/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "leave-requests/{id}/cancellation-review"
+    },
+    {
+      "method": "POST",
+      "path": "leave-requests/{id}/approve"
+    },
+    {
+      "method": "GET",
+      "path": "overtime-requests"
+    },
+    {
+      "method": "GET",
+      "path": "overtime-requests/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "overtime-requests"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests"
+    },
+    {
+      "method": "POST",
+      "path": "overtime-requests/{id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "overtime-requests/preview"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests/preview"
+    },
+    {
+      "method": "POST",
+      "path": "overtime-requests/eligibility"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests/eligibility"
+    },
+    {
+      "method": "GET",
+      "path": "hire-handoffs/{id}/pay-groups"
+    },
+    {
+      "method": "POST",
+      "path": "hire-handoffs/{id}/pay-groups"
+    },
+    {
+      "method": "GET",
+      "path": "expenses"
+    },
+    {
+      "method": "POST",
+      "path": "expenses"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/preview"
+    },
+    {
+      "method": "GET",
+      "path": "expenses/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "expenses/{id}/ai"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/ai"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/submit"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/accounting"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/attachments/{attachmentId}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}/attachments/{attachmentId}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "supplier-promises/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "supplier-bills/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "supplier-bills/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "supplier-bills"
+    },
+    {
+      "method": "POST",
+      "path": "supplier-bills"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/summary"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/calculate"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/approve"
+    },
+    {
+      "method": "GET",
+      "path": "messaging/people"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/rooms"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/rooms/{id}/read"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/files/{id}/discard"
+    },
+    {
+      "method": "GET",
+      "path": "messaging/teams/{id}/channels"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/teams/{id}/channels"
+    },
+    {
+      "method": "GET",
+      "path": "messaging"
+    },
+    {
+      "method": "GET",
+      "path": "messaging/rooms/{id}/messages"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/rooms/{id}/messages"
+    },
+    {
+      "method": "GET",
+      "path": "messaging/rooms/{id}/members"
+    },
+    {
+      "method": "GET",
+      "path": "messaging/teams/{id}/members"
+    },
+    {
+      "method": "GET",
+      "path": "messaging/files/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "media-publications"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications/order"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications/{id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/teams"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/rooms/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "messaging/teams/{id}"
+    },
+    {
+      "method": "PUT",
+      "path": "messaging/rooms/{roomId}/files/{fileId}"
+    },
+    {
+      "method": "GET",
+      "path": "iam/assignments"
+    },
+    {
+      "method": "POST",
+      "path": "iam/assignments/{id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "iam/connections"
+    },
+    {
+      "method": "POST",
+      "path": "iam/connections/{id}/test"
+    },
+    {
+      "method": "POST",
+      "path": "iam/connections/{id}/activate"
+    },
+    {
+      "method": "POST",
+      "path": "iam/connections/{id}/disable"
+    },
+    {
+      "method": "GET",
+      "path": "landed-costs/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/page"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/{id}/{action}"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/initial-physical"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/initial-physical"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/initial-physical/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/initial-physical/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/initial-physical/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/initial-physical/{id}/{action}"
+    },
+    {
+      "method": "GET",
+      "path": "pos/initial-physical-stock"
+    },
+    {
+      "method": "GET",
+      "path": "pos/initial-physical-stock/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "pos/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "pos/initial-physical-stock"
+    },
+    {
+      "method": "POST",
+      "path": "pos/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "pos/initial-physical-stock/{id}/{action}"
+    },
+    {
+      "method": "POST",
+      "path": "landed-costs"
+    },
+    {
+      "method": "POST",
+      "path": "landed-costs/{id}/{action}"
+    },
+    {
+      "method": "GET",
+      "path": "inbox/summary"
+    },
+    {
+      "method": "GET",
+      "path": "inbox/notifications"
+    },
+    {
+      "method": "GET",
+      "path": "inbox/people"
+    },
+    {
+      "method": "GET",
+      "path": "inbox/notices"
+    },
+    {
+      "method": "GET",
+      "path": "inbox/notices/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "inbox/notices"
+    },
+    {
+      "method": "POST",
+      "path": "inbox/notifications/{id}/state"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/reorder-policies"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/reorder-policies"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/reorder-policies/{id}/{action}"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/sales-service-products"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-service-products"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/posting-setup"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/posting-setup"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/sales-goods-posting-setup"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-goods-posting-setup"
+    },
+    {
+      "method": "GET",
+      "path": "production/posting-setup"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup"
+    },
+    {
+      "method": "GET",
+      "path": "production/posting-setup/prerequisites"
+    },
+    {
+      "method": "GET",
+      "path": "production/posting-setup/profiles"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/profiles"
+    },
+    {
+      "method": "GET",
+      "path": "production/posting-setup/existing"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/existing/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/charts"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/periods"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/rates"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/profiles/{id}/decide"
+    },
+    {
+      "method": "GET",
+      "path": "production/initial-physical-stock"
+    },
+    {
+      "method": "GET",
+      "path": "production/initial-physical-stock/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "production/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/masters/products"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/masters/warehouses"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/{id}/{action}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/posting-setup/charts"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/posting-setup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/posting-setup/periods"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/posting-setup/rates"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/posting-setup/prerequisites"
+    },
+    {
+      "method": "GET",
+      "path": "plugins"
+    },
+    {
+      "method": "POST",
+      "path": "plugins"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/sales-posting-setup"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-posting-setup/charts"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-posting-setup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-posting-setup/periods"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-posting-setup/rates"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-posting-setup/defaults"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/sales-posting-setup/defaults/{id}/decide"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/pending-quotations"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/editor-options"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/quality-receipt-origin"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/orders"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/orders/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/orders/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/orders/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/orders/{id}/reservations"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/orders/{id}/fulfill"
+    },
+    {
+      "method": "GET",
+      "path": "commerce"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/pricing"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/returns/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/returns/{id}/complete"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/purchase-orders/{id}/goods-receipts"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/command-plan"
+    },
+    {
+      "method": "POST",
+      "path": "ecommerce/command-plan"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/lock-plan"
+    },
+    {
+      "method": "POST",
+      "path": "quality/lock-plan"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/products"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/products/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/parties"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/parties/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/warehouses"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/warehouses/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/fulfillments/{id}/invoice"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/invoices/{id}/settle"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/fulfillments/{id}/returns"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/returns/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/pricing"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/pricing/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/pricing/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/fulfillments/{id}/notify"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/customer-notifications/settings"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/customer-notifications/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/customer-notifications/{id}/reconcile"
+    },
+    {
+      "method": "POST",
+      "path": "sales/pricing"
+    },
+    {
+      "method": "POST",
+      "path": "sales/pricing/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "sales/pricing/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "billing/plans/revise"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/assign"
+    },
+    {
+      "method": "GET",
+      "path": "finance/trial-balance"
+    },
+    {
+      "method": "GET",
+      "path": "finance/invoices"
+    },
+    {
+      "method": "GET",
+      "path": "finance/charts/{id}/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/charts/{id}/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/charts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/charts/import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/charts/{id}/accounts/{id}/status"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statements"
+    },
+    {
+      "method": "GET",
+      "path": "finance/payments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payables"
+    },
+    {
+      "method": "GET",
+      "path": "finance/payables/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payables/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payables/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payables/{id}/void"
+    },
+    {
+      "method": "GET",
+      "path": "finance/sales"
+    },
+    {
+      "method": "GET",
+      "path": "finance/sales/invoices"
+    },
+    {
+      "method": "POST",
+      "path": "finance/sales/invoices"
+    },
+    {
+      "method": "GET",
+      "path": "finance/sales/defaults"
+    },
+    {
+      "method": "POST",
+      "path": "finance/sales/defaults"
+    },
+    {
+      "method": "POST",
+      "path": "finance/sales/defaults/{id}/decide"
+    },
+    {
+      "method": "GET",
+      "path": "finance/sales/receipts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/sales/receipts/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/sales/receipts/{id}/issue"
+    },
+    {
+      "method": "GET",
+      "path": "money"
+    },
+    {
+      "method": "POST",
+      "path": "money/preference"
+    },
+    {
+      "method": "POST",
+      "path": "money/convert"
+    },
+    {
+      "method": "POST",
+      "path": "money/rates"
+    },
+    {
+      "method": "POST",
+      "path": "money/scales"
+    },
+    {
+      "method": "GET",
+      "path": "flows/{kind}/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "flows/{kind}/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/journals"
+    },
+    {
+      "method": "POST",
+      "path": "finance/journals"
+    },
+    {
+      "method": "POST",
+      "path": "finance/journals/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "finance/journals/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/journals/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/journals/batch-post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}/void"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages/{id}/issue"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/statement-packages/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}/confirm-no-charge"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/begin-close"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/cancel-close"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/close"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/reopen"
+    },
+    {
+      "method": "POST",
+      "path": "finance/opening-balances/preview"
+    },
+    {
+      "method": "POST",
+      "path": "finance/opening-balances/import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/due-drafts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/due-drafts/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "finance/due-drafts/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/{id}/release"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank/statements/import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank/statements/generic-import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank/transactions/{id}/reconcile"
+    },
+    {
+      "method": "GET",
+      "path": "finance/bank"
+    },
+    {
+      "method": "GET",
+      "path": "finance/journals/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/journals/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/invoices/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/payments/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/payments/{id}/runtime"
+    },
+    {
+      "method": "GET",
+      "path": "finance/periods/{id}/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "finance/supplier-batches/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-batches/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-instructions/{id}/result"
+    },
+    {
+      "method": "POST",
+      "path": "finance/supplier-instructions/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/revenue-obligations/{id}/recognize"
+    },
+    {
+      "method": "GET",
+      "path": "finance/due-drafts"
+    },
+    {
+      "method": "GET",
+      "path": "finance/instruments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments/{id}/runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instrument-runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instrument-runs/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instrument-runs/{id}/reverse"
+    },
+    {
+      "method": "GET",
+      "path": "finance/asset-policies"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies/{id}/runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policy-runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policy-runs/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policy-runs/{id}/reverse"
+    },
+    {
+      "method": "GET",
+      "path": "finance/book-adjustments"
+    },
+    {
+      "method": "GET",
+      "path": "finance/business-contracts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/bill"
+    },
+    {
+      "method": "GET",
+      "path": "finance/company-tools"
+    },
+    {
+      "method": "POST",
+      "path": "finance/company-tools"
+    },
+    {
+      "method": "GET",
+      "path": "finance/book-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-mappings/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-mappings/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/dimensions"
+    },
+    {
+      "method": "GET",
+      "path": "finance/accounting-profiles"
+    },
+    {
+      "method": "GET",
+      "path": "finance/financial-events"
+    },
+    {
+      "method": "GET",
+      "path": "finance/engines"
+    },
+    {
+      "method": "POST",
+      "path": "billing/plans/change"
+    },
+    {
+      "method": "POST",
+      "path": "billing/hosted/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "billing/hosted/withdraw"
+    },
+    {
+      "method": "POST",
+      "path": "billing/hosted/enroll"
+    },
+    {
+      "method": "POST",
+      "path": "planning/package-obligations"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/spending-template"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/positions/{position_id}/default-pay"
+    },
+    {
+      "method": "GET",
+      "path": "people/roster"
+    },
+    {
+      "method": "POST",
+      "path": "people/roster"
+    },
+    {
+      "method": "GET",
+      "path": "people/hr-settings"
+    },
+    {
+      "method": "POST",
+      "path": "authority/flows/preview"
+    },
+    {
+      "method": "GET",
+      "path": "authority"
+    },
+    {
+      "method": "POST",
+      "path": "authority/appointments"
+    },
+    {
+      "method": "POST",
+      "path": "authority/flows"
+    },
+    {
+      "method": "POST",
+      "path": "authority/decisions"
+    },
+    {
+      "method": "GET",
+      "path": "learning"
+    },
+    {
+      "method": "POST",
+      "path": "learning"
+    },
+    {
+      "method": "GET",
+      "path": "learning/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "learning/assignments/{assignment_id}"
+    },
+    {
+      "method": "POST",
+      "path": "learning/assignments/{assignment_id}"
+    },
+    {
+      "method": "GET",
+      "path": "learning/eligibility/{person_id}"
+    },
+    {
+      "method": "POST",
+      "path": "learning/executive-metric"
+    },
+    {
+      "method": "POST",
+      "path": "learning/courses"
+    },
+    {
+      "method": "POST",
+      "path": "learning/courses/{course_id}"
+    },
+    {
+      "method": "POST",
+      "path": "learning/assignments"
+    },
+    {
+      "method": "POST",
+      "path": "learning/certificates/{certificate_id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "learning/benefits/consumption"
+    },
+    {
+      "method": "GET",
+      "path": "push"
+    },
+    {
+      "method": "GET",
+      "path": "stories"
+    },
+    {
+      "method": "POST",
+      "path": "stories"
+    },
+    {
+      "method": "POST",
+      "path": "pms/stripe-payments"
+    },
+    {
+      "method": "POST",
+      "path": "pms/night-audit"
+    },
+    {
+      "method": "POST",
+      "path": "pms/stay-room"
+    },
+    {
+      "method": "POST",
+      "path": "pms/room-command"
+    },
+    {
+      "method": "POST",
+      "path": "pms/stripe-refunds"
+    },
+    {
+      "method": "POST",
+      "path": "pms/quote"
+    },
+    {
+      "method": "POST",
+      "path": "pms/availability"
+    },
+    {
+      "method": "GET",
+      "path": "pms/booking-refunds/context"
+    },
+    {
+      "method": "POST",
+      "path": "pms/booking-refunds"
+    },
+    {
+      "method": "POST",
+      "path": "pms/booking-changes"
+    },
+    {
+      "method": "POST",
+      "path": "iam/roles"
+    },
+    {
+      "method": "POST",
+      "path": "iam/reviews/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "iam/access-reviews"
+    },
+    {
+      "method": "POST",
+      "path": "iam/access-reviews/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "iam/access-review-items/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "iam/user-management/preview"
+    },
+    {
+      "method": "POST",
+      "path": "iam/user-management/save"
+    },
+    {
+      "method": "POST",
+      "path": "iam/user-management/reviews/{id}/decide"
+    },
+    {
+      "method": "GET",
+      "path": "iam/people-relationships"
+    },
+    {
+      "method": "POST",
+      "path": "iam/people-relationships/preview"
+    },
+    {
+      "method": "POST",
+      "path": "iam/people-relationships/apply"
+    },
+    {
+      "method": "POST",
+      "path": "iam/people-access/preview"
+    },
+    {
+      "method": "POST",
+      "path": "iam/people-access/apply"
+    },
+    {
+      "method": "GET",
+      "path": "technology/organization"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/refresh"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/configure"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/submit"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/apply"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/retry"
+    },
+    {
+      "method": "GET",
+      "path": "technology"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/apply"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/retry"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/fields/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/fields/sync"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/{id}/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "technology/position-gpo"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/publish"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/unmap-preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/unmap"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/not-required"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/retry"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/retry-config"
+    },
+    {
+      "method": "GET",
+      "path": "technology/gpo-rules"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/publish"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/remove-preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/remove"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/not-required"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/retry-config"
+    },
+    {
+      "method": "GET",
+      "path": "attachment-sets"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets"
+    },
+    {
+      "method": "GET",
+      "path": "attachment-links/{linkId}/content"
+    },
+    {
+      "method": "GET",
+      "path": "attachments/{id}/content"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets/{setId}/sanitization-attestation"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets/{setId}/bind"
+    },
+    {
+      "method": "PUT",
+      "path": "attachment-sets/{setId}/uploads/{uploadId}/content"
+    },
+    {
+      "method": "POST",
+      "path": "uploads"
+    },
+    {
+      "method": "PUT",
+      "path": "uploads/{id}/content"
+    },
+    {
+      "method": "GET",
+      "path": "assistant"
+    },
+    {
+      "method": "POST",
+      "path": "assistant"
+    },
+    {
+      "method": "POST",
+      "path": "agent/workspace-read"
+    },
+    {
+      "method": "GET",
+      "path": "calendar"
+    },
+    {
+      "method": "GET",
+      "path": "calendar/availability"
+    },
+    {
+      "method": "GET",
+      "path": "calendar/announcements"
+    },
+    {
+      "method": "GET",
+      "path": "calendar/appointments"
+    },
+    {
+      "method": "GET",
+      "path": "calendar/hierarchy"
+    },
+    {
+      "method": "GET",
+      "path": "support"
+    },
+    {
+      "method": "POST",
+      "path": "support"
+    },
+    {
+      "method": "POST",
+      "path": "support/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "support/sessions"
+    },
+    {
+      "method": "POST",
+      "path": "support/sessions"
+    },
+    {
+      "method": "GET",
+      "path": "support/incidents"
+    },
+    {
+      "method": "POST",
+      "path": "support/incidents"
+    },
+    {
+      "method": "GET",
+      "path": "support/sla"
+    },
+    {
+      "method": "POST",
+      "path": "support/sla"
+    },
+    {
+      "method": "GET",
+      "path": "support/ticket-portal"
+    },
+    {
+      "method": "POST",
+      "path": "support/ticket-portal"
+    },
+    {
+      "method": "GET",
+      "path": "support/ticket-portal/{bindingId}"
+    },
+    {
+      "method": "POST",
+      "path": "support/ticket-portal/{bindingId}/decisions"
+    },
+    {
+      "method": "POST",
+      "path": "support/ticket-portal/{bindingId}/responses"
+    },
+    {
+      "method": "POST",
+      "path": "support-attachments/attachment-sets"
+    },
+    {
+      "method": "POST",
+      "path": "support-attachments/attachment-sets/{setId}/files"
+    },
+    {
+      "method": "PUT",
+      "path": "support-attachments/uploads/{uploadId}/content"
+    },
+    {
+      "method": "POST",
+      "path": "support-attachments/uploads/{uploadId}/scan"
+    },
+    {
+      "method": "POST",
+      "path": "calendar/announcements"
+    },
+    {
+      "method": "POST",
+      "path": "calendar/appointments"
+    },
+    {
+      "method": "POST",
+      "path": "calendar"
+    },
+    {
+      "method": "POST",
+      "path": "calendar/tasks"
+    },
+    {
+      "method": "POST",
+      "path": "calendar/shifts"
+    },
+    {
+      "method": "GET",
+      "path": "billing"
+    },
+    {
+      "method": "POST",
+      "path": "billing/costs/record"
+    },
+    {
+      "method": "POST",
+      "path": "billing/costs/delete"
+    },
+    {
+      "method": "POST",
+      "path": "billing/costs/complete"
+    },
+    {
+      "method": "POST",
+      "path": "billing/invoices"
+    },
+    {
+      "method": "POST",
+      "path": "billing/invoices/{invoice_id}/update"
+    },
+    {
+      "method": "POST",
+      "path": "billing/invoices/{invoice_id}/finalize"
+    },
+    {
+      "method": "POST",
+      "path": "billing/invoices/{invoice_id}/void"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/evidence/operating-cost"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/evidence/capacity"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/extra"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/provider/cost"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/provider/statement"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/rate"
+    },
+    {
+      "method": "POST",
+      "path": "billing/stripe/portal"
+    },
+    {
+      "method": "POST",
+      "path": "billing/stripe/setup"
+    },
+    {
+      "method": "POST",
+      "path": "billing/stripe/resolve-legacy"
+    },
+    {
+      "method": "POST",
+      "path": "billing/payment-mode"
+    },
+    {
+      "method": "POST",
+      "path": "billing/target/rollout/approve"
+    },
+    {
+      "method": "POST",
+      "path": "billing/evidence/access"
+    },
+    {
+      "method": "POST",
+      "path": "billing/owner-write"
+    },
+    {
+      "method": "POST",
+      "path": "billing/jobs/retry"
+    },
+    {
+      "method": "GET",
+      "path": "assets/financial-assets"
+    },
+    {
+      "method": "GET",
+      "path": "assets/financial-assets/prerequisites"
+    },
+    {
+      "method": "GET",
+      "path": "assets/financial-assets/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/charts"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/periods"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/rates"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/{id}/recognize"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/{id}/disposals"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/disposals/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "assets/financial-assets/disposals/{id}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "requests"
+    },
+    {
+      "method": "POST",
+      "path": "requests"
+    },
+    {
+      "method": "GET",
+      "path": "requests/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "requests/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "requests/{id}/actions"
+    },
+    {
+      "method": "GET",
+      "path": "requests/{id}/ai"
+    },
+    {
+      "method": "POST",
+      "path": "requests/{id}/ai"
+    },
+    {
+      "method": "POST",
+      "path": "requests/{id}/detail"
+    },
+    {
+      "method": "POST",
+      "path": "requests/{id}/override"
+    },
+    {
+      "method": "GET",
+      "path": "collaboration"
+    },
+    {
+      "method": "POST",
+      "path": "collaboration"
+    },
+    {
+      "method": "GET",
+      "path": "operations"
+    },
+    {
+      "method": "POST",
+      "path": "operations"
+    },
+    {
+      "method": "GET",
+      "path": "reports/crm-marketing"
+    },
+    {
+      "method": "POST",
+      "path": "pms/reservation"
+    },
+    {
+      "method": "POST",
+      "path": "pms/public-booking/reservations"
+    },
+    {
+      "method": "POST",
+      "path": "pos/stripe/webhook"
+    },
+    {
+      "method": "POST",
+      "path": "pos/commands/{operation}"
+    },
+    {
+      "method": "POST",
+      "path": "pos/cash/create"
+    },
+    {
+      "method": "POST",
+      "path": "pos/day/{operation}"
+    },
+    {
+      "method": "GET",
+      "path": "customers/{id}/timeline"
+    },
+    {
+      "method": "GET",
+      "path": "business-readiness"
+    },
+    {
+      "method": "GET",
+      "path": "business-readiness/releases"
+    },
+    {
+      "method": "GET",
+      "path": "business-readiness/releases/{release_id}"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases/{release_id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases/{release_id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases/{release_id}/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "feature-catalogue"
+    },
+    {
+      "method": "POST",
+      "path": "feature-catalogue"
+    },
+    {
+      "method": "GET",
+      "path": "usage"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/work-logs"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/milestones/{record_id}"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/milestones/{record_id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs/{record_id}"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs/{record_id}/review"
+    },
+    {
+      "method": "GET",
+      "path": "self-service/summary"
+    },
+    {
+      "method": "GET",
+      "path": "work/summary"
+    },
+    {
+      "method": "GET",
+      "path": "work/reports"
+    },
+    {
+      "method": "GET",
+      "path": "routing-attention"
+    },
+    {
+      "method": "GET",
+      "path": "approvals"
+    },
+    {
+      "method": "POST",
+      "path": "approvals"
+    },
+    {
+      "method": "GET",
+      "path": "approvals/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "approvals/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "staff/notifications"
+    },
+    {
+      "method": "GET",
+      "path": "staff/people"
+    },
+    {
+      "method": "GET",
+      "path": "staff/settings"
+    },
+    {
+      "method": "POST",
+      "path": "staff/notifications/{id}/read"
+    },
+    {
+      "method": "GET",
+      "path": "daily-plan"
+    },
+    {
+      "method": "POST",
+      "path": "daily-plan"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/data"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/context"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/evidence/{metric}/{recordId}"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets/{setId}/files"
+    },
+    {
+      "method": "GET",
+      "path": "attachment-sets/{setId}/links"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-sets/{setId}/links"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/compare"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/assessments/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/evidence/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/ai/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/criteria"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/market-import"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/save"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/evidence"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/compensation"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/basis/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/compensation/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/compensation/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/ai"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/levels"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/templates"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/templates/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/templates/{id}/apply"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/positions"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/positions/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{id}/status"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/groups/{id}/schedule"
+    },
+    {
+      "method": "GET",
+      "path": "handover"
+    },
+    {
+      "method": "POST",
+      "path": "handover"
+    },
+    {
+      "method": "GET",
+      "path": "people/country-packs"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/payslips"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/payslips/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/payslips/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/payslips"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/advances"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/recoveries"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/recoveries/{id}/agreement"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/thai-configuration"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/posting-options"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/cost-assignments/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/pay-groups/{id}/schedule"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/liabilities"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/review-file"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/readiness"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/other-liabilities"
+    },
+    {
+      "method": "GET",
+      "path": "people/payments/batches/{id}/file"
+    },
+    {
+      "method": "GET",
+      "path": "people/summary"
+    },
+    {
+      "method": "GET",
+      "path": "people/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "legal/reports"
+    },
+    {
+      "method": "GET",
+      "path": "legal/trust"
+    },
+    {
+      "method": "GET",
+      "path": "legal/runtime-health"
+    },
+    {
+      "method": "GET",
+      "path": "legal/release-acceptance"
+    },
+    {
+      "method": "GET",
+      "path": "legal/people"
+    },
+    {
+      "method": "GET",
+      "path": "legal/views"
+    },
+    {
+      "method": "GET",
+      "path": "legal/laws"
+    },
+    {
+      "method": "GET",
+      "path": "legal/knowledge"
+    },
+    {
+      "method": "GET",
+      "path": "legal/citations"
+    },
+    {
+      "method": "GET",
+      "path": "legal/retention"
+    },
+    {
+      "method": "GET",
+      "path": "legal/governance"
+    },
+    {
+      "method": "GET",
+      "path": "legal/retention/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/governance/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/law-citations/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/citations/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/references/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/inspection-source/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/ai/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/approval/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/features/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/export/{kind}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/evidence/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/hold-preview/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/items/{id}/executed-copies"
+    },
+    {
+      "method": "GET",
+      "path": "legal/processing/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/release-acceptance"
+    },
+    {
+      "method": "POST",
+      "path": "legal/release-acceptance/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "legal/release-acceptance/{id}/revoke"
+    },
+    {
+      "method": "GET",
+      "path": "legal/documents/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/rule-impact/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/documents/{id}/ocr"
+    },
+    {
+      "method": "POST",
+      "path": "legal/documents/{id}/verify"
+    },
+    {
+      "method": "GET",
+      "path": "legal/records"
+    },
+    {
+      "method": "GET",
+      "path": "legal/records/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/native-command"
+    },
+    {
+      "method": "POST",
+      "path": "legal/trust/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/retention/commands"
+    },
+    {
+      "method": "GET",
+      "path": "people/hire-handoffs"
+    },
+    {
+      "method": "GET",
+      "path": "people/templates"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/tree"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/entries"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/objects/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/compare"
+    },
+    {
+      "method": "GET",
+      "path": "people/explorer-detail"
+    },
+    {
+      "method": "GET",
+      "path": "iam/user-management"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "people/hire-handoffs"
+    },
+    {
+      "method": "POST",
+      "path": "people/hire-handoffs/consume"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/draft"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/batch/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/batch/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/draft"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/rehire"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/settings"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/tasks/{id}/complete"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/adjustments"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/adjustment-edit"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/corrections"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/corrections/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/submit-review"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/export-review"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/accounting-preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/people"
+    },
+    {
+      "method": "POST",
+      "path": "people/engagements"
+    },
+    {
+      "method": "POST",
+      "path": "people/engagements/{id}/pay-group"
+    },
+    {
+      "method": "POST",
+      "path": "people/engagements/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/compensation"
+    },
+    {
+      "method": "POST",
+      "path": "people/compensation/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/pay-groups"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/thai-profiles"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/thai-profiles/{id}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "people/country-packs"
+    },
+    {
+      "method": "POST",
+      "path": "people/country-packs/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/levels/{id}/default-leave"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/acceptance/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/acceptance/review"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/acceptance/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/invite"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/invitations/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/invitations/{id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/grant"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/pay-groups/{id}/account-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/cost-assignments/{id}/verify"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/account-mappings/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/recoveries"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/recoveries/{id}/consent"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/recoveries/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/recoveries/{id}/recognize"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/other-remittances"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/other-remittances/bank-evidence"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/other-remittances/bank-evidence/ignore"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/remit"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/advances"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/advances/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/import-result"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/save"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/discard"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/rebase"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/continue"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/publish"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/adopt"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/packages/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/packages/draft"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/packages/publish"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/position/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/position/bind"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/{id}/request-access"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/tasks/{id}/final-pay"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/confirmations"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/charts"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/periods"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/rates"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/issue-payslips"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-bills/{id}/corrections"
+    },
+    {
+      "method": "POST",
+      "path": "finance/billing-corrections/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/billing-corrections/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-bills/{id}/revisions"
+    },
+    {
+      "method": "GET",
+      "path": "finance/group-editions"
+    },
+    {
+      "method": "GET",
+      "path": "finance/group-editions/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/report-snapshots/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statement-packages/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/thai-documents/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/vat-packages/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/bank-match-groups"
+    },
+    {
+      "method": "GET",
+      "path": "finance/collection-cases"
+    },
+    {
+      "method": "GET",
+      "path": "finance/cash-forecast"
+    },
+    {
+      "method": "GET",
+      "path": "finance/planning"
+    },
+    {
+      "method": "GET",
+      "path": "finance/budget-revisions/{id}/actuals"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statement-packages"
+    },
+    {
+      "method": "GET",
+      "path": "finance/year-closings"
+    },
+    {
+      "method": "GET",
+      "path": "finance/statement-packages/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/assets"
+    },
+    {
+      "method": "GET",
+      "path": "finance/assets/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/tax-identities"
+    },
+    {
+      "method": "GET",
+      "path": "finance/withholding-months"
+    },
+    {
+      "method": "GET",
+      "path": "finance/withholding-months/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/withholding"
+    },
+    {
+      "method": "GET",
+      "path": "finance/thai-documents/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/tax-register"
+    },
+    {
+      "method": "GET",
+      "path": "finance/tax-entries/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/vat-corrections/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/vat-packages/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/charts"
+    },
+    {
+      "method": "GET",
+      "path": "finance/refund-instructions/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/refunds"
+    },
+    {
+      "method": "GET",
+      "path": "finance/refunds/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/periods"
+    },
+    {
+      "method": "GET",
+      "path": "finance/intercompany"
+    },
+    {
+      "method": "GET",
+      "path": "finance/group-entities"
+    },
+    {
+      "method": "GET",
+      "path": "finance/consolidation-runs"
+    },
+    {
+      "method": "GET",
+      "path": "finance/accrual-schedules"
+    },
+    {
+      "method": "GET",
+      "path": "finance/calculation-runs/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "finance/aging"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accounting-profiles"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accounting-profiles/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accounting-profiles/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-csv-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-csv-imports"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank-match-groups/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/revise"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/collection-cases/{id}/test-deliver"
+    },
+    {
+      "method": "POST",
+      "path": "finance/group-entities"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany/{id}/match"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany/{id}/settle"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany/{id}/eliminate"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/intercompany-pairs/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/activate"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/depreciate"
+    },
+    {
+      "method": "POST",
+      "path": "finance/assets/{id}/disposals"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-disposals/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-disposals/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-schedules/{id}/prepare"
+    },
+    {
+      "method": "POST",
+      "path": "finance/accrual-runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/eliminations"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-runs/{id}/publish"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-eliminations/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/consolidation-eliminations/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/parties"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-codes"
+    },
+    {
+      "method": "POST",
+      "path": "finance/budgets"
+    },
+    {
+      "method": "POST",
+      "path": "finance/leases"
+    },
+    {
+      "method": "POST",
+      "path": "finance/loans"
+    },
+    {
+      "method": "POST",
+      "path": "finance/revenue-contracts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/revenue-obligations"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refunds/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refunds/{id}/instructions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/export"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/{id}/bank-evidence"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/refund-instructions/{id}/exception"
+    },
+    {
+      "method": "POST",
+      "path": "finance/setup/starter"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-identities"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-identities/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "finance/tax-identities/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/export"
+    },
+    {
+      "method": "POST",
+      "path": "legal"
+    },
+    {
+      "method": "GET",
+      "path": "legal"
+    },
+    {
+      "method": "GET",
+      "path": "legal/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/upload/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/items/{id}/executed-copies"
+    },
+    {
+      "method": "POST",
+      "path": "legal/feature/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/governance/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/law-corpus/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/references/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/signing/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/ai/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/sources/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/records-write/commands"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/executed-copies/{item_id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/trust-materials/approved"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/trust-materials/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/citation-chunk/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/text-approved/{review}/{document}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/submissions/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "pos/images/upload"
+    },
+    {
+      "method": "GET",
+      "path": "pos/images/{image_id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/posting-prerequisites"
+    },
+    {
+      "method": "GET",
+      "path": "people/lifecycle"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/readiness"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/fields/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/fields/sync"
+    },
+    {
+      "method": "GET",
+      "path": "people/directory-operations"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/refresh"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/configure"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/apply"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/retry"
+    },
+    {
+      "method": "GET",
+      "path": "people/access"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/management"
+    }
+  ],
+  "platform": [
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/roles"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/reviews/{id}/decide"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/access-reviews"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/access-review-items/{id}/decide"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/access-reviews/{id}/cancel"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/operations"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/page-layouts/{pageKey}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/quick-access/{area}"
+    },
+    {
+      "host": "pms-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "pms-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "pos-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "pos-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/quick-access/{area}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/me/page-layouts/{pageKey}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/me/page-layouts/{pageKey}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing/forecast"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "HEAD",
+      "path": "/api/v1/platform/billing/forecast"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "OPTIONS",
+      "path": "/api/v1/platform/billing/forecast"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/operations/provision"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/provision"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "HEAD",
+      "path": "/api/v1/platform/operations/provision"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "OPTIONS",
+      "path": "/api/v1/platform/operations/provision"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/migrate"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/recover"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/executive"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/operations"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/migrate"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/recover"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/executive"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing/target"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing/target"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing/usage"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing/usage"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/context"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/context"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/assignments/active"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/assignments/active"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/profile"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/enroll"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/enroll"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "PATCH",
+      "path": "/api/v1/account/profile"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/join"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "PATCH",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "PATCH",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "PATCH",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "PATCH",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets/{setId}/files"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/status"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/content"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/withdraw"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets/{setId}/files"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/status"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/withdraw"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets/{setId}/files"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/status"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/withdraw"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-sets/{setId}/files"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/status"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/attachment-links/{linkId}/withdraw"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "PATCH",
+      "path": "/api/v1/account/preferences"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/presentation-snapshot"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/download"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/upload"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/presentation-snapshot"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/download"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/upload"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/presentation-snapshot"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/download"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/upload"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/presentation-snapshot"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/download"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/legal-portal/{holdingSlug}/{shareId}/upload"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "[::1]:3100",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "console-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/health"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/stripe/webhook"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/commercial"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/commercial/packages"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/packages/preview"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/packages/apply"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/legacy-grants/preview"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/legacy-grants/apply"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "booking-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "forms-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
+    },
+    {
+      "host": "booking-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "booking-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/operations"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/migrate"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/recover"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "forms-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "forms-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "[::1]:3100",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "[::1]:3100",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam/emergency/active"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/activate"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/revoke"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/enroll"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/verify"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/sessions/revoke"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/enroll"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/verify"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam/emergency/active"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/activate"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/revoke"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam/emergency/active"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/activate"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/revoke"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    }
+  ],
+  "platformPages": [
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/legal-portal/continue"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/legal-portal/continue"
+    }
+  ],
+  "platformPrefixes": [
+    {
+      "host": "admin.jesadakorn.com",
+      "path": "/api/v1/platform/billing/ai-gateway"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "path": "/api/v1/platform/billing/ai-gateway"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "localhost:3100",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "path": "/api/v1/front/"
+    }
+  ],
+  "rewrites": [
+    "/records/search=/records/native-search",
+    "/posts/=/feed/",
+    "/staff/staff/=/staff-settings/",
+    "/technology/organization=/people/access",
+    "/people/directory-operations=/technology/directory",
+    "/people/access/management=/iam/user-management"
+  ]
+}

@@ -9,17 +9,19 @@ import {mock} from 'bun:test';
 import {randomUUID} from 'node:crypto';
 import {setupDatabases,cleanupDatabases,applyMigrations,env} from "../../support/runtime-env";
 import {seedExpenseCompany} from "../../../fixtures/expenses/company";
-import {record,records,pmsAccountKeys,plusDays,type Config} from "@erpx/server-pms/public/rules/pms-model";
+import {record,records,pmsAccountKeys,plusDays,type Config} from "@erpx/pms-server/public/rules/pms-model";
 if(!process.env.POS_STRIPE_TEST_SECRET_KEY?.startsWith('sk_test_'))throw new Error('TEST_STRIPE_KEY_REQUIRED');
 process.env.ERPX_TEST_STRIPE_SANDBOX='1';
 mock.module('next/navigation',()=>({forbidden:()=>{throw new Error('CLI_FORBIDDEN');},redirect:()=>{throw new Error('CLI_REDIRECT');}}));
 const delivery={secret:randomUUID()+randomUUID(),origin:'https://console-dev-erpx.jesadakorn.com'};
-const actualRuntime=await import("../../../packages/server-runtime/src/adapters/runtime");
+const actualRuntime=await import("../../../platform/runtime/server/src/adapters/runtime");
 mock.module('../src/server/runtime',()=>({...actualRuntime,holdingResources:async()=>({write:env.H001_DB}),runtimeEnv:async()=>({BETTER_AUTH_SECRET:delivery.secret,ERPX_PUBLIC_ORIGIN:delivery.origin})}));
-const {pmsCommand,loadPms}=await import("../../../packages/server-pms/src/public/pms");
-const {publicQuote,createPublicReservation,bookingPaymentStatus,bookingSnapshot,persist}=await import("@erpx/server-pms/public/pms-booking");
-const {requestBookingRefund,approveBookingRefund,processBookingRefund}=await import("@erpx/server-pms/public/pms-booking-refunds");
-const {stripeCall}=await import("@erpx/server-pos/public/pos-stripe");
+const {pmsCommand,loadPms}=await import("../../../modules/pms/server/src/public/pms");
+const {bookingPaymentStatus,bookingSnapshot,persist}=await import("@erpx/pms-server/public/pms-booking");
+const {nativePublicQuoteCommand,nativeCreateReservationCommand}=await import("@erpx/pms-server/adapters/native-public-booking-command");
+const {requestBookingRefund,processBookingRefund}=await import("@erpx/pms-server/public/pms-booking-refunds");
+const {nativeRefundCommand}=await import("@erpx/pms-server/adapters/native-refund-command");
+const {stripeCall}=await import("@erpx/pos-server/public/pos-stripe");
 const account=process.env.ERPX_PMS_SANDBOX_ACCOUNT??'acct_1ULRA83df28HzxB5';
 const provider=await stripeCall(false,`accounts/${account}`);
 if(provider.charges_enabled!==true)throw new Error('SANDBOX_ACCOUNT_NOT_READY');
@@ -54,8 +56,8 @@ try{
  const cases:Array<{name:string;policy:string;reservationId:string;attemptToken:string;checkoutUrl:string;state:string;refund?:string}>=[];
  for(const [i,name] of selected.entries()){
   const policy=name.endsWith('deposit')?'deposit':'full',now=Date.now();
-  const q=await publicQuote(db,propertyId,[{typeId,rateId:rateIds[policy],arrival:plusDays(date,7+i*3),departure:plusDays(date,9+i*3),adults:2,quantity:1,childAges:[]}],delivery,now);
-  const response=await createPublicReservation(db,'acme',{propertyId,quoteToken:q.token,guest:{name:`PMS Sandbox ${name}`,email:process.env.ERPX_PMS_SANDBOX_EMAIL??'pms-sandbox@example.invalid',phone:'0000000000',nationality:'TH',documentRef:''}},randomUUID(),delivery,now) as {id:string;attemptToken:string;checkoutUrl:string};
+  const q=await nativePublicQuoteCommand(new Headers(),'acme',propertyId,[{typeId,rateId:rateIds[policy],arrival:plusDays(date,7+i*3),departure:plusDays(date,9+i*3),adults:2,quantity:1,childAges:[]}]);
+  const response=await nativeCreateReservationCommand(new Headers(),'acme',{propertyId,quoteToken:q.token,guest:{name:`PMS Sandbox ${name}`,email:process.env.ERPX_PMS_SANDBOX_EMAIL??'pms-sandbox@example.invalid',phone:'0000000000',nationality:'TH',documentRef:''}},randomUUID()) as {id:string;attemptToken:string;checkoutUrl:string};
   cases.push({name,policy,reservationId:response.id,attemptToken:response.attemptToken,checkoutUrl:response.checkoutUrl,state:'payment_pending'});
  }
  const proof={sourceFingerprint,verificationFingerprint,browserEvidence:'Recorded separately; provider polling does not attest to return-page or signed-webhook E2E',checkedAt:new Date().toISOString(),realStripeApi:true,realHostedCheckout:true,mailDelivered:false,disposableDatabase:true,account,cases,assertions:[] as string[]};
@@ -75,7 +77,7 @@ try{
    // PromptPay refunds require an explicitly supplied controlled email. No instructions are sent to a guessed recipient.
    if(item.name.startsWith('card-')||process.env.ERPX_PMS_SANDBOX_EMAIL){
     let refundId='';await db.transaction(async tx=>{const current=await bookingSnapshot(tx,propertyId,undefined,true);const request=await requestBookingRefund(tx,current,payment.id,[{stayId:st.id,amount:Math.floor(Number(payment.amount_minor)/2)}],'Real sandbox partial refund',owner.userId);refundId=request.id;});
-    await approveBookingRefund(db,operationalReviewer,refundId);await processBookingRefund(db,refundId);await processBookingRefund(db,refundId);
+    await nativeRefundCommand(new Headers(),'h001','approve',refundId);await processBookingRefund(db,new Headers(),'h001',refundId);await processBookingRefund(db,new Headers(),'h001',refundId);
     const refund=await db.prepare('SELECT state,provider_id FROM pms_booking_refund_requests WHERE id=?').bind(refundId).first<{state:string;provider_id:string}>();item.refund=refund?.state;proof.assertions.push(`${item.name}: independently approved 50% refund ${refund?.state}; provider id ${refund?.provider_id}`);
    }
    console.log(item.name+': '+item.state+(item.refund?' / refund '+item.refund:''));await save();

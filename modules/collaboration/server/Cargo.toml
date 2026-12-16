@@ -1,0 +1,245 @@
+[package]
+name = "erpx-collaboration-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[package.metadata.erpx]
+verification-roots = ["../../../fixtures/collaboration/rust-maintenance-notifications"]
+
+[features]
+push-provider = ["dep:ring", "dep:base64", "dep:reqwest", "dep:rustls", "dep:webpki-roots"]
+
+[dependencies]
+ring = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+url.workspace = true
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-commercial-server.workspace = true
+erpx-organization-server.workspace = true
+erpx-identity-access-server.workspace = true
+erpx-agent-server.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+erpx-quality-server.workspace = true
+erpx-crm-server.workspace = true
+
+[[test]]
+name = "maintenance_notifications"
+path = "../../../tests/unit/collaboration/rust-maintenance-notifications.test.rs"
+
+[[test]]
+name = "roster_position_notifications"
+path = "../../../tests/unit/collaboration/rust-roster-position-notifications.test.rs"
+
+[[test]]
+name = "customer_portal_notification_postgres"
+path = "../../../tests/integration/collaboration/rust-customer-portal-notification-postgres.test.rs"
+
+[[test]]
+name = "maintenance_notifications_postgres"
+path = "../../../tests/integration/collaboration/rust-maintenance-notifications-postgres.test.rs"
+
+[[test]]
+name = "rfq_notifications_postgres"
+path = "../../../tests/integration/collaboration/rust-rfq-notifications-postgres.test.rs"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "service_count_flow_notification_postgres"
+path = "../../../tests/integration/collaboration/rust-service-count-flow-notification-postgres.test.rs"
+
+[[test]]
+name = "collaboration_work"
+path = "../../../tests/unit/collaboration/rust-collaboration-work.test.rs"
+
+[[test]]
+name = "collaboration_work_postgres"
+path = "../../../tests/integration/collaboration/rust-collaboration-work-postgres.test.rs"
+
+[[test]]
+name = "collaboration_workspace"
+path = "../../../tests/unit/collaboration/rust-collaboration-workspace.test.rs"
+
+[[test]]
+name = "collaboration_workspace_postgres"
+path = "../../../tests/integration/collaboration/rust-collaboration-workspace-postgres.test.rs"
+
+[[test]]
+name = "handbook"
+path = "../../../tests/unit/collaboration/rust-handbook.test.rs"
+
+[[test]]
+name = "handbook_postgres"
+path = "../../../tests/integration/collaboration/rust-handbook-postgres.test.rs"
+
+[[test]]
+name = "social"
+path = "../../../tests/unit/collaboration/rust-social.test.rs"
+
+[[test]]
+name = "social_postgres"
+path = "../../../tests/integration/collaboration/rust-social-postgres.test.rs"
+
+[[test]]
+name = "messaging"
+path = "../../../tests/unit/collaboration/rust-messaging.test.rs"
+
+[[test]]
+name = "messaging_postgres"
+path = "../../../tests/integration/collaboration/rust-messaging-postgres.test.rs"
+
+[[test]]
+name = "social_http"
+path = "../../../tests/unit/collaboration/rust-social-http.test.rs"
+
+[[test]]
+name = "messaging_http"
+path = "../../../tests/unit/collaboration/rust-messaging-http.test.rs"
+
+[[test]]
+name = "collaboration_work_http"
+path = "../../../tests/unit/collaboration/rust-collaboration-work-http.test.rs"
+
+[[test]]
+name = "inbox_http"
+path = "../../../tests/unit/collaboration/rust-inbox-http.test.rs"
+
+[[test]]
+name = "inbox_targets"
+path = "../../../tests/unit/collaboration/rust-inbox-targets.test.rs"
+
+[[test]]
+name = "inbox_calendar_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-calendar-postgres.test.rs"
+
+[[test]]
+name = "calendar_tasks_postgres"
+path = "../../../tests/integration/collaboration/rust-calendar-tasks-postgres.test.rs"
+
+[[test]]
+name = "inbox_crm_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-crm-postgres.test.rs"
+
+[[test]]
+name = "inbox_commerce_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-commerce-postgres.test.rs"
+
+[[test]]
+name = "inbox_finance_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-finance-postgres.test.rs"
+
+[[test]]
+name = "inbox_payroll_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-payroll-postgres.test.rs"
+
+[[test]]
+name = "inbox_people_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-people-postgres.test.rs"
+
+[[test]]
+name = "inbox_support_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-support-postgres.test.rs"
+
+[[test]]
+name = "inbox_procurement_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-procurement-postgres.test.rs"
+
+[[test]]
+name = "inbox_inventory_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-inventory-postgres.test.rs"
+
+[[test]]
+name = "inbox_quality_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-quality-postgres.test.rs"
+
+[[test]]
+name = "inbox_talent_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-talent-postgres.test.rs"
+
+[[test]]
+name = "inbox_learning_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-learning-postgres.test.rs"
+
+[[test]]
+name = "inbox_operations_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-operations-postgres.test.rs"
+
+[[test]]
+name = "inbox_records_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-records-postgres.test.rs"
+
+[[test]]
+name = "inbox_governance_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-governance-postgres.test.rs"
+
+[[test]]
+name = "inbox_customer_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-customer-postgres.test.rs"
+
+[[test]]
+name = "inbox_workflow_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-workflow-postgres.test.rs"
+
+[[test]]
+name = "inbox_page_drop_postgres"
+path = "../../../tests/integration/collaboration/rust-inbox-page-drop-postgres.test.rs"
+
+[[test]]
+name = "collaboration_work_pg"
+path = "../../../tests/integration/collaboration/rust-collaboration-work-pg-postgres.test.rs"
+
+[[test]]
+name = "collaboration_pg"
+path = "../../../tests/unit/collaboration/rust-collaboration-pg.test.rs"
+
+[[test]]
+name = "collaboration_pg_postgres"
+path = "../../../tests/integration/collaboration/rust-collaboration-pg-postgres.test.rs"
+
+[[test]]
+name = "staff_facts_postgres"
+path = "../../../tests/integration/collaboration/rust-staff-facts-postgres.test.rs"
+
+[[test]]
+name = "work_home_unread_postgres"
+path = "../../../tests/integration/collaboration/rust-work-home-unread-postgres.test.rs"
+
+[[test]]
+name = "pms_social_publish_postgres"
+path = "../../../tests/integration/collaboration/rust-pms-social-publish-postgres.test.rs"
+
+[[test]]
+name = "messaging_people"
+path = "../../../tests/unit/collaboration/rust-messaging-people.test.rs"
+
+[[test]]
+name = "native_r3_collaboration"
+path = "../../../tests/unit/collaboration/rust-native-r3-collaboration.test.rs"
+
+[[test]]
+name = "read_tail_purchase_actor"
+path = "../../../tests/unit/collaboration/rust-read-tail-purchase-actor.test.rs"
+
+[[test]]
+name = "push_session_postgres"
+path = "tests/push_session_postgres.test.rs"
+
+[[test]]
+name = "social_source_postgres"
+path = "../../../tests/integration/collaboration/rust-social-source-postgres.test.rs"

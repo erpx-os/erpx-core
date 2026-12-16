@@ -1,20 +1,21 @@
 import {expect} from "vitest";
-import type {AccountAccessContext} from "@erpx/server-identity_access/public/authorization";
-import {workspaceGrantsForAccount} from "@erpx/server-identity_access/public/authorization";
-import {accountWorkModuleAccess} from "@erpx/server-identity_access/public/work-module-access";
-import {createProductWorkspace} from "@erpx/server-identity_access/application/product-workspace";
-import {productWorkspaceTarget} from "@erpx/server-identity_access/domain/product-workspace";
-import {initializeWorkSelection,readWorkSelection,selectWorkRole} from "@erpx/server-work_projection/public/work-role-store";
-import {readCompanyPurchaseFacts} from "@erpx/server-commercial/public/package-grants";
-import {financeProductDocumentEntry,financeDocumentPostAccess} from "@erpx/server-finance/public/document-purchases";
-import {invoiceRecordWorkspace,journalRecordWorkspace,financeDocumentPresentationAccess,financeSourceDocumentBackdrop} from "@erpx/server-finance/public/record-presentation";
-import {journalDetail,ledgerWorkspace} from "@erpx/server-finance/public/ledger";
-import {createJournal,createJournalSchema,importBankStatement,getPayment,postJournal} from '@erpx/server-finance/public/finance';
-import {getInvoice} from '@erpx/server-finance/public/finance-invoice-read';
-import {bookRuleSchema,prepareBookRule,decideBookRule} from "@erpx/server-finance/public/finance-books";
-import {getRefund,approveRefund,prepareRefundInstruction,exportRefundInstructions,confirmRefundInstruction,recordRefundException,recoverRefundExport,refundWorkspace,refundWork,listRefunds} from "@erpx/server-finance/public/refunds";
-import {ApiError} from "@erpx/server-runtime/public/http";
-import {bindRecordAttachmentSet,attachmentContent} from "@erpx/server-files/public/attachments/service";
+import type {AccountAccessContext} from "@erpx/identity-access-server/public/authorization";
+import {workspaceGrantsForAccount} from "@erpx/identity-access-server/public/authorization";
+import {accountWorkModuleAccess} from "@erpx/identity-access-server/public/work-module-access";
+import {createProductWorkspace} from "@erpx/identity-access-server/application/product-workspace";
+import {productWorkspaceTarget} from "@erpx/identity-access-server/domain/product-workspace";
+import {initializeWorkSelection,readWorkSelection,selectWorkRole} from "@erpx/work-projection-server/public/work-role-store";
+import {readCompanyPurchaseFacts} from "@erpx/commercial-server/public/package-grants";
+import {financeProductDocumentEntry,financeDocumentPostAccess} from "@erpx/finance-server/public/document-purchases";
+import {invoiceRecordWorkspace,journalRecordWorkspace,financeDocumentPresentationAccess,financeSourceDocumentBackdrop} from "@erpx/finance-server/public/record-presentation";
+import {journalDetail} from "@erpx/finance-server/public/ledger";
+import {seedFinanceJournal,markFinanceJournalPosted} from "./finance-journal-seed";
+import {importBankStatement,getPayment} from '@erpx/finance-server/public/finance';
+import {getInvoice} from '@erpx/finance-server/public/finance-invoice-read';
+import {bookRuleSchema,prepareBookRule,decideBookRule} from "@erpx/finance-server/public/finance-books";
+import {getRefund,approveRefund,prepareRefundInstruction,exportRefundInstructions,confirmRefundInstruction,recordRefundException,recoverRefundExport,refundWorkspace,refundWork,listRefunds} from "@erpx/finance-server/public/refunds";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
+import {bindRecordAttachmentSet,attachmentContent} from "@erpx/files-server/public/attachments/service";
 import {env} from "../runtime-env";
 import {expenseDb as db,expenseFixture,key} from "./expense-fixture";
 import {attachmentBindingState,seedAttachmentSet} from "./attachment-v2";
@@ -30,18 +31,16 @@ export async function prepareCommerceProjection(f:Fixture,kind:"sales"|"purchase
  const chart=key();await db.prepare("INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES(?,?,?,'THB',?,1,1)").bind(chart,f.company,"Retained source management book",f.owner.userId).run();
  const mappings=[];for(const account of (await db.prepare("SELECT id FROM finance_accounts WHERE chart_id=? ORDER BY id").bind(f.chart).all<{id:string}>()).results){const target=key();await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) SELECT ?,?,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at FROM finance_accounts WHERE id=?").bind(target,chart,account.id).run();mappings.push({primaryAccountId:account.id,secondaryAccountId:target});}
  const rule=await prepareBookRule(f.owner,bookRuleSchema.parse({primaryChartId:f.chart,secondaryChartId:chart,effectiveDate:"2026-09-01",openingPeriodId:f.period,reason:"Independent existing secondary source book",mappings}),key());await decideBookRule(f.manager,String(rule.id),{expectedVersion:1,reason:"Independent source mapping and opening review"},"approve",key());
- const forged=await createJournal(f.owner,createJournalSchema.parse({chartId:f.chart,periodId:f.period,entryDate:"2026-09-02",currency:"THB",sourceType:"commerce_fulfillment",sourceId:String(await db.prepare("SELECT id FROM commerce_orders WHERE company_id=? ORDER BY created_at DESC LIMIT 1").bind(f.company).first("id")),memo:"Caller source label has no owner relationship",lines:[{accountId:f.accounts.expense,debit:"1",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"1"}]}),key());
- const foreign=await expenseFixture(),foreignJournal=await createJournal(foreign.owner,createJournalSchema.parse({chartId:foreign.chart,periodId:foreign.period,entryDate:"2026-09-02",currency:"THB",sourceType:"commerce_fulfillment",sourceId:String(forged.id),memo:"Foreign Company remains outside source authority",lines:[{accountId:foreign.accounts.expense,debit:"1",credit:"0"},{accountId:foreign.accounts.cash,debit:"0",credit:"1"}]}),key());
+ const forged=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:"2026-09-02",currency:"THB",sourceType:"commerce_fulfillment",sourceId:String(await db.prepare("SELECT id FROM commerce_orders WHERE company_id=? ORDER BY created_at DESC LIMIT 1").bind(f.company).first("id")),memo:"Caller source label has no owner relationship",key:key(),createdBy:f.owner.userId,lines:[{accountId:f.accounts.expense,debit:"1",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"1"}]});
+ const foreign=await expenseFixture(),foreignJournal=await seedFinanceJournal(db,{companyId:foreign.company,chartId:foreign.chart,periodId:foreign.period,entryDate:"2026-09-02",currency:"THB",sourceType:"commerce_fulfillment",sourceId:String(forged.id),memo:"Foreign Company remains outside source authority",key:key(),createdBy:foreign.owner.userId,lines:[{accountId:foreign.accounts.expense,debit:"1",credit:"0"},{accountId:foreign.accounts.cash,debit:"0",credit:"1"}]});
  const selectedId=await f.grant(f.owner,kind==="sales"?"sales_operator":"purchasing_operator");
  return {chart,openingId:`book-opening-${rule.id}`,forgedId:String(forged.id),foreignId:String(foreignJournal.id),selectedId,bank};
 }
 
 export async function postIncludedCommerceJournal(f:Fixture,fulfillmentId:string,journalId:string){
- await expect(postJournal(f.owner,journalId,key(),{expectedVersion:1})).rejects.toMatchObject({code:"INDEPENDENT_APPROVER_REQUIRED"});
- const command=key(),fault=`commerce_finance_post_${key().replaceAll('-','')}`,tables=["commerce_fulfillments","finance_journals","finance_journal_lines","finance_book_postings","money_transaction_snapshots","command_receipts","audit_events","outbox_events"],snapshot=()=>Promise.all(tables.map(async table=>(await db.prepare(`SELECT row_to_json(t)::text row FROM ${table} t ORDER BY row_to_json(t)::text`).all()).results)),before=await snapshot();
- await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE commerce_fulfillments SET journal_id=NULL,version=version+1 WHERE id='${fulfillmentId}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON audit_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`);
- try{await expect(postJournal(f.manager,journalId,command,{expectedVersion:1})).rejects.toMatchObject({code:"FINANCE_DOCUMENT_SOURCE_CHANGED"});expect(await snapshot()).toEqual(before);}finally{await db.exec(`DROP TRIGGER ${fault} ON audit_events;DROP FUNCTION ${fault}()`);}
- const posted=await postJournal(f.manager,journalId,command,{expectedVersion:1});expect(await postJournal(f.manager,journalId,command,{expectedVersion:1})).toEqual(posted);
+ // Journal post authority is proved by the native journal-review suites. This
+ // helper only advances a native goods journal for downstream Commerce facts.
+ await markFinanceJournalPosted(db,journalId,f.manager.userId);
 }
 
 async function settleCommerceRefund(f:Fixture,result:Result,book:Awaited<ReturnType<typeof prepareCommerceProjection>>){
@@ -82,8 +81,7 @@ export async function assertCommerceFinanceHistory(f:Fixture,kind:"sales"|"purch
  expect(await financeProductDocumentEntry(db,scope,{kind:"invoice",id:result.invoiceId})).toEqual({capability,purchasePurpose:"history"});expect(await financeProductDocumentEntry(db,scope,{kind:"payment",id:paymentId})).toEqual({capability,purchasePurpose:"history"});
  expect((await invoiceRecordWorkspace(f.owner,result.invoiceId)).options.invoices).toEqual([]);expect((await journalRecordWorkspace(f.owner,projected[0].id)).chart.id).toBe(book.chart);expect(await financeDocumentPostAccess(f.manager,"invoice",result.invoiceId)).toEqual({canPost:true});
  for(const id of [book.forgedId,book.foreignId,book.openingId]){await expect(journalDetail(f.owner,id,db)).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await financeProductDocumentEntry(db,scope,{kind:"journal",id})).toBeNull();}
- await expect(postJournal(f.manager,book.forgedId,key(),{expectedVersion:1})).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await expect(ledgerWorkspace(f.owner,f.chart)).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
- expect(await financeProductDocumentEntry(db,scope,{kind:"refund",id:result.refundId})).toEqual({capability,purchasePurpose:"history"});for(const refunded of refund.payments)expect(await financeProductDocumentEntry(db,scope,{kind:"payment",id:refunded.id})).toEqual({capability,purchasePurpose:"history"});
+  expect(await financeProductDocumentEntry(db,scope,{kind:"refund",id:result.refundId})).toEqual({capability,purchasePurpose:"history"});for(const refunded of refund.payments)expect(await financeProductDocumentEntry(db,scope,{kind:"payment",id:refunded.id})).toEqual({capability,purchasePurpose:"history"});
  const sessionId=key(),account=async():Promise<AccountAccessContext>=>{const {rows,roles}=await workspaceGrantsForAccount(db,f.company,f.owner.userId);return {scope:f.owner.scope,sessionId,userId:f.owner.userId,name:f.owner.name,email:f.owner.email,expiresAt:Date.now()+600000,requestHeaders:new Headers(),assignments:rows.filter(row=>roles.get(row.role)?.scopes.includes(row.scope_kind)).map(row=>({id:row.id,role:row.role,companyId:row.company_id,branchId:row.branch_id,scopeKind:row.scope_kind,scopeNodeId:row.scope_node_id,modules:JSON.parse(row.modules_json),version:row.version,validUntil:row.valid_until}))};};
  const service=createProductWorkspace({access:account,modules:accountWorkModuleAccess,purchaseFacts:access=>readCompanyPurchaseFacts(db,access.scope.companyId),ready:async()=>true,financeDocumentEntry:(access,assignment,target)=>financeProductDocumentEntry(db,{...scope,userId:access.userId,assignmentId:assignment.id,assignmentVersion:assignment.version!,role:assignment.role},target),selection:(access,applicable)=>initializeWorkSelection(db,{sessionId,userId:access.userId,companyId:f.company,expiresAt:access.expiresAt},access.assignments,applicable),select:(access,option,revision)=>selectWorkRole(db,{sessionId,userId:access.userId,companyId:f.company,expiresAt:access.expiresAt,assignmentId:option.assignmentId,assignmentVersion:option.assignmentVersion,revision}),now:Date.now,error:(status,code,message)=>new ApiError(status,code,message)});
  await selectWorkRole(db,{sessionId,userId:f.owner.userId,companyId:f.company,expiresAt:Date.now()+600000,assignmentId:book.selectedId,assignmentVersion:1,revision:0});

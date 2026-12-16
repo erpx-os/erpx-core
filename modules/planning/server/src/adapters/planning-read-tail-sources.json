@@ -1,0 +1,8 @@
+{
+  "sourceRows": "SELECT {columns}{lead}{fragment} {alias}{tail}{from}",
+  "jsonbAggOrdered": "(SELECT jsonb_agg({projection} ORDER BY {order}){from} WHERE {predicate})",
+  "jsonbRowByKey": "(SELECT to_jsonb({alias}) FROM {table} {alias} WHERE {predicate})",
+  "tableLockShare": "LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE MODE",
+  "tableLockShareRowExclusive": "LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE ROW EXCLUSIVE MODE",
+  "resourceLock": "SELECT id FROM production_resources WHERE id=? FOR UPDATE"
+}

@@ -1,0 +1,3 @@
+{
+  "sales_guard_price_list_active": "EXISTS(SELECT 1 FROM sales_price_lists WHERE id=? AND company_id=? AND version=? AND status='active' AND valid_from<=? AND valid_until>=?)"
+}

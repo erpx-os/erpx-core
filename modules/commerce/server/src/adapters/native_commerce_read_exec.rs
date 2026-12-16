@@ -1,0 +1,538 @@
+//! Native execution for the allow-listed Commerce owner reads
+//! (`retire.commerce.read-tail-followup`).
+//!
+//! The command-plan route only *plans*: it returns the Rust-owned SQL and
+//! TypeScript prepares/binds/executes it on the caller's unit, so the read
+//! tail never closed. This module is the executing successor: it resolves a
+//! kind through the same allow-listed planners (`plan_commerce_built`,
+//! `plan_commerce_eng`, `plan_commerce_dynamic`, `read_statement` incl. the
+//! validated fragment channel), renumbers `?` binds to `$n` outside string
+//! literals, binds JSON values separately and runs the statement with sqlx.
+//! No caller SQL is ever accepted; an unknown kind, a bind-count mismatch or
+//! a write-registry kind fails closed.
+//!
+//! Two execution surfaces share the one resolver:
+//! - `PgCommerceRead` on a caller-owned `&mut PgConnection` (composition
+//!   units that already hold a transaction), and
+//! - `router`/`router_for_holdings`, a pool-backed
+//!   `POST /api/v1/holdings/{holding_slug}/commerce/read-execute` route
+//!   returning `{data:{results:[...]}}` for the TypeScript bridge
+//!   (`nativeCommerceReadFirst`/`nativeCommerceReadAll`).
+//! The lead owns the composition mount line for the router.
+
+use crate::adapters::native_commerce_read_sql::{
+    RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT, RD_POSTING_SETUP_PRODUCT_ENTRY_ENG,
+    RD_SERVICE_PARTS_POSTING_ENTRY_BUILT, RD_SERVICE_PARTS_POSTING_ENTRY_ENG, plan_commerce_built,
+    plan_commerce_dynamic, plan_commerce_eng, read_statement,
+};
+use erpx_platform_runtime_server::public::http_support::{
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, post, serde_json,
+};
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::{Map, Value};
+use sqlx::{AssertSqlSafe, Column, PgConnection, PgPool, Row, TypeInfo};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Native mount requested for the executing owner read route.
+pub const READ_EXECUTE_PATH: &str = "/api/v1/holdings/{holding_slug}/commerce/read-execute";
+
+const BODY_LIMIT: usize = 64 * 1024;
+const MAX_VALUES: usize = 64;
+
+fn invalid() -> BusinessError {
+    BusinessError::invalid(
+        "COMMERCE_READ_INVALID",
+        "Use one allow-listed native Commerce read kind with its exact binds.",
+    )
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "COMMERCE_READ_UNAVAILABLE",
+        "The native Commerce read service is unavailable.",
+    )
+}
+
+fn valid_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Resolve one read kind through the allow-listed planners. Dynamic built /
+/// engineering posting-entry kinds substitute the compiled artifact stamp in
+/// Rust; purchase-boundary dynamic kinds go through `plan_commerce_dynamic`;
+/// every other kind must resolve in the read registry (standalone reads or
+/// the validated zero-bind fragment channel) with its exact bind count.
+/// The `G4 / migrate.commerce.residual-read-port` dotted kinds
+/// (`product.*`, `warehouse.*`, `warehouses.*`, `settings.*`) resolve through
+/// the owner-local residual registry (`public::native_read` plans) with the
+/// same positional binds, so that slice executes here instead of staying
+/// plan-only. Write-registry kinds never resolve here.
+pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> {
+    if kind == RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT || kind == RD_SERVICE_PARTS_POSTING_ENTRY_BUILT
+    {
+        return plan_commerce_built(kind, values);
+    }
+    if kind == RD_POSTING_SETUP_PRODUCT_ENTRY_ENG || kind == RD_SERVICE_PARTS_POSTING_ENTRY_ENG {
+        return plan_commerce_eng(kind, values);
+    }
+    if let Some(plan) = plan_commerce_dynamic(kind, values) {
+        return Some(plan);
+    }
+    if let Some(statement) = read_statement(kind) {
+        if statement.bind_count != values.len() {
+            return None;
+        }
+        return Some((statement.sql.to_owned(), values.to_vec()));
+    }
+    let plan = crate::public::native_read::plan(kind)?;
+    if plan.binds.len() != values.len() {
+        return None;
+    }
+    Some((plan.sql.to_owned(), values.to_vec()))
+}
+
+/// Renumber `?` placeholders to `$n` outside single-quoted and double-quoted
+/// literals (`''` escapes honoured), matching the CRM workspace precedent.
+pub fn sql_with_dollar_binds(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut bind = 0usize;
+    let mut chars = sql.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        if in_single {
+            out.push(ch);
+            if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    out.push(chars.next().expect("escaped quote"));
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            out.push(ch);
+            if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_single = true;
+                out.push(ch);
+            }
+            '"' => {
+                in_double = true;
+                out.push(ch);
+            }
+            '?' => {
+                bind += 1;
+                out.push('$');
+                out.push_str(&bind.to_string());
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+type BoundQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
+
+/// Bind one JSON value, mirroring the Marketing native-commit precedent.
+/// Numbers keep i64 when integral (money/minor columns) and fall back to
+/// f64; arrays of strings/ints bind as PostgreSQL arrays (the
+/// `?::text` + JSON-text shapes in the registry receive text form via the
+/// object/other fallback, exactly as the TypeScript driver serialised them).
+fn bind<'q>(query: BoundQuery<'q>, value: &'q Value) -> BoundQuery<'q> {
+    match value {
+        Value::Null => query.bind(Option::<&str>::None),
+        Value::Bool(flag) => query.bind(*flag),
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) => query.bind(integer),
+            None => query.bind(number.as_f64().unwrap_or(0.0)),
+        },
+        Value::String(text) => query.bind(text.as_str()),
+        Value::Array(items) => {
+            if items.iter().all(|item| matches!(item, Value::String(_))) {
+                query.bind(
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>(),
+                )
+            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
+                query.bind(items.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+            } else {
+                query.bind(value.to_string())
+            }
+        }
+        Value::Object(_) => query.bind(value.to_string()),
+    }
+}
+
+fn cell<T>(row: &sqlx::postgres::PgRow, index: usize) -> Result<Option<T>, BusinessError>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    row.try_get::<Option<T>, _>(index)
+        .map_err(|_| unavailable())
+}
+
+/// Map one row to a JSON object by column type (CRM workspace precedent).
+/// Unknown types decode as text; a decode failure fails the whole read
+/// closed instead of silently nulling the cell.
+fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+    let mut object = Map::new();
+    for (index, column) in row.columns().iter().enumerate() {
+        let value = match column.type_info().name() {
+            "BOOL" => cell::<bool>(row, index)?.map(Value::Bool),
+            "INT2" | "INT4" | "INT8" => cell::<i64>(row, index)?.map(|v| serde_json::json!(v)),
+            "FLOAT4" | "FLOAT8" | "NUMERIC" => {
+                cell::<f64>(row, index)?.map(|v| serde_json::json!(v))
+            }
+            "JSON" | "JSONB" => cell::<Value>(row, index)?,
+            "DATE" => {
+                cell::<sqlx::types::time::Date>(row, index)?.map(|v| Value::String(v.to_string()))
+            }
+            "TIMESTAMP" => cell::<sqlx::types::time::PrimitiveDateTime>(row, index)?
+                .map(|v| Value::String(v.to_string())),
+            "TIMESTAMPTZ" => cell::<sqlx::types::time::OffsetDateTime>(row, index)?
+                .map(|v| Value::String(v.to_string())),
+            "UUID" => cell::<sqlx::types::Uuid>(row, index)?.map(|v| Value::String(v.to_string())),
+            _ => cell::<String>(row, index)?.map(Value::String),
+        };
+        object.insert(column.name().to_owned(), value.unwrap_or(Value::Null));
+    }
+    Ok(Value::Object(object))
+}
+
+/// Bind every value onto a query over the renumbered Rust-owned statement.
+/// Audited: the SQL text is the allow-listed owner constant with only its
+/// `?` placeholders renumbered; values bind separately, never spliced.
+/// `persistent(false)`: one kind reused with heterogeneous JSON binds must
+/// not cache the first execution's parameter types (owner-write precedent
+/// in `owner_write_postgres::bind_all`). The caller owns the renumbered
+/// text for the query's lifetime.
+fn bind_values<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery<'q> {
+    query = query.persistent(false);
+    for value in values {
+        query = bind(query, value);
+    }
+    query
+}
+
+/// Executing read on a caller-owned connection (composition unit).
+pub struct PgCommerceRead<'c> {
+    connection: &'c mut PgConnection,
+}
+
+impl<'c> PgCommerceRead<'c> {
+    pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self { connection }
+    }
+
+    /// Execute one allow-listed read and return every row as a JSON object.
+    pub async fn run(&mut self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
+        let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
+        let owned = sql_with_dollar_binds(&sql);
+        let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+        rows.iter().map(row_json).collect()
+    }
+
+    /// Execute one allow-listed read and return its first row, if any.
+    pub async fn run_first(
+        &mut self,
+        kind: &str,
+        values: &[Value],
+    ) -> Result<Option<Value>, BusinessError> {
+        Ok(self.run(kind, values).await?.into_iter().next())
+    }
+}
+
+/// Pool-backed reader for the HTTP route.
+struct PgCommerceReadPool {
+    pool: PgPool,
+}
+
+impl PgCommerceReadPool {
+    fn new(pool: DatabasePool) -> Self {
+        Self {
+            pool: pool.raw().clone(),
+        }
+    }
+
+    async fn run(&self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
+        let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
+        let owned = sql_with_dollar_binds(&sql);
+        let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| unavailable())?;
+        rows.iter().map(row_json).collect()
+    }
+}
+
+/// One registered Holding target for the executing read route. Host and
+/// holding slug only (native_r3 precedent); binds carry the tenant scope
+/// inside the allow-listed statement itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommerceReadTarget {
+    pub host: String,
+    pub holding_slug: String,
+}
+
+struct CommerceReadState {
+    readers: BTreeMap<(String, String), Arc<PgCommerceReadPool>>,
+}
+
+fn error_response(error: BusinessError) -> Response {
+    let status = match error.kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (
+        status,
+        Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
+    )
+        .into_response()
+}
+
+fn bounded(body: Value) -> Response {
+    let mut response = (StatusCode::OK, Json(body)).into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
+}
+
+async fn read_execute(
+    State(state): State<Arc<CommerceReadState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        if !valid_slug(&slug) {
+            return Err(invalid());
+        }
+        let (parts, body) = request.into_parts();
+        if parts.uri.query().is_some_and(|value| !value.is_empty()) {
+            return Err(invalid());
+        }
+        let host = unique_header(&parts.headers, header::HOST)?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(missing)?;
+        let reader = state
+            .readers
+            .get(&(host.to_owned(), slug))
+            .ok_or_else(missing)?;
+        let bytes = to_bytes(body, BODY_LIMIT).await.map_err(|_| invalid())?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        // No caller SQL: a `sql` member is rejected outright; only the
+        // allow-listed kind and its positional values cross the wire.
+        if value.get("sql").is_some() {
+            return Err(invalid());
+        }
+        let kind = value
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?;
+        let values = value
+            .get("values")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?;
+        if values.len() > MAX_VALUES {
+            return Err(invalid());
+        }
+        let rows = reader.run(kind, values).await?;
+        Ok(serde_json::json!({"data": {"results": rows}}))
+    }
+    .await;
+    match result {
+        Ok(value) => bounded(value),
+        Err(error) => error_response(error),
+    }
+}
+
+fn router_state(
+    targets: Vec<(CommerceReadTarget, DatabasePool)>,
+) -> Result<Arc<CommerceReadState>, BusinessError> {
+    let mut readers = BTreeMap::new();
+    for (target, pool) in targets {
+        if target.host.is_empty()
+            || !valid_slug(&target.holding_slug)
+            || readers
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    Arc::new(PgCommerceReadPool::new(pool)),
+                )
+                .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    if readers.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Arc::new(CommerceReadState { readers }))
+}
+
+/// Composition-facing constructor: one shared pool for all targets.
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<CommerceReadTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings(
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+    )
+}
+
+/// Composition-facing constructor: one pool-backed reader per Holding.
+pub fn router_for_holdings(
+    targets: Vec<(CommerceReadTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    let state = router_state(targets)?;
+    Ok(Router::new()
+        .route(READ_EXECUTE_PATH, post(read_execute))
+        .with_state(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::native_commerce_read_sql::read_statement;
+
+    #[test]
+    fn dollar_binds_renumber_outside_literals_only() {
+        assert_eq!(
+            sql_with_dollar_binds("SELECT '?' , \"?\" FROM t WHERE a=? AND b='it''s ?' AND c=?"),
+            "SELECT '?' , \"?\" FROM t WHERE a=$1 AND b='it''s ?' AND c=$2"
+        );
+        assert_eq!(sql_with_dollar_binds("SELECT 1"), "SELECT 1");
+    }
+
+    #[test]
+    fn resolve_read_enforces_exact_binds_and_fails_closed() {
+        let statement = read_statement("commerce_rd_settings_by_company").expect("read kind");
+        let values = vec![Value::String("company".into()); statement.bind_count];
+        let (sql, binds) = resolve_read("commerce_rd_settings_by_company", &values).expect("plan");
+        assert_eq!(sql, statement.sql);
+        assert_eq!(binds, values);
+        assert_eq!(
+            sql_with_dollar_binds(&sql).matches('$').count(),
+            values.len()
+        );
+        // Bind-count mismatch, unknown kind and write kinds fail closed.
+        assert!(
+            resolve_read(
+                "commerce_rd_settings_by_company",
+                &values[..values.len() - 1]
+            )
+            .is_none()
+        );
+        assert!(resolve_read("commerce_rd_unknown", &[]).is_none());
+        assert!(resolve_read("commerce_write_attachment_order_version_step", &[]).is_none());
+    }
+
+    #[test]
+    fn resolve_read_covers_dynamic_and_fragment_kinds() {
+        assert!(
+            resolve_read(
+                "purchase.assertion-eval",
+                &[
+                    Value::String("company-1".into()),
+                    Value::String("support.tickets".into()),
+                    Value::String("history".into()),
+                ]
+            )
+            .is_some()
+        );
+        // Validated fragment channel: zero-bind settlement fragment resolves.
+        assert!(resolve_read("commerce_rd_sales_settlement_lines", &[]).is_some());
+    }
+
+    #[test]
+    fn resolve_read_executes_every_residual_port_kind() {
+        use crate::public::native_read as residual;
+        for entry in residual::PLANS {
+            let values = vec![
+                Value::String("company-1".into());
+                entry.binds.len()
+            ];
+            let (sql, binds) = resolve_read(entry.kind, &values)
+                .unwrap_or_else(|| panic!("{} must execute", entry.kind));
+            assert_eq!(sql, entry.sql, "{}", entry.kind);
+            assert_eq!(binds, values, "{}", entry.kind);
+            assert_eq!(
+                sql_with_dollar_binds(&sql).matches('$').count(),
+                values.len(),
+                "{}",
+                entry.kind
+            );
+            // Exact bind count: one fewer must fail closed.
+            if !values.is_empty() {
+                assert!(
+                    resolve_read(entry.kind, &values[..values.len() - 1]).is_none(),
+                    "{} short binds",
+                    entry.kind
+                );
+            }
+        }
+        assert!(resolve_read("product.bogus", &[]).is_none());
+    }
+
+    #[test]
+    fn duplicate_host_headers_are_rejected() {
+        let mut headers = HeaderMap::new();
+        headers.append(header::HOST, HeaderValue::from_static("acme.example.com"));
+        headers.append(header::HOST, HeaderValue::from_static("acme.example.com"));
+        assert!(unique_header(&headers, header::HOST).is_err());
+    }
+
+    #[test]
+    fn empty_targets_are_rejected() {
+        assert!(router_state(Vec::new()).is_err());
+    }
+}

@@ -1,0 +1,59 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, test } from 'vitest';
+
+const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
+const src = (p: string) => readFileSync(resolve(srcRoot, p), 'utf8');
+
+/** The workforce probe delegates to identityAccessWorkforceActorScope, whose
+ * IA_WORKFORCE_ACTOR_SCOPE_* native kinds render the former actor-scope CTE
+ * statement (19/25/23/29 binds); see identity_access read-tail-r31-dedupe pins.
+ * The TS actorScopeCteSql helper that used to share that fragment is gone. */
+
+describe('Support read-tail r25 actor-scope CTE family', () => {
+    test('the TS workforce scope helper is gone; the native IA workforce scope kinds own the actor-scope CTE', () => {
+        expect(existsSync(resolve(srcRoot, 'adapters/workforce-actor-scope-read.ts'))).toBe(false);
+        expect(existsSync(resolve(srcRoot, 'adapters/actor-scope-read-sql.ts'))).toBe(false);
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const GD_TICKET_VERSION_ACCESS');
+    });
+
+    test('no TS workforce call site remains', () => {
+        expect(existsSync(resolve(srcRoot, 'adapters/workforce-actor-scope-read.ts'))).toBe(false);
+    });
+
+    // ticketPortalCapability execution case dropped with the Tier 1-2 chain
+    // (support-preview packet group B); capability enforcement is native-side.
+
+    test('keeps locks, purchases, native readers and prior dedupe families intact', () => {
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
+        expect(src('adapters/support-ticket-read.ts')).toContain("nativeSupportLock('support_lock_ticket_source_row'");
+        expect(src('adapters/service-access.ts')).not.toContain('activeAssignmentSql');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
+        expect(src('adapters/support-incidents.ts')).not.toContain('read_incident_workspace');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
+        expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const GD_TICKET_VERSION_ACCESS');
+        expect(src('adapters/support-ticket-read.ts')).not.toContain('ticketEligibilitySelect');
+        expect(src('adapters/support-evidence.ts')).toContain('support_rd_evidence_eligibility');
+        expect(readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/evidence.ts'), 'utf8')).toContain('support_rd_exec_incident_evidence_search');
+    });
+
+    test('retirement:ts-statements is 0 after the R8W471 bridge token retirement, below the r25 BEFORE=54 baseline', () => {
+        let total = 0;
+        const walk = (dir: string) => {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const path = resolve(dir, entry.name);
+                if (entry.isDirectory()) walk(path);
+                else if (entry.name.endsWith('.ts')) total += (readFileSync(path, 'utf8').match(/SELECT/g) ?? []).length;
+            }
+        };
+        walk(srcRoot);
+        // R8W471 retired both bridge tokens (doc word and the
+        // SUPPORT_EVENT_HISTORY_RECORD_INVALID identifier); none remain.
+        expect(total).toBe(0);
+        expect(total).toBeLessThan(50);
+    });
+});

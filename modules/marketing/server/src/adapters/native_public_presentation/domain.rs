@@ -1,0 +1,256 @@
+//! Pure domain for the native anonymous Marketing public-form presentation.
+//!
+//! Mirrors the retired TypeScript pair (`application/public-form.ts`
+//! `load`/`readiness` plus the Forms route normalization): an active,
+//! consented form whose exact content revision and approved creative are
+//! present, projected as `{ready,blockers,content,media}` with the route's
+//! bounded nested shapes. No I/O lives here.
+use crate::adapters::native_public_form::domain::{
+    valid_id, FormRow, MAX_NAME_LEN, MAX_SAFE_VERSION, MAX_TEXT_LEN,
+};
+use crate::adapters::native_public_submission::domain::Refs;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::{json, Value};
+
+pub const MAX_REF_ID_LEN: usize = 180;
+pub const MAX_ALT_LEN: usize = 500;
+pub const MAX_MEDIA_TYPE_LEN: usize = 200;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContentRow {
+    pub id: String,
+    pub version: i64,
+    pub preview_json: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MediaRow {
+    pub id: String,
+    pub alt_text: String,
+    pub revision: i64,
+    pub derivative_media_type: String,
+}
+
+pub fn invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MARKETING_PUBLIC_FORM_INVALID",
+        "Use a bounded public form id.",
+    )
+}
+pub fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "FORM_NOT_FOUND", "Form not found.")
+}
+pub fn not_ready() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "FORM_NOT_READY",
+        "The approved form presentation is currently unavailable.",
+    )
+}
+pub fn changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "FORM_READ_CHANGED",
+        "The approved form presentation changed. Reload the form.",
+    )
+}
+pub fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MARKETING_PUBLIC_FORM_UNAVAILABLE",
+        "The native Marketing form service is unavailable.",
+    )
+}
+
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+fn valid_ref_id(value: &str) -> bool {
+    !value.is_empty() && utf16_len(value) <= MAX_REF_ID_LEN && valid_id(value)
+}
+
+fn content_value(row: &ContentRow) -> Result<Value, BusinessError> {
+    if !valid_ref_id(&row.id) || !(1..=MAX_SAFE_VERSION).contains(&row.version) {
+        return Err(unavailable());
+    }
+    let preview: Value = serde_json::from_str(&row.preview_json).map_err(|_| unavailable())?;
+    let headline = preview
+        .get("headline")
+        .filter(|v| v.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let summary = preview
+        .get("summary")
+        .filter(|v| v.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(json!({
+        "id": row.id,
+        "version": row.version,
+        "headline": headline,
+        "summary": summary,
+    }))
+}
+
+fn media_value(row: &MediaRow) -> Result<Value, BusinessError> {
+    if !valid_ref_id(&row.id) || !(1..=MAX_ALT_LEN).contains(&utf16_len(&row.alt_text)) {
+        return Err(unavailable());
+    }
+    let mut object = serde_json::Map::new();
+    object.insert("id".into(), json!(row.id));
+    object.insert("altText".into(), json!(row.alt_text));
+    if (1..=MAX_SAFE_VERSION).contains(&row.revision) {
+        object.insert("revision".into(), json!(row.revision));
+    }
+    if !row.derivative_media_type.is_empty()
+        && utf16_len(&row.derivative_media_type) <= MAX_MEDIA_TYPE_LEN
+        && !row.derivative_media_type.chars().any(|c| c.is_control())
+    {
+        object.insert("mediaType".into(), json!(row.derivative_media_type));
+    }
+    Ok(Value::Object(object))
+}
+
+/// Build the exact presentation projection (`readiness` + route rules).
+/// Every blocker keeps only its retired code, in content-then-media order.
+pub fn presentation_value(
+    refs: &Refs,
+    content: Option<&ContentRow>,
+    media: Option<&MediaRow>,
+) -> Result<Value, BusinessError> {
+    let mut blockers = Vec::new();
+    if refs.content.is_some() && content.is_none() {
+        blockers.push("reviewed_content_unavailable");
+    }
+    if refs.media.is_some() && media.is_none() {
+        blockers.push("approved_creative_unavailable");
+    }
+    Ok(json!({
+        "ready": blockers.is_empty(),
+        "blockers": blockers,
+        "content": match content {
+            Some(row) => content_value(row)?,
+            None => Value::Null,
+        },
+        "media": match media {
+            Some(row) => media_value(row)?,
+            None => Value::Null,
+        },
+    }))
+}
+
+/// Build the inner `data` object of the public GET response. The emitted
+/// identity fields take the Forms route's own row gate (bounded id, name
+/// and preview text in UTF-16 units, JS-safe version) and `preview` must
+/// parse as a non-array object; any malformed row fails closed as
+/// unavailable, exactly as the route rejected it. The application layer
+/// applies the stricter source-row gate (company/configuration) upstream.
+pub fn form_value(form: &FormRow, presentation: Value) -> Result<Value, BusinessError> {
+    if !valid_id(&form.id)
+        || !(1..=MAX_NAME_LEN).contains(&utf16_len(&form.name))
+        || !(0..=MAX_SAFE_VERSION).contains(&form.version)
+        || !(1..=MAX_TEXT_LEN).contains(&utf16_len(&form.preview_json))
+    {
+        return Err(unavailable());
+    }
+    let preview: Value = serde_json::from_str(&form.preview_json).map_err(|_| unavailable())?;
+    if !preview.is_object() {
+        return Err(unavailable());
+    }
+    Ok(json!({
+        "id": form.id,
+        "name": form.name,
+        "version": form.version,
+        "preview": preview,
+        "presentation": presentation,
+        "consentRequired": true,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refs() -> Refs {
+        Refs {
+            consent_required: true,
+            content: Some(("content-1".into(), 2)),
+            media: Some("publication-1".into()),
+        }
+    }
+
+    #[test]
+    fn pins_ready_presentation_and_route_nested_shapes() {
+        let content = ContentRow {
+            id: "content-1".into(),
+            version: 2,
+            preview_json: "{\"headline\":\"Hi\",\"summary\":7}".into(),
+        };
+        let media = MediaRow {
+            id: "publication-1".into(),
+            alt_text: "Acme mark".into(),
+            revision: 3,
+            derivative_media_type: "image/webp".into(),
+        };
+        let value = presentation_value(&refs(), Some(&content), Some(&media)).unwrap();
+        assert_eq!(value["ready"], true);
+        assert_eq!(value["blockers"], json!([]));
+        assert_eq!(value["content"]["headline"], "Hi");
+        assert_eq!(value["content"]["summary"], Value::Null);
+        assert_eq!(value["media"]["altText"], "Acme mark");
+        assert_eq!(value["media"]["revision"], 3);
+        assert_eq!(value["media"]["mediaType"], "image/webp");
+    }
+
+    #[test]
+    fn blockers_keep_retired_codes_and_drop_unsafe_media_fields() {
+        let media = MediaRow {
+            id: "publication-1".into(),
+            alt_text: "Mark".into(),
+            revision: 0,
+            derivative_media_type: "bad\u{0001}type".into(),
+        };
+        let value = presentation_value(&refs(), None, Some(&media)).unwrap();
+        assert_eq!(value["ready"], false);
+        assert_eq!(value["blockers"], json!(["reviewed_content_unavailable"]));
+        assert_eq!(value["content"], Value::Null);
+        assert!(value["media"].get("revision").is_none());
+        assert!(value["media"].get("mediaType").is_none());
+        let both = presentation_value(&refs(), None, None).unwrap();
+        assert_eq!(
+            both["blockers"],
+            json!([
+                "reviewed_content_unavailable",
+                "approved_creative_unavailable"
+            ])
+        );
+    }
+
+    #[test]
+    fn malformed_nested_rows_fail_closed() {
+        let bad_content = ContentRow {
+            id: "content-1".into(),
+            version: 2,
+            preview_json: "not-json".into(),
+        };
+        assert_eq!(
+            presentation_value(&refs(), Some(&bad_content), None)
+                .unwrap_err()
+                .code,
+            "MARKETING_PUBLIC_FORM_UNAVAILABLE"
+        );
+        let bad_media = MediaRow {
+            id: "publication-1".into(),
+            alt_text: String::new(),
+            revision: 1,
+            derivative_media_type: "image/webp".into(),
+        };
+        assert_eq!(
+            presentation_value(&refs(), None, Some(&bad_media))
+                .unwrap_err()
+                .code,
+            "MARKETING_PUBLIC_FORM_UNAVAILABLE"
+        );
+    }
+}

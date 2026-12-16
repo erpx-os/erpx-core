@@ -2,16 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile, readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { Pool } from 'pg';
-import { PostgresDatabase } from "@erpx/server-runtime/adapters/runtime/postgres";
-import { LocalFileStore } from "@erpx/server-runtime/adapters/runtime/filesystem";
-import { migrateDatabase, refreshMigrationCoverage } from "@erpx/server-runtime/public/runtime/migrations";
-import type { SqlDatabase } from "@erpx/server-runtime/adapters/runtime/types";
+import { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
+import { LocalFileStore } from "@erpx/platform-runtime-server/adapters/runtime/filesystem";
+import { migrateDatabase, refreshMigrationCoverage } from "@erpx/platform-runtime-server/public/runtime/migrations";
+import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { assertSuiteDatabaseIdentity, createSuiteDatabases, cleanupSuiteDatabases, databaseTracks, type DatabaseSlot, type NativeFixturePlan } from './postgres-templates';
+import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy } from './native-account-sso';
 
 const adminUrl=process.env.ERPX_TEST_ADMIN_URL ?? 'postgresql://erpx_test_admin@127.0.0.1:5432/postgres';
 const parsedAdminUrl=new URL(adminUrl);
 if(parsedAdminUrl.hostname!=='127.0.0.1'||parsedAdminUrl.port!=='5432'||parsedAdminUrl.username!=='erpx_test_admin'||parsedAdminUrl.pathname!=='/postgres')throw new Error('LOCAL_TEST_DATABASE_REQUIRED');
-const prefix=`erpx_test_${randomUUID().replaceAll('-','').slice(0,10)}`;
+const fixturePrefixEnv = process.env.ERPX_TEST_FIXTURE_PREFIX;
+if (fixturePrefixEnv !== undefined && !/^erpx_test_[a-f0-9]{10}$/.test(fixturePrefixEnv)) throw new Error('ERPX_TEST_FIXTURE_PREFIX_INVALID');
+const prefix = fixturePrefixEnv ?? `erpx_test_${randomUUID().replaceAll('-','').slice(0,10)}`;
 const directory=join(process.cwd(),'.runtime/tests',prefix);
 const names=['CONTROL_DB','CONTROL_READ_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB','H003_DB','H003_READ_DB'] as const;
 const databases=Object.fromEntries(names.map(name=>{const url=new URL(adminUrl);url.pathname=`${prefix}_${name.toLowerCase()}`;return [name,new PostgresDatabase({connectionString:url.href,max:4})];})) as Record<typeof names[number],PostgresDatabase>;
@@ -72,22 +75,43 @@ export async function setupDatabases(){
     await mkdir(directory,{recursive:true,mode:0o700});
     if(fixturePlan&&fixtureFile){
       const profile=fixturePlan.files[fixtureFile];
-      await createSuiteDatabases(fixturePlan.root,prefix,profile.slots,fixturePlan.templates,profile.mode,profile.migratedSlots);
-      brokerDatabasesCreated=true;
-      if(profile.mode==='template')for(const name of profile.migratedSlots)preparedTracks.set(databases[name],databaseTracks[name]);
+      if (fixturePrefixEnv) {
+        // boot-suite-composition (commercial mode) pre-created and migrated
+        // these exact databases; reuse them instead of cloning templates.
+        const expected = profile.slots.map(name => `${prefix}_${name.toLowerCase()}`);
+        const found = await admin.query('SELECT datname FROM pg_database WHERE datname = ANY($1)', [expected]);
+        if (found.rowCount !== expected.length) throw new Error('BOOT_FIXTURE_DATABASES_MISSING');
+        for (const name of profile.slots) preparedTracks.set(databases[name], databaseTracks[name]);
+      } else {
+        await createSuiteDatabases(fixturePlan.root,prefix,profile.slots,fixturePlan.templates,profile.mode,profile.migratedSlots);
+        brokerDatabasesCreated=true;
+        if(profile.mode==='template')for(const name of profile.migratedSlots)preparedTracks.set(databases[name],databaseTracks[name]);
+      }
     }else for(const name of names){const database=`${prefix}_${name.toLowerCase()}`;await admin.query(`CREATE DATABASE "${database}" TEMPLATE template0`);legacyCreatedNames.push(database);}
   }
   finally {await admin.end();}
+  // The native test service verifies the full reviewed migration inventory.
+  // Disposable suite databases start at baseline, so apply every current
+  // migration before the proxy starts; production schema checks stay exact.
+  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') {
+    // The suite read-control slot is reserved for old-schema Control upgrade
+    // cases; those cases apply their own exact migration roots. The native
+    // Account fixture never reads this slot.
+    for (const name of selectedNames.filter(name => name !== 'CONTROL_READ_DB'))
+      await migrateDatabase(databases[name], databaseTracks[name]);
+  }
   const manifestPath=join(directory,'databases.json'),manifestDatabases=Object.fromEntries(selectedNames.map(name=>{const url=new URL(adminUrl);url.pathname=`${prefix}_${name.toLowerCase()}`;return [name,url.href];}));
   const slots=['h001','h002','h003'].filter(id=>selectedNames.includes(`${id.toUpperCase()}_DB` as DatabaseSlot)&&selectedNames.includes(`${id.toUpperCase()}_READ_DB` as DatabaseSlot)).map(id=>({id,write:`${id.toUpperCase()}_DB`,read:`${id.toUpperCase()}_READ_DB`,files:`${id.toUpperCase()}_FILES`}));
   await writeFile(manifestPath,JSON.stringify({version:1,databases:manifestDatabases,slots},null,2)+'\n',{mode:0o600});
   for(const name of runtimeEnvironmentNames)originalRuntimeEnvironment.set(name,process.env[name]);
   for(const name of ['ERPX_MARKETING_ORIGIN','ERPX_FRONT_PMS_ORIGIN','ERPX_FRONT_POS_ORIGIN','ERPX_MINIO_ENDPOINT','ERPX_MINIO_BUCKET','ERPX_MINIO_ACCESS_KEY','ERPX_MINIO_SECRET_KEY'])delete process.env[name];
-  Object.assign(process.env,{ERPX_DATABASE_MANIFEST:manifestPath,ERPX_MIGRATION_DATABASE_MANIFEST:join(directory,'databases-migrations.json'),ERPX_ENVIRONMENT:'local',ERPX_PUBLIC_ORIGIN:'https://console-dev-erpx.jesadakorn.com',ERPX_DATA_DIR:directory,ERPX_PROCESS_ROLE:'app',ERPX_PUBLIC_BETA:'false',BETTER_AUTH_URL:'http://localhost:3100',BETTER_AUTH_SECRET:'test-runtime-secret-never-used-outside-integration'});
+  Object.assign(process.env,{ERPX_DATABASE_MANIFEST:manifestPath,ERPX_MIGRATION_DATABASE_MANIFEST:join(directory,'databases-migrations.json'),ERPX_ENVIRONMENT:'local',ERPX_PUBLIC_ORIGIN:'https://console-dev-erpx.jesadakorn.com',ERPX_DATA_DIR:directory,ERPX_PROCESS_ROLE:'app',ERPX_PUBLIC_BETA:'false',BETTER_AUTH_URL:'http://localhost:3100',BETTER_AUTH_SECRET:env.BETTER_AUTH_SECRET});
+  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') await startNativeAccountSsoProxy();
   fixtureTimings.setupMs=performance.now()-started;
 }
 export async function cleanupDatabases(){
   if(fixturePlan?.benchmark)await writeFile(join(fixturePlan.benchmark.directory,prefix+'.json'),JSON.stringify({file:fixtureFile,mode:fixturePlan.benchmark.mode,...fixtureTimings})+'\n',{mode:0o600});
+  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') await stopNativeAccountSsoProxy();
   try{
     await Promise.all(Object.values(databases).map(db=>db.close()));
     if(fixturePlan){if(brokerDatabasesCreated)await cleanupSuiteDatabases(fixturePlan.root,prefix);}

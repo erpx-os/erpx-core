@@ -1,0 +1,4338 @@
+//! Lead-owned mounts for the native migration lanes.
+//!
+//! Owners implement their lane routers in isolated modules; this module maps
+//! every registered Holding to its own database pool and merges the routers
+//! into the private API. No owner business logic lives here.
+
+use crate::private_development_api::DevelopmentApiConfiguration;
+use axum::Router;
+use erpx_identity_access_server::public::{
+    SystemAccountClock, effective_authority::HoldingWorkAuthorizer,
+};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
+    TimestampMillis, UserId,
+};
+use std::sync::Arc;
+
+/// Routine-template visibility scope operand: the canonical retained
+/// visibility head (published, creator, or holding-owner assignment)
+/// adapted to the detail statement's bind numbering ($1 id, $2 company,
+/// $3 creator, $4 assignment). The trusted TRUE scope previously
+/// mounted here let any same-company actor read unpublished templates.
+struct RoutineTemplateVisibilityScope;
+
+impl erpx_operations_server::public::native_routines_detail_read::TemplateScope
+    for RoutineTemplateVisibilityScope
+{
+    fn fragment(
+        &self,
+        actor: &erpx_operations_server::public::native_routines_detail_read::TemplateActor,
+    ) -> erpx_operations_server::public::native_routines_detail_read::TemplateScopeFragment {
+        erpx_operations_server::public::native_routines_detail_read::TemplateScopeFragment {
+            predicate: "(t.published=1 OR t.creator_user_id=$3 OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4 AND a.company_id=t.company_id AND a.revoked_at IS NULL AND a.role='holding_owner' AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))".to_owned(),
+            binds: vec![actor.user_id.clone(), actor.assignment_id.clone()],
+        }
+    }
+}
+
+/// People-payroll roster engine adapted to the collaboration
+/// [`RosterShiftRescheduler`] port: converts the calendar
+/// actor/shift 1:1 into the engine mirrors and delegates to
+/// `reschedule_roster_shift_on` on the caller's connection.
+/// Business errors pass through.
+struct PeoplePayrollRosterShiftRescheduler;
+
+impl erpx_collaboration_server::public::calendar_http::RosterShiftRescheduler
+    for PeoplePayrollRosterShiftRescheduler
+{
+    fn reschedule_roster_shift<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a erpx_collaboration_server::public::calendar_http::CalendarActor,
+        shift: &'a erpx_collaboration_server::public::calendar_http::CalendarShiftReschedule,
+        now: i64,
+    ) -> erpx_collaboration_server::public::calendar_http::CalendarTaskPortFuture<
+        'a,
+        erpx_collaboration_server::public::calendar_post_http::CalendarCommandReceipt,
+    > {
+        Box::pin(async move {
+            let engine_actor = erpx_people_payroll_server::public::calendar_shift_reschedule::RosterRescheduleActor {
+                company_id: actor.company_id.clone(),
+                user_id: actor.user_id.clone(),
+                role: actor.role.clone(),
+                branch_id: actor.branch_id.clone(),
+                department_id: actor.department_id.clone(),
+                beta: actor.beta,
+                permissions: actor.permissions.clone(),
+            };
+            let input = erpx_people_payroll_server::public::calendar_shift_reschedule::RosterShiftRescheduleInput {
+                id: shift.id.clone(),
+                expected_version: shift.expected_version,
+                date: shift.date.clone(),
+                start_time: shift.start_time.clone(),
+                end_time: shift.end_time.clone(),
+                reason: shift.reason.clone(),
+            };
+            let receipt = erpx_people_payroll_server::public::calendar_shift_reschedule::reschedule_roster_shift_on(connection, &engine_actor, &input, now).await?;
+            Ok(
+                erpx_collaboration_server::public::calendar_post_http::CalendarCommandReceipt {
+                    id: receipt.id,
+                    version: receipt.version,
+                    status: receipt.status,
+                    warnings: receipt.warnings,
+                },
+            )
+        })
+    }
+}
+
+/// People-payroll run read adapted to the collaboration
+/// `ClearancePayrollAccess` port: converts the calendar actor
+/// 1:1 into `PayrollReadActor` (expiry threaded by the session
+/// actor port, OC755 §4) and delegates to
+/// `require_payroll_run_access_on` on the caller's connection.
+/// Business errors pass through; a missing expiry fact or an
+/// invalid typed id fails closed unavailable.
+struct PeoplePayrollRunAccessChecker;
+
+impl erpx_collaboration_server::public::calendar_http::ClearancePayrollAccess
+    for PeoplePayrollRunAccessChecker
+{
+    fn require_payroll_run_access<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a erpx_collaboration_server::public::calendar_http::CalendarActor,
+        run_id: &'a str,
+        now: i64,
+    ) -> erpx_collaboration_server::public::calendar_http::CalendarTaskPortFuture<'a, ()> {
+        Box::pin(async move {
+            fn unavailable() -> BusinessError {
+                erpx_collaboration_server::public::calendar_http::command_unavailable()
+            }
+            let read_actor =
+                erpx_people_payroll_server::public::payroll_summary::PayrollReadActor {
+                    company_id: CompanyId::new(actor.company_id.clone())
+                        .map_err(|_| unavailable())?,
+                    branch_id: actor
+                        .branch_id
+                        .clone()
+                        .map(RecordId::new)
+                        .transpose()
+                        .map_err(|_| unavailable())?,
+                    department_id: actor
+                        .department_id
+                        .clone()
+                        .map(RecordId::new)
+                        .transpose()
+                        .map_err(|_| unavailable())?,
+                    permissions: actor.permissions.clone(),
+                    expires_at: actor.expires_at.ok_or_else(unavailable)?,
+                };
+            erpx_people_payroll_server::public::payroll_run::require_payroll_run_access_on(
+                connection,
+                &read_actor,
+                run_id,
+                TimestampMillis::new(now),
+            )
+            .await
+        })
+    }
+}
+
+/// Finance journal read adapted to the collaboration
+/// `ClearanceJournalAccess` port: converts the calendar actor
+/// 1:1 into the typed `FinanceActor` and delegates to
+/// `require_journal_exists_on` on the caller's connection, discarding
+/// the witness-bound detail. Business errors pass through;
+/// persistence and conversion failures fail closed unavailable.
+///
+/// B3 FLAG (OC755 §7): `require_journal_exists_on` is stricter than the
+/// TS `journalDetail` — its ancestry fence 404s non-manual root
+/// journals (e.g. payroll-posted/system). Completion is refused,
+/// never wrongly admitted; a generic finance existence fn was not
+/// sketched in OC755, so this binds `require_journal_exists_on` as-is.
+struct FinanceJournalAccessChecker;
+
+impl erpx_collaboration_server::public::calendar_http::ClearanceJournalAccess
+    for FinanceJournalAccessChecker
+{
+    fn require_journal_access<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a erpx_collaboration_server::public::calendar_http::CalendarActor,
+        journal_id: &'a str,
+        _now: i64,
+    ) -> erpx_collaboration_server::public::calendar_http::CalendarTaskPortFuture<'a, ()> {
+        Box::pin(async move {
+            fn unavailable() -> BusinessError {
+                erpx_collaboration_server::public::calendar_http::command_unavailable()
+            }
+            let finance_actor = erpx_finance_server::public::FinanceActor {
+                user_id: UserId::new(actor.user_id.clone()).map_err(|_| unavailable())?,
+                holding_id: HoldingId::new(actor.holding_id.clone().ok_or_else(unavailable)?)
+                    .map_err(|_| unavailable())?,
+                company_id: CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?,
+                assignment_id: AssignmentId::new(
+                    actor.assignment_id.clone().ok_or_else(unavailable)?,
+                )
+                .map_err(|_| unavailable())?,
+            };
+            let id = RecordId::new(journal_id.to_owned()).map_err(|_| unavailable())?;
+            let _detail = erpx_finance_server::public::journal_detail::require_journal_exists_on(
+                connection,
+                &finance_actor,
+                &id,
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(business) => business,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+            Ok(())
+        })
+    }
+}
+
+/// Records linked-request + People spending-pool facts for the
+/// finance invoice payment-flow facade, bound 1:1 on the caller's
+/// connection (the two facts Finance cannot read itself).
+struct CalendarInvoiceExternalFacts;
+
+impl erpx_finance_server::public::invoice_payment_flow::InvoicePaymentExternalFactsPort
+    for CalendarInvoiceExternalFacts
+{
+    fn invoice_request<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        source_id: Option<&'a str>,
+        _now: TimestampMillis,
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::InvoiceRequestFact>,
+        BusinessError,
+    > {
+        Box::pin(async move {
+            let fact = erpx_records_server::public::flow_routing_request::read_definitions_request(
+                connection,
+                &actor.company_id,
+                source_id,
+            )
+            .await?;
+            Ok(fact.map(
+                |fact| erpx_workflow_server::public::flow_resolution::InvoiceRequestFact {
+                    requester_user_id: fact.requester_user_id,
+                    created_by: fact.created_by,
+                    approval_json: fact.approval_json,
+                },
+            ))
+        })
+    }
+
+    fn invoice_spending_users<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        role: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+        Box::pin(async move {
+            erpx_people_payroll_server::public::spending_users::spending_user_ids(
+                connection,
+                &actor.company_id,
+                branch_id,
+                department_id,
+                role,
+                now,
+            )
+            .await
+        })
+    }
+}
+
+/// Finance invoice flow read adapted to the collaboration
+/// `ClearanceInvoiceAccess` port: converts the calendar actor
+/// 1:1 into `FlowResolutionActor` and delegates to
+/// `resolve_invoice_payment_flow` (which binds
+/// `PgFinanceInvoiceFlowGuard` itself), discarding the outcome —
+/// clearance needs existence/visibility, not treasury `can_act`
+/// (blocker B4). Business errors pass through (404
+/// `FLOW_NOT_FOUND`, 503 fence); persistence fails closed.
+struct FinanceInvoiceAccessChecker;
+
+impl erpx_collaboration_server::public::calendar_http::ClearanceInvoiceAccess
+    for FinanceInvoiceAccessChecker
+{
+    fn require_invoice_access<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        actor: &'a erpx_collaboration_server::public::calendar_http::CalendarActor,
+        invoice_id: &'a str,
+        now: i64,
+    ) -> erpx_collaboration_server::public::calendar_http::CalendarTaskPortFuture<'a, ()> {
+        Box::pin(async move {
+            fn unavailable() -> BusinessError {
+                erpx_collaboration_server::public::calendar_http::command_unavailable()
+            }
+            let flow_actor = erpx_workflow_server::public::flow_resolution::FlowResolutionActor {
+                user_id: actor.user_id.clone(),
+                company_id: actor.company_id.clone(),
+                assignment_id: actor.assignment_id.clone().ok_or_else(unavailable)?,
+                role: actor.role.clone().ok_or_else(unavailable)?,
+                branch_id: actor.branch_id.clone(),
+                department_id: actor.department_id.clone(),
+                has_inventory_read: actor.has_permission("inventory.read"),
+                has_commerce_read: actor.has_permission("commerce.read"),
+                has_leave_evidence_read: actor.has_permission("leave.evidence.read"),
+                has_authority_context: actor.authority,
+                session_id: actor.session_id.clone(),
+                authority_revision: actor.revision,
+                assignment_version: actor.assignment_version,
+                role_revision: actor.role_revision,
+                identity_version: actor.identity_version,
+                emergency_until: actor.emergency_until,
+                hr_appointment_version: actor.hr_appointment_version,
+                permissions: Some(actor.permissions.clone()),
+                display_name: actor.snapshot_name.clone(),
+            };
+            let _outcome =
+                erpx_finance_server::public::invoice_payment_flow::resolve_invoice_payment_flow(
+                    connection,
+                    &flow_actor,
+                    invoice_id,
+                    TimestampMillis::new(now),
+                    &CalendarInvoiceExternalFacts,
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(business) => business,
+                    PgTransactionError::Persistence(_) => unavailable(),
+                })?;
+            Ok(())
+        })
+    }
+}
+
+/// Merge every ready native lane router into the private API router.
+///
+/// `pools[0]` is the control plane; `pools[i + 1]` is the pool for
+/// `config.holdings[i]`. Each lane resolves a request by its exact
+/// `(Host, holding_slug)` target, so one Holding can never read another
+/// Holding's database.
+pub fn mount(
+    mut router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    if pools.len() != config.holdings.len() + 1 {
+        return Err("PRIVATE_API_NATIVE_LANE_POOL_MISMATCH");
+    }
+
+    // People & Payroll lane 6: calendar availability leave days.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_lane_6::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_lane_6::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LANE6_INVALID")?,
+    );
+
+    // People & Payroll lane 9: person-image evidence.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_lane_9::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_lane_9::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LANE9_INVALID")?,
+    );
+
+    use erpx_people_payroll_server::public::native_pay_group_options::{
+        PayGroupOptionsTarget, router as pay_group_options_router,
+    };
+    router = router.merge(
+        pay_group_options_router(
+            config
+                .holdings
+                .iter()
+                .zip(&pools[1..])
+                .map(|(holding, pool)| {
+                    (
+                        PayGroupOptionsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pool.clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAY_GROUP_OPTIONS_INVALID")?,
+    );
+
+    // Identity & Access lane 11: IAM person identity reads.
+    router = router.merge(
+        erpx_identity_access_server::public::native_lane_11::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_identity_access_server::public::native_lane_11::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_IDENTITY_LANE11_INVALID")?,
+    );
+
+    // Identity & Access lane 12: people template attributes.
+    router = router.merge(
+        erpx_identity_access_server::public::native_lane_12::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_identity_access_server::public::native_lane_12::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_IDENTITY_LANE12_INVALID")?,
+    );
+
+    // Identity: private-file denial authority witness.
+    router = router.merge(
+        erpx_identity_access_server::public::private_file_denial_http::private_file_denial_http_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_identity_access_server::public::private_file_denial_http::PrivateFileDenialHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: std::sync::Arc::new(
+                            crate::private_file_denial::PrivateFileDenialBackend::new(
+                                pools[i + 1].clone(),
+                            ),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_IDENTITY_PRIVATE_FILE_DENIAL_INVALID")?,
+    );
+
+    // Identity: Control read-plan port (caller executes on its own Control unit).
+    router = router.merge(
+        erpx_identity_access_server::public::control_read_plan::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    erpx_identity_access_server::public::control_read_plan::ControlReadTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_IDENTITY_CONTROL_READ_PLAN_INVALID")?,
+    );
+
+    // Commerce lane 13: entrypoint identity facts.
+    router = router.merge(
+        erpx_commerce_server::public::native_lane_13::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commerce_server::public::native_lane_13::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCE_LANE13_INVALID")?,
+    );
+
+    // Commerce lane 14: workflow order reads.
+    router = router.merge(
+        erpx_commerce_server::public::native_lane_14::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commerce_server::public::native_lane_14::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCE_LANE14_INVALID")?,
+    );
+
+    // Commerce: executing owner reads (read-execute). The TypeScript
+    // commerce read bridge (nativeCommerceReadFirst/All) posts only typed
+    // kinds here; without this mount every such read falls through to a
+    // plain 404 and surfaces as COMMERCE_READ_FAILED.
+    router = router.merge(
+        erpx_commerce_server::public::native_commerce_read_exec::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commerce_server::public::native_commerce_read_exec::CommerceReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID")?,
+    );
+
+    // PMS lane 19: guest-account finance evidence.
+    router = router.merge(
+        erpx_pms_server::public::native_lane_19::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pms_server::public::native_lane_19::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_LANE19_INVALID")?,
+    );
+
+    // PMS lane 20: property readiness facts.
+    router = router.merge(
+        erpx_pms_server::public::native_lane_20::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pms_server::public::native_lane_20::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_LANE20_INVALID")?,
+    );
+
+    // Account profile read (Control pool).
+    router = router.merge(
+        erpx_identity_access_server::public::account_profile_read::account_profile_read_router(
+            config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    erpx_identity_access_server::public::account_profile_read::AccountProfileReadTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        reader: std::sync::Arc::new(
+                            erpx_identity_access_server::public::account_profile_read::PgAccountProfileReader::new(
+                                pools[0].clone(),
+                            ),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ACCOUNT_PROFILE_INVALID")?,
+    );
+
+    // Manufacturing production accounting-profile read.
+    router = router.merge(
+        erpx_manufacturing_server::public::production_profiles_http::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_manufacturing_server::public::production_profiles_http::ProductionProfilesTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MANUFACTURING_PRODUCTION_PROFILES_INVALID")?,
+    );
+
+    // Product-only usage does not apply to a Holding-only deployment.
+    let product_hosts = config.product_hosts();
+    if !product_hosts.is_empty() {
+        router = router.merge(
+            erpx_platform_administration_server::public::native_platform_usage::platform_usage_router_for_hosts(
+                product_hosts,
+                erpx_platform_administration_server::public::native_platform_usage::shared_reader(
+                    pools[0].clone(),
+                ),
+            )
+            .map_err(|_| "PRIVATE_API_PLATFORM_USAGE_INVALID")?,
+        );
+    }
+
+    // PMS home hotel-metrics read.
+    router = router.merge(
+        erpx_pms_server::public::home_metrics::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pms_server::public::home_metrics::HomeMetricsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_HOME_METRICS_INVALID")?,
+    );
+
+    // Files lane 22: work evidence reads.
+    router = router.merge(
+        erpx_files_server::public::native_lane_22::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_files_server::public::native_lane_22::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FILES_LANE22_INVALID")?,
+    );
+
+    // Organization lane 23: directory hierarchy facts.
+    router = router.merge(
+        erpx_organization_server::public::native_lane_23::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_organization_server::public::native_lane_23::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ORGANIZATION_LANE23_INVALID")?,
+    );
+
+    // POS lane 25: executive transaction evidence.
+    router = router.merge(
+        erpx_pos_server::public::native_lane_25::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pos_server::public::native_lane_25::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_POS_LANE25_INVALID")?,
+    );
+
+    // Legal lane 26: executed-copy reads.
+    router = router.merge(
+        erpx_legal_server::public::native_lane_26::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_legal_server::public::native_lane_26::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_LEGAL_LANE26_INVALID")?,
+    );
+
+    // Projects lane 27: actuals list. The visible reads enforce the
+    // mode-aware `projects.wbs` retained-history gate in the owner reader,
+    // so the mount binds each Holding id, the shared catalogue and the
+    // resolved purchase mode.
+    let projects_catalogue = Arc::new(
+        erpx_commercial_server::public::purchases::current_package_catalogue()
+            .map_err(|_| "PRIVATE_API_PROJECTS_LANE27_INVALID")?,
+    );
+    let projects_purchase_mode = crate::projects::project_actuals_purchase_mode()
+        .map_err(|_| "PRIVATE_API_PROJECTS_LANE27_INVALID")?;
+    router = router.merge(
+        erpx_projects_server::public::native_lane_27::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_projects_server::public::native_lane_27::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            holding_id: holding.registration.holding_id.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            projects_catalogue,
+            projects_purchase_mode,
+        )
+        .map_err(|_| "PRIVATE_API_PROJECTS_LANE27_INVALID")?,
+    );
+
+    // Sales lane 30: customer note projections.
+    router = router.merge(
+        erpx_sales_server::public::native_lane_30::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_sales_server::public::native_lane_30::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_SALES_LANE30_INVALID")?,
+    );
+
+    // Sales price-list SSR reads use the registered Holding's writer pool.
+    router = router.merge(
+        erpx_sales_server::public::native_lane_30::price_list_router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_sales_server::public::native_lane_30::PriceListTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_SALES_PRICE_LIST_READ_INVALID")?,
+    );
+
+    // Learning lane 31: evidence detail.
+    router = router.merge(
+        erpx_learning_server::public::native_lane_31::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_learning_server::public::native_lane_31::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_LEARNING_LANE31_INVALID")?,
+    );
+
+    // Benefits lane 32: released payroll inputs.
+    router = router.merge(
+        erpx_benefits_server::public::native_lane_32::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_benefits_server::public::native_lane_32::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BENEFITS_LANE32_INVALID")?,
+    );
+
+    // Customer 360 native read-plan route.
+    let c360_read_targets: Vec<_> = config
+        .holdings
+        .iter()
+        .filter_map(|holding| {
+            config
+                .holding_company(&holding.registration.holding_id)
+                .map(|company_id| {
+                    erpx_customer_360_server::public::native_360_read_http::Customer360ReadPlanTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        company_id: company_id.as_str().to_owned(),
+                    }
+                })
+        })
+        .collect();
+    if !c360_read_targets.is_empty() {
+        router = router.merge(
+            erpx_customer_360_server::public::native_360_read_http::router_for_holdings(
+                c360_read_targets,
+            )
+            .map_err(|_| "PRIVATE_API_CUSTOMER_360_READ_PLAN_INVALID")?,
+        );
+    }
+
+    // Customer 360 metric read-execute route (autocommit pair). The
+    // TypeScript executive-metric bridge posts only the two allow-listed
+    // timeline-metric kinds here; the planner statement executes on the
+    // Holding pool in Rust and returns typed {label, value} rows.
+    router = router.merge(
+        erpx_customer_360_server::public::native_360_read_exec::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_customer_360_server::public::native_360_read_exec::Customer360MetricReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_CUSTOMER_360_READ_EXECUTE_INVALID")?,
+    );
+
+    // Benefits: native settlement event history.
+    router = router.merge(
+        erpx_benefits_server::public::native_settlement_events::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_benefits_server::public::native_settlement_events::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BENEFITS_SETTLEMENT_EVENTS_INVALID")?,
+    );
+
+    // Runtime lane 33: holding-binding reads (Control database).
+    router = router.merge(
+        erpx_platform_runtime_server::public::native_lane_33::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    (
+                        erpx_platform_runtime_server::public::native_lane_33::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[0].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_RUNTIME_LANE33_INVALID")?,
+    );
+
+    // Manage ERPX lane 34: beta feedback.
+    router = router.merge(
+        erpx_manage_erpx_server::public::native_lane_34::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_manage_erpx_server::public::native_lane_34::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MANAGE_ERPX_LANE34_INVALID")?,
+    );
+
+    // Records lane 35: work-report reads.
+    router = router.merge(
+        erpx_records_server::public::native_lane_35::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_records_server::public::native_lane_35::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_RECORDS_LANE35_INVALID")?,
+    );
+
+    // Planning lane 36: scoped workspace sources.
+    router = router.merge(
+        erpx_planning_server::public::native_lane_36::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_planning_server::public::native_lane_36::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PLANNING_LANE36_INVALID")?,
+    );
+
+    // Maintenance lane 36: attachment target descriptor.
+    router = router.merge(
+        erpx_maintenance_server::public::native_lane_36::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_maintenance_server::public::native_lane_36::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MAINTENANCE_LANE36_INVALID")?,
+    );
+
+    // Commercial lane 37: holding seat history.
+    router = router.merge(
+        erpx_commercial_server::public::native_lane_37::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commercial_server::public::native_lane_37::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            holding_id: holding.registration.holding_id.clone().into(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCIAL_LANE37_INVALID")?,
+    );
+
+    // Finance lane 2: invoice aging reads (public aging branch).
+    router = router.merge(
+        erpx_finance_server::public::native_lane_2::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_2::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE2_INVALID")?,
+    );
+
+    // Finance lane 3: invoice-line reads.
+    router = router.merge(
+        erpx_finance_server::public::native_lane_3::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_3::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE3_INVALID")?,
+    );
+
+    // Finance lane 4: reference-option reads.
+    router = router.merge(
+        erpx_finance_server::public::native_lane_4::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_4::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE4_INVALID")?,
+    );
+
+    // Finance lane 5: customer master reads.
+    router = router.merge(
+        erpx_finance_server::public::native_lane_5::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_5::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE5_INVALID")?,
+    );
+
+    // Finance lane 5B: record-details owned facts read.
+    router = router.merge(
+        erpx_finance_server::public::native_lane_5::record_facts_router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_5::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE5_RECORD_FACTS_INVALID")?,
+    );
+
+    // Finance lane 1: posting document preview reads. Requires the exact
+    // registered Company per Holding; skip Holdings without a configured Company.
+    let lane1_targets: Vec<_> = config
+        .holdings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, holding)| {
+            config
+                .holding_company(&holding.registration.holding_id)
+                .map(|company_id| {
+                    (
+                        erpx_finance_server::public::native_lane_1::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            company_id,
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+        })
+        .collect();
+    if !lane1_targets.is_empty() {
+        router = router.merge(
+            erpx_finance_server::public::native_lane_1::router_for_holdings(lane1_targets.clone())
+                .map_err(|_| "PRIVATE_API_FINANCE_LANE1_EXPENSE_PROJECTION_INVALID")?,
+        );
+        router = router.merge(
+            erpx_finance_server::public::native_lane_1::doc_preview_router_for_holdings(
+                lane1_targets,
+            )
+            .map_err(|_| "PRIVATE_API_FINANCE_LANE1_DOC_PREVIEW_INVALID")?,
+        );
+    }
+
+    // People & Payroll lane 8: app-entrypoint reads.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_lane_8::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_lane_8::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LANE8_INVALID")?,
+    );
+
+    // People & Payroll lane 7: legacy people-access clock.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_lane_7::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_lane_7::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LANE7_INVALID")?,
+    );
+
+    // Identity & Access lane 10: account invitation reads (Control database).
+    router = router.merge(
+        erpx_identity_access_server::public::native_lane_10::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    (
+                        erpx_identity_access_server::public::native_lane_10::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[0].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_IDENTITY_LANE10_INVALID")?,
+    );
+
+    // Collaboration lane 15: beta management facts.
+    router = router.merge(
+        erpx_collaboration_server::public::native_lane_15::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_collaboration_server::public::native_lane_15::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COLLABORATION_LANE15_INVALID")?,
+    );
+
+    // Inventory lane 17: landed-cost reads.
+    router = router.merge(
+        erpx_inventory_server::public::native_lane_17::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_inventory_server::public::native_lane_17::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_INVENTORY_LANE17_INVALID")?,
+    );
+
+    // Inventory lane 18: POS stock-availability facts.
+    router = router.merge(
+        erpx_inventory_server::public::native_lane_18::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_inventory_server::public::native_lane_18::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_INVENTORY_LANE18_INVALID")?,
+    );
+
+    // Operations lane 28: staff-level acceptance facts.
+    router = router.merge(
+        erpx_operations_server::public::native_lane_28::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_operations_server::public::native_lane_28::Lane28Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_OPERATIONS_LANE28_INVALID")?,
+    );
+
+    // Manufacturing lane 28: initial-stock and existing-posting reads.
+    router = router.merge(
+        erpx_manufacturing_server::public::native_lane_28::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_manufacturing_server::public::native_lane_28::Lane28Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MANUFACTURING_LANE28_INVALID")?,
+    );
+
+    // Marketing lane 40: workspace candidate and attribution reads.
+    router = router.merge(
+        erpx_marketing_server::public::native_lane_40::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_marketing_server::public::native_lane_40::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MARKETING_LANE40_INVALID")?,
+    );
+
+    // Billing lane 38: executive snapshot watermarks.
+    router = router.merge(
+        erpx_billing_server::public::native_lane_38::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_billing_server::public::native_lane_38::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BILLING_LANE38_INVALID")?,
+    );
+
+    // Brand lane 39: workspace-choice publication reads.
+    router = router.merge(
+        erpx_brand_server::public::native_lane_39::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_brand_server::public::native_lane_39::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BRAND_LANE39_INVALID")?,
+    );
+
+    // Brand lane 39: executive evidence search.
+    router = router.merge(
+        erpx_brand_server::public::native_lane_39::evidence_router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_brand_server::public::native_lane_39::EvidenceTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BRAND_LANE39_EVIDENCE_INVALID")?,
+    );
+
+    // Brand executive metric: owner-executed RD_METRIC_* reads (lane877 handler).
+    router = router.merge(
+        erpx_brand_server::public::native_brand_metric::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_brand_server::public::native_brand_metric::MetricTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BRAND_METRIC_INVALID")?,
+    );
+
+    // Ecommerce lane 39: workspace list reads.
+    router = router.merge(
+        erpx_ecommerce_server::public::native_lane_39::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_ecommerce_server::public::native_lane_39::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ECOMMERCE_LANE39_INVALID")?,
+    );
+
+    // Organization lane 24: structural and evaluation reference reads.
+    router = router.merge(
+        erpx_organization_server::public::native_lane_24::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_organization_server::public::native_lane_24::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ORGANIZATION_LANE24_INVALID")?,
+    );
+
+    // Collaboration lane 16: sent-notice reads. The owner requires the exact
+    // registered Company per Holding; skip Holdings without a configured Company.
+    let lane16_targets: Vec<_> = config
+        .holdings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, holding)| {
+            config
+                .holding_company(&holding.registration.holding_id)
+                .map(|company_id| {
+                    (
+                        erpx_collaboration_server::public::native_lane_16::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            company_id,
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+        })
+        .collect();
+    if !lane16_targets.is_empty() {
+        router = router.merge(
+            erpx_collaboration_server::public::native_lane_16::router_for_holdings(lane16_targets)
+                .map_err(|_| "PRIVATE_API_COLLABORATION_LANE16_INVALID")?,
+        );
+    }
+
+    // Work projection lane 29: calendar owner reads.
+    router = router.merge(
+        erpx_work_projection_server::public::native_lane_29::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_work_projection_server::public::native_lane_29::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_WORK_PROJECTION_LANE29_INVALID")?,
+    );
+
+    // Files lane 21: commercial storage-reconciliation usage facts.
+    router = router.merge(
+        erpx_files_server::public::native_lane_21::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_files_server::public::native_lane_21::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FILES_LANE21_INVALID")?,
+    );
+
+    // Records lane 35 wave 2: owner-scope attachment read.
+    router = router.merge(
+        erpx_records_server::public::native_lane_35::owner_scope_router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_records_server::public::native_lane_35::OwnerScopeTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_RECORDS_LANE35_OWNER_SCOPE_INVALID")?,
+    );
+
+    // Work Projection calendar reads: owner SELECTs on the caller Holding.
+    router = router.merge(
+        erpx_work_projection_server::public::calendar_read_http::calendar_read_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_work_projection_server::public::calendar_read_http::CalendarReadHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_work_projection_server::public::calendar_read_http::PgCalendarReadBackend::new([(
+                                holding.registration.slug.clone(),
+                                pools[i + 1].clone(),
+                            )]),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_WORK_CALENDAR_READ_INVALID")?,
+    );
+
+    // Collaboration: calendar GET reads and POST commands
+    // (announcements, appointment invitations, the appointment
+    // lifecycle slice, and preparation-task / roster-shift kinds).
+    // One owner-local backend per Holding over the Holding pool with
+    // session-backed actor resolution, bound with the registered
+    // Holding id via `with_purchase_holding` so the manual purchase
+    // boundary can attach in non-disabled modes.
+    // Product stamp per registered host kind (retained
+    // `productHostForHost`): the Holding host is no product host, so
+    // `Other`; a registered `people` product origin for the same
+    // Holding keeps `People`, which 404s announcement/appointment
+    // actions exactly as retained. The appointments route and the
+    // POST catch-all are gateway-flipped (templates in
+    // `scripts/local/native-api-paths.json`).
+    {
+        let mut calendar_targets = Vec::new();
+        let mut calendar_post_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_CALENDAR_CONFIGURATION_INVALID")?,
+            );
+            let actors = Arc::new(
+                erpx_collaboration_server::public::calendar_http::SessionCalendarActorPort::new(
+                    Arc::new(
+                        erpx_collaboration_server::public::calendar_http::HoldingCalendarIdentityPort::new(
+                            authorizer,
+                            (*config.account_policy()).clone(),
+                        ),
+                    ),
+                    &holding.host,
+                    &holding.registration.slug,
+                    None,
+                )
+                .map_err(|_| "PRIVATE_API_CALENDAR_CONFIGURATION_INVALID")?,
+            );
+            let backend = Arc::new(
+                erpx_collaboration_server::public::calendar_http::CalendarBackend::new(
+                    pools[i + 1].clone(),
+                    actors,
+                    Arc::new(SystemAccountClock),
+                )
+                .with_purchase_holding(holding.registration.holding_id.clone())
+                .with_task_ports(Arc::new(
+                    erpx_collaboration_server::public::calendar_http::CollaborationTaskPorts::default()
+                        .with_clearance_attachment_binder(Arc::new(
+                            erpx_files_server::public::clearance_evidence::FilesClearanceAttachmentBinder,
+                        ))
+                        .with_roster_shift_rescheduler(Arc::new(
+                            PeoplePayrollRosterShiftRescheduler,
+                        ))
+                        .with_clearance_payroll_access(Arc::new(
+                            PeoplePayrollRunAccessChecker,
+                        ))
+                        .with_clearance_journal_access(Arc::new(
+                            FinanceJournalAccessChecker,
+                        ))
+                        .with_clearance_invoice_access(Arc::new(
+                            FinanceInvoiceAccessChecker,
+                        )),
+                )),
+            );
+            calendar_targets.push(
+                erpx_collaboration_server::public::calendar_http::CalendarHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: backend.clone(),
+                },
+            );
+            calendar_post_targets.push(
+                erpx_collaboration_server::public::calendar_post_http::CalendarPostTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    product:
+                        erpx_collaboration_server::public::calendar_post_http::CalendarProduct::Other,
+                    backend: backend.clone(),
+                },
+            );
+            for product in config.account_policy().products.iter().filter(|product| {
+                product.audience == "people"
+                    && product.holding_id == holding.registration.holding_id
+            }) {
+                calendar_post_targets.push(
+                    erpx_collaboration_server::public::calendar_post_http::CalendarPostTarget {
+                        host: product.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", product.host),
+                        product:
+                            erpx_collaboration_server::public::calendar_post_http::CalendarProduct::People,
+                        backend: backend.clone(),
+                    },
+                );
+            }
+        }
+        if !calendar_targets.is_empty() {
+            router = router.merge(
+                erpx_collaboration_server::public::calendar_http::calendar_router(calendar_targets)
+                    .map_err(|_| "PRIVATE_API_CALENDAR_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !calendar_post_targets.is_empty() {
+            router = router.merge(
+                erpx_collaboration_server::public::calendar_post_http::calendar_post_router(
+                    calendar_post_targets,
+                )
+                .map_err(|_| "PRIVATE_API_CALENDAR_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
+
+    // Workflow lane 32: inbox failed-metrics read.
+    router = router.merge(
+        erpx_workflow_server::public::native_lane_32::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_workflow_server::public::native_lane_32::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_WORKFLOW_LANE32_INVALID")?,
+    );
+
+    // Marketing: active public form source read.
+    router = router.merge(
+        erpx_marketing_server::public::public_form_source::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_marketing_server::public::public_form_source::PublicFormTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_FORM_INVALID")?,
+    );
+
+    // PMS: import batch list read.
+    router = router.merge(
+        erpx_pms_server::public::import_batches::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pms_server::public::import_batches::ImportBatchTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_IMPORT_BATCHES_INVALID")?,
+    );
+
+    // People & Payroll: people-directory list read.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_people_list::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_people_list::PeopleListTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_LIST_INVALID")?,
+    );
+
+    // Talent: application detail read.
+    let talent_purchases = std::sync::Arc::new(
+        crate::talent_lifecycle::TalentDetailPurchaseResolver::new()
+            .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
+    );
+    router = router.merge(
+        erpx_talent_server::public::native_talent_detail::router_for_holdings_with_purchases(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_talent_server::public::native_talent_detail::TalentDetailTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            talent_purchases,
+        )
+        .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
+    );
+
+    // Finance: browser owner-write envelope. The same registered Holding
+    // targets as the command-plan read, with the ledger-preserving backend.
+    router = router.merge(
+        erpx_finance_server::public::finance_owner_write_http::owner_write_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_finance_server::public::finance_owner_write_http::FinanceOwnerWriteTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            crate::finance_owner_write::FinanceOwnerWriteBackendImpl::new(
+                                pools[i + 1].clone(),
+                            ),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_OWNER_WRITE_INVALID")?,
+    );
+
+    // Ecommerce: listing-evidence command-plan reads. Same registered
+    // Holding targets as the Finance command-plan read; planning is pure
+    // (no backend, no execution), so no pool is bound.
+    router = router.merge(
+        erpx_ecommerce_server::public::ecommerce_command_plan_http::ecommerce_command_plan_router(
+            config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    erpx_ecommerce_server::public::ecommerce_command_plan_http::EcommerceCommandPlanTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ECOMMERCE_COMMAND_PLAN_INVALID")?,
+    );
+
+    // Finance: payments list read. One backend per registered Holding; the
+    // session, `finance.read`, the `finance.banking` purchase and the
+    // serializable downstream lock are rechecked inside the Holding unit.
+    {
+        let catalogue = Arc::new(
+            erpx_commercial_server::public::purchases::current_package_catalogue()
+                .map_err(|_| "PRIVATE_API_FINANCE_PAYMENTS_LIST_INVALID")?,
+        );
+        let purchase_mode =
+            crate::finance_journal_detail::finance_purchase_mode(config.environment())
+                .map_err(|_| "PRIVATE_API_FINANCE_PAYMENTS_LIST_INVALID")?;
+        let mut targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_FINANCE_PAYMENTS_LIST_INVALID")?,
+            );
+            targets.push(
+                erpx_finance_server::public::payments_list_http::FinancePaymentsListHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(crate::finance_payments_list::FinancePaymentsListBackend {
+                        policy: config.account_policy(),
+                        scopes: Arc::new(
+                            crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders,
+                        ),
+                        authorizer,
+                        holding: holding.registration.holding_id.clone(),
+                        catalogue: catalogue.clone(),
+                        clock: Arc::new(SystemAccountClock),
+                        purchase_mode,
+                    }),
+                },
+            );
+        }
+        if !targets.is_empty() {
+            router = router.merge(
+                erpx_finance_server::public::payments_list_http::finance_payments_list_http_router(
+                    targets,
+                )
+                .map_err(|_| "PRIVATE_API_FINANCE_PAYMENTS_LIST_INVALID")?,
+            );
+        }
+    }
+
+    // Collaboration: browser native command envelope.
+    router = router.merge(
+        erpx_collaboration_server::public::native_command::collaboration_native_command_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        Arc::new(
+                            erpx_collaboration_server::public::native_command::PgCollaborationNativeBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SystemAccountClock),
+                            ),
+                        ) as Arc<
+                            dyn erpx_collaboration_server::public::native_command::NativeCommandHttpBackend,
+                        >,
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COLLABORATION_NATIVE_COMMAND_INVALID")?,
+    );
+
+    // Workflow: browser native command envelope.
+    router = router.merge(
+        erpx_workflow_server::public::native_command::native_command_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_workflow_server::public::native_command::NativeCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(WorkflowNativeCommandBackend::new(pools[i + 1].clone())),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_WORKFLOW_NATIVE_COMMAND_INVALID")?,
+    );
+
+    // PMS: workflow-compatible command ledger.
+    router = router.merge(
+        crate::pms_owner_write::command_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_COMMAND_LEDGER_INVALID")?,
+    );
+
+    // Marketing: workflow-compatible native command commit.
+    router = router.merge(
+        erpx_marketing_server::public::native_commit_http::native_commit_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_marketing_server::public::native_commit_http::NativeCommitTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_marketing_server::public::native_commit_postgres::PgMarketingCommitBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SystemAccountClock),
+                            ),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MARKETING_NATIVE_COMMIT_INVALID")?,
+    );
+
+    // Support: ledger-only native workflow receipt. The caller verifies replay,
+    // purchase and all guard effects; the owner stores the receipt/audit/outbox
+    // in one serializable Holding unit with no business write.
+    router = router.merge(
+        erpx_support_server::public::native_command_http::native_support_command_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_support_server::public::native_command_http::NativeSupportCommandTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_support_server::public::native_command_pg::PgSupportNativeCommandBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SystemAccountClock),
+                            ),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_SUPPORT_NATIVE_COMMAND_INVALID")?,
+    );
+
+    // Legal: ledger-only native workflow receipt. The caller verifies replay,
+    // purchase and all guard effects; the owner stores the receipt/audit/outbox
+    // in one serializable Holding unit with no business write.
+    router = router.merge(
+        erpx_legal_server::public::native_command_http::native_legal_command_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    erpx_legal_server::public::native_command_http::NativeLegalCommandTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_legal_server::public::native_command_pg::PgLegalNativeCommandBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SystemAccountClock),
+                            ),
+                        ),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_LEGAL_NATIVE_COMMAND_INVALID")?,
+    );
+
+    // Platform Administration: native release command envelope.
+    router = router.merge(
+        erpx_platform_administration_server::public::release_command::native_release_command_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PLATFORM_RELEASE_COMMAND_INVALID")?,
+    );
+
+    // Finance lane 6: chart-list read.
+    router = router.merge(
+        erpx_finance_server::public::native_lane_6::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_6::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE6_INVALID")?,
+    );
+
+    // Legal: rule-impact read.
+    router = router.merge(
+        erpx_legal_server::public::native_rule_impact::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_legal_server::public::native_rule_impact::RuleImpactTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_LEGAL_RULE_IMPACT_INVALID")?,
+    );
+
+    // POS: room-charge reversal queue read.
+    router = router.merge(
+        erpx_pos_server::public::native_room_charges::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pos_server::public::native_room_charges::RoomChargeTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_POS_ROOM_CHARGES_INVALID")?,
+    );
+
+    // Commerce: order return-line read.
+    router = router.merge(
+        erpx_commerce_server::public::native_return_lines::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commerce_server::public::native_return_lines::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCE_RETURN_LINES_INVALID")?,
+    );
+
+    // Inventory: stock-transfer list read.
+    router = router.merge(
+        erpx_inventory_server::public::native_transfer_list::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_inventory_server::public::native_transfer_list::TransferTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_LIST_INVALID")?,
+    );
+
+    // Maintenance: eligible-owner option read.
+    router = router.merge(
+        erpx_maintenance_server::public::native_owner_options::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_maintenance_server::public::native_owner_options::OwnerOptionTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MAINTENANCE_OWNER_OPTIONS_INVALID")?,
+    );
+
+    // Agent: assistant source-reference read.
+    router = router.merge(
+        erpx_agent_server::public::native_assistant_sources::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_agent_server::public::native_assistant_sources::AssistantSourcesTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_AGENT_ASSISTANT_SOURCES_INVALID")?,
+    );
+
+    // Finance attachment-version guard/step were replaced by the single
+    // whole-command binding route mounted with the Files command router.
+
+    // Operations: routine-template list read.
+    router = router.merge(
+        erpx_operations_server::public::native_routines_read::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_operations_server::public::native_routines_read::TemplateReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_OPERATIONS_ROUTINES_INVALID")?,
+    );
+
+    // Ecommerce: checkout detail-link read.
+    router = router.merge(
+        erpx_ecommerce_server::public::native_detail_links::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_ecommerce_server::public::native_detail_links::DetailLinkTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ECOMMERCE_DETAIL_LINKS_INVALID")?,
+    );
+
+    // Brand: active Branch/Company management guards.
+    router = router.merge(
+        erpx_brand_server::public::native_lane_40::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_brand_server::public::native_lane_40::ManagementGuardTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_BRAND_LANE40_INVALID")?,
+    );
+
+    // Identity & Access lane 45: IAM session list read. The Account host reads
+    // the same Control session table, so it selects the first Holding slug on
+    // the Control pool while keeping an exact registered Host target.
+    let mut lane45_targets: Vec<_> = config
+        .holdings
+        .iter()
+        .map(|holding| {
+            (
+                erpx_identity_access_server::public::native_lane_45::LaneTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[0].clone(),
+            )
+        })
+        .collect();
+    if let Some(first) = config.holdings.first() {
+        lane45_targets.push((
+            erpx_identity_access_server::public::native_lane_45::LaneTarget {
+                host: config.account_host().to_owned(),
+                holding_slug: first.registration.slug.clone(),
+            },
+            pools[0].clone(),
+        ));
+    }
+    router = router.merge(
+        erpx_identity_access_server::public::native_lane_45::router_for_holdings(lane45_targets)
+            .map_err(|_| "PRIVATE_API_IDENTITY_LANE45_INVALID")?,
+    );
+
+    // Organization: native draft read.
+    router = router.merge(
+        erpx_organization_server::public::native_draft_read::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_organization_server::public::native_draft_read::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ORGANIZATION_DRAFT_READ_INVALID")?,
+    );
+
+    // Field Service: part-reservation read, one pool per Holding.
+    let field_targets = config
+        .holdings
+        .iter()
+        .map(|holding| {
+            erpx_field_service_server::public::reservation_part::FieldPartReservationTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                holding_id: holding.registration.holding_id.as_str().to_owned(),
+                origin: format!("https://{}", holding.host),
+            }
+        })
+        .collect();
+    let field_store = std::sync::Arc::new(
+        erpx_field_service_server::public::reservation_part::PgFieldPartReservationStore::for_holdings(
+            config.holdings.iter().enumerate().map(|(i, holding)| {
+                (holding.registration.holding_id.as_str().to_owned(), pools[i + 1].raw().clone())
+            }),
+        ),
+    );
+    router = router.merge(
+        erpx_field_service_server::public::reservation_part::field_part_reservation_router(
+            field_targets,
+            field_store,
+        )
+        .map_err(|_| "PRIVATE_API_FIELD_RESERVATION_PART_INVALID")?,
+    );
+
+    // Manufacturing: production order event history.
+    router = router.merge(
+        erpx_manufacturing_server::public::order_events_http::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_manufacturing_server::public::order_events_http::OrderEventsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MANUFACTURING_ORDER_EVENTS_INVALID")?,
+    );
+
+    // People & Payroll lane 10: active leave-policy settings read.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_lane_10::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_lane_9::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_LEAVE_POLICIES_INVALID")?,
+    );
+
+    // Commerce: employee-request purchase-order scope read.
+    router = router.merge(
+        erpx_commerce_server::public::native_employee_request_order::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commerce_server::public::native_employee_request_order::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCE_EMPLOYEE_ORDER_INVALID")?,
+    );
+
+    // Finance lane 7: invoice list read.
+    router = router.merge(
+        erpx_finance_server::public::native_lane_7::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_finance_server::public::native_lane_7::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_LANE7_INVALID")?,
+    );
+
+    // Projects: member roster read.
+    router = router.merge(
+        erpx_projects_server::public::project_members_http::project_members_router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    crate::project_members::target(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PROJECTS_MEMBERS_INVALID")?,
+    );
+
+    // PMS: document entrypoint and related postings.
+    router = router.merge(
+        erpx_pms_server::public::native_documents::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pms_server::public::native_documents::DocumentTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_DOCUMENTS_INVALID")?,
+    );
+
+    // Inventory: native stock-transfer detail.
+    router = router.merge(
+        erpx_inventory_server::public::native_transfer_detail::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                erpx_inventory_server::public::native_transfer_detail::TransferDetailTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_DETAIL_INVALID")?,
+    );
+
+    // Maintenance: organization-node options.
+    router = router.merge(
+        erpx_maintenance_server::public::native_org_nodes::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_maintenance_server::public::native_org_nodes::OrgNodeTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_MAINTENANCE_ORG_NODES_INVALID")?,
+    );
+
+    // POS: customer search.
+    router = router.merge(
+        erpx_pos_server::public::native_customer_search::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_pos_server::public::native_customer_search::CustomerSearchTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_POS_CUSTOMER_SEARCH_INVALID")?,
+    );
+
+    // Operations: routine-template detail read.
+    router = router.merge(
+        erpx_operations_server::public::native_routines_detail_read::router_for_holdings_with_scope(
+            config.holdings.iter().enumerate().map(|(i, holding)| (
+                erpx_operations_server::public::native_routines_detail_read::TemplateDetailTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )).collect(),
+            Arc::new(RoutineTemplateVisibilityScope),
+        ).map_err(|_| "PRIVATE_API_OPERATIONS_ROUTINE_DETAIL_INVALID")?,
+    );
+
+    // Quality: executive inspection evidence search.
+    router = router.merge(
+        erpx_quality_server::public::quality_evidence::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_quality_server::public::quality_evidence::QualityEvidenceTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_QUALITY_EVIDENCE_INVALID")?,
+    );
+
+    // Quality: committed native read (alert hold id, hold/spec existence probes).
+    router = router.merge(
+        erpx_quality_server::public::native_quality_read::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_quality_server::public::native_quality_read::NativeQualityReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_QUALITY_NATIVE_READ_INVALID")?,
+    );
+
+    // Legal wf3a13 system planner: holdings/companies are only route keys; the
+    // caller executes the returned statement on its own Holding unit.
+    router = router.merge(
+        crate::legal_wave3::legal_wave3_system(
+            Arc::new(crate::legal_wave3::LegalWave3Planner),
+            config
+                .holdings
+                .iter()
+                .map(|holding| holding.registration.holding_id.as_str().to_owned())
+                .collect(),
+            Vec::new(),
+        )
+        .map_err(|_| "PRIVATE_API_LEGAL_WAVE3_SYSTEM_INVALID")?,
+    );
+
+    // Legal: processing-status read.
+    router = router.merge(
+        erpx_legal_server::public::native_processing_status::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                erpx_legal_server::public::native_processing_status::ProcessingStatusTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_LEGAL_PROCESSING_STATUS_INVALID")?,
+    );
+
+    // Talent: executive evidence point read.
+    router = router.merge(
+        erpx_talent_server::public::native_talent_evidence::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_talent_server::public::native_talent_evidence::TalentEvidenceTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_TALENT_EVIDENCE_INVALID")?,
+    );
+
+    // Identity & Access lane 46: directory connection by id.
+    router = router.merge(
+        erpx_identity_access_server::public::native_lane_46::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_identity_access_server::public::native_lane_46::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_IDENTITY_LANE46_INVALID")?,
+    );
+
+    // Organization: Company setup-acceptance read.
+    router = router.merge(
+        erpx_organization_server::public::native_acceptance_read::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_organization_server::public::native_acceptance_read::LaneTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ORGANIZATION_ACCEPTANCE_INVALID")?,
+    );
+
+    // Organization: business-readiness read.
+    router = router.merge(
+        erpx_organization_server::public::native_r3_business_readiness::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                erpx_organization_server::public::native_r3_business_readiness::LaneTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ORGANIZATION_BUSINESS_READINESS_INVALID")?,
+    );
+
+    // People & Payroll: project worker-startup people options.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_r3_worker_people_options::router(
+            config.holdings.iter().enumerate().map(|(i, holding)| (
+                erpx_people_payroll_server::public::native_r3_worker_people_options::WorkerPeopleOptionsTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )).collect(),
+        ).map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?,
+    );
+
+    // Inventory: POS initial physical stock detail read.
+    router = router.merge(
+        erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                erpx_inventory_server::public::native_r3_initial_stock_detail::DetailTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_INVENTORY_INITIAL_STOCK_DETAIL_INVALID")?,
+    );
+
+    // These Operations lanes require a Company scope. Session-only deployments
+    // have no targets, so their routes stay absent.
+    let operations_targets: Vec<_> = config
+        .holdings
+        .iter()
+        .enumerate()
+        .filter_map(|(index, holding)| {
+            config
+                .holding_company(&holding.registration.holding_id)
+                .map(|company| (index, holding, company))
+        })
+        .collect();
+    if !operations_targets.is_empty() {
+        use erpx_operations_server::public::{
+            native_r3_handover_ack, native_r3_handover_ack_write, native_staff_settings,
+        };
+
+        router = router.merge(
+            native_r3_handover_ack::router_for_holdings(
+                operations_targets
+                    .iter()
+                    .map(|(index, holding, company)| {
+                        (
+                            native_r3_handover_ack::AckTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                company_id: company.clone(),
+                            },
+                            pools[*index + 1].clone(),
+                        )
+                    })
+                    .collect(),
+            )
+            .map_err(|_| "PRIVATE_API_OPERATIONS_HANDOVER_ACK_INVALID")?,
+        );
+
+        // The writer and command ledger use the same registered Holding pool.
+        router = router.merge(
+            native_r3_handover_ack_write::router_for_holdings(
+                operations_targets
+                    .iter()
+                    .map(|(index, holding, company)| {
+                        (
+                            native_r3_handover_ack_write::AckWriteTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                company_id: company.clone(),
+                                origin: format!("https://{}", holding.host),
+                            },
+                            pools[*index + 1].clone(),
+                        )
+                    })
+                    .collect(),
+                Arc::new(
+                    crate::operations::native_handover_ack::PgAckCommandLedger::new(
+                        operations_targets.iter().map(|(index, holding, company)| {
+                            (
+                                (company.clone(), holding.registration.slug.clone()),
+                                pools[*index + 1].clone(),
+                            )
+                        }),
+                    ),
+                ),
+            )
+            .map_err(|_| "PRIVATE_API_OPERATIONS_HANDOVER_ACK_WRITE_INVALID")?,
+        );
+
+        let mut staff_settings_targets = Vec::new();
+        let mut staff_settings_authorities = Vec::new();
+        for (index, holding, company) in operations_targets {
+            let company = CompanyId::new(company)
+                .map_err(|_| "PRIVATE_API_OPERATIONS_STAFF_SETTINGS_INVALID")?;
+            let policy = config.account_policy();
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[index + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*policy).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_OPERATIONS_STAFF_SETTINGS_INVALID")?,
+            );
+            let key = (holding.host.clone(), holding.registration.slug.clone());
+            staff_settings_targets.push((
+                native_staff_settings::StaffSettingsTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                },
+                pools[index + 1].clone(),
+            ));
+            staff_settings_authorities.push((
+                key,
+                authorizer,
+                policy,
+                holding.registration.holding_id.clone(),
+                company,
+            ));
+        }
+        router = router.merge(
+            native_staff_settings::router_for_holdings_with_organization(
+                staff_settings_targets,
+                Arc::new(crate::staff_settings::StaffSettingsAuthorityImpl::new(
+                    staff_settings_authorities,
+                )),
+                Arc::new(crate::staff_settings::OrganizationStaffSettingsPort),
+            )
+            .map_err(|_| "PRIVATE_API_OPERATIONS_STAFF_SETTINGS_INVALID")?,
+        );
+    }
+
+    // Operations: native guided-intake GET/POST. One serializable Holding unit
+    // per request carries authority, provider, reservation and completion.
+    if let Some(authority) = crate::guided_intake::authority(config, pools[0].clone(), &pools[1..])?
+    {
+        router = router.merge(
+            authority
+                .router()
+                .map_err(|_| "PRIVATE_API_OPERATIONS_GUIDED_INTAKE_INVALID")?,
+        );
+    }
+
+    // Agent: native assistant GET/POST on the exact retained public path
+    // (N166). Authority, governance and turn SQL stay in the Agent owner.
+    router = crate::assistant::mount(router, config, pools)?;
+
+    // People & Payroll: ledger-preserving native command router. The owner
+    // executes the allow-listed statement in the Holding unit; this composition
+    // backend writes the correlated receipt/audit/outbox in the Control unit.
+    // One router carries every Holding target so the path pattern is registered
+    // once.
+    router = router.merge(
+        crate::people_payroll_axum_wave4::people_payroll_native_router_for_targets(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        Arc::new(crate::people_payroll_axum_wave4::PeoplePayrollNativeBackend::new(
+                            pools[i + 1].clone(),
+                            pools[0].clone(),
+                            Arc::new(SystemAccountClock),
+                        )) as Arc<dyn erpx_people_payroll_server::public::native_command_http::NativeCommandHttpBackend>,
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_NATIVE_COMMAND_INVALID")?,
+    );
+
+    // PMS: hospitality setup properties read.
+    router = router.merge(
+        erpx_pms_server::public::native_r3_hospitality_setup_properties::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                erpx_pms_server::public::native_r3_hospitality_setup_properties::LaneTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_PROPERTIES_INVALID")?,
+    );
+
+    // Billing R3: platform target + Holding forecast (authority-preserving slice).
+    router = crate::billing_r3::mount(router, config, pools)?;
+
+    // People & Payroll L02: leave summary + leave-request owner routes.
+    router = crate::leave_r3::mount(router, config, pools)?;
+
+    // People & Payroll: native expenses owner routes (OC596 bridges).
+    router = crate::expenses_r3::mount(router, config, pools)?;
+
+    // People & Payroll: native overtime reads (real Pg) + commands
+    // (root create bound to Pg, gateway-pinned; command/eligibility arms
+    // fail-closed until slices C/D land; see overtime_r3).
+    router = crate::overtime_r3::mount(router, config, pools)?;
+
+    // People & Payroll: people-core reads, DORMANT (no gateway pins).
+    // pg_ports wires the same-owner subset; leave_administration stays None
+    // until composition supplies the TS company-authority + purchase wrapper
+    // (r11w03 gate), so leave/calendars keep failing closed 503.
+    router = router.merge(
+        erpx_people_payroll_server::public::native_r3_people_core::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    let ports = Arc::new(
+                        erpx_people_payroll_server::public::native_r3_people_core::PeopleCorePorts {
+                            leave_administration: None,
+                            ..erpx_people_payroll_server::public::native_r3_people_core::pg_ports(
+                                pools[i + 1].clone(),
+                            )
+                        },
+                    );
+                    erpx_people_payroll_server::public::native_r3_people_core::PeopleCoreTarget::new(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        Arc::new(
+                            erpx_people_payroll_server::public::native_r3_people_core::PgPeopleCoreRead::new(
+                                pools[i + 1].clone(),
+                            ),
+                        ),
+                    )
+                    .with_ports(ports)
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_CORE_CONFIGURATION_INVALID")?,
+    );
+
+    // People & Payroll: roster GET|POST owner routes (r15w12 ports;
+    // purchase boundary unbound in shadow/enforced modes, waiver in register).
+    router = router.merge(
+        erpx_people_payroll_server::public::native_r3_roster::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_roster::RosterTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        erpx_people_payroll_server::public::native_r3_roster::pg_roster_ports(
+                            pools[i + 1].clone(),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_ROSTER_CONFIGURATION_INVALID")?,
+    );
+
+    // People & Payroll: hire-handoffs pay-groups GET|POST consolidated
+    // owner routes (r15w17; people-core duplicate GET removed).
+    router = router.merge(
+        erpx_people_payroll_server::public::native_r3_hire_pay_groups::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_hire_pay_groups::Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        erpx_people_payroll_server::public::native_r3_hire_pay_groups::HirePayGroupsPorts::with_production_pg(
+                            pools[i + 1].clone(),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_HIRE_PAY_GROUPS_CONFIGURATION_INVALID")?,
+    );
+
+    // Files R3: sanitization attestation (authority-hardened per attestation-w25.md §6).
+    router = crate::attestation_r3::mount(router, config, pools)?;
+
+    // Files: media-publications GET/POST root (per-Holding publishers;
+    // fails closed unmounted when MinIO env is unavailable).
+    router = crate::media_r3::mount_publications(router, config, pools)?;
+
+    // Files: public publication content bytes (N491 prep; fails closed
+    // unmounted when MinIO env is unavailable).
+    router = crate::media_r3::mount_public_content(router, config, pools)?;
+
+    // Files R3: media commands + profile-media byte read + assistant GET.
+    // Full-coverage assistant backends are registered in `assistant::mount`
+    // (run above); without registration only the assistant GET stays
+    // unmounted here and every mount error fails boot. Partial coverage
+    // keeps the assistant GET in `assistant::mount`; TS serves the rest.
+    router = crate::media_r3::mount(router, config, pools)?;
+
+    // Account R3: Holding-host account preferences read+write (Control pool).
+    router = crate::account_r3::mount(router, config, pools)?;
+
+    // PMS night audit: day-close command (`night.start`/`night.resume`/
+    // `night.step`; the owner application keeps `night.step` worker-only).
+    // One target per Holding with an explicit Company, built like the
+    // sibling PMS subpath backends in `private_development_api`.
+    let mut night_audit_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+            continue;
+        };
+        let company =
+            CompanyId::new(&company).map_err(|_| "PRIVATE_API_PMS_NIGHT_AUDIT_INVALID")?;
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[i + 1].clone(),
+                holding.registration.holding_id.clone(),
+                (*config.account_policy()).clone(),
+                Arc::new(SystemAccountClock),
+                config.configured_holdings(),
+            )
+            .map_err(|_| "PRIVATE_API_PMS_NIGHT_AUDIT_INVALID")?,
+        );
+        let mut service = crate::pms::PmsService::new(
+            authorizer,
+            crate::pms::PmsConfiguration::new(holding.registration.holding_id.clone(), company),
+            Arc::new(SystemAccountClock),
+        );
+        if let Some(booking_mail) =
+            crate::pms::PmsService::<SystemAccountClock>::booking_mail_config(format!(
+                "https://{}",
+                holding.host
+            ))
+        {
+            service = service.with_booking_mail_config(booking_mail);
+        }
+        night_audit_targets.push(
+            erpx_pms_server::public::night_audit::PmsNightAuditHttpTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                origin: format!("https://{}", holding.host),
+                backend: Arc::new(crate::pms::PmsBackend::new(
+                    config.account_policy(),
+                    Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+                    Arc::new(service.with_pool(pools[i + 1].clone())),
+                )),
+            },
+        );
+    }
+    if !night_audit_targets.is_empty() {
+        router = router.merge(
+            erpx_pms_server::public::night_audit::pms_night_audit_router(night_audit_targets)
+                .map_err(|_| "PRIVATE_API_PMS_NIGHT_AUDIT_INVALID")?,
+        );
+    }
+
+    // PMS R3: hospitality setup aggregate read (r15w30).
+    {
+        let mut setup_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+                continue;
+            };
+            let company = CompanyId::new(&company)
+                .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_INVALID")?;
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_INVALID")?,
+            );
+            let resolver = Arc::new(HospitalitySetupResolver {
+                policy: config.account_policy(),
+                authorizer,
+                holding_id: holding.registration.holding_id.clone(),
+                company,
+            });
+            setup_targets.push(
+                erpx_pms_server::public::native_r3_hospitality_setup::HospitalitySetupR3Target::over_pool_wrapped(
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    pools[i + 1].clone(),
+                    resolver,
+                    Some(Arc::new(
+                        |data: &mut serde_json::Value| {
+                            erpx_work_projection_server::public::destination_links::canonical_destination_links(data)
+                        },
+                    )),
+                ),
+            );
+        }
+        if !setup_targets.is_empty() {
+            router = router.merge(
+                erpx_pms_server::public::native_r3_hospitality_setup::hospitality_setup_r3_router(
+                    setup_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_INVALID")?,
+            );
+        }
+    }
+
+    router = mount_payroll_tail_reads(
+        router,
+        config,
+        pools,
+        Arc::new(crate::people_ports::FailClosedPayrollFileRead),
+    )?;
+    router = mount_payroll_money_reads(router, config, pools)?;
+    router = mount_payroll_deferred(
+        router,
+        config,
+        pools,
+        crate::people_ports::fail_closed_composition_ports(),
+    )?;
+    router = mount_people_country_packs(router, config, pools)?;
+    router = mount_people_catchall_reads(router, config, pools)?;
+    router = mount_payroll_run_writes(router, config, pools, &|_i| {
+        crate::people_ports::fail_closed_run_write_ports(
+            crate::people_ports::fail_closed_deferred_ports(),
+        )
+    })?;
+    router = mount_people_lifecycle_writes(
+        router,
+        config,
+        pools,
+        Arc::new(crate::people_ports::FailClosedOrgGuardWrites),
+    )?;
+    router = mount_people_lifecycle_cases(
+        router,
+        config,
+        pools,
+        Arc::new(crate::people_ports::FailClosedOrgGuardCases),
+        Arc::new(crate::people_ports::FailClosedStaffOrgCases),
+        Arc::new(crate::people_ports::FailClosedNotificationCases),
+        Arc::new(crate::people_ports::FailClosedCalendarTaskCases),
+    )?;
+    router = mount_people_hire_consume(
+        router,
+        config,
+        pools,
+        Arc::new(crate::people_ports::FailClosedHireMoney),
+        Arc::new(crate::people_ports::FailClosedHireBoundary),
+    )?;
+    router = mount_people_core_writes(router, config, pools)?;
+    router = mount_people_time_entries(
+        router, config, pools,
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_time_entries::FailClosedAttachments),
+    )?;
+    router = mount_payroll_recoveries(
+        router,
+        config,
+        pools,
+        Arc::new(erpx_people_payroll_server::public::native_r3_payroll_recoveries::FailClosedMoney),
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_payroll_recoveries::FailClosedJournal,
+        ),
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_payroll_recoveries::FailClosedModule,
+        ),
+    )?;
+    router = mount_people_org_writes(router, config, pools)?;
+    router = mount_people_directory_access(
+        router, config, pools,
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_directory_access::FailClosedGrant),
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_directory_access::FailClosedRevoke),
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_directory_access::FailClosedFreshMfa),
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_directory_access::FailClosedToken),
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_directory_access::FailClosedPropose),
+    )?;
+    router = mount_people_org_drafts(
+        router,
+        config,
+        pools,
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_people_org_drafts::FailClosedRelocation,
+        ),
+        Arc::new(erpx_people_payroll_server::public::native_r3_people_org_drafts::FailClosedGpo),
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_people_org_drafts::FailClosedCancelLegacy,
+        ),
+    )?;
+    router = mount_payroll_account_mappings(router, config, pools)?;
+    router = mount_payroll_advances(
+        router,
+        config,
+        pools,
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_payroll_advances::FailClosedAdvanceNotice,
+        ),
+    )?;
+    router = mount_payment_batches(
+        router,
+        config,
+        pools,
+        Arc::new(erpx_people_payroll_server::public::native_r3_payment_batches::FailClosedJournal),
+        Arc::new(erpx_people_payroll_server::public::native_r3_payment_batches::FailClosedFile),
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_payment_batches::FailClosedStatutory,
+        ),
+        Arc::new(
+            erpx_people_payroll_server::public::native_r3_payment_batches::FailClosedFinanceStmts,
+        ),
+    )?;
+    router = mount_payroll_other_remittances(
+        router, config, pools,
+        Arc::new(erpx_people_payroll_server::public::native_r3_payroll_other_remittances::FailClosedJournal),
+        Arc::new(erpx_people_payroll_server::public::native_r3_payroll_other_remittances::FailClosedMoney),
+        Arc::new(erpx_people_payroll_server::public::native_r3_payroll_other_remittances::FailClosedBank),
+        Arc::new(erpx_people_payroll_server::public::native_r3_payroll_other_remittances::FailClosedStatutory),
+        Arc::new(erpx_people_payroll_server::public::native_r3_payroll_other_remittances::FailClosedModule),
+    )?;
+    router = mount_people_lifecycle_extras(
+        router,
+        config,
+        pools,
+        Arc::new(crate::people_ports::FailClosedTemplateAttributes),
+        Arc::new(crate::people_ports::FailClosedIamReview),
+        Arc::new(crate::people_ports::FailClosedExtrasFreshMfa),
+        Arc::new(crate::people_ports::FailClosedLifecycleReadiness),
+        Arc::new(crate::people_ports::FailClosedThaiPack),
+    )?;
+    router = mount_payroll_posting_prerequisites(
+        router,
+        config,
+        pools,
+        erpx_people_payroll_server::public::native_r3_payroll_posting_prerequisites::PostingPorts::default(),
+    )?;
+    router = mount_people_lifecycle_read(router, config, pools)?;
+    router = mount_people_org_readiness(router, config, pools)?;
+    Ok(router)
+}
+
+/// PMS hospitality-setup actor resolver (r15w30): Account proof ->
+/// sealed work context -> `SetupActorFacts` -> `mint_actor`. Read-only;
+/// source preparation is a no-op (facts reads take no authority locks).
+struct HospitalitySetupResolver {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    company: CompanyId,
+}
+
+#[derive(Clone, Copy)]
+struct HospitalitySetupSources;
+
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for HospitalitySetupSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+fn hospitality_setup_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            "PMS_SETUP_UNAVAILABLE",
+            "The hospitality setup service is unavailable.",
+        ),
+    }
+}
+
+impl erpx_pms_server::public::native_r3_hospitality_setup::SetupActorResolver
+    for HospitalitySetupResolver
+{
+    fn resolve<'a>(
+        &'a self,
+        request: &'a erpx_pms_server::public::native_r3_hospitality_setup::HospitalitySetupHttpRequest<'a>,
+    ) -> erpx_pms_server::public::native_r3_hospitality_setup::SetupActorFuture<'a> {
+        use crate::http_scope::BusinessScopeSlugs;
+        Box::pin(async move {
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                request.headers,
+            )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch, department) =
+                crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders
+                    .slugs(request.headers)?;
+            let holding = self.holding_id.clone();
+            let company = self.company.clone();
+            let facts = self
+                .authorizer
+                .execute_with_sources(
+                    request.host,
+                    inbound.into_proof(),
+                    erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest {
+                        company_id: self.company.clone(),
+                        branch_slug: branch,
+                        department_slug: department,
+                        expected: None,
+                        mutation: false,
+                    },
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: "pms.configure".into(),
+                        module: Some("pms".into()),
+                        destination: "pms".into(),
+                        api: true,
+                    },
+                    HospitalitySetupSources,
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "PMS_SETUP_SCOPE_REQUIRED",
+                                    "Choose the current authorized Company workspace.",
+                                )
+                                .into());
+                            }
+                            let workspace = current.selection().workspace();
+                            Ok(
+                                erpx_pms_server::public::native_r3_hospitality_setup::SetupActorFacts {
+                                    holding_id: current.holding_id().as_str().to_owned(),
+                                    company_id: workspace.company_id.as_str().to_owned(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    department_id: workspace
+                                        .department_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    beta: current.beta(),
+                                    permissions: current
+                                        .command_iam_metadata()
+                                        .permissions
+                                        .clone(),
+                                    expires_at_ms: current.expires_at(),
+                                },
+                            )
+                        })
+                    },
+                )
+                .await
+                .map_err(hospitality_setup_business)?;
+            erpx_pms_server::public::native_r3_hospitality_setup::mint_actor(
+                self.holding_id.as_str(),
+                self.company.as_str(),
+                facts,
+                erpx_pms_server::public::native_r3_hospitality_setup::system_now_ms(),
+            )
+        })
+    }
+}
+
+struct WorkflowNativeCommandBackend {
+    pool: DatabasePool,
+}
+
+impl WorkflowNativeCommandBackend {
+    fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+fn workflow_native_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "WORKFLOW_NATIVE_COMMAND_INVALID",
+        "Use one bounded native Workflow command.",
+    )
+}
+
+fn workflow_native_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "WORKFLOW_NATIVE_COMMAND_UNAVAILABLE",
+        "The native Workflow command is unavailable.",
+    )
+}
+
+fn workflow_native_header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> Result<&'a str, BusinessError> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(workflow_native_invalid)
+}
+
+impl erpx_workflow_server::public::native_command::NativeCommandHttpBackend
+    for WorkflowNativeCommandBackend
+{
+    fn execute<'a>(
+        &'a self,
+        request: erpx_workflow_server::public::native_command::NativeCommandHttpRequest<'a>,
+    ) -> erpx_workflow_server::public::native_command::NativeCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let company = workflow_native_header(request.headers, "x-erpx-context-company")?;
+            let actor = request
+                .headers
+                .get("x-erpx-context-user")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("system");
+            let assignment = request
+                .headers
+                .get("x-erpx-context-assignment")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            let command = request.command.clone();
+            let key = request.key.as_str().to_owned();
+            let now = if request.command.now > 0 {
+                request.command.now
+            } else {
+                SystemAccountClock.now().get()
+            };
+            let pool = self.pool.clone();
+            let company = company.to_owned();
+            let actor = actor.to_owned();
+            let assignment = assignment.to_owned();
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let command = command.clone();
+                    let key = key.clone();
+                    let actor = actor.clone();
+                    let assignment = assignment.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        erpx_workflow_server::public::native_command::execute_native_command(
+                            connection,
+                            &command,
+                            &key,
+                            &actor,
+                            &assignment,
+                            &company,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => workflow_native_unavailable(),
+                })
+        })
+    }
+}
+
+pub fn mount_payroll_tail_reads(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    payroll_file_read: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_tail_reads::PayrollFileRead,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_tail_reads::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_tail_reads::TailReadsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                        payroll_file_read.clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_TAIL_READS_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_money_reads(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_money_reads::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_money_reads::MoneyReadsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_MONEY_READS_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_deferred(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    composition_ports: erpx_people_payroll_server::public::native_r3_payroll_deferred::CompositionPorts,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_deferred::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_deferred::DeferredTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                        composition_ports.clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_DEFERRED_INVALID")?,
+    ))
+}
+
+pub fn mount_people_country_packs(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_country_packs::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_country_packs::CountryPacksTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_COUNTRY_PACKS_INVALID")?,
+    ))
+}
+
+pub fn mount_people_catchall_reads(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_catchall_reads::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_catchall_reads::CatchallReadsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_CATCHALL_READS_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_run_writes(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    run_write_ports_for: &dyn Fn(
+        usize,
+    ) -> erpx_people_payroll_server::public::native_r3_payroll_run_writes::RunWritePorts,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_run_writes::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_run_writes::RunWritesTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                        run_write_ports_for(i),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_RUN_WRITES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_lifecycle_writes(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    org: Arc<dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_writes::OrgGraphGuardPort>,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_lifecycle_writes::router_with_org_guard(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_lifecycle_writes::LifecycleTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            org,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_LIFECYCLE_WRITES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_lifecycle_cases(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    org: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::OrgGraphGuardPort,
+    >,
+    staff: Arc<dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::StaffOrganizationPort>,
+    notify: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::NotificationPort,
+    >,
+    calendar: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::CalendarTaskPort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::router_with_case_ports(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::CaseTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            org,
+            staff,
+            notify,
+            calendar,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_LIFECYCLE_CASES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_hire_consume(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    money: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_hire_consume::HireMoneyPort,
+    >,
+    boundary: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_hire_consume::HireBoundaryPort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_hire_consume::router_with_money(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_hire_consume::HireConsumeTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            money,
+            boundary,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_HIRE_CONSUME_INVALID")?,
+    ))
+}
+
+// ---------------------------------------------------------------------
+// Table D promoted slices (impl3–impl9 landed owner-local routes the
+// prep spec listed as no-route; mount+pin now applies). D39 stays
+// delete-only — no mount.
+
+pub fn mount_people_core_writes(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_core_writes::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_core_writes::CoreWritesTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_CORE_WRITES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_time_entries(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    attachments: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_time_entries::AttachmentPort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_time_entries::router_with_attachment_port(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_time_entries::TimeTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            attachments,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_TIME_ENTRIES_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_recoveries(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    money: Arc<dyn erpx_people_payroll_server::public::native_r3_payroll_recoveries::MoneyPort>,
+    journal: Arc<dyn erpx_people_payroll_server::public::native_r3_payroll_recoveries::JournalPort>,
+    module: Arc<dyn erpx_people_payroll_server::public::native_r3_payroll_recoveries::ModulePort>,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_recoveries::router_with_ports_external(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_recoveries::RecoveryTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            money,
+            journal,
+            module,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_RECOVERIES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_org_writes(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_org_writes::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_org_writes::OrgTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_ORG_WRITES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_directory_access(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    grant: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_directory_access::GrantPort,
+    >,
+    revoke: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_directory_access::RevokePort,
+    >,
+    fresh: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_directory_access::FreshMfaPort,
+    >,
+    token: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_directory_access::TokenPort,
+    >,
+    propose: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_directory_access::ProposePort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_directory_access::router_with_ports_external(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_directory_access::DirectoryTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            grant,
+            revoke,
+            fresh,
+            token,
+            propose,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_DIRECTORY_ACCESS_INVALID")?,
+    ))
+}
+
+pub fn mount_people_org_drafts(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    relocation: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_org_drafts::RelocationPort,
+    >,
+    gpo: Arc<dyn erpx_people_payroll_server::public::native_r3_people_org_drafts::GpoPort>,
+    cancel_legacy: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_org_drafts::CancelLegacyPort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_org_drafts::router_with_ports_external(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_org_drafts::DraftTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            relocation,
+            gpo,
+            cancel_legacy,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_ORG_DRAFTS_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_account_mappings(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_account_mappings::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_account_mappings::MappingTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_ACCOUNT_MAPPINGS_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_advances(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    notice: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_advances::AdvanceNoticePort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_advances::router_with_notice_port(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_advances::AdvanceTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            notice,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_ADVANCES_INVALID")?,
+    ))
+}
+
+pub fn mount_payment_batches(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    journal: Arc<dyn erpx_people_payroll_server::public::native_r3_payment_batches::JournalPort>,
+    files: Arc<dyn erpx_people_payroll_server::public::native_r3_payment_batches::FilePort>,
+    statutory: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payment_batches::StatutoryPort,
+    >,
+    finance_stmts: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payment_batches::FinanceStmtPort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payment_batches::router_with_ports_external(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payment_batches::BatchTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            journal,
+            files,
+            statutory,
+            finance_stmts,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYMENT_BATCHES_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_other_remittances(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    journal: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_other_remittances::JournalPort,
+    >,
+    money: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_other_remittances::MoneyPort,
+    >,
+    bank: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_other_remittances::BankPort,
+    >,
+    statutory: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_other_remittances::StatutoryPort,
+    >,
+    module: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_payroll_other_remittances::ModulePort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_other_remittances::router_with_ports_external(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_other_remittances::RemitTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            journal,
+            money,
+            bank,
+            statutory,
+            module,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_OTHER_REMITTANCES_INVALID")?,
+    ))
+}
+
+/// Suggested call order inside `mount(...)` (after the landed
+/// `native_r3_people_core` merge, ~line 2882). Table A first
+/// (mount-only, pins present), then Table B (mount+pin), then
+/// Table D promoted (mount+pin per family as ports bind).
+/// Each call is `?`-propagated so a bad target fails boot, matching
+/// every neighbouring mount.
+
+pub fn mount_people_lifecycle_extras(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    attrs: Arc<dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::TemplateAttributesPort>,
+    iam: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::IamReviewPort,
+    >,
+    mfa: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::FreshMfaPort,
+    >,
+    readiness: Arc<dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::LifecycleReadinessPort>,
+    thai: Arc<
+        dyn erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::ThaiPackPort,
+    >,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::router_with_extras_ports(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_lifecycle_extras::ExtrasTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            attrs,
+            iam,
+            mfa,
+            readiness,
+            thai,
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_LIFECYCLE_EXTRAS_INVALID")?,
+    ))
+}
+
+pub fn mount_payroll_posting_prerequisites(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    posting_ports: erpx_people_payroll_server::public::native_r3_payroll_posting_prerequisites::PostingPorts,
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_payroll_posting_prerequisites::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_payroll_posting_prerequisites::PostingTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        pools[i + 1].clone(),
+                        posting_ports.clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_POSTING_PREREQUISITES_INVALID")?,
+    ))
+}
+
+pub fn mount_people_lifecycle_read(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_lifecycle_read::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_lifecycle_read::LifecycleReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_LIFECYCLE_READ_INVALID")?,
+    ))
+}
+
+pub fn mount_people_org_readiness(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    Ok(router.merge(
+        erpx_people_payroll_server::public::native_r3_people_org_readiness::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_people_org_readiness::OrgReadinessTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_PEOPLE_ORGANIZATION_READINESS_INVALID")?,
+    ))
+}

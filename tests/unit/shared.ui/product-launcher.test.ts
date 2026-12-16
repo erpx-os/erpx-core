@@ -1,18 +1,42 @@
 vi.mock('server-only',()=>({}));
 const menuSources=vi.hoisted(()=>({products:vi.fn(),admin:vi.fn()}));
-vi.mock("@erpx/server-work_projection/public/product-launcher",()=>({productLaunchChoices:menuSources.products}));
-vi.mock("@erpx/server-work_projection/public/admin-launcher",()=>({adminLaunchChoices:menuSources.admin}));
-import {workspaceBase} from "@erpx/feature-work_projection/lib/workspace";
+vi.mock("@erpx/work-projection-server/public/product-launcher",()=>({productLaunchChoices:menuSources.products}));
+vi.mock("@erpx/work-projection-server/public/admin-launcher",()=>({adminLaunchChoices:menuSources.admin}));
+vi.mock("@erpx/identity-access-server/public/provider-entry",()=>({providerEntryOverview:async()=>null}));
+import {workspaceBase} from "@erpx/work-projection-ui/lib/workspace";
 import { expect, it, vi } from "vitest";
-import { buildWorkspaceHoldingChoice, type WorkspaceChoice } from "@erpx/feature-work_projection/lib/workspace-choice";
-import { createProductLauncher, productWorkspaceCandidates } from "@erpx/server-work_projection/application/product-launcher";
-import type { AccountAccessContext } from "@erpx/server-identity_access/public/authorization";
-import type { CompanyPackageGrant, CompanyPackageHistoryRight } from "@erpx/server-commercial/public/packages";
-import { builtInPermissions } from "@erpx/feature-identity_access/lib/permissions";
-import { productOfficeLanding, productDestinationAvailable } from "@erpx/server-work_projection/domain/product-landings";
-import { commercialPackages } from "@erpx/server-commercial/domain/packages";
-import {developmentModuleAdmissionDeferred} from '@erpx/contracts/development-module-admission';
-import {productIds} from '@erpx/contracts/product-registry';
+import { buildWorkspaceHoldingChoice, type WorkspaceChoice } from "@erpx/work-projection-ui/lib/workspace-choice";
+import { createProductLauncher, productWorkspaceCandidates } from "@erpx/work-projection-server/application/product-launcher";
+import type { AccountAccessContext } from "@erpx/identity-access-server/public/authorization";
+import type { CompanyPackageGrant, CompanyPackageHistoryRight } from "@erpx/commercial-server/public/packages";
+import { builtInPermissions } from "@erpx/identity-access-ui/lib/permissions";
+import { productOfficeLanding, productDestinationAvailable } from "@erpx/work-projection-server/domain/product-landings";
+import { commercialPackages } from "@erpx/commercial-server/domain/packages";
+import {developmentModuleAdmissionDeferred} from '@erpx/platform-contracts/development-module-admission';
+import {productIds} from '@erpx/platform-contracts/product-registry';
+import {products} from '@erpx/commercial-server/public/rules/product-registry';
+
+it("opens the Apps Feed for a collaboration role without requiring Operations readiness", () => {
+  const scope = { scopeKind: "holding" as const, beta: false, capabilities: ["work.today", "work.social"] };
+  const employee = { ...scope, modules: ["collaboration"], readyModules: ["collaboration"] };
+  const sales = { ...scope, modules: ["sales"], readyModules: ["sales", "operations"] };
+  expect(productOfficeLanding("apps", employee)).toBe("home");
+  expect(productDestinationAvailable("apps", "home", employee)).toBe(true);
+  expect(productDestinationAvailable("apps", "home", sales)).toBe(false);
+  // Original module-free staff keep the operations landing even with
+  // the social capability purchased (no module grant was ever made).
+  const moduleFree = { ...scope, modules: [] as string[], readyModules: ["operations"] };
+  expect(productOfficeLanding("apps", moduleFree)).toBe("home");
+});
+it("opens the Feed for deferred-admission collaboration staff and hides it when collaboration is not ready", () => {
+  const deferred = { scopeKind: "holding" as const, beta: false, capabilities: ["work.today"], commercialAdmissionDeferred: true };
+  const collaboration = { ...deferred, modules: ["collaboration"], readyModules: ["collaboration"] };
+  expect(productOfficeLanding("apps", collaboration)).toBe("home");
+  expect(productDestinationAvailable("apps", "home", collaboration)).toBe(true);
+  const notReady = { scopeKind: "holding" as const, beta: false, capabilities: ["work.today", "work.social"], modules: ["collaboration"], readyModules: ["sales", "operations"] };
+  expect(productOfficeLanding("apps", notReady)).toBeNull();
+  expect(productDestinationAvailable("apps", "home", notReady)).toBe(false);
+});
 
 const choices = (): WorkspaceChoice[] => [buildWorkspaceHoldingChoice("acme", "Acme Holding", [
   { companyId: "c1", companyName: "Company One", scopeKind: "holding", scopeNodeId: null },
@@ -23,6 +47,23 @@ const choices = (): WorkspaceChoice[] => [buildWorkspaceHoldingChoice("acme", "A
   { id: "b2", kind: "branch", slug: "branch-two", label: "Branch Two", companyId: "c2", branchId: null, branchSlug: null },
   { id: "d2", kind: "department", slug: "department-two", label: "Department Two", companyId: "c2", branchId: "b2", branchSlug: "branch-two" },
 ], true)!];
+it('preserves exact scope and branch labels in authorized Company administration choices', async () => {
+ const {createAdminLauncher}=await import('@erpx/work-projection-server/application/admin-launcher');
+ const northstar=buildWorkspaceHoldingChoice('northstar','Northstar',[{companyId:'northstar-co',companyName:'Northstar',scopeKind:'holding',scopeNodeId:null}],[],true)!;
+ const launch=createAdminLauncher({
+  choices:async()=>[...choices(),northstar],
+  available:async input=>{
+   if(input.scope.holdingSlug==='northstar')throw Error('NATIVE_ACCOUNT_COMPANIES_TARGET_UNAVAILABLE');
+   return true;
+  },
+  origin:()=> 'https://admin-dev-erpx.jesadakorn.com',
+  denied:()=>false,
+ });
+ const links=await launch('acme');
+ expect(links.map(link=>link.scope)).toEqual(productWorkspaceCandidates(choices()).map(candidate=>candidate.scope));
+ expect(links[3].branch).toBe('Branch Two');
+ await expect(launch()).rejects.toThrow('NATIVE_ACCOUNT_COMPANIES_TARGET_UNAVAILABLE');
+});
 const grant = (companyId: string, packageId = "finance"): CompanyPackageGrant => ({ companyId, packageId, packageVersion: 1, state: "active", startsAt: 0, endsAt: null, version: 1, reason: "Fixture", evidence: "fixture" });
 function fixture() {
   const access = vi.fn(async (scope, options) => ({ scope: { ...scope, holdingId: "h001", companyId: options.companyId, branchId: scope.kind !== "holding" ? scope.branchSlug === "branch-one" ? "b1" : "b2" : undefined, departmentId: scope.kind === "department" ? scope.departmentSlug === "department-one" ? "d1" : "d2" : undefined },
@@ -64,6 +105,42 @@ it("enumerates every Company and inherited Branch/Department without promoting a
   expect(candidates.map(candidate => `${candidate.companyId}/${candidate.scope.kind}`)).toEqual(["c1/holding", "c1/branch", "c1/department", "c2/department"]);
   expect(productWorkspaceCandidates([{ kind: "platform", label: "Platform", destination: "/platform" }])).toEqual([]);
 });
+it("enumerates every commercial base product across every authorized Company and inherited location", async () => {
+  const f = fixture();
+  const base = commercialPackages.filter(definition => definition.kind === "base");
+  const modules = [...new Set([...base.flatMap(definition => products.find(product => product.id === definition.productId)?.modules ?? []), "operations"])];
+  const permissions = [...new Set([...builtInPermissions("holding_owner"), ...base.flatMap(definition => [definition.productId + ".read", definition.productId + ".write"])])];
+  f.grants.mockImplementation(async access => base.map(definition => grant(access.scope.companyId, definition.id)));
+  f.moduleAccess.mockResolvedValue({
+    modulesByAssignment: new Map([["role", modules]]),
+    presentationModulesByAssignment: new Map([["role", modules]]),
+    permissionsByAssignment: new Map([["role", permissions]]),
+    beta: false,
+  });
+  const links = await f.launch();
+  const seen = new Set(links.map(link => link.productId));
+  for (const definition of base) expect(seen.has(definition.productId), definition.productId).toBe(true);
+  expect([...new Set(links.map(link => `${link.companyId}/${link.scope.kind}`))].sort()).toEqual([
+    "c1/branch", "c1/department", "c1/holding", "c2/department",
+  ]);
+});
+
+it("withdraws only the denied Company's default authority and restores it without a client hint", async () => {
+  const f = fixture();
+  const original = f.access.getMockImplementation()!;
+  f.access.mockImplementation(async (scope, options) => {
+    if (options.companyId === "c2") throw new Error("FORBIDDEN");
+    return original(scope, options);
+  });
+  const withdrawn = await f.launch();
+  expect(withdrawn).toHaveLength(3);
+  expect(new Set(withdrawn.map(link => link.companyId))).toEqual(new Set(["c1"]));
+  f.access.mockImplementation(original);
+  const restored = await f.launch();
+  expect(restored).toHaveLength(4);
+  expect(new Set(restored.map(link => link.companyId))).toEqual(new Set(["c1", "c2"]));
+});
+
 it("checks explicit Company authority for every scope and caches only the grant read per Company in one render", async () => {
   const f = fixture(), links = await f.launch();
   expect(links).toHaveLength(4);
@@ -144,7 +221,7 @@ it("keeps purchased personal Work available to an applicable role without granti
   const f = fixture(); f.grants.mockImplementation(async access => [grant(access.scope.companyId, "work")]);
   f.moduleAccess.mockResolvedValue({ modulesByAssignment: new Map([["role", []]]),
     presentationModulesByAssignment: new Map([["role", []]]), permissionsByAssignment: new Map([["role", []]]), beta: true });
-  const links = await f.launch(); expect(links).toHaveLength(4); expect(links.every(link => link.productId === "work")).toBe(true);
+  const links = await f.launch(); expect(links).toHaveLength(4); expect(links.every(link => link.productId === "apps")).toBe(true);
 });
 it("chooses owner menu landings for narrow roles rather than a forbidden default", () => {
   const capabilities = commercialPackages.flatMap(definition => [...definition.visibleCapabilities, ...definition.includedCapabilities]);
@@ -189,25 +266,38 @@ it('keeps the Hotel minibar backoffice behind its existing add-on instead of tre
 });
 
 it('enumerates Company Admin foundation across all authorized Companies and inherited locations without purchases or role selection',async()=>{
- const {createAdminLauncher}=await import('@erpx/server-work_projection/application/admin-launcher'),available=vi.fn(async()=>true),links=await createAdminLauncher({choices:async()=>choices(),available,origin:()=> 'https://admin-dev-erpx.jesadakorn.com',denied:()=>false})();expect(links).toHaveLength(4);expect(links.map(link=>`${link.companyId}/${link.workspace}`)).toEqual(['c1/Company One','c1/Branch One','c1/Branch One / Department One','c2/Branch Two / Department Two']);expect(available).toHaveBeenCalledTimes(4);const entry=new URL(new URL(links[3].href).searchParams.get('next')!,'https://admin-dev-erpx.jesadakorn.com');expect(entry.pathname).toBe('/admin/launch');expect(entry.searchParams.get('companyId')).toBe('c2');expect(entry.searchParams.get('next')).toBe('/holdings/acme/branches/branch-two/departments/department-two/administration');expect(JSON.stringify(links)).not.toMatch(/assignment|permissions|module|purchase|session/);
+ const {createAdminLauncher}=await import('@erpx/work-projection-server/application/admin-launcher'),available=vi.fn(async()=>true),links=await createAdminLauncher({choices:async()=>choices(),available,origin:()=> 'https://admin-dev-erpx.jesadakorn.com',denied:()=>false})();expect(links).toHaveLength(4);expect(links.map(link=>`${link.companyId}/${link.workspace}`)).toEqual(['c1/Company One','c1/Branch One','c1/Branch One / Department One','c2/Branch Two / Department Two']);expect(available).toHaveBeenCalledTimes(4);const entry=new URL(new URL(links[3].href).searchParams.get('next')!,'https://admin-dev-erpx.jesadakorn.com');expect(entry.pathname).toBe('/admin/launch');expect(entry.searchParams.get('companyId')).toBe('c2');expect(entry.searchParams.get('next')).toBe('/holdings/acme/branches/branch-two/departments/department-two/administration');expect(JSON.stringify(links)).not.toMatch(/assignment|permissions|module|purchase|session/);
 });
 it('hides denied Company Admin and ERPX management scopes while surfacing unexpected source failures',async()=>{
- const {createAdminLauncher}=await import('@erpx/server-work_projection/application/admin-launcher'),erpx=buildWorkspaceHoldingChoice('erpx','ERPX',[{companyId:'provider-company',companyName:'ProviderCompany',scopeKind:'holding',scopeNodeId:null}],[],true)!,available=vi.fn(async input=>input.kind==='company');const ports={choices:async()=>[...choices(),erpx],available,origin:()=> 'https://admin-dev-erpx.jesadakorn.com',denied:(error:unknown)=>error instanceof Error&&error.message==='FORBIDDEN'};expect((await createAdminLauncher(ports)()).filter(link=>link.kind==='management')).toEqual([]);available.mockImplementation(async()=>{throw Error('FORBIDDEN');});expect(await createAdminLauncher(ports)()).toEqual([]);available.mockImplementation(async()=>{throw Error('SOURCE_FAILURE');});await expect(createAdminLauncher(ports)()).rejects.toThrow('SOURCE_FAILURE');
+ const {createAdminLauncher}=await import('@erpx/work-projection-server/application/admin-launcher'),erpx=buildWorkspaceHoldingChoice('erpx','ERPX',[{companyId:'provider-company',companyName:'ProviderCompany',scopeKind:'holding',scopeNodeId:null}],[],true)!,available=vi.fn(async input=>input.kind==='company');const ports={choices:async()=>[...choices(),erpx],available,origin:()=> 'https://admin-dev-erpx.jesadakorn.com',denied:(error:unknown)=>error instanceof Error&&error.message==='FORBIDDEN'};expect((await createAdminLauncher(ports)()).filter(link=>link.kind==='management')).toEqual([]);available.mockImplementation(async()=>{throw Error('FORBIDDEN');});expect(await createAdminLauncher(ports)()).toEqual([]);available.mockImplementation(async()=>{throw Error('SOURCE_FAILURE');});await expect(createAdminLauncher(ports)()).rejects.toThrow('SOURCE_FAILURE');
 });
 
 
-it('adds only the same current Company and location Admin foundation to the actual Office product picker',async()=>{
- const {OfficeProductMenus}=await import('@erpx/workplace/components/office-product-menus'),scope={kind:'holding' as const,holdingSlug:'acme'},base='/holdings/acme',link=(companyId:string,target:string)=>'https://admin-dev-erpx.jesadakorn.com/sso/start?'+new URLSearchParams({next:'/admin/launch?'+new URLSearchParams({companyId,next:target})});
- menuSources.products.mockResolvedValue([{holding:'Acme',company:'Current',companyId:'c1',workspace:'Current',scope,productId:'assets',href:'https://assets-dev-erpx.jesadakorn.com/sso/start?next=/',purchasePurpose:'new-work'},{holding:'Acme',company:'Other',companyId:'c2',workspace:'Other',scope,productId:'assets',href:'https://assets-dev-erpx.jesadakorn.com/sso/start?next=/other',purchasePurpose:'history'}]);
- menuSources.admin.mockResolvedValue([{holding:'Acme',company:'Current',companyId:'c1',workspace:'Current',kind:'company',href:link('c1',base+'/administration')},{holding:'Acme',company:'Other',companyId:'c2',workspace:'Other',kind:'company',href:link('c2',base+'/administration')},{holding:'Acme',company:'Current',companyId:'c1',workspace:'Branch',kind:'company',href:link('c1',base+'/branches/b1/administration')},{holding:'ERPX',company:'Current',companyId:'c1',workspace:'Current',kind:'management',href:link('c1','/holdings/erpx/erpx-management')}]);
- const view=await OfficeProductMenus({productId:'assets',companyId:'c1',scopeBase:base,workspaceLabel:'Current',language:'en'});expect(view.props.products).toEqual([{href:'https://assets-dev-erpx.jesadakorn.com/sso/start?next=/',label:'Assets & Maintenance',detail:undefined,current:true},{href:link('c1',base+'/administration'),label:'Company Admin'}]);expect(view.props.workspaces).toHaveLength(2);expect(JSON.stringify(view.props)).not.toMatch(/permissions|assignment|session|grants/);menuSources.admin.mockResolvedValue([]);expect((await OfficeProductMenus({productId:'assets',companyId:'c1',scopeBase:base,workspaceLabel:'Current',language:'th'})).props.products).toHaveLength(1);
+it('projects all authorized companies and exact admin scopes into the shared Office modal',async()=>{
+ const {OfficeProductMenus}=await import('@erpx/platform-workplace/components/office-product-menus');
+ const scope={kind:'holding' as const,holdingSlug:'acme'},base='/holdings/acme';
+ menuSources.products.mockResolvedValue([
+  {holding:'Acme',company:'Current',companyId:'c1',workspace:'Current',scope,productId:'assets',href:'assets-current',purchasePurpose:'new-work'},
+  {holding:'Acme',company:'Other',companyId:'c2',workspace:'Other',scope,productId:'assets',href:'assets-other',purchasePurpose:'history'}
+ ]);
+ menuSources.admin.mockResolvedValue([
+  {holding:'Acme',company:'Current',companyId:'c1',workspace:'Branch',scope:{kind:'branch',holdingSlug:'acme',branchSlug:'b1'},kind:'company',href:'branch-admin'},
+  {holding:'Acme',company:'Admin only',companyId:'c3',workspace:'Admin only',scope,kind:'company',href:'admin-only'}
+ ]);
+ const view=await OfficeProductMenus({accountId:'user-a',productId:'assets',companyId:'c1',scopeBase:base,workspaceLabel:'Current',language:'en'});
+ expect(view.props.currentCompanyId).toBe(JSON.stringify(['acme','c1']));
+ expect(view.props.currentWorkspaceId).toBe(base);
+ expect(view.props.companies).toHaveLength(3);
+ expect(view.props.companies[0].workspaces[1]).toMatchObject({id:base+'/branches/b1',adminHref:'branch-admin',apps:[]});
+ expect(view.props.companies[2].workspaces[0]).toMatchObject({adminHref:'admin-only',apps:[]});
+ expect(JSON.stringify(view.props)).not.toMatch(/permissions|assignment|session|grants/);
 });
 
 it('discovers only the owner-proven included Stock entry for an existing Inventory role and keeps Department and read-only roles out',async()=>{
  const f=fixture();f.grants.mockImplementation(async access=>[grant(access.scope.companyId,'sales')]);f.moduleAccess.mockResolvedValue({modulesByAssignment:new Map([['role',['inventory']]]),presentationModulesByAssignment:new Map([['role',['inventory']]]),permissionsByAssignment:new Map([['role',['inventory.read','inventory.prepare']]]),beta:false});
  const entry=vi.fn(async()=>null as {capability:string;purchasePurpose:'history'}|null),ports={...f,initialPhysicalStockCountEntry:entry};expect(await createProductLauncher(ports)()).toEqual([]);
  entry.mockResolvedValue({capability:'inventory.stock-core',purchasePurpose:'history'});const links=await createProductLauncher(ports)();expect(links).toHaveLength(2);expect(links.every(link=>link.productId==='sales'&&link.scope.kind!=='department'&&link.purchasePurpose==='history'&&link.sourceRecord===true)).toBe(true);expect(JSON.stringify(links)).not.toMatch(/assignmentId|inventory\.read|source_proof|contextKey/);
- for(const link of links){const launch=new URL(new URL(link.href).searchParams.get('next')!,'https://sales-dev-erpx.jesadakorn.com');expect(launch.searchParams.get('next')).toBe(`${workspaceBase(link.scope)}/${(await import('@erpx/server-commercial/public/rules/product-registry')).product('sales')!.landing}`);}
+ for(const link of links){const launch=new URL(new URL(link.href).searchParams.get('next')!,'https://sales-dev-erpx.jesadakorn.com');expect(launch.searchParams.get('next')).toBe(`${workspaceBase(link.scope)}/${(await import('@erpx/commercial-server/public/rules/product-registry')).product('sales')!.landing}`);}
  entry.mockClear();f.moduleAccess.mockResolvedValue({modulesByAssignment:new Map([['role',['inventory']]]),presentationModulesByAssignment:new Map([['role',['inventory']]]),permissionsByAssignment:new Map([['role',['inventory.read']]]),beta:false});expect(await createProductLauncher(ports)()).toEqual([]);expect(entry).not.toHaveBeenCalled();
  f.moduleAccess.mockResolvedValue({modulesByAssignment:new Map([['role',['inventory']]]),presentationModulesByAssignment:new Map([['role',['inventory']]]),permissionsByAssignment:new Map([['role',['inventory.read','inventory.prepare']]]),beta:false});expect(await createProductLauncher({...ports,ready:async(_access,moduleId)=>moduleId!=='finance'})()).toEqual([]);
 });
@@ -280,17 +370,16 @@ it('discovers Assets accounting through the existing Company Finance role only a
 });
 
 
-it('discovers Service parts accounting through the existing Company Finance role only after its owner proof',async()=>{
+it('does not discover Service parts accounting after TS commerce adapter deletion (Rust Axum owns it)',async()=>{
  const f=fixture();f.grants.mockImplementation(async account=>[grant(account.scope.companyId,'service'),grant(account.scope.companyId,'service-parts-assets')]);const original=f.access.getMockImplementation()!;f.access.mockImplementation(async(scope,options)=>{const account=await original(scope,options);account.assignments[0].version=1;account.assignments[0].modules=[];return account;});
  let permissions=['finance.read','finance.write'],beta=false;
  f.moduleAccess.mockImplementation(async()=>({modulesByAssignment:new Map([['role',[]]]),presentationModulesByAssignment:new Map([['role',[]]]),permissionsByAssignment:new Map([['role',permissions]]),beta}));
- const owner=vi.fn(async()=>null as {revision:string;purchasePurpose:'history'}|null),ports={...f,servicePartsSetupEntry:owner};expect(await createProductLauncher(ports)()).toEqual([]);
- owner.mockResolvedValue({revision:'private-service-parts-image',purchasePurpose:'history'});
- for(const permission of ['finance.write','finance.approve']){permissions=['finance.read',permission];const links=await createProductLauncher(ports)();expect(links).toHaveLength(1);expect(links[0]).toMatchObject({companyId:'c1',productId:'service',purchasePurpose:'history',scope:{kind:'holding'}});const sso=new URL(links[0].href),launch=new URL(sso.searchParams.get('next')!,sso.origin);expect(launch.pathname).toBe('/launch');expect(launch.searchParams.get('next')).toBe('/holdings/acme/services/field-service');expect(JSON.stringify(links)).not.toMatch(/private-service|assignment|permissions|session|revision/);}
- permissions=['finance.read'];owner.mockClear();expect(await createProductLauncher(ports)()).toEqual([]);expect(owner).not.toHaveBeenCalled();
- beta=true;owner.mockClear();expect(await createProductLauncher(ports)()).toEqual([]);expect(owner).not.toHaveBeenCalled();beta=false;
- for(const denied of [[],['finance.approve'],['records.read']]){permissions=denied;owner.mockClear();expect(await createProductLauncher(ports)()).toEqual([]);expect(owner).not.toHaveBeenCalled();}
- permissions=['finance.read','finance.write'];for(const release of ['field_service','inventory','finance']){owner.mockClear();expect(await createProductLauncher({...ports,ready:async(_account,id)=>id!==release})()).toEqual([]);expect(owner).not.toHaveBeenCalled();}
+ const ports={...f};expect(await createProductLauncher(ports)()).toEqual([]);
+ for(const permission of ['finance.write','finance.approve']){permissions=['finance.read',permission];expect(await createProductLauncher(ports)()).toEqual([]);}
+ permissions=['finance.read'];expect(await createProductLauncher(ports)()).toEqual([]);
+ beta=true;expect(await createProductLauncher(ports)()).toEqual([]);beta=false;
+ for(const denied of [[],['finance.approve'],['records.read']]){permissions=denied;expect(await createProductLauncher(ports)()).toEqual([]);}
+ permissions=['finance.read','finance.write'];for(const release of ['field_service','inventory','finance']){expect(await createProductLauncher({...ports,ready:async(_account,id)=>id!==release})()).toEqual([]);}
 });
 
 it('discovers Projects worker preparation only after the real owner decision without changing the Company HR role or ordinary Projects landing',async()=>{
@@ -373,4 +462,72 @@ it("limits a product host to the same authorized links as the complete launcher"
   expect(actual.length).toBeGreaterThan(0);
   expect(scoped.access.mock.calls).toEqual(complete.access.mock.calls);
   expect(await createProductLauncher(scoped)("learn")).toEqual([]);
+});
+
+const multiHolding = (): WorkspaceChoice[] => [...choices(), buildWorkspaceHoldingChoice("northstar", "Northstar Holding", [
+  { companyId: "c3", companyName: "Company Three", scopeKind: "holding", scopeNodeId: null },
+], [], true)!];
+const holdingFixture = () => {
+  const f = fixture();
+  return { ...f, choices: async () => multiHolding(), access: vi.fn(async (scope: import("@erpx/work-projection-ui/lib/workspace").HoldingWorkspaceScope, options: { companyId: string }) => ({
+    scope: { ...scope, holdingId: scope.holdingSlug === "northstar" ? "h002" : "h001", companyId: options.companyId,
+      branchId: scope.kind !== "holding" ? "b1" : undefined, departmentId: scope.kind === "department" ? "d1" : undefined },
+    assignments: [{ id: "role", role: "holding_owner", companyId: options.companyId, branchId: null, scopeKind: "holding", scopeNodeId: null, modules: ["finance", "pos"] }],
+  }) as AccountAccessContext) };
+};
+
+it('scopes candidate reads to the active Holding before authority, purchase and readiness while preserving exact route invites', async () => {
+  const complete = await createProductLauncher(holdingFixture())();
+  expect(new Set(complete.map(link => link.scope.holdingSlug))).toEqual(new Set(["acme", "northstar"]));
+  const active = holdingFixture();
+  const links = await createProductLauncher({ ...active, holdingSlug: "northstar" })();
+  expect(links).toEqual(complete.filter(link => link.scope.holdingSlug === "northstar"));
+  expect(links.length).toBeGreaterThan(0);
+  expect(active.access.mock.calls.every(([scope]) => scope.holdingSlug === "northstar")).toBe(true);
+  expect(active.purchaseFacts.mock.calls.every(([account]) => account.scope.holdingSlug === "northstar")).toBe(true);
+  expect((active.moduleAccess.mock.calls as unknown as [AccountAccessContext][]).every(([account]) => account.scope.holdingSlug === "northstar")).toBe(true);
+  expect((active.ready.mock.calls as unknown as [AccountAccessContext, string][]).every(([account]) => account.scope.holdingSlug === "northstar")).toBe(true);
+});
+
+it('reuses one module readiness read per Holding, Company and module within a render without changing the generic contract', async () => {
+  const plain = vi.fn(async (_access: AccountAccessContext, _moduleId: string) => true);
+  await createProductLauncher({ ...fixture(), ready: plain })();
+  const cached = vi.fn(async (_access: AccountAccessContext, _moduleId: string) => true);
+  const readyKey = (access: AccountAccessContext, moduleId: string) => `${access.scope.holdingId}:${access.scope.companyId}:${moduleId}`;
+  await createProductLauncher({ ...fixture(), ready: cached, readyKey })();
+  const keys = cached.mock.calls.map(([access, id]) => readyKey(access, id));
+  expect(plain.mock.calls.length).toBeGreaterThan(keys.length);
+  expect(new Set(keys).size).toBe(keys.length);
+  expect(keys.every(key => key.startsWith("h001:"))).toBe(true);
+});
+
+it('passes the active Holding to Office product choices only in Holding mode and retains unscoped global choices', async () => {
+  const { OfficeProductMenus } = await import('@erpx/platform-workplace/components/office-product-menus');
+  menuSources.products.mockResolvedValue([]);
+  menuSources.admin.mockResolvedValue([{ holding: 'Acme', company: 'Admin', companyId: 'c9', workspace: 'Admin', scope: { kind: 'holding', holdingSlug: 'acme' }, kind: 'management', href: 'admin-management' }]);
+  const before = Object.fromEntries(['ERPX_HOLDING_ROUTING', 'ERPX_ENVIRONMENT', 'ERPX_PRODUCT_ENVIRONMENT'].map(key => [key, process.env[key]]));
+  process.env.ERPX_HOLDING_ROUTING = 'enabled';
+  process.env.ERPX_ENVIRONMENT = 'local';
+  process.env.ERPX_PRODUCT_ENVIRONMENT = 'development';
+  try {
+    menuSources.products.mockClear();
+    menuSources.admin.mockClear();
+    await OfficeProductMenus({ accountId: 'u', productId: 'apps', companyId: 'c1', scopeBase: '/holdings/acme', workspaceLabel: 'Acme', language: 'en' });
+    expect(menuSources.products).toHaveBeenCalledExactlyOnceWith(undefined, 'acme');
+    expect(menuSources.admin).toHaveBeenCalledExactlyOnceWith('acme');
+    const { ApiError } = await import('@erpx/platform-runtime-server/public/http');
+    const props = { accountId: 'u', productId: 'apps', companyId: 'c1', scopeBase: '/holdings/acme', workspaceLabel: 'Acme', language: 'en' } as const;
+    menuSources.products.mockRejectedValueOnce(new ApiError(503, 'PRIVATE_API_BUSY', 'Busy'));
+    const fallback = await OfficeProductMenus(props);
+    expect(fallback.props).toMatchObject({ href: '/?launcher=open', 'aria-label': 'Open apps and workspaces' });
+    menuSources.products.mockRejectedValueOnce(new Error('UNEXPECTED_LAUNCHER_FAILURE'));
+    await expect(OfficeProductMenus(props)).rejects.toThrow('UNEXPECTED_LAUNCHER_FAILURE');
+  } finally {
+    for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  menuSources.products.mockClear();
+  menuSources.admin.mockClear();
+  await OfficeProductMenus({ accountId: 'u', productId: 'apps', companyId: 'c1', scopeBase: '/holdings/acme', workspaceLabel: 'Acme', language: 'en' });
+  expect(menuSources.products).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+  expect(menuSources.admin).toHaveBeenCalledExactlyOnceWith(undefined);
 });

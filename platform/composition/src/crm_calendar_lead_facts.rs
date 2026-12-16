@@ -1,0 +1,347 @@
+//! Native CRM calendar lead-facts read assembly.
+//!
+//! Current Account/Holding authority stays with the selected coordinator; the
+//! owner application selects the purchase tier and the owner port supplies
+//! the rows. This module owns the one serializable Holding unit, the current
+//! IAM scope and the `sales.crm` enforcement switch. No business rule lives
+//! here. The owner GET router is mounted by the lead on the private gateway
+//! with the exact registered Holding targets.
+use crate::business_http::BusinessScopeSlugs;
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, lock_commercial_authority_sources,
+};
+use erpx_crm_server::public::calendar_lead_facts::{
+    CalendarLeadFacts, CalendarLeadFactsActor, CalendarLeadFactsHttpBackend,
+    CalendarLeadFactsHttpFuture, CalendarLeadFactsHttpResponse, CalendarLeadFactsHttpTarget,
+    CalendarLeadFactsMode, PgCalendarLeadFacts, calendar_lead_facts_http_router,
+    crm_calendar_lead_facts,
+};
+use erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request;
+use erpx_identity_access_server::public::effective_authority::{
+    AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+    WorkAuthorizationRequest, WorkPermissionRequirement,
+};
+use erpx_identity_access_server::public::work_context::{HoldingWorkspaceRequest, WorkScopeKind};
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
+use serde_json::Value;
+use sqlx::PgConnection;
+use std::sync::Arc;
+
+type Error = PgTransactionError<BusinessError>;
+
+fn scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "CRM_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "CRM_CALENDAR_LEAD_FACTS_UNAVAILABLE",
+        "The CRM calendar lead facts are unavailable.",
+    )
+}
+
+fn business(error: Error) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CrmCalendarLeadFactsSources;
+
+impl HoldingWorkSourcePreparation for CrmCalendarLeadFactsSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_commercial_authority_sources(c)
+                .await
+                .map_err(business)?;
+            sqlx::query(
+                "LOCK TABLE public.hr_people,public.hr_engagements,public.assignments, \
+                 public.crm_leads,public.crm_opportunities,public.crm_lead_activities, \
+                 public.crm_lead_activity_events IN SHARE MODE",
+            )
+            .execute(&mut *c)
+            .await?;
+            Ok(())
+        })
+    }
+}
+
+/// Development package switch, identical to the template reader. Disabled
+/// keeps the read on the unenforced tier; shadow/enforced select the
+/// enforced tier, whose statement carries the purchase binds.
+fn purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
+        .unwrap_or_else(|_| "disabled".to_owned());
+    let mode = match raw.as_str() {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled
+        && std::env::var("ERPX_ENVIRONMENT").as_deref() != Ok("local")
+    {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+fn context(current: &AuthorizedWorkContext) -> Value {
+    let selected = current.selection();
+    let workspace = selected.workspace();
+    let assignment = selected.assignment();
+    serde_json::json!({
+        "userId": current.user_id().as_str(),
+        "holdingId": current.holding_id().as_str(),
+        "companyId": workspace.company_id.as_str(),
+        "branchId": workspace.branch_id.as_ref().map(|value| value.as_str()),
+        "departmentId": workspace.department_id.as_ref().map(|value| value.as_str()),
+        "branchSlug": workspace.branch_slug,
+        "departmentSlug": workspace.department_slug,
+        "assignmentId": assignment.id.as_str(),
+        "assignmentVersion": assignment.version,
+        "revision": selected.revision(),
+        "role": assignment.role,
+        "assignmentScopeKind": match assignment.scope_kind {
+            WorkScopeKind::Holding => "holding",
+            WorkScopeKind::Branch => "branch",
+            WorkScopeKind::Department => "department",
+        },
+        "modules": current.modules(),
+        "permissions": current.command_iam_metadata().permissions,
+        "expiresAt": current.expires_at(),
+    })
+}
+
+#[derive(Clone)]
+pub struct CrmCalendarLeadFactsConfiguration {
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+impl CrmCalendarLeadFactsConfiguration {
+    pub fn new(holding: HoldingId, company: CompanyId) -> Self {
+        Self { holding, company }
+    }
+}
+
+pub struct CrmCalendarLeadFactsService<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: CrmCalendarLeadFactsConfiguration,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmCalendarLeadFactsService<C> {
+    pub fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: CrmCalendarLeadFactsConfiguration,
+        clock: Arc<C>,
+    ) -> Self {
+        Self {
+            authorizer,
+            configuration,
+            clock,
+        }
+    }
+
+    /// The owner domain requires only a live selected assignment; the
+    /// purchase tier inside the owner unit carries the read distinction.
+    fn access() -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::SelectedAssignment,
+            module: None,
+            destination: "crm".into(),
+            api: true,
+        }
+    }
+
+    fn input<Input>(
+        &self,
+        input: Input,
+    ) -> impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        }
+    }
+
+    pub async fn read<Input>(
+        &self,
+        host: &str,
+        proof: erpx_identity_access_server::public::DeviceProof,
+        input: Input,
+        facts: CalendarLeadFacts,
+    ) -> Result<CalendarLeadFactsHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                CrmCalendarLeadFactsSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let facts = facts.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        let now = clock.now();
+                        let purchase_enforced =
+                            purchase_mode()? != PackageEnforcementMode::Disabled;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        let actor = CalendarLeadFactsActor {
+                            user_id: current.user_id().as_str().to_owned(),
+                            company_id: workspace.company_id.clone(),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            purchase_enforced,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            expires_at: current.expires_at(),
+                        };
+                        let mut repository = PgCalendarLeadFacts::new(connection);
+                        let rows =
+                            crm_calendar_lead_facts(&actor, &facts, &mut repository, now)
+                                .await?;
+                        let data = serde_json::to_value(rows).map_err(|_| unavailable())?;
+                        Ok(CalendarLeadFactsHttpResponse {
+                            data,
+                            context: context(&current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+}
+
+pub struct CrmCalendarLeadFactsBackend<C> {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<CrmCalendarLeadFactsService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmCalendarLeadFactsBackend<C> {
+    pub fn new(
+        policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<CrmCalendarLeadFactsService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<
+        (
+            erpx_identity_access_server::public::DeviceProof,
+            HoldingWorkspaceRequest,
+        ),
+        BusinessError,
+    > {
+        use erpx_identity_access_server::public::RequestAudience;
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.configuration.company.clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> CalendarLeadFactsHttpBackend
+    for CrmCalendarLeadFactsBackend<C>
+{
+    fn read<'a>(
+        &'a self,
+        request: erpx_crm_server::public::calendar_lead_facts::CalendarLeadFactsReadRequest<'a>,
+    ) -> CalendarLeadFactsHttpFuture<'a, CalendarLeadFactsHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            let facts = CalendarLeadFacts {
+                company_id: request.facts.company_id.clone(),
+                branch_id: request.facts.branch_id.clone(),
+                department_id: request.facts.department_id.clone(),
+                scope_ids: request.facts.scope_ids.clone(),
+                from: request.facts.from.clone(),
+                to: request.facts.to.clone(),
+                mode: CalendarLeadFactsMode::parse(&request.facts.mode)?,
+                user_id: request.facts.user_id.clone(),
+                person_id: request.facts.person_id.clone(),
+                search: request.facts.search.clone(),
+                limit: request.facts.limit,
+            };
+            self.service
+                .read(request.host, proof, move || Ok(selection), facts)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+/// Build the owner GET router for one registered Holding.
+#[allow(dead_code)]
+pub fn crm_calendar_lead_facts_router(
+    targets: Vec<CalendarLeadFactsHttpTarget>,
+) -> Result<Router, BusinessError> {
+    calendar_lead_facts_http_router(targets)
+}

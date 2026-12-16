@@ -1,0 +1,18 @@
+{
+  "assignmentAuthorityRead": "SELECT {assignment} allowed FROM{gap}{scope}",
+  "purchaseSourceHead": "{clockCte} SELECT {projection} FROM staff_projects {alias} CROSS JOIN {clock} WHERE ",
+  "notExistsRow": "NOT EXISTS(SELECT 1 FROM {relation} {alias} WHERE {predicate})",
+  "factUnionMilestoneTail": "p.id IS NULL OR m.state NOT IN ('completed','cancelled') OR NOT EXISTS\n (SELECT 1 FROM staff_project_milestone_events event WHERE event.milestone_id=m.id AND event.milestone_version=m.version AND event.action=m.state)\n FROM staff_project_milestones m CROSS JOIN scope LEFT JOIN projects p ON p.id=m.project_id WHERE scope.is_base AND m.company_id=scope.company_id",
+  "factUnionTaskTail": "OR (t.state='completed' AND NOT EXISTS(SELECT 1 FROM staff_project_task_packages binding JOIN staff_project_milestones m ON m.id=binding.milestone_id\n WHERE binding.task_id=t.id AND binding.company_id=t.company_id AND binding.project_id=t.project_id AND m.project_id=t.project_id AND m.company_id=t.company_id))\n FROM ({tasks}) t CROSS JOIN scope LEFT JOIN projects p ON p.id=t.project_id WHERE scope.is_base AND t.company_id=scope.company_id AND t.project_id IS NOT NULL",
+  "factUnionArm": "UNION ALL SELECT '{kind}',{head}\n {tail}",
+  "memberExists": "EXISTS({gap}SELECT 1 FROM staff_project_members {member} WHERE {member}.project_id={project}.{id} AND {member}.user_id={user})",
+  "evidenceHead": "SELECT {alias}.id,{alias}.project_id,p.title project_title,{columns}",
+  "scopeBind": "(SELECT {columns}){suffix}",
+  "pointRead": "{prefix}SELECT {head}{headGap}FROM staff_projects p{whereGap}WHERE p.id=? AND p.company_id=?{beforeAnd}AND{afterAnd}{scope}{suffix}",
+  "selectProjectionFrom": "SELECT {columns} FROM {from}",
+  "selectBody": "SELECT {body}",
+  "evaluationCurrent": "EXISTS(SELECT 1 FROM assignments g WHERE g.id={viewer}.assignment_id AND g.user_id={viewer}.user_id AND g.role={viewer}.role AND g.company_id=native.company_id\n  AND iam_assignment_active(g.id,{viewer}.now_ms) AND iam_principal_active(g.user_id,g.company_id,{viewer}.now_ms) AND iam_role_allows(g.role,g.company_id,'records.read')\n  AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id={viewer}.branch_id OR g.scope_kind='department' AND g.scope_node_id={viewer}.department_id))",
+  "evaluationVisibleHead": "SELECT 1 FROM ({sources}) native JOIN staff_projects p ON p.id=native.project_id AND p.company_id=native.company_id CROSS JOIN {viewer}",
+  "recordNativeIdentity": "SELECT 1 FROM ({sources}) {alias} WHERE {predicate}",
+  "recordRelevantExists": "EXISTS(SELECT 1 FROM staff_tasks owned_task WHERE owned_task.id={id} AND owned_task.project_id IS NOT NULL)"
+}

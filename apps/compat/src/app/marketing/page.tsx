@@ -1,3 +1,0 @@
-// App-owned entry; shared payloads do not import another application.
-export { generateMetadata, default } from "@erpx/workplace/routes/marketing/page";
-export const dynamic = "force-dynamic";

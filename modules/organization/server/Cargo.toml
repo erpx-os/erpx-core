@@ -1,0 +1,118 @@
+[package]
+name = "erpx-organization-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+erpx-platform-runtime-server.workspace = true
+erpx-platform-shared-server.workspace = true
+erpx-workflow-server.workspace = true
+erpx-brand-server.workspace = true
+erpx-people-payroll-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "rfq_request_scope_postgres"
+path = "../../../tests/integration/organization/rust-rfq-request-scope-postgres.test.rs"
+
+[[test]]
+name = "hierarchy"
+path = "../../../tests/unit/organization/rust-hierarchy.test.rs"
+
+[[test]]
+name = "hierarchy_postgres"
+path = "../../../tests/integration/organization/rust-hierarchy-postgres.test.rs"
+
+[[test]]
+name = "organization_channels_postgres"
+path = "../../../tests/integration/organization/rust-organization-channels-postgres.test.rs"
+
+[[test]]
+name = "organization_nodes"
+path = "../../../tests/unit/organization/rust-organization-nodes.test.rs"
+
+[[test]]
+name = "organization_nodes_postgres"
+path = "../../../tests/integration/organization/rust-organization-nodes-postgres.test.rs"
+
+[[test]]
+name = "organization_setup"
+path = "../../../tests/unit/organization/rust-organization-setup.test.rs"
+
+[[test]]
+name = "organization_setup_postgres"
+path = "../../../tests/integration/organization/rust-organization-setup-postgres.test.rs"
+
+[[test]]
+name = "organization_setup_http_postgres"
+path = "../../../tests/integration/organization/rust-organization-setup-http-postgres.test.rs"
+
+[lints]
+workspace = true
+
+
+[[test]]
+name = "journal_flow_department"
+path = "../../../tests/unit/organization/rust-journal-flow-department.test.rs"
+
+[[test]]
+name = "journal_flow_department_postgres"
+path = "../../../tests/integration/organization/rust-journal-flow-department-postgres.test.rs"
+
+[[test]]
+name = "organization_access"
+path = "../../../tests/unit/organization/rust-organization-access.test.rs"
+
+[[test]]
+name = "organization_access_http"
+path = "../../../tests/unit/organization/rust-organization-access-http.test.rs"
+
+[[test]]
+name = "organization_access_postgres"
+path = "../../../tests/integration/organization/rust-organization-access-postgres.test.rs"
+
+[[test]]
+name = "position_moves"
+path = "../../../tests/unit/organization/rust-position-moves.test.rs"
+
+[[test]]
+name = "position_moves_postgres"
+path = "../../../tests/integration/organization/rust-position-moves-postgres.test.rs"
+
+[[test]]
+name = "position_moves_apply"
+path = "../../../tests/unit/organization/rust-position-moves-apply.test.rs"
+
+[[test]]
+name = "organization_position"
+path = "../../../tests/unit/organization/rust-position.test.rs"
+
+[[test]]
+name = "organization_position_postgres"
+path = "../../../tests/integration/organization/rust-position-postgres.test.rs"
+
+[[test]]
+name = "staff_department_route_postgres"
+path = "../../../tests/integration/organization/rust-staff-department-route-postgres.test.rs"
+
+[[test]]
+name = "roster_postgres"
+path = "../../../tests/integration/organization/rust-roster-postgres.test.rs"
+
+[[test]]
+name = "native_double_post_postgres"
+path = "tests/native_double_post_postgres.test.rs"

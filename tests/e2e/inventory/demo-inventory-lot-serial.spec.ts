@@ -236,7 +236,7 @@ test("isolated demo receives lot and serial stock with independent approval and 
       await expectJournalAmounts();
       const journalsResponse = await financeContext.request.get("/api/v1/holdings/simulation/finance/journals?status=posted");
       expect(journalsResponse.ok(), await journalsResponse.text()).toBe(true);
-      const journals = (await journalsResponse.json()).data as Array<{ id: string; status: string; source_type: string; source_id: string; created_by: string; posted_by: string }>;
+      const journals = (await journalsResponse.json()).data.journals as Array<{ id: string; status: string; source_type: string; source_id: string; created_by: string; posted_by: string }>;
       const journal = journals.filter((item) => item.id === receipt.journal_id);
       expect(journal).toHaveLength(1);
       expect(journal[0]).toMatchObject({ status: "posted", source_type: "goods_receipt", source_id: receipt.id, created_by: warehouse!.userId, posted_by: finance!.userId });

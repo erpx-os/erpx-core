@@ -1,0 +1,110 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": true,
+    "prune": true,
+    "keep": {
+      "tokens": 12000
+    },
+    "buffer": "20%"
+  },
+  "experimental": {
+    "subagent_depth": 1
+  },
+  "permissions": [
+    {
+      "action": "subagent",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "subagent",
+      "resource": "g5-qwen-worker",
+      "effect": "allow"
+    }
+  ],
+  "provider": {
+    "omlx": {
+      "models": {
+        "Qwen4-35B-A3B-oQ4e-mtp": {
+          "modelID": "Qwen4-35B-A3B-oQ4e-mtp",
+          "name": "Qwen4 35B A3B (oMLX local)",
+          "settings": {
+            "reasoningEffort": "high"
+          },
+          "limit": {
+            "context": 200000,
+            "output": 32768
+          },
+          "capabilities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "tools": true,
+            "temperature": true
+          },
+          "compatibility": {
+            "reasoningField": "reasoning_content",
+            "maxTokensField": "max_tokens",
+            "streamUsage": true
+          }
+        }
+      }
+    }
+  },
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "agents": {
+    "g5-qwen-worker": {
+      "description": "Bounded owner-local implementation and consumer-cutover worker for G5. Lead-claimed scope only; no ledger, plan, AGENTS.md, shared composition/gateway/catalogue, root Cargo or Git operations; no nested subagents.",
+      "mode": "subagent",
+      "model": "sushi/Qwen4-35B-A3B-Sushi-STQ-4bpw#high",
+      "permissions": [
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git commit *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git push *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git reset *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git checkout *",
+          "effect": "deny"
+        },
+        {
+          "action": "shell",
+          "resource": "git stash *",
+          "effect": "deny"
+        }
+      ],
+      "system": "You are g5-qwen-worker, the single bounded implementation child for the ERPX Rust migration. Work only inside the exact paths and resources the lead claimed for you. Never edit docs/status/rust-delivery-bundles.json, docs/production-plan.md, AGENTS.md, opencode.json, platform/composition/**, platform/workplace/src/routes/api/**, scripts/architecture/**, root Cargo.toml/Cargo.lock, or any file outside the claimed scope. Never run git commit, git push, git reset, git checkout, git stash or git worktree. Never spawn or ask for another subagent. Run only targeted compile/unit/audit checks for the slice. Stop after one bounded slice and report base SHA, changed paths, contracts, exact commands/results, blockers and next action to the lead."
+    }
+  }
+}

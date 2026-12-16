@@ -1,0 +1,12 @@
+import {nativeFinanceGuard,nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
+import { financePayrollRemittance } from '@erpx/collaboration-server/public/native/native-finance-payroll-remittance';
+import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';import type {PostedRun} from '@erpx/people-payroll-server/public/payroll-remittance-contract';export function payrollRemittanceSources(database:SqlDatabase){return {postedRun(runId:string,companyId:string){return nativeFinanceReadFirst<PostedRun>('finance_rd_payroll_remittance_posted_run',[runId,companyId],database);},
+credits(journal_id:string,value:string){return nativeFinanceReadAll<{account_id:string;amount_minor:number}>('finance_rd_payroll_remittance_credits', [journal_id,value], database);},
+bankTransaction(bankTransactionId:string,companyId:string){return nativeFinanceReadFirst<{
+    id:string;version:number;transaction_date:string;external_id:string;amount_minor:number;currency:string;match_status:string;bank_account:string;
+  }>('finance_rd_payroll_remittance_bank_transaction', [bankTransactionId,companyId], database);},
+bankAccount(bankAccountId:string,companyId:string,chart_id:string,currency:string){return nativeFinanceReadFirst<Record<string, unknown>>('finance_rd_payroll_remittance_bank_account', [bankAccountId,companyId,chart_id,currency], database);},
+periods(companyId:string,transaction_date:string,transaction_date2:string){return nativeFinanceReadAll<{id:string}>('finance_rd_open_period_ids',[companyId,transaction_date,transaction_date2],database);},
+guard9(key:string,value:"liability-balance",journal_id:string,value2:string,amountMinor:number,runId:string,kind:"withholding_tax" | "social_security"){return nativeFinanceGuard('finance_guard_payroll_remittance_liability',key,value,[journal_id,value2,amountMinor,runId,kind]);},
+guard10(key:string,value:"bank-match",bankTransactionId:string,companyId:string,bankVersion:number,value2:number,currency:string,bankReference:string,period_end:string,bankAccountId:string){return nativeFinanceGuard('finance_guard_payroll_remittance_bank_match', key, value, [bankTransactionId,companyId,bankVersion,value2,currency,bankReference,period_end,bankAccountId]);},
+matchBank(remittanceId:string,bankTransactionId:string,bankVersion:number,companyId:string){return financePayrollRemittance(database,companyId).matchBank({remittanceId,bankTransactionId,bankVersion});}};}

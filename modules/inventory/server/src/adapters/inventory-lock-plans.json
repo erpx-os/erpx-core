@@ -1,0 +1,9 @@
+{
+  "inventory_lock_commerce_attachment_stock_sources": "LOCK TABLE inventory_order_reservations,inventory_fulfillment_lot_allocations,inventory_lots,inventory_lot_balances IN SHARE ROW EXCLUSIVE MODE",
+  "inventory_lock_commerce_owner_stock_sources": "LOCK TABLE inventory_order_reservations,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations IN SHARE ROW EXCLUSIVE MODE",
+  "inventory_lock_commerce_owner_movement_sources": "LOCK TABLE inventory_counts,inventory_adjustment_moves,inventory_transfers,inventory_transfer_moves,inventory_transit,inventory_transit_lines,inventory_transit_events IN SHARE MODE",
+  "inventory_lock_finance_transfer_sources": "LOCK TABLE inventory_transfers,inventory_transit,inventory_transit_lines,inventory_transit_events IN SHARE MODE",
+  "inventory_lock_landed_cost_sources": "LOCK TABLE inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events IN SHARE MODE",
+  "inventory_lock_maintenance_settlement_sources": "LOCK TABLE operational_inventory_consumptions,operational_inventory_consumption_lots,inventory_lots,inventory_lot_moves,commerce_products,commerce_warehouses IN SHARE MODE",
+  "inventory_lock_posting_stock_sources": "LOCK TABLE inventory_counts,inventory_ledger,inventory_lot_balances IN SHARE MODE"
+}

@@ -1,0 +1,4 @@
+{
+  "purchaseClockCte": "(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)",
+  "purchaseClockExists": "EXISTS(WITH {clock} AS MATERIALIZED{separator}{purchaseClockCte} SELECT 1 FROM {clock} WHERE {predicate})"
+}

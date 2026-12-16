@@ -1,0 +1,140 @@
+[package]
+name = "erpx-people-payroll-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+erpx-commercial-server.workspace = true
+erpx-benefits-server.workspace = true
+erpx-records-server.workspace = true
+erpx-workflow-server.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+base64.workspace = true
+sha2.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+icu_collator.workspace = true
+icu_collator_data.workspace = true
+icu_locale.workspace = true
+ryu-js.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+erpx-collaboration-server.workspace = true
+
+[[test]]
+name = "identity_facts"
+path = "../../../tests/unit/people_payroll/rust-identity-facts.test.rs"
+
+[[test]]
+name = "identity_facts_postgres"
+path = "../../../tests/integration/people_payroll/rust-identity-facts-postgres.test.rs"
+
+[[test]]
+name = "native_leave_summary_postgres"
+path = "../../../tests/integration/people_payroll/native-leave-summary-postgres.test.rs"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "invitation_person_link"
+path = "../../../tests/unit/people_payroll/rust-invitation-person-link.test.rs"
+
+[[test]]
+name = "invitation_person_link_postgres"
+path = "../../../tests/integration/people_payroll/rust-invitation-person-link-postgres.test.rs"
+
+[[test]]
+name = "payroll_accounting"
+path = "../../../tests/unit/people_payroll/rust-payroll-accounting.test.rs"
+
+[[test]]
+name = "payroll_run_command"
+path = "../../../tests/unit/people_payroll/rust-payroll-run-command.test.rs"
+
+[[test]]
+name = "payroll_run_http"
+path = "../../../tests/unit/people_payroll/rust-payroll-run-http.test.rs"
+
+[[test]]
+name = "payroll_run_postgres"
+path = "../../../tests/integration/people_payroll/rust-payroll-run-postgres.test.rs"
+
+[[test]]
+name = "payroll_summary"
+path = "../../../tests/unit/people_payroll/rust-payroll-summary.test.rs"
+
+[[test]]
+name = "payroll_summary_postgres"
+path = "../../../tests/integration/people_payroll/rust-payroll-summary-postgres.test.rs"
+
+[[test]]
+name = "staff_facts_postgres"
+path = "../../../tests/integration/people_payroll/rust-staff-facts-postgres.test.rs"
+
+[[test]]
+name = "staff_people_postgres"
+path = "../../../tests/integration/people_payroll/rust-staff-people-postgres.test.rs"
+
+[[test]]
+name = "workflow_projection_source_postgres"
+path = "../../../tests/integration/people_payroll/rust-workflow-projection-source-postgres.test.rs"
+
+[[test]]
+name = "workforce"
+path = "../../../tests/unit/people_payroll/rust-workforce.test.rs"
+
+[[test]]
+name = "worker_startups"
+path = "../../../tests/unit/people_payroll/rust-worker-startups.test.rs"
+
+[[test]]
+name = "roster_position_exit"
+path = "../../../tests/unit/people_payroll/rust-roster-position-exit.test.rs"
+
+[[test]]
+name = "roster_position_exit_postgres"
+path = "../../../tests/integration/people_payroll/rust-roster-position-exit-postgres.test.rs"
+
+[[test]]
+name = "workforce_postgres"
+path = "../../../tests/integration/people_payroll/rust-workforce-postgres.test.rs"
+
+[[test]]
+name = "leave"
+path = "../../../tests/unit/people_payroll/rust-leave.test.rs"
+
+[[test]]
+name = "leave_postgres"
+path = "../../../tests/integration/people_payroll/rust-leave-postgres.test.rs"
+
+[[test]]
+name = "expense"
+path = "../../../tests/unit/people_payroll/rust-expense.test.rs"
+
+[[test]]
+name = "expense_postgres"
+path = "../../../tests/integration/people_payroll/rust-expense-postgres.test.rs"
+
+[[test]]
+name = "payroll_schedule_postgres"
+path = "../../../tests/integration/people_payroll/rust-payroll-schedule-postgres.test.rs"
+
+[[test]]
+name = "rfq_request_people_postgres"
+path = "../../../tests/integration/people_payroll/rust-rfq-request-people-postgres.test.rs"

@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { appDefinition } from "@erpx/contracts/apps";
+import { appDefinition } from "@erpx/platform-contracts/apps";
 
 const root = resolve(import.meta.dirname, "../..");
 export function pinnedNode() {
@@ -9,7 +9,7 @@ export function pinnedNode() {
   return node;
 }
 export function appTaskArguments(id: string, mode: "dev" | "build", port?: number, bundler = "webpack") {
-  const directory = id === "compat" ? "apps/compat" : appDefinition(id).directory;
+  const directory = appDefinition(id).directory;
   if (!["webpack", "turbopack"].includes(bundler)) throw new Error("UNKNOWN_APP_BUNDLER");
   const argv = [resolve(root, "node_modules/next/dist/bin/next"), mode, resolve(root, directory), `--${bundler}`];
   if (mode === "dev") {
@@ -22,7 +22,6 @@ if (import.meta.main) {
   const [mode, ...args] = process.argv.slice(2), selected = args.find(arg => arg.startsWith("--app="))?.slice(6);
   if (!selected || !["dev", "build"].includes(mode)) throw new Error("EXPLICIT_APP_TASK_REQUIRED");
   if(mode === "build"){
-    if(selected === "compat")throw new Error("COMPATIBILITY_RELEASE_REQUIRES_EXPLICIT_REVIEW");
     (await import('../assets/workspace-styles')).refreshWorkspaceStyles();
     const settings=JSON.parse(readFileSync(resolve(root,"scripts/local/workspace-settings.json"),"utf8"));
     await (await import("./isolated-app-build")).buildIsolatedApp(selected,settings.bundlers[selected]??"webpack");

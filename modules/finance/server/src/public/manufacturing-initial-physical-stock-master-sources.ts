@@ -1,0 +1,2 @@
+export {manufacturingInitialPhysicalStockMasterFinanceLeases,manufacturingInitialPhysicalStockMasterFinanceSource,manufacturingInitialPhysicalStockProductMoneySource,manufacturingInitialPhysicalStockProductMoneyMatches} from '@erpx/finance-server/adapters/manufacturing-initial-physical-stock-master-sources';
+export type ManufacturingInitialPhysicalStockProductMoney=Parameters<typeof import('@erpx/finance-server/adapters/manufacturing-initial-physical-stock-master-sources').manufacturingInitialPhysicalStockProductMoneyMatches>[3];

@@ -1,0 +1,4 @@
+{
+  "legal_write_law_review_update": "UPDATE legal_law_revisions SET state=?,reviewed_by=?,reviewed_at=?,review_reason=?,version=version+1 WHERE id=?",
+  "legal_write_doc_review_update": "UPDATE legal_text_reviews SET state=?,reviewed_by=?,reviewed_at=?,review_reason=?,version=version+1 WHERE id=?"
+}

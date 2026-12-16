@@ -1,0 +1,1 @@
+export {posStartupBootstrapFinanceReferences,posStartupMasterFinanceLeases,posStartupMasterFinanceSource,posStartupProductMoneySource,posStartupProductMoneyMatches} from '@erpx/finance-server/adapters/pos-startup-master-sources';

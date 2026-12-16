@@ -1,0 +1,59 @@
+[package]
+name = "erpx-assets-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace=true
+erpx-platform-shared-server.workspace = true
+erpx-platform-runtime-server.workspace = true
+axum.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+uuid.workspace = true
+erpx-identity-access-server.workspace = true
+erpx-workflow-server.workspace = true
+erpx-finance-server.workspace = true
+
+[[test]]
+name = "maintenance_source"
+path = "../../../tests/integration/assets/rust-maintenance-source.test.rs"
+
+[[test]]
+name = "maintenance_effects"
+path = "../../../tests/unit/assets/rust-maintenance-effects.test.rs"
+
+[[test]]
+name = "asset_register_postgres"
+path = "../../../tests/integration/assets/rust-asset-register-postgres.test.rs"
+
+[[test]]
+name = "asset_http_postgres"
+path = "../../../tests/integration/assets/rust-asset-http-postgres.test.rs"
+
+[[test]]
+name = "asset_register_policy"
+path = "../../../tests/unit/assets/rust-asset-register.test.rs"
+
+[[test]]
+name = "asset_native_read_parity_postgres"
+path = "../../../tests/integration/assets/rust-native-read-parity-postgres.test.rs"
+
+[[test]]
+name = "financial_assets_read_parity"
+path = "../../../tests/unit/assets/rust-financial-assets-read.test.rs"
+
+[lints]
+workspace = true
