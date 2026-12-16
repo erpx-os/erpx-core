@@ -165,3 +165,106 @@ grep -rl "@erpx/quality-server" --include="*.ts" --include="*.tsx" modules/ prod
 ls contracts/
 grep -n "S05" docs/production-plan.md | head -n 3
 ```
+
+## 7. Release review submission (P05-SUPPLY-05)
+
+Appended for `P05-SUPPLY-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation`, checkout HEAD `20a10fff30` at submission, against the swept pattern slice in `products/supply/ui-dioxus/` (crate `erpx-supply-product-ui`; sweep `7469b2488d`, "supply sweep enforces code-aware not-found and strict details"). This section is append-only; sections 1–6 above are retained unchanged and their checkboxes are not re-judged here. Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven below must be treated as unproven by the reviewer.
+
+The pattern slice is read-only. `SupplyPort` (`products/supply/ui-dioxus/src/port.rs`) exposes exactly four methods — `list_rfqs`, `get_rfq`, `list_bills`, `get_bill` — implemented by `HttpSupplyPort` over `GET` only (`/api/v1/holdings/{slug}/procurement-rfqs`, `/procurement-rfqs/{id}`, `/supplier-bills`, `/supplier-bills/{id}`). Detail reads are code-aware: `get_opt` returns `None` only on HTTP 404 whose error code matches that surface (`RFQ_NOT_FOUND` for RFQs, `SUPPLIER_BILL_NOT_FOUND` for bills); any other 404 stays an error, never a silent `None`. Detail payloads are shape-checked before use (RFQ: `lines`, `offers`, `offerLines`, `events`, `current` arrays plus boolean `sourceBlocked`, and returned `id` must equal the requested id; bill: `lines`, `receipts`, `events`, `accounts` arrays plus boolean `canReview`/`canPrepare`, and returned `id` must equal the requested id); any drift fails closed as `Unavailable`. Screens (`products/supply/ui-dioxus/src/screens.rs`) are `SupplyHome`, `RfqList`, `RfqRecord`, `BillList`, `BillRecord`. There is no write/command method, no form, and no port kind for any other §2 journey. Evidence is in `products/supply/ui-dioxus/tests/screen_tests.rs` (recording `Rec` transport and a `Mock` port); screens have no rendered-DOM tests, only pure-helper tests (`money`, `error_line`, `retryable`, `rfq_rows`, `bill_rows`, `find_rfq`, `find_bill`, `pick_rfq`, `pick_bill`).
+
+Verbatim crate test result, run in the Foundation container (`erpx-foundation-erpx-3595247530-arm64-workspace-1`, bind-mounted checkout) with `cargo test --locked -p erpx-supply-product-ui`:
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/deps/erpx_supply_product_ui-dd1c46114f26c680)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-8e0224eb2c1d6e49)
+
+running 21 tests
+test empty_pages_have_no_rows ... ok
+test http_denied_and_invalid_details_stay_errors ... ok
+test http_generic_404_detail_is_error_not_none ... ok
+test http_get_bill_malformed_is_unavailable ... ok
+test http_get_bill_parse_detail ... ok
+test error_lines_and_retry_flags ... ok
+test http_get_rfq_malformed_is_unavailable ... ok
+test http_get_rfq_parse_detail ... ok
+test http_list_bills_malformed_is_unavailable ... ok
+test http_list_bills_parse_array ... ok
+test http_list_rfqs_parse_page ... ok
+test http_list_rfqs_request_shape ... ok
+test http_list_rfqs_malformed_is_unavailable ... ok
+test http_not_found_detail_is_none ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test mock_bill_list_then_record_selection ... ok
+test mock_failure_surfaces_error ... ok
+test mock_rfq_list_then_record_selection ... ok
+test money_formats_minor_units ... ok
+test http_validation_errors_stay_local ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests erpx_supply_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### Journey-to-evidence table (§2 journeys)
+
+Verdicts: **Covered (slice)** means the port method and screen exist and the cited recording-transport/mock tests prove found, absent, malformed, denied and transport behaviour at the port/helper level. **Partial** means a named sub-surface exists but the journey as inventoried is mostly absent. **Absent remainder** means no port method, screen or write exists in this crate. Variant forms (detail page, requested section, `@record` pane twin) are judged inside each row: the slice provides list-plus-inline-detail and standalone record screens only, with no requested-section or record-pane handling for any journey.
+
+| Journey (§2) | Verdict | Port method / screen | Evidence (test names) or remainder |
+| --- | --- | --- | --- |
+| App shell and sign-in | Absent remainder | none; sign-in-required text only in `fail_block`/`error_line` | `http_unauthorized_maps_to_error`, `error_lines_and_retry_flags` prove 401/403 → sign-in-required line; no sign-in form or session flow in this crate |
+| Holding shell | Absent remainder | none in this crate | standalone screens only; shared holding shell is not this crate's surface and is unproven here |
+| Workspace entry and launch | Absent remainder | none | no entry/launch route or screen |
+| Work-role picker | Absent remainder | none | context is sent as headers (`http_list_rfqs_request_shape` proves company/assignment/revision/version/branch headers, stale context headers stripped); no role-choice UI |
+| Account continuation | Absent remainder | none | no handler or screen |
+| Purchasing workspace index | Partial | `SupplyHome` tiles from `list_rfqs` + `list_bills` counts | counts proven by `http_list_rfqs_parse_page`, `http_list_bills_parse_array`; `DestinationIndex` links of the legacy index are absent; tile rendering itself has no direct test |
+| Purchase orders | Absent remainder | none | Commerce-owned presentation (§1, §2); no port method or screen in this crate |
+| Suppliers | Absent remainder | none | no port method or screen |
+| Requests for quotation (list, detail, section, pane) | Covered (slice) | `list_rfqs`/`get_rfq`; `RfqList`/`RfqRecord` | found `http_list_rfqs_parse_page`, `http_get_rfq_parse_detail`, `mock_rfq_list_then_record_selection`; absent (code-aware `RFQ_NOT_FOUND` → `None`) `http_not_found_detail_is_none`; malformed `http_list_rfqs_malformed_is_unavailable`, `http_get_rfq_malformed_is_unavailable`; denied `http_unauthorized_maps_to_error`, `http_denied_and_invalid_details_stay_errors`; transport `http_unavailable_on_transport_and_server_errors`, `http_denied_and_invalid_details_stay_errors`. Requested-section and record-pane variants absent |
+| Supplier bills (list, detail, section, pane) | Covered (slice) | `list_bills`/`get_bill`; `BillList`/`BillRecord` | found `http_list_bills_parse_array`, `http_get_bill_parse_detail`, `mock_bill_list_then_record_selection` (bill total = subtotal + tax, `checked_add`); absent (code-aware `SUPPLIER_BILL_NOT_FOUND` → `None`) `http_not_found_detail_is_none`; malformed `http_list_bills_malformed_is_unavailable`, `http_get_bill_malformed_is_unavailable`; denied `http_unauthorized_maps_to_error`, `http_denied_and_invalid_details_stay_errors`; transport `http_unavailable_on_transport_and_server_errors`, `http_denied_and_invalid_details_stay_errors`. Requested-section and record-pane variants absent; capture/`finance.write` write path absent (see denied-roles note) |
+| Landed costs | Absent remainder | none | no port method or screen (server-side landed-cost reads noted in §2 are not consumed by this crate) |
+| Purchasing setup and posting setup | Absent remainder | none | no port method or screen; Commerce posting setup and Finance prerequisites (§2) are not consumed here |
+| Inventory and quality workspace index | Absent remainder | none | no screen in this crate |
+| Stock overview and register | Absent remainder | none | no port method or screen for either surface |
+| Products and product record | Absent remainder | none | no port method or screen |
+| Warehouses and warehouse record | Absent remainder | none | no port method or screen |
+| Stock position record | Absent remainder | none | no port method or screen |
+| Inventory lot record | Absent remainder | none | no port method or screen |
+| Inventory movement record | Absent remainder | none | no port method or screen |
+| Reorder policy record | Absent remainder | none | no port method or screen |
+| Goods in transit | Absent remainder | none | no port method or screen; `native-stock-transit.ts` transport expectation (§2) not consumed by this crate |
+| Stock transfers | Absent remainder | none | no port method or screen |
+| Stock counts | Absent remainder | none | no port method or screen |
+| Quality records | Absent remainder | none | no port method or screen |
+| All writes (RFQ, supplier-bill capture/match, count, transfer, quality, posting setup) | Absent remainder | none | no write/command method, form or `POST` exists in this crate; the port is GET-only by construction |
+
+### Allowed and denied roles
+
+Proven at transport/helper level only. Allowed: HTTP 200 with a well-formed envelope returns the page/detail (`http_list_rfqs_parse_page`, `http_get_rfq_parse_detail`, `http_list_bills_parse_array`, `http_get_bill_parse_detail`, `http_list_rfqs_request_shape` for the exact URL and context headers); mock-port selection proves list-then-record flow and `Pick::Show`/`Pick::Missing` (`mock_rfq_list_then_record_selection`, `mock_bill_list_then_record_selection`, `empty_pages_have_no_rows`). Denied: 401 and 403 map to `Unauthorized` with the sign-in-required line and a retry affordance on both list and detail reads (`http_unauthorized_maps_to_error`, `http_denied_and_invalid_details_stay_errors`, `error_lines_and_retry_flags`); a matching code-aware 404 (`RFQ_NOT_FOUND` / `SUPPLIER_BILL_NOT_FOUND`) on the matching detail maps to `None` and renders the not-found block (`http_not_found_detail_is_none`); every other detail 404 — generic `NOT_FOUND`, the other surface's code, or codeless — stays `NotFound` error, never `None` (`http_generic_404_detail_is_error_not_none`); 400/422 map to `Invalid` (`http_denied_and_invalid_details_stay_errors`); transport failure and 5xx map to `Unavailable` with retry (`http_unavailable_on_transport_and_server_errors`, `mock_failure_surfaces_error`); empty holding slug or empty record id fails locally as `Invalid` with no transport call (`http_validation_errors_stay_local`). Malformed success payloads fail closed as `Unavailable` without partial rows (`http_list_rfqs_malformed_is_unavailable`, `http_list_bills_malformed_is_unavailable`, `http_get_rfq_malformed_is_unavailable`, `http_get_bill_malformed_is_unavailable`).
+
+Unproven: there is no browser session, no live server and no per-role matrix in this evidence. The §2 `finance.write` capture gate, the other-holding-member deny case with a real second holding, and the signed-out browser path (§3 `-04` denied-role matrix) are not exercised here; transport 401/403 mapping is not a substitute for those role cases.
+
+### Round-trip statement
+
+This evidence proves a recording-transport round trip only: the `Rec` transport records method, URL and headers and returns canned bodies, and the `Mock` port proves screen-helper selection logic. No test in this crate reaches a live composition server or a PostgreSQL database, so no read in this submission is proven against holding data, and no write exists to round-trip at all. Live-server round-trip proof — same holding data read back through the mounted composition routers, plus persist-and-read-back for every write in §3 `-04` — is owed and must not be inferred from these 21 tests.
+
+### Server gaps and code issues found (reported, not fixed)
+
+1. **Supplier-bill detail mount traced, not found in composition routers.** The owner exposes `supplier_bill_detail_router` (`GET /api/v1/holdings/{holding_slug}/supplier-bills/{bill_id}`, `modules/procurement/server/src/adapters/supplier_bill_detail_http.rs`, re-exported as `erpx_procurement_server::public::supplier_bill_detail_http::supplier_bill_detail_router`). In `platform/composition/src/private_development_api.rs` the RFQ router (`native_r3_rfq::rfq_router`) and the supplier-bill workspace/list router (`native_r3_supplier_bill_workspace::supplier_bill_workspace_router`, `GET .../supplier-bills`) are merged, but no merge of `supplier_bill_detail_router` was found in `private_development_api.rs` or `native_lane_mounts.rs` (searched 2026-12-16 at HEAD `20a10fff30`). The audience gate in the same file admits the `supplier-bills/{bill_id}` pattern, but an audience admission is not a handler mount. Consequence: `HttpSupplyPort::get_bill` is proven only against canned bodies; against the current composition its live behaviour is unproven and, if the detail router is mounted nowhere else, would surface as a generic 404 error rather than the code-aware `None` the slice expects. The reviewer should confirm the mount (or its absence) before any live round-trip claim for bills.
+2. **Screen row id-fallbacks retained but unreachable via the HTTP port.** `rfq_row` falls back to `rfq.id` when the title is blank and `bill_row` falls back to `bill.id` when the reference is blank (`products/supply/ui-dioxus/src/screens.rs`). `HttpSupplyPort` rejects empty `id`/`title`/`reference` as malformed before any row is built (`rfq_of`/`bill_of` in `port.rs`), so under the HTTP port these fallbacks can never fire; they are reachable only through a `Mock`/custom port that supplies blank strings, as the mock tests can. Harmless today, but the fallback contract and the strict port contract disagree and should be reconciled by the owner (reported only; no code changed by this task).
+3. **Strict detail shapes couple the slice to exact server payloads.** Both detail reads require every listed array key and boolean flag plus an id match, failing closed as `Unavailable` otherwise (`http_get_rfq_malformed_is_unavailable`, `http_get_bill_malformed_is_unavailable`). That is the intended fail-closed behaviour, but it means any legitimate server payload drift (extra omission, renamed flag) breaks the detail screens wholesale with no partial rendering; live payload parity is unproven until gap 1 and the round-trip proof below are closed.
+4. **List envelope asymmetry is test-proven, not live-proven.** RFQ list expects `data.rfqs[]`; bill list expects `data` as a bare array. Both are pinned by canned-body tests; neither has been read back from a live mounted router in this evidence.
+
+### Recommendation
+
+**No-go for release or certification; go only as a pattern-slice submission for review.** The slice honestly covers two read journeys (RFQ list/detail, supplier-bill list/detail) plus home tiles, at recording-transport level, with disciplined found/absent/malformed/denied/transport handling including code-aware not-found. Blockers to any release decision: (1) the absent remainder above — the majority of §2 journeys including purchase orders (Commerce-owned), suppliers, landed costs, posting setup, all inventory/quality surfaces, and every write; (2) no live server/database round trip for any journey (see round-trip statement), with the supplier-bill detail mount gap specifically unresolved; (3) no browser, Shell (`-03`) or denied-role-matrix (`-04`) evidence, and the §5 P04-READY entry gate is not re-proven here; (4) requested-section and `@record` pane variants absent even for the covered journeys. Retained TypeScript consumers (§4) are untouched by this submission and remain the serving path. Next executable step: owner confirms/mounts the bill detail router, then a live round-trip run (RFQ and bill list/detail against a holding database, allowed and denied) is recorded here before `-04` obligations are attempted.
