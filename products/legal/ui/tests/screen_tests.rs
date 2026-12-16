@@ -369,7 +369,7 @@ fn http_get_request_parse_detail() {
 fn http_get_contract_kind_mismatch_is_none() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"item":{"id":"r1","kind":"request","title":"Review NDA","state":"draft"},"documents":[],"events":[],"comments":[]},"context":{}}"#,
+        r#"{"data":{"item":{"id":"r1","kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"draft"},"documents":[],"events":[],"comments":[]},"context":{}}"#,
     );
     let port = http(rec);
     assert_eq!(run(port.get_contract("r1")).expect("read"), None);
@@ -395,12 +395,12 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Record not found"}}"#,
+        r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#,
     ));
     assert_eq!(run(port.get_request("r9")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Record not found"}}"#,
+        r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#,
     ));
     assert_eq!(run(port.get_contract("c9")).expect("read"), None);
     let port = http(Rec::new(
@@ -455,5 +455,228 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         LegalError::Invalid("record id is required".to_owned())
+    );
+}
+
+#[test]
+fn http_list_missing_records_is_unavailable_not_empty() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_requests(1)).expect_err("missing records must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing records in Legal response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":{},"total":0,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_contracts(1)).expect_err("non-array records must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing records in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_list_missing_scalars_is_unavailable_not_defaulted() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[],"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_requests(1)).expect_err("missing total must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing total in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[],"total":0},"context":{}}"#,
+    ));
+    let err = run(port.list_contracts(1)).expect_err("missing page must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing page in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[],"total":"0","page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_requests(1)).expect_err("string total must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing total in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_list_malformed_rows_are_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[{"kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"draft"}],"total":1,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_requests(1)).expect_err("row without id must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[{"id":"c1","kind":"contract","title":7,"description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"active"}],"total":1,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_contracts(1)).expect_err("numeric title must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[{"id":"r1","kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":9,"owner_id":"u1","state":"draft"}],"total":1,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_requests(1)).expect_err("numeric due_date must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[{"id":"c1","kind":"contract","title":"MSA Acme","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","status":"active"}],"total":1,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_contracts(1)).expect_err("status without state must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"records":[{"id":"r1","kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"draft"}],"total":1,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_contracts(1)).expect_err("wrong-kind row must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_missing_item_is_unavailable_not_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"documents":[],"events":[],"members":[],"holds":[],"links":[],"comments":[],"envelopes":[],"shares":[],"submissions":[],"access":[],"can_edit":true,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_request("r1")).expect_err("missing item must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing item in Legal response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"documents":[],"events":[],"comments":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_contract("c1")).expect_err("missing item must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing item in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_malformed_item_is_unavailable_not_none() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"item":{"kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":null,"owner_id":"u1","state":"draft"},"documents":[],"events":[],"comments":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_request("r1")).expect_err("item without id must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"item":{"id":"c1","kind":"contract","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"active"},"documents":[],"events":[],"comments":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_contract("c1")).expect_err("item without title must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed record row in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_missing_collections_is_unavailable_not_zero() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"item":{"id":"r1","kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":null,"owner_id":"u1","state":"draft"},"events":[],"comments":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_request("r1")).expect_err("missing documents must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing documents in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"item":{"id":"c1","kind":"contract","title":"MSA Acme","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":"2026-01-31","owner_id":"u1","state":"active"},"documents":{},"events":[],"comments":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_contract("c1")).expect_err("non-array documents must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing documents in Legal response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"item":{"id":"r2","kind":"request","title":"Review NDA","description":"d","classification":"confidential","jurisdiction":"TH","priority":"high","due_date":null,"owner_id":"u1","state":"draft"},"documents":[],"events":[],"comments":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_request("r1")).expect_err("id mismatch must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_get_generic_not_found_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_request("r1")).expect_err("generic 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_contract("c1")).expect_err("generic 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+    let port = http(Rec::new(404, r#"{"error":{"message":"Not found."}}"#));
+    let err = run(port.get_request("r1")).expect_err("codeless 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+}
+
+#[test]
+fn http_get_denied_and_transport_stay_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.get_request("r1")).expect_err("denied detail must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+    let err = run(port.get_contract("c1")).expect_err("denied detail must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_request("r1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let err = run(port.get_contract("c1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
     );
 }
