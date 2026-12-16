@@ -212,8 +212,14 @@
     {
       "id": "P06-LINK",
       "title": "Pair companies and define per-app permissions, data types, and fields",
-      "status": "review",
-      "evidence": "delivery/p06-link.md"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p06-link.md",
+      "resources": [
+        "modules/identity-access/server",
+        "migrations/postgres/holding-write",
+        "platform/composition/src/private_development_api.rs"
+      ]
     },
     {
       "id": "P06-OFF",
@@ -223,7 +229,12 @@
     {
       "id": "P06-RETRY",
       "title": "Test single-database transaction rollback and automated cross-server result verification",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "tests/integration/pos",
+        "docs/status/foundation/delivery/p06-retry.md"
+      ]
     },
     {
       "id": "P06-REVOKE",

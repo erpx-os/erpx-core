@@ -11,7 +11,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
 | P05 | 18/95 | 0 | 0 | 0 | 73 | 4 |
-| P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
+| P06 | 0/5 | 0 | 0 | 2 | 0 | 3 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 
@@ -166,9 +166,9 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## P06
 
-- [ ] P06-LINK · [review](delivery/p06-link.md) · Pair companies and define per-app permissions, data types, and fields
+- [ ] P06-LINK · [in_progress](delivery/p06-link.md) · Pair companies and define per-app permissions, data types, and fields
 - [ ] P06-OFF · planned · Simulate a branch losing contact with head office while per-field policies change
-- [ ] P06-RETRY · planned · Test single-database transaction rollback and automated cross-server result verification
+- [ ] P06-RETRY · in_progress · Test single-database transaction rollback and automated cross-server result verification
 - [ ] P06-REVOKE · planned · Verify that revoked shared data does not return via stale queues or backup recovery
 - [ ] P06-EXIT · planned · Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions
 
