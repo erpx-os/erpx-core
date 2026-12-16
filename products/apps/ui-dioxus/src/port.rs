@@ -152,36 +152,80 @@ impl<T: Transport> HttpAppsPort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, AppsError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(AppsError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(AppsError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, AppsError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, AppsError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, AppsError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(AppsError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
+    }
+
+    fn check_record(&self, id: &str, missing: &str) -> Result<(), AppsError> {
+        if id.is_empty() {
+            return Err(AppsError::Invalid(missing.into()));
+        }
+        if self.slug.is_empty() {
+            return Err(AppsError::Invalid("holding slug is required".into()));
+        }
+        Ok(())
     }
 }
 
-fn map_status(status: u16, body: &str) -> AppsError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => AppsError::Unauthorized,
-        404 => AppsError::NotFound,
-        400 | 422 => AppsError::Invalid(message),
-        _ => AppsError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> AppsError {
+        match self {
+            FetchError::Transport(message) => AppsError::Unavailable(message),
+            FetchError::Invalid(message) => AppsError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => AppsError::Unauthorized,
+                404 => AppsError::NotFound,
+                400 | 422 => AppsError::Invalid(message),
+                _ => AppsError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -191,6 +235,11 @@ fn error_message(body: &str) -> Option<String> {
         .get("message")?
         .as_str()
         .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -206,55 +255,66 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_default()
+fn id_of(row: &Value) -> Option<String> {
+    let id = row.get("id")?.as_str()?;
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_owned())
+    }
 }
 
-fn num_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn req_str(row: &Value, key: &str) -> Option<String> {
+    row.get(key)?.as_str().map(str::to_owned)
 }
 
-fn post_of(row: &Value) -> Option<Post> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    let author_name = {
-        let found = text_of(row, &["author_name", "authorName", "author_id", "authorId"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
+fn req_int(row: &Value, key: &str) -> Option<i64> {
+    row.get(key)?.as_i64()
+}
+
+fn post_list_of(row: &Value) -> Option<Post> {
     Some(Post {
-        id,
-        kind: text_of(row, &["kind"]),
-        author_name,
-        body: text_of(row, &["body"]),
-        audience: text_of(row, &["audience"]),
-        comment_count: num_of(row, &["comment_count", "commentCount"]),
-        created_at: num_of(row, &["created_at", "createdAt"]),
+        id: id_of(row)?,
+        kind: req_str(row, "kind")?,
+        author_name: req_str(row, "authorName")?,
+        body: req_str(row, "body")?,
+        audience: req_str(row, "audience")?,
+        comment_count: req_int(row, "commentCount")?,
+        created_at: req_int(row, "createdAt")?,
     })
 }
 
-fn notice_of(row: &Value) -> Option<Notice> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    let title = {
-        let found = text_of(row, &["title"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
+fn post_detail_of(row: &Value) -> Option<Post> {
+    Some(Post {
+        id: id_of(row)?,
+        kind: req_str(row, "kind")?,
+        author_name: req_str(row, "author_name")?,
+        body: req_str(row, "body")?,
+        audience: req_str(row, "audienceLabel")?,
+        comment_count: req_int(row, "commentCount")?,
+        created_at: req_int(row, "created_at")?,
+    })
+}
+
+fn notice_list_of(row: &Value) -> Option<Notice> {
     Some(Notice {
-        id,
-        title,
-        body: text_of(row, &["body"]),
-        accepted: num_of(
-            row,
-            &["accepted_count", "acceptedCount", "recipient_count", "recipientCount"],
-        ),
-        delivered: num_of(
-            row,
-            &["delivered_count", "completedCount", "completed_count"],
-        ),
-        created_at: num_of(row, &["created_at", "createdAt"]),
+        id: id_of(row)?,
+        title: req_str(row, "title")?,
+        body: String::new(),
+        accepted: req_int(row, "accepted_count")?,
+        delivered: req_int(row, "delivered_count")?,
+        created_at: req_int(row, "created_at")?,
+    })
+}
+
+fn notice_detail_of(row: &Value) -> Option<Notice> {
+    Some(Notice {
+        id: id_of(row)?,
+        title: req_str(row, "title")?,
+        body: req_str(row, "body")?,
+        accepted: req_int(row, "acceptedCount")?,
+        delivered: req_int(row, "completedCount")?,
+        created_at: req_int(row, "created_at")?,
     })
 }
 
@@ -266,8 +326,32 @@ fn data_of(body: &str) -> Result<Value, AppsError> {
         .ok_or_else(|| AppsError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
+fn rows_of<'a>(data: &'a Value, label: &str) -> Result<&'a Vec<Value>, AppsError> {
+    data.as_array()
+        .ok_or_else(|| AppsError::Unavailable(format!("missing {label} list")))
+}
+
+fn cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
+    let next_cursor = match data.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            return Err(AppsError::Unavailable("malformed post cursor".into()));
+        }
+    };
+    let has_more = match data.get("hasMore") {
+        Some(Value::Bool(value)) => Some(*value),
+        _ => {
+            return Err(AppsError::Unavailable("malformed post page".into()));
+        }
+    };
+    if next_cursor.as_deref() == Some("") {
+        return Err(AppsError::Unavailable("malformed post cursor".into()));
+    }
+    if has_more != Some(next_cursor.is_some()) {
+        return Err(AppsError::Unavailable("malformed post page".into()));
+    }
+    Ok(next_cursor)
 }
 
 fn cursor_suffix(cursor: Option<&str>) -> String {
@@ -283,35 +367,38 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             let suffix = format!("/feed{}", cursor_suffix(cursor));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = data
+            let rows = data
                 .get("items")
                 .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(post_of).collect())
-                .unwrap_or_default();
+                .ok_or_else(|| AppsError::Unavailable("missing post items".into()))?;
+            let items = rows
+                .iter()
+                .map(|row| {
+                    post_list_of(row)
+                        .ok_or_else(|| AppsError::Unavailable("malformed post row".into()))
+                })
+                .collect::<Result<Vec<Post>, AppsError>>()?;
             Ok(PostPage {
                 items,
-                next_cursor: data
-                    .get("nextCursor")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                next_cursor: cursor_of(&data)?,
             })
         })
     }
 
     fn get_post<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Post>> {
         Box::pin(async move {
-            if id.is_empty() {
-                return Err(AppsError::Invalid("post id is required".into()));
-            }
-            let suffix = format!("/feed/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            self.check_record(id, "post id is required")?;
+            let suffix = format!("/posts/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["POST_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            if let Some(posts) = data.get("posts").and_then(Value::as_array) {
-                return Ok(posts.first().and_then(post_of));
+            let post = post_detail_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed post".into()))?;
+            if post.id != id {
+                return Err(AppsError::Unavailable("post id mismatch".into()));
             }
-            Ok(post_of(nested(&data, "post")))
+            Ok(Some(post))
         })
     }
 
@@ -319,28 +406,31 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         Box::pin(async move {
             let reply = self.get("/inbox/notices")?;
             let data = data_of(&reply.body)?;
-            let rows = match &data {
-                Value::Array(rows) => Some(rows),
-                _ => data.get("items").and_then(Value::as_array),
-            };
-            let items = rows
-                .map(|rows| rows.iter().filter_map(notice_of).collect())
-                .unwrap_or_default();
+            let items = rows_of(&data, "notices")?
+                .iter()
+                .map(|row| {
+                    notice_list_of(row)
+                        .ok_or_else(|| AppsError::Unavailable("malformed notice row".into()))
+                })
+                .collect::<Result<Vec<Notice>, AppsError>>()?;
             Ok(NoticePage { items })
         })
     }
 
     fn get_notice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Notice>> {
         Box::pin(async move {
-            if id.is_empty() {
-                return Err(AppsError::Invalid("notice id is required".into()));
-            }
+            self.check_record(id, "notice id is required")?;
             let suffix = format!("/inbox/notices/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["NOTICE_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(notice_of(nested(&data, "notice")))
+            let notice = notice_detail_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed notice".into()))?;
+            if notice.id != id {
+                return Err(AppsError::Unavailable("notice id mismatch".into()));
+            }
+            Ok(Some(notice))
         })
     }
 }

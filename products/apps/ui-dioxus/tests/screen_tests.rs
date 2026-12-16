@@ -317,7 +317,7 @@ fn http_list_posts_request_shape() {
 fn http_list_posts_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"holding","commentCount":3,"createdAt":10}],"nextCursor":"cur2","hasMore":true},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"createdAt":10}],"nextCursor":"cur2","hasMore":true},"context":{}}"#,
     );
     let port = http(rec);
     let page = run(port.list_posts(None)).expect("page");
@@ -328,7 +328,7 @@ fn http_list_posts_parse_page() {
     assert_eq!(post.kind, "post");
     assert_eq!(post.author_name, "Ada");
     assert_eq!(post.body, "Hello");
-    assert_eq!(post.audience, "holding");
+    assert_eq!(post.audience, "Holding");
     assert_eq!(post.comment_count, 3);
     assert_eq!(post.created_at, 10);
 }
@@ -356,20 +356,25 @@ fn http_list_notices_parse_array() {
 }
 
 #[test]
-fn http_get_post_parse_thread() {
+fn http_get_post_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"posts":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"holding","commentCount":3,"createdAt":10}]},"context":{}}"#,
+        r#"{"data":{"id":"post1","kind":"post","author_name":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":3,"created_at":10},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_post("post1")).expect("post");
     let post = got.expect("some post");
+    assert_eq!(post.id, "post1");
+    assert_eq!(post.kind, "post");
     assert_eq!(post.author_name, "Ada");
+    assert_eq!(post.body, "Hello");
+    assert_eq!(post.audience, "Everyone in the company");
     assert_eq!(post.comment_count, 3);
+    assert_eq!(post.created_at, 10);
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/feed/post1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/posts/post1"
     );
 }
 
@@ -412,7 +417,7 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        r#"{"error":{"code":"POST_NOT_FOUND","message":"The update is unavailable in this work scope."}}"#,
     ));
     assert_eq!(run(port.get_post("post9")).expect("read"), None);
     let port = http(Rec::new(
@@ -422,10 +427,120 @@ fn http_not_found_detail_is_none() {
     assert_eq!(run(port.get_notice("notice9")).expect("read"), None);
     let port = http(Rec::new(
         404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_post("post9")).expect_err("generic 404 must fail");
+    assert_eq!(err, AppsError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_notice("notice9")).expect_err("generic 404 must fail");
+    assert_eq!(err, AppsError::NotFound);
+    let port = http(Rec::new(
+        404,
         r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
     ));
     let err = run(port.list_notices()).expect_err("list 404 must fail");
     assert_eq!(err, AppsError::NotFound);
+}
+
+fn unavailable<T>(result: Result<T, AppsError>) -> bool {
+    matches!(result, Err(AppsError::Unavailable(_)))
+}
+
+#[test]
+fn http_list_posts_malformed_replies_are_unavailable() {
+    let cases = [
+        r#"{"data":{}}"#,
+        r#"{"data":{"items":{},"nextCursor":null,"hasMore":false}}"#,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","body":"Hello","audience":"Holding","commentCount":3,"createdAt":10}],"nextCursor":null,"hasMore":false}}"#,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"Holding","createdAt":10}],"nextCursor":null,"hasMore":false}}"#,
+        r#"{"data":{"items":[],"nextCursor":7,"hasMore":true}}"#,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":true}}"#,
+        r#"{"data":[{"id":"post1"}]}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        assert!(
+            unavailable(run(port.list_posts(None))),
+            "must be unavailable: {body}"
+        );
+    }
+}
+
+#[test]
+fn http_list_notices_malformed_replies_are_unavailable() {
+    let cases = [
+        r#"{"data":{"items":[]}}"#,
+        r#"{"data":[{"id":"notice1","accepted_count":12,"created_at":30,"delivered_count":9}]}"#,
+        r#"{"data":[{"id":"notice1","title":"Road closure","accepted_count":12,"created_at":30}]}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        assert!(
+            unavailable(run(port.list_notices())),
+            "must be unavailable: {body}"
+        );
+    }
+}
+
+#[test]
+fn http_get_post_malformed_replies_are_unavailable() {
+    let cases = [
+        r#"{"data":{"posts":[{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"createdAt":10}]}}"#,
+        r#"{"data":{"id":"post1","kind":"post","author_name":"Ada","body":"Hello","commentCount":3,"created_at":10}}"#,
+        r#"{"data":{"id":"post1","kind":"post","authorName":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":3,"created_at":10}}"#,
+        r#"{"data":{"id":"other","kind":"post","author_name":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":3,"created_at":10}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        assert!(
+            unavailable(run(port.get_post("post1"))),
+            "must be unavailable: {body}"
+        );
+    }
+}
+
+#[test]
+fn http_get_notice_malformed_replies_are_unavailable() {
+    let cases = [
+        r#"{"data":{"id":"notice1","title":"Road closure","acceptedCount":12,"completedCount":12,"created_at":30}}"#,
+        r#"{"data":{"id":"notice1","body":"Gate B closed","acceptedCount":12,"completedCount":12,"created_at":30}}"#,
+        r#"{"data":{"id":"other","title":"Road closure","body":"Gate B closed","acceptedCount":12,"completedCount":12,"created_at":30}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        assert!(
+            unavailable(run(port.get_notice("notice1"))),
+            "must be unavailable: {body}"
+        );
+    }
+}
+
+#[test]
+fn http_detail_denied_and_transport_are_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"COLLABORATION_SCOPE_REQUIRED","message":"Choose the current authorized Company workspace."}}"#,
+    ));
+    let err = run(port.get_post("post1")).expect_err("denied post must fail");
+    assert_eq!(err, AppsError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_post("post1")).expect_err("transport post must fail");
+    assert_eq!(
+        err,
+        AppsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"COLLABORATION_UNAVAILABLE","message":"The Collaboration service is unavailable."}}"#,
+    ));
+    let err = run(port.get_notice("notice1")).expect_err("server notice must fail");
+    assert_eq!(
+        err,
+        AppsError::Unavailable("The Collaboration service is unavailable.".to_owned())
+    );
 }
 
 #[test]

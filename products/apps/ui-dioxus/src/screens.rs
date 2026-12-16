@@ -334,13 +334,7 @@ pub fn PostRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_post(&want).await
-            }
-        }
+        async move { p.get_post(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -459,13 +453,7 @@ pub fn NoticeRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_notice(&want).await
-            }
-        }
+        async move { p.get_notice(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
