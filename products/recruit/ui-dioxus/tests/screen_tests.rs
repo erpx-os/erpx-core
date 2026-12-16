@@ -420,12 +420,12 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Requisition not found"}}"#,
+        r#"{"error":{"code":"TALENT_REQUISITION_NOT_FOUND","message":"Requisition not found in this workspace."}}"#,
     ));
     assert_eq!(run(port.get_requisition("req9")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Application not found"}}"#,
+        r#"{"error":{"code":"TALENT_APPLICATION_NOT_FOUND","message":"Application not found."}}"#,
     ));
     assert_eq!(run(port.get_application("app9")).expect("read"), None);
     let port = http(Rec::new(
@@ -434,6 +434,202 @@ fn http_not_found_detail_is_none() {
     ));
     let err = run(port.list_applications()).expect_err("list 404 must fail");
     assert_eq!(err, RecruitError::NotFound);
+}
+
+#[test]
+fn http_generic_not_found_detail_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_requisition("req9")).expect_err("generic 404 must fail");
+    assert_eq!(err, RecruitError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_application("app9")).expect_err("generic 404 must fail");
+    assert_eq!(err, RecruitError::NotFound);
+    let port = http(Rec::new(404, r#"{"error":{"message":"Not found."}}"#));
+    let err = run(port.get_requisition("req9")).expect_err("codeless 404 must fail");
+    assert_eq!(err, RecruitError::NotFound);
+    let port = http(Rec::new(404, "not json"));
+    let err = run(port.get_application("app9")).expect_err("codeless 404 must fail");
+    assert_eq!(err, RecruitError::NotFound);
+}
+
+#[test]
+fn http_malformed_lists_are_unavailable() {
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let err = run(port.list_requisitions()).expect_err("missing list must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("missing requisition list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisitions":{}},"context":{}}"#,
+    ));
+    let err = run(port.list_requisitions()).expect_err("non-array list must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("missing requisition list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let err = run(port.list_applications()).expect_err("missing list must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("missing application list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"applications":null},"context":{}}"#,
+    ));
+    let err = run(port.list_applications()).expect_err("null list must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("missing application list".to_owned())
+    );
+}
+
+#[test]
+fn http_malformed_requisition_rows_are_unavailable() {
+    let bodies = [
+        r#"{"data":{"requisitions":[{"job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","openings":3,"target_start_date":"2027-01-15","status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"","openings":3,"target_start_date":"2027-01-15","status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","target_start_date":"2027-01-15","status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":"3","target_start_date":"2027-01-15","status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":0,"target_start_date":"2027-01-15","status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open"}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":0}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"status":"open","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","version":2}]},"context":{}}"#,
+        r#"{"data":{"requisitions":[null]},"context":{}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_requisitions()).expect_err("malformed row must fail");
+        assert_eq!(
+            err,
+            RecruitError::Unavailable("malformed requisition row".to_owned()),
+            "body: {body}"
+        );
+    }
+}
+
+#[test]
+fn http_malformed_application_rows_are_unavailable() {
+    let bodies = [
+        r#"{"data":{"applications":[{"job_title":"Engineer","candidate_name":"Jane Doe","status":"interview"}]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app1","candidate_name":"Jane Doe","status":"interview"}]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app1","job_title":"Engineer","status":"interview"}]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app1","job_title":"Engineer","candidate_name":"","status":"interview"}]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":"app1","job_title":"Engineer","candidate_name":"Jane Doe"}]},"context":{}}"#,
+        r#"{"data":{"applications":[{"id":7,"job_title":"Engineer","candidate_name":"Jane Doe","status":"interview"}]},"context":{}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_applications()).expect_err("malformed row must fail");
+        assert_eq!(
+            err,
+            RecruitError::Unavailable("malformed application row".to_owned()),
+            "body: {body}"
+        );
+    }
+}
+
+#[test]
+fn http_malformed_detail_payloads_are_unavailable() {
+    let port = http(Rec::new(200, r#"{"data":{"events":[]},"context":{}}"#));
+    let err = run(port.get_requisition("req1")).expect_err("missing detail must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("missing requisition".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisition":null,"events":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_requisition("req1")).expect_err("null detail must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed requisition".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisition":{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","version":2},"events":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_requisition("req1")).expect_err("malformed detail must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed requisition".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"requisition":{"id":"req2","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2},"events":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_requisition("req1")).expect_err("id mismatch must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("requisition id mismatch".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"actorId":"u1"},"context":{}}"#));
+    let err = run(port.get_application("app1")).expect_err("missing detail must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("missing application".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app1","job_title":"Engineer","status":"interview"},"actorId":"u1"},"context":{}}"#,
+    ));
+    let err = run(port.get_application("app1")).expect_err("malformed detail must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("malformed application".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"application":{"id":"app2","job_title":"Engineer","status":"interview","candidate_name":"Jane Doe"},"actorId":"u1"},"context":{}}"#,
+    ));
+    let err = run(port.get_application("app1")).expect_err("id mismatch must fail");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("application id mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_denied_lists_are_unauthorized_not_empty() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.list_applications()).expect_err("denied list must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"TALENT_PRIVACY_FORBIDDEN","message":"Candidate data requires Talent reviewer access."}}"#,
+    ));
+    let err = run(port.list_requisitions()).expect_err("denied list must fail");
+    assert_eq!(err, RecruitError::Unauthorized);
+}
+
+#[test]
+fn http_transport_detail_reads_are_unavailable() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_requisition("req1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_application("app1")).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
 }
 
 #[test]
