@@ -416,12 +416,11 @@ async fn clamd_command(socket: &str, command: &str, timeout: Duration) -> Result
 fn newest_definition(directory: &Path) -> Result<i64, String> {
     let mut newest = 0i64;
     for name in ["daily.cvd", "daily.cld", "main.cvd", "main.cld"] {
-        if let Ok(metadata) = std::fs::metadata(directory.join(name)) {
-            if let Ok(modified) = metadata.modified() {
-                if let Ok(elapsed) = modified.duration_since(UNIX_EPOCH) {
-                    newest = newest.max(elapsed.as_millis() as i64);
-                }
-            }
+        if let Ok(metadata) = std::fs::metadata(directory.join(name))
+            && let Ok(modified) = metadata.modified()
+            && let Ok(elapsed) = modified.duration_since(UNIX_EPOCH)
+        {
+            newest = newest.max(elapsed.as_millis() as i64);
         }
     }
     if newest == 0 {

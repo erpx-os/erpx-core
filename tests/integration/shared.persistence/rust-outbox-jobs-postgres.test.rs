@@ -5,9 +5,10 @@
 mod fixture;
 
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, MigrationTrack, OutboxJob, OutboxJobHandler, PgTransactionError, WorkerFuture,
-    WorkerOutcome, WorkerSupervisor, WorkerTarget, claim, complete, fail, load_migrations,
-    migrate_database, renew, requeue_dead_letter, requeue_dead_letter_with_audit, worker_failure,
+    DatabasePool, DeadLetterRequeue, MigrationTrack, OutboxJob, OutboxJobHandler,
+    PgTransactionError, WorkerFuture, WorkerOutcome, WorkerSupervisor, WorkerTarget, claim,
+    complete, fail, load_migrations, migrate_database, renew, requeue_dead_letter,
+    requeue_dead_letter_with_audit, worker_failure,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::PgPool;
@@ -421,30 +422,17 @@ async fn requeues_with_operator_audit_in_one_unit() {
         .await
         .unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
-        assert!(!requeue_dead_letter_with_audit(
-            &mut tx,
-            "e.event_type='billing.invoice.issue'",
-            "dead-1",
-            500,
-            NOW,
-            "Operator recovery",
-            "audit-1",
-            "h001",
-        )
-        .await
-        .unwrap());
-        assert!(requeue_dead_letter_with_audit(
-            &mut tx,
-            "e.event_type LIKE 'field.order.%'",
-            "dead-1",
-            500,
-            NOW,
-            "Operator recovery",
-            "audit-1",
-            "h001",
-        )
-        .await
-        .unwrap());
+        let request = |owned| DeadLetterRequeue {
+            owned,
+            id: "dead-1",
+            dead_letter_at: 500,
+            now: NOW,
+            reason: "Operator recovery",
+            audit_id: "audit-1",
+            holding_id: "h001",
+        };
+        assert!(!requeue_dead_letter_with_audit(&mut tx, request("e.event_type='billing.invoice.issue'")).await.unwrap());
+        assert!(requeue_dead_letter_with_audit(&mut tx, request(OWNED)).await.unwrap());
         let state: (Option<i64>, i64, Option<String>) = sqlx::query_as(
             "SELECT dead_letter_at,attempts,last_error FROM outbox_events WHERE id='dead-1'",
         )

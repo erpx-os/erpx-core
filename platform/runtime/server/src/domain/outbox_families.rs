@@ -121,7 +121,7 @@ pub fn classify(event_type: &str, pms_social: &[&str]) -> FamilyClass {
     if event_type.starts_with("people.payroll.") {
         return FamilyClass::Native(NativeFamily::Payroll);
     }
-    if pms_social.iter().any(|known| *known == event_type) {
+    if pms_social.contains(&event_type) {
         return FamilyClass::Native(NativeFamily::PmsSocial);
     }
     if CUSTOMER_NOTIFICATION_LABELS.contains(&event_type) {

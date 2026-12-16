@@ -473,7 +473,7 @@ impl ExecutiveMcpTools for PgExecutiveMcpBackend {
                         && has_work_permission(&actor.work, "executive.report.create")
                             .unwrap_or(false);
                     let eligible = active_executive_engagement(
-                        &mut *connection,
+                        &mut connection,
                         &actor.company_id,
                         &actor.user_id,
                     )
