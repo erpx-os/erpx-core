@@ -1,11 +1,14 @@
 use axum::{
     Router,
-    extract::Request,
-    http::{HeaderName, HeaderValue, Method, StatusCode, header},
+    body::HttpBody,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use url::Url;
+use std::{future::Future, io, pin::Pin, sync::Arc};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use url::{Host, Url};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Holding {
@@ -328,6 +331,344 @@ async fn gate(mut request: Request, downstream: Next) -> Response {
     }
 }
 
+pub struct UpstreamRequest {
+    pub method: Method,
+    pub path_and_query: String,
+    pub headers: HeaderMap,
+    pub body: axum::body::Body,
+}
+
+pub struct UpstreamResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+}
+
+pub trait Exchange: Send + Sync {
+    fn call<'a>(
+        &'a self,
+        request: UpstreamRequest,
+    ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>>;
+}
+
+fn hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+fn filtered(headers: &HeaderMap) -> HeaderMap {
+    let mut tokens: Vec<String> = Vec::new();
+    for value in headers.get_all(header::CONNECTION).iter() {
+        if let Ok(value) = value.to_str() {
+            tokens.extend(
+                value
+                    .split(',')
+                    .map(|token| token.trim().to_ascii_lowercase())
+                    .filter(|token| !token.is_empty()),
+            );
+        }
+    }
+    let mut result = HeaderMap::new();
+    for (name, value) in headers {
+        if hop(name.as_str()) || tokens.iter().any(|token| token == name.as_str()) {
+            continue;
+        }
+        result.append(name.clone(), value.clone());
+    }
+    result
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TcpUpstream {
+    pub host: String,
+    pub port: u16,
+}
+
+impl TcpUpstream {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.is_empty() || raw.trim() != raw {
+            return Err("invalid ERPX_EDGE_UPSTREAM".to_owned());
+        }
+        let url =
+            Url::parse(raw).map_err(|error| format!("invalid ERPX_EDGE_UPSTREAM: {error}"))?;
+        if url.scheme() != "http" {
+            return Err("ERPX_EDGE_UPSTREAM must use http".to_owned());
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err("ERPX_EDGE_UPSTREAM must not carry credentials".to_owned());
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err("ERPX_EDGE_UPSTREAM must not carry a query or fragment".to_owned());
+        }
+        if url.path() != "/" {
+            return Err("ERPX_EDGE_UPSTREAM path must be /".to_owned());
+        }
+        let host = match url.host() {
+            Some(Host::Ipv4(address)) if address.is_loopback() => address.to_string(),
+            Some(Host::Ipv6(address)) if address.is_loopback() => address.to_string(),
+            Some(Host::Domain(domain)) if domain == "localhost" => domain.to_owned(),
+            _ => return Err("ERPX_EDGE_UPSTREAM host must be loopback".to_owned()),
+        };
+        Ok(Self {
+            host,
+            port: url.port().unwrap_or(80),
+        })
+    }
+}
+
+async fn write_body(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    body: &mut axum::body::Body,
+    chunked: bool,
+) -> io::Result<()> {
+    loop {
+        let frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await;
+        let Some(frame) = frame else {
+            break;
+        };
+        let frame = frame.map_err(|error| io::Error::other(format!("request body: {error}")))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        if chunked {
+            writer
+                .write_all(format!("{:x}\r\n", data.len()).as_bytes())
+                .await?;
+            writer.write_all(&data).await?;
+            writer.write_all(b"\r\n").await?;
+        } else {
+            writer.write_all(&data).await?;
+        }
+    }
+    if chunked {
+        writer.write_all(b"0\r\n\r\n").await?;
+    }
+    writer.flush().await
+}
+
+async fn read_head(
+    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+) -> io::Result<(StatusCode, HeaderMap)> {
+    loop {
+        let mut line: Vec<u8> = Vec::new();
+        let mut total = 0usize;
+        reader.read_until(b'\n', &mut line).await?;
+        total += line.len();
+        let text = String::from_utf8_lossy(&line);
+        let mut parts = text.splitn(3, ' ');
+        let _version = parts.next();
+        let code: u16 = parts
+            .next()
+            .and_then(|part| part.trim().parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad status line"))?;
+        let status = StatusCode::from_u16(code)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad status code"))?;
+        let mut headers = HeaderMap::new();
+        loop {
+            let mut raw: Vec<u8> = Vec::new();
+            let count = reader.read_until(b'\n', &mut raw).await?;
+            total += count;
+            if total > 65536 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "head too large"));
+            }
+            if count == 0 || raw == b"\r\n" || raw == b"\n" {
+                break;
+            }
+            let line = String::from_utf8_lossy(&raw);
+            let Some((name, value)) = line.split_once(':') else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "bad header line",
+                ));
+            };
+            let name = HeaderName::from_bytes(name.trim().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad header name"))?;
+            let value = HeaderValue::from_bytes(value.trim().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad header value"))?;
+            headers.append(name, value);
+        }
+        if (100..200).contains(&u16::from(status)) && status != StatusCode::SWITCHING_PROTOCOLS {
+            continue;
+        }
+        return Ok((status, headers));
+    }
+}
+
+async fn read_chunked(
+    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+) -> io::Result<Vec<u8>> {
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        let mut line: Vec<u8> = Vec::new();
+        reader.read_until(b'\n', &mut line).await?;
+        let text = String::from_utf8_lossy(&line);
+        let size_text = text.trim().split(';').next().unwrap_or("");
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
+        if size == 0 {
+            loop {
+                let mut trailer: Vec<u8> = Vec::new();
+                let count = reader.read_until(b'\n', &mut trailer).await?;
+                if count == 0 || trailer == b"\r\n" || trailer == b"\n" {
+                    break;
+                }
+            }
+            return Ok(body);
+        }
+        let mut remaining = size;
+        while remaining > 0 {
+            let take = remaining.min(16384);
+            let mut chunk = vec![0u8; take];
+            reader.read_exact(&mut chunk).await?;
+            body.extend_from_slice(&chunk);
+            remaining -= take;
+        }
+        let mut crlf = [0u8; 2];
+        reader.read_exact(&mut crlf).await?;
+    }
+}
+
+impl Exchange for TcpUpstream {
+    fn call<'a>(
+        &'a self,
+        request: UpstreamRequest,
+    ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            let stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
+            let (read_half, mut write_half) = stream.into_split();
+            let chunked = !request.headers.contains_key(header::CONTENT_LENGTH);
+            let mut head: Vec<u8> = Vec::new();
+            head.extend_from_slice(
+                format!("{} {} HTTP/1.1\r\n", request.method, request.path_and_query).as_bytes(),
+            );
+            if !request.headers.contains_key(header::HOST) {
+                let authority = if self.host.contains(':') {
+                    format!("[{}]:{}", self.host, self.port)
+                } else {
+                    format!("{}:{}", self.host, self.port)
+                };
+                head.extend_from_slice(format!("host: {authority}\r\n").as_bytes());
+            }
+            for (name, value) in &request.headers {
+                head.extend_from_slice(name.as_str().as_bytes());
+                head.extend_from_slice(b": ");
+                head.extend_from_slice(value.as_bytes());
+                head.extend_from_slice(b"\r\n");
+            }
+            if chunked {
+                head.extend_from_slice(b"transfer-encoding: chunked\r\n");
+            }
+            head.extend_from_slice(b"connection: close\r\n\r\n");
+            write_half.write_all(&head).await?;
+            let mut body = request.body;
+            write_body(&mut write_half, &mut body, chunked).await?;
+            write_half.shutdown().await?;
+            drop(write_half);
+            let mut reader = BufReader::new(read_half);
+            let (status, headers) = read_head(&mut reader).await?;
+            if status == StatusCode::SWITCHING_PROTOCOLS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "upstream upgrade unsupported",
+                ));
+            }
+            let no_body = request.method == Method::HEAD
+                || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
+            let body = if no_body {
+                Vec::new()
+            } else if headers
+                .get_all(header::TRANSFER_ENCODING)
+                .iter()
+                .any(|value| {
+                    value
+                        .to_str()
+                        .is_ok_and(|value| value.to_ascii_lowercase().contains("chunked"))
+                })
+            {
+                read_chunked(&mut reader).await?
+            } else if let Some(length) = headers.get(header::CONTENT_LENGTH) {
+                let length: usize = length
+                    .to_str()
+                    .ok()
+                    .and_then(|value| value.trim().parse().ok())
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "bad content-length")
+                    })?;
+                let mut body = vec![0u8; length];
+                reader.read_exact(&mut body).await?;
+                body
+            } else {
+                let mut body: Vec<u8> = Vec::new();
+                reader.read_to_end(&mut body).await?;
+                body
+            };
+            Ok(UpstreamResponse {
+                status,
+                headers,
+                body,
+            })
+        })
+    }
+}
+
+async fn forward(State(exchange): State<Arc<dyn Exchange>>, request: Request) -> Response {
+    let method = request.method().clone();
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str().to_owned())
+        .unwrap_or_else(|| "*".to_owned());
+    let headers = filtered(request.headers());
+    let exchange_request = UpstreamRequest {
+        method,
+        path_and_query,
+        headers,
+        body: request.into_body(),
+    };
+    match exchange.call(exchange_request).await {
+        Ok(upstream) => {
+            let mut builder = axum::http::Response::builder().status(upstream.status);
+            for (name, value) in filtered(&upstream.headers)
+                .into_iter()
+                .filter_map(|(name, value)| name.map(|name| (name, value)))
+            {
+                builder = builder.header(name, value);
+            }
+            match builder.body(axum::body::Body::from(upstream.body)) {
+                Ok(response) => response,
+                Err(_) => bad_gateway(),
+            }
+        }
+        Err(_) => bad_gateway(),
+    }
+}
+
+fn bad_gateway() -> Response {
+    let mut response = (StatusCode::BAD_GATEWAY, "Bad Gateway\n").into_response();
+    refusal_headers(&mut response);
+    response
+}
+
+pub fn proxy(exchange: Arc<dyn Exchange>) -> Router {
+    Router::new()
+        .fallback(forward)
+        .with_state(exchange)
+        .layer(middleware::from_fn(gate))
+}
+
 pub fn router(upstream: Router) -> Router {
     upstream.layer(middleware::from_fn(gate))
 }
@@ -341,6 +682,7 @@ mod tests {
         routing::get,
     };
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
 
     async fn echo_next(Query(query): Query<HashMap<String, String>>) -> String {
@@ -563,5 +905,305 @@ mod tests {
         )
         .await;
         assert_eq!((status, body.as_str()), (StatusCode::OK, "/"));
+    }
+
+    async fn echo(request: axum::extract::Request) -> Response {
+        let uri = request.uri().to_string();
+        let status = if uri.contains("status=500") {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else if uri.contains("status=201") {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        };
+        let mut echoed = HeaderMap::new();
+        for name in [
+            "host",
+            "cookie",
+            "origin",
+            "idempotency-key",
+            "x-e2e",
+            "x-hop",
+            "connection",
+            "keep-alive",
+            "proxy-authorization",
+            "upgrade",
+        ] {
+            let value = request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("-");
+            echoed.insert(
+                HeaderName::from_bytes(format!("x-echo-{name}").as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        echoed.insert(
+            header::SET_COOKIE,
+            HeaderValue::from_static("session=abc; Path=/"),
+        );
+        if uri.contains("status=500") {
+            echoed.insert(header::CONNECTION, HeaderValue::from_static("x-resp-hop"));
+            echoed.insert(
+                HeaderName::from_static("x-resp-hop"),
+                HeaderValue::from_static("1"),
+            );
+        }
+        let bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let mut response = (status, bytes).into_response();
+        response.headers_mut().extend(echoed);
+        response
+    }
+
+    struct Echo {
+        inner: Router,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Exchange for Echo {
+        fn call<'a>(
+            &'a self,
+            request: UpstreamRequest,
+        ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let mut builder = HttpRequest::builder()
+                    .method(request.method)
+                    .uri(request.path_and_query);
+                for (name, value) in &request.headers {
+                    builder = builder.header(name.clone(), value.clone());
+                }
+                let http_request = builder.body(request.body).map_err(io::Error::other)?;
+                let response = self
+                    .inner
+                    .clone()
+                    .oneshot(http_request)
+                    .await
+                    .map_err(io::Error::other)?;
+                let status = response.status();
+                let headers = response.headers().clone();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .map_err(io::Error::other)?;
+                Ok(UpstreamResponse {
+                    status,
+                    headers,
+                    body: bytes.to_vec(),
+                })
+            })
+        }
+    }
+
+    struct Down;
+
+    impl Exchange for Down {
+        fn call<'a>(
+            &'a self,
+            _request: UpstreamRequest,
+        ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
+            Box::pin(async move { Err(io::Error::other("down")) })
+        }
+    }
+
+    fn proxied() -> (Router, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let echo = Echo {
+            inner: Router::new().fallback(echo),
+            calls: calls.clone(),
+        };
+        (proxy(Arc::new(echo)), calls)
+    }
+
+    async fn call_proxy(
+        router: Router,
+        method: Method,
+        host: &str,
+        uri: &str,
+        body: &'static str,
+    ) -> (StatusCode, HeaderMap, String) {
+        let request = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, "session=abc")
+            .header(header::ORIGIN, "https://acme.jesadakorn.com")
+            .header("idempotency-key", "cmd-12345678")
+            .header("x-e2e", "yes")
+            .header(header::CONNECTION, "x-hop, keep-alive")
+            .header("x-hop", "1")
+            .header(HeaderName::from_static("keep-alive"), "timeout=5")
+            .header("proxy-authorization", "Basic x")
+            .header(header::UPGRADE, "h2c")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[test]
+    fn upstream_validation() {
+        assert_eq!(
+            TcpUpstream::parse("http://127.0.0.1:4321").unwrap(),
+            TcpUpstream {
+                host: "127.0.0.1".into(),
+                port: 4321,
+            }
+        );
+        assert_eq!(
+            TcpUpstream::parse("http://localhost:4321/").unwrap().host,
+            "localhost"
+        );
+        assert_eq!(TcpUpstream::parse("http://[::1]:4321").unwrap().host, "::1");
+        assert_eq!(TcpUpstream::parse("http://127.0.0.1").unwrap().port, 80);
+        for raw in [
+            "https://127.0.0.1:4321",
+            "http://192.168.1.1:4321",
+            "http://example.com:4321",
+            "http://127.0.0.1:4321/api",
+            "http://127.0.0.1:4321/?x=1",
+            "http://127.0.0.1:4321/#frag",
+            "http://user@127.0.0.1:4321",
+            "http://user:pass@127.0.0.1:4321",
+            "127.0.0.1:4321",
+            "",
+        ] {
+            assert!(TcpUpstream::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn filtered_strips_hop_by_hop_only() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONNECTION, HeaderValue::from_static("x-hop"));
+        headers.insert(
+            HeaderName::from_static("x-hop"),
+            HeaderValue::from_static("1"),
+        );
+        headers.insert(header::COOKIE, HeaderValue::from_static("session=abc"));
+        headers.insert(
+            HeaderName::from_static("idempotency-key"),
+            HeaderValue::from_static("cmd-12345678"),
+        );
+        let result = filtered(&headers);
+        assert!(!result.contains_key("x-hop"));
+        assert!(!result.contains_key(header::CONNECTION));
+        assert_eq!(result[header::COOKIE].to_str().unwrap(), "session=abc");
+        assert_eq!(result["idempotency-key"].to_str().unwrap(), "cmd-12345678");
+    }
+
+    #[tokio::test]
+    async fn proxy_preserves_end_to_end_and_strips_hop_by_hop() {
+        let (router, calls) = proxied();
+        let (status, headers, body) = call_proxy(
+            router,
+            Method::POST,
+            "acme.jesadakorn.com",
+            "/echo?status=201",
+            "payload",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body, "payload");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for (name, expected) in [
+            ("x-echo-host", "acme.jesadakorn.com"),
+            ("x-echo-cookie", "session=abc"),
+            ("x-echo-origin", "https://acme.jesadakorn.com"),
+            ("x-echo-idempotency-key", "cmd-12345678"),
+            ("x-echo-x-e2e", "yes"),
+        ] {
+            assert_eq!(headers[name].to_str().unwrap(), expected, "{name}");
+        }
+        for name in [
+            "x-echo-x-hop",
+            "x-echo-connection",
+            "x-echo-keep-alive",
+            "x-echo-proxy-authorization",
+            "x-echo-upgrade",
+        ] {
+            assert_eq!(headers[name].to_str().unwrap(), "-", "{name}");
+        }
+        assert_eq!(
+            headers[header::SET_COOKIE].to_str().unwrap(),
+            "session=abc; Path=/"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_returns_upstream_500_without_retry() {
+        let (router, calls) = proxied();
+        let (status, headers, body) = call_proxy(
+            router,
+            Method::POST,
+            "acme.jesadakorn.com",
+            "/echo?status=500",
+            "payload",
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, "payload");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!headers.contains_key("x-resp-hop"));
+        assert!(!headers.contains_key(header::CONNECTION));
+        assert_eq!(
+            headers[header::SET_COOKIE].to_str().unwrap(),
+            "session=abc; Path=/"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_gate_refusals_never_reach_upstream() {
+        let (router, calls) = proxied();
+        let (status, _, body) =
+            call_proxy(router.clone(), Method::GET, "unknown.test", "/echo", "").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        let (status, _, _) =
+            call_proxy(router.clone(), Method::GET, RETIRED_CONSOLE_HOST, "/", "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (status, _, _) =
+            call_proxy(router, Method::GET, RETIRED_CONSOLE_HOST, "/api/health", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn non_get_sso_authorize_on_account_host_is_generic_404() {
+        let (router, calls) = proxied();
+        let (status, _, body) =
+            call_proxy(router, Method::POST, ACCOUNT_HOST, "/sso/authorize", "").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not Found\n")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn proxy_transport_failure_is_bad_gateway() {
+        let (status, _, body) = call_proxy(
+            proxy(Arc::new(Down)),
+            Method::GET,
+            "acme.jesadakorn.com",
+            "/echo",
+            "",
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::BAD_GATEWAY, "Bad Gateway\n")
+        );
     }
 }
