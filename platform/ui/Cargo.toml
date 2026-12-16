@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 dioxus = { workspace = true, default-features = false }
 erpx-client = { path = "../client" }
+erpx-finance-product-ui = { path = "../../products/finance/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "=0.3.104", features = ["Location", "Window"] }
