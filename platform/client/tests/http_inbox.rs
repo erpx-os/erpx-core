@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 
-use erpx_client::{Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse};
+use erpx_client::{
+    Context, Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse,
+};
 
 struct Call {
     method: &'static str,
@@ -104,6 +106,50 @@ fn inbox(mock: Mock) -> HttpInbox<Mock> {
         vec![("cookie".into(), "session=test".into())],
         mock,
     )
+}
+
+fn context() -> Context {
+    Context::new(
+        "co-acme",
+        "as-7",
+        42,
+        3,
+        Some("bangkok".to_owned()),
+        Some("payroll".to_owned()),
+    )
+    .unwrap()
+}
+
+fn inbox_with_context(mock: Mock) -> HttpInbox<Mock> {
+    inbox(mock).with_context(context())
+}
+
+fn stamped() -> Vec<(String, String)> {
+    vec![
+        ("x-erpx-context-company".to_owned(), "co-acme".to_owned()),
+        ("x-erpx-context-assignment".to_owned(), "as-7".to_owned()),
+        ("x-erpx-context-revision".to_owned(), "42".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "3".to_owned(),
+        ),
+        (
+            "x-erpx-workspace-branch".to_owned(),
+            "bangkok".to_owned(),
+        ),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "payroll".to_owned(),
+        ),
+    ]
+}
+
+fn context_headers(call: &Call) -> Vec<(String, String)> {
+    call.headers
+        .iter()
+        .filter(|(name, _)| name.starts_with("x-erpx-"))
+        .cloned()
+        .collect()
 }
 
 #[test]
@@ -780,4 +826,167 @@ fn last_checked_updates_only_on_successful_refresh() {
 
     inbox.refresh().unwrap();
     assert!(inbox.last_checked().is_some_and(|value| value >= first.unwrap()));
+}
+
+#[test]
+fn held_context_stamps_the_complete_set_on_refresh() {
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(PAGE)], vec![]));
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 1);
+    let mut expected = vec![("cookie".to_owned(), "session=test".to_owned())];
+    expected.extend(stamped());
+    assert_eq!(calls[0].headers, expected);
+}
+
+#[test]
+fn held_context_without_slugs_stamps_no_workspace_headers() {
+    let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![])).with_context(
+        Context::new("co-acme", "as-7", 42, 3, None, None).unwrap(),
+    );
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(context_headers(&calls[0]), stamped()[..4].to_vec());
+}
+
+#[test]
+fn held_context_replaces_stale_context_headers_from_the_base_list() {
+    let mut inbox = HttpInbox::new(
+        "https://acme.example.test/",
+        "acme",
+        vec![
+            ("cookie".to_owned(), "session=test".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("X-Erpx-Context-Revision".to_owned(), "9".to_owned()),
+        ],
+        Mock::new(vec![ok(PAGE)], vec![]),
+    )
+    .with_context(context());
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(context_headers(&calls[0]), stamped());
+}
+
+#[test]
+fn completion_post_inherits_the_held_context_headers() {
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(PAGE)], vec![receipt("n-1")]));
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.complete(1), Ok(()));
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(context_headers(&calls[1]), stamped());
+    assert_eq!(context_headers(&calls[0]), stamped());
+}
+
+#[test]
+fn work_context_changed_on_completion_is_typed_and_never_retried_headerless() {
+    let changed = || status(409, "WORK_CONTEXT_CHANGED", "work context changed");
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![changed(), changed()],
+    ));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("http 409 WORK_CONTEXT_CHANGED: work context changed".to_string())
+    );
+
+    assert_eq!(inbox.transport().calls.borrow().len(), 2);
+    assert!(!inbox.items()[0].done);
+    assert_eq!(inbox.pending_completions(), vec![1]);
+
+    assert_eq!(
+        inbox.retry_pending(1),
+        Err(HttpError::Status {
+            status: 409,
+            code: "WORK_CONTEXT_CHANGED".into(),
+            message: "work context changed".into(),
+        })
+    );
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].method, "POST");
+    assert_eq!(context_headers(&calls[2]), stamped());
+    assert_eq!(key_of(&calls[2]), key_of(&calls[1]));
+    assert!(!inbox.items()[0].done);
+    assert_eq!(inbox.pending_completions(), vec![1]);
+}
+
+#[test]
+fn swapping_the_held_context_restamps_the_complete_set() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE), ok(OPEN_PAGE), ok(OPEN_PAGE)],
+        vec![],
+    ));
+    assert_eq!(inbox.context(), None);
+
+    inbox.refresh().unwrap();
+    assert!(context_headers(&inbox.transport().calls.borrow()[0]).is_empty());
+
+    inbox.set_context(Some(context()));
+    assert_eq!(inbox.context(), Some(&context()));
+    inbox.refresh().unwrap();
+    assert_eq!(
+        context_headers(&inbox.transport().calls.borrow()[1]),
+        stamped()
+    );
+
+    inbox.set_context(None);
+    assert_eq!(inbox.context(), None);
+    inbox.refresh().unwrap();
+    assert!(context_headers(&inbox.transport().calls.borrow()[2]).is_empty());
+}
+
+#[test]
+fn no_context_strips_context_headers_from_the_base_list() {
+    let mut inbox = HttpInbox::new(
+        "https://acme.example.test/",
+        "acme",
+        vec![
+            ("cookie".to_owned(), "session=test".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale".to_owned()),
+        ],
+        Mock::new(vec![ok(PAGE)], vec![]),
+    );
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert!(context_headers(&calls[0]).is_empty());
+    assert_eq!(
+        calls[0].headers,
+        vec![("cookie".to_owned(), "session=test".to_owned())]
+    );
+}
+
+#[test]
+fn slugless_context_strips_stale_workspace_headers_from_the_base_list() {
+    let mut inbox = HttpInbox::new(
+        "https://acme.example.test/",
+        "acme",
+        vec![
+            ("cookie".to_owned(), "session=test".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-department".to_owned(), "stale".to_owned()),
+        ],
+        Mock::new(vec![ok(PAGE)], vec![]),
+    )
+    .with_context(Context::new("co-acme", "as-7", 42, 3, None, None).unwrap());
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(context_headers(&calls[0]), stamped()[..4].to_vec());
 }

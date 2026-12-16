@@ -18,17 +18,18 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, query_as, query_scalar};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::adapters::postgres::{
     config::{DatabaseBinding, DatabaseManifest},
     control_plane::sql::JOBS_HEARTBEAT,
+    migrations::{MigrationFile, MigrationTrack, inspect_migrations, load_migrations},
     pool::{DatabasePool, PoolLimits, connect_pool},
 };
 
@@ -92,6 +93,25 @@ pub struct JobsHeartbeat {
     pub details_json: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientSchema {
+    pub schema_version: i64,
+    pub schema_min: i64,
+    pub schema_max: i64,
+    pub ready: bool,
+}
+
+impl ClientSchema {
+    fn unready() -> Self {
+        Self {
+            schema_version: 0,
+            schema_min: 0,
+            schema_max: 0,
+            ready: false,
+        }
+    }
+}
+
 /// Owner probes behind the public `/api/health` handler, in the exact step
 /// order of the retained TypeScript route. [`EnvHealthSource`] serves the
 /// default foundation router over the process environment and the
@@ -122,6 +142,9 @@ pub trait HealthSource: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>>;
     fn now_ms(&self) -> i64 {
         now_ms()
+    }
+    fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
+        Box::pin(async { ClientSchema::unready() })
     }
 }
 
@@ -184,6 +207,123 @@ impl EnvHealthSource {
         self.pool(manifest, DatabaseBinding::ControlWrite, "CONTROL_DB")
             .await
     }
+
+    async fn schema(&self) -> ClientSchema {
+        let Ok(manifest) = self.manifest().await else {
+            return ClientSchema::unready();
+        };
+        let files = track_files().await;
+        let holdings: Vec<String> = manifest.holdings().map(str::to_owned).collect();
+        let tracks = [
+            MigrationTrack::Control,
+            MigrationTrack::ControlRead,
+            MigrationTrack::HoldingWrite,
+            MigrationTrack::HoldingRead,
+        ];
+        let mut version = 0i64;
+        let mut total = 0i64;
+        let mut ready = true;
+        for track in tracks {
+            let Some(Some(track_files)) = files.get(track.as_str()) else {
+                ready = false;
+                continue;
+            };
+            total = total.saturating_add(track_files.len() as i64);
+            let mut pools = Vec::new();
+            match track {
+                MigrationTrack::Control => pools.push(self.control_pool(&manifest).await),
+                MigrationTrack::ControlRead => {
+                    pools.push(
+                        self.pool(&manifest, DatabaseBinding::ControlRead, "CONTROL_READ_DB")
+                            .await,
+                    )
+                }
+                MigrationTrack::HoldingWrite => {
+                    for holding in &holdings {
+                        let label = format!("HOLDING_WRITE:{holding}");
+                        pools.push(
+                            self.pool(
+                                &manifest,
+                                DatabaseBinding::HoldingWrite(holding.clone()),
+                                &label,
+                            )
+                            .await,
+                        );
+                    }
+                }
+                MigrationTrack::HoldingRead => {
+                    for holding in &holdings {
+                        let label = format!("HOLDING_READ:{holding}");
+                        pools.push(
+                            self.pool(
+                                &manifest,
+                                DatabaseBinding::HoldingRead(holding.clone()),
+                                &label,
+                            )
+                            .await,
+                        );
+                    }
+                }
+            }
+            if pools.is_empty() {
+                ready = false;
+                continue;
+            }
+            let mut applied: Option<i64> = None;
+            for pool in pools {
+                match pool {
+                    Ok(pool) => match inspect_migrations(&pool, track, track_files).await {
+                        Ok(status) => {
+                            if !status.pending.is_empty() {
+                                ready = false;
+                            }
+                            let count = status.applied as i64;
+                            applied = Some(applied.map_or(count, |current| current.min(count)));
+                        }
+                        Err(_) => {
+                            ready = false;
+                            applied = Some(0);
+                        }
+                    },
+                    Err(_) => {
+                        ready = false;
+                        applied = Some(0);
+                    }
+                }
+            }
+            version = version.saturating_add(applied.unwrap_or(0));
+        }
+        ClientSchema {
+            schema_version: version,
+            schema_min: total,
+            schema_max: total,
+            ready,
+        }
+    }
+}
+
+static TRACK_FILES: LazyLock<tokio::sync::OnceCell<BTreeMap<String, Option<Vec<MigrationFile>>>>> =
+    LazyLock::new(tokio::sync::OnceCell::new);
+
+async fn track_files() -> &'static BTreeMap<String, Option<Vec<MigrationFile>>> {
+    TRACK_FILES
+        .get_or_init(|| async {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let mut files = BTreeMap::new();
+            for track in [
+                MigrationTrack::Control,
+                MigrationTrack::ControlRead,
+                MigrationTrack::HoldingWrite,
+                MigrationTrack::HoldingRead,
+            ] {
+                files.insert(
+                    track.as_str().to_owned(),
+                    load_migrations(&root, track).await.ok(),
+                );
+            }
+            files
+        })
+        .await
 }
 
 fn env_flag(name: &str) -> bool {
@@ -258,6 +398,10 @@ impl HealthSource for EnvHealthSource {
             }
             Ok(pending)
         })
+    }
+
+    fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
+        Box::pin(self.schema())
     }
 
     fn jobs_heartbeat(
@@ -693,8 +837,25 @@ struct AttachmentsBody {
 /// `canonicalDestinationLinks` is the identity on this body: no key matches
 /// the href pattern it rewrites (destination-links.ts:12-17).
 #[derive(Serialize)]
+struct ClientBody {
+    #[serde(rename = "apiMin")]
+    api_min: i64,
+    #[serde(rename = "apiMax")]
+    api_max: i64,
+    #[serde(rename = "schemaVersion")]
+    schema_version: i64,
+    #[serde(rename = "schemaMin")]
+    schema_min: i64,
+    #[serde(rename = "schemaMax")]
+    schema_max: i64,
+    #[serde(rename = "writesAllowed")]
+    writes_allowed: bool,
+}
+
+#[derive(Serialize)]
 struct HealthBody {
     status: &'static str,
+    client: ClientBody,
     attachments: AttachmentsBody,
 }
 
@@ -824,11 +985,21 @@ async fn health(State(state): State<FoundationState>) -> Response {
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
+    let schema = source.client_schema().await;
+    let writes_allowed = schema.ready && migration.ready && !failed;
     (
         code,
         [(header::CACHE_CONTROL, "no-store")],
         Json(HealthBody {
             status: if ready { "ok" } else { "degraded" },
+            client: ClientBody {
+                api_min: 1,
+                api_max: 1,
+                schema_version: schema.schema_version,
+                schema_min: schema.schema_min,
+                schema_max: schema.schema_max,
+                writes_allowed,
+            },
             attachments: AttachmentsBody {
                 enabled,
                 upload_frozen: app_upload_frozen,
@@ -907,6 +1078,7 @@ mod tests {
         pending: Result<i64, ()>,
         heartbeat: Result<Option<JobsHeartbeat>, ()>,
         now: i64,
+        schema: ClientSchema,
     }
 
     fn healthy() -> Fixed {
@@ -939,6 +1111,12 @@ mod tests {
                 details_json: r#"{"attachments":{"ready":true,"uploadFrozen":false}}"#.to_owned(),
             })),
             now,
+            schema: ClientSchema {
+                schema_version: 3,
+                schema_min: 3,
+                schema_max: 3,
+                ready: true,
+            },
         }
     }
 
@@ -975,6 +1153,10 @@ mod tests {
         fn now_ms(&self) -> i64 {
             self.now
         }
+        fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
+            let schema = self.schema;
+            Box::pin(async move { schema })
+        }
     }
 
     async fn get(source: Fixed) -> (StatusCode, String, Value) {
@@ -993,6 +1175,104 @@ mod tests {
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         (status, text, value)
+    }
+
+    fn client_key_set() -> std::collections::BTreeSet<String> {
+        ["apiMax", "apiMin", "schemaMax", "schemaMin", "schemaVersion", "writesAllowed"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn client_keys(body: &Value) -> std::collections::BTreeSet<String> {
+        body["client"].as_object().unwrap().keys().cloned().collect()
+    }
+
+    fn object_keys(value: &Value) -> std::collections::BTreeSet<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn client_object_is_additive_and_identical_when_degraded() {
+        let (status, _, body) = get(healthy()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            object_keys(&body),
+            ["attachments", "client", "status"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(
+            object_keys(&body["attachments"]),
+            [
+                "billing",
+                "enabled",
+                "jobs",
+                "migration",
+                "preview",
+                "scanner",
+                "uploadFrozen"
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(client_keys(&body), client_key_set());
+        assert_eq!(
+            body["client"],
+            json!({"apiMin": 1, "apiMax": 1, "schemaVersion": 3, "schemaMin": 3, "schemaMax": 3, "writesAllowed": true})
+        );
+        let mut degraded = healthy();
+        degraded.scanner.ready = false;
+        degraded.scanner.engine = None;
+        degraded.scanner.definition_updated_at = None;
+        degraded.scanner.error = Some("CLAMD_UNAVAILABLE".to_owned());
+        let (status, _, degraded_body) = get(degraded).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(degraded_body["status"], "degraded");
+        assert_eq!(degraded_body["client"], body["client"]);
+    }
+
+    #[tokio::test]
+    async fn writes_allowed_follows_schema_migration_and_probe_readiness() {
+        let mut unready = healthy();
+        unready.schema.ready = false;
+        let (status, _, body) = get(unready).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["client"]["writesAllowed"], false);
+        let mut pending = healthy();
+        pending.enabled = true;
+        pending.pending = Ok(1);
+        let (status, _, body) = get(pending).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["client"]["writesAllowed"], false);
+        let mut failed = healthy();
+        failed.billing = Err(());
+        let (status, _, body) = get(failed).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["client"]["writesAllowed"], false);
+    }
+
+    #[tokio::test]
+    async fn without_ready_router_carries_the_client_object() {
+        let response = foundation_router_without_ready_with_health(healthy())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+        assert_eq!(client_keys(&body), client_key_set());
+        assert_eq!(
+            body["client"],
+            json!({"apiMin": 1, "apiMax": 1, "schemaVersion": 3, "schemaMin": 3, "schemaMax": 3, "writesAllowed": true})
+        );
     }
 
     #[tokio::test]
@@ -1147,6 +1427,17 @@ mod tests {
             body["attachments"]["migration"],
             json!({"ready": false, "pendingHoldings": -1})
         );
+        assert_eq!(client_keys(&body), client_key_set());
+        assert_eq!(body["client"]["apiMin"], 1);
+        assert_eq!(body["client"]["apiMax"], 1);
+        assert_eq!(body["client"]["writesAllowed"], false);
+        assert!(body["client"]["schemaVersion"].as_i64().is_some_and(|v| v >= 0));
+        assert!(body["client"]["schemaMin"].as_i64().is_some_and(|v| v >= 0));
+        assert!(body["client"]["schemaMax"].as_i64().is_some_and(|v| v >= 0));
+        assert!(
+            body["client"]["schemaMin"].as_i64().unwrap()
+                <= body["client"]["schemaMax"].as_i64().unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1228,7 +1519,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             text,
-            r#"{"status":"ok","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
+            r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":3,"schemaMin":3,"schemaMax":3,"writesAllowed":true},"attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
         );
     }
 
@@ -1243,7 +1534,7 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             text,
-            r#"{"status":"degraded","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":false,"engine":null,"definitionUpdatedAt":null,"error":"CLAMD_UNAVAILABLE"},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
+            r#"{"status":"degraded","client":{"apiMin":1,"apiMax":1,"schemaVersion":3,"schemaMin":3,"schemaMax":3,"writesAllowed":true},"attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":false,"engine":null,"definitionUpdatedAt":null,"error":"CLAMD_UNAVAILABLE"},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
         );
     }
 
@@ -1257,7 +1548,7 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             text,
-            r#"{"status":"degraded","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":false,"heartbeatAt":null,"attachmentReady":false,"uploadFrozen":null},"migration":{"ready":false,"pendingHoldings":-1},"billing":{"ready":false,"scanReady":false,"reconciliationReady":false,"pending":-1,"sealedMalware":-1,"reconciledAt":null,"compatibilityReady":false}}}"#
+            r#"{"status":"degraded","client":{"apiMin":1,"apiMax":1,"schemaVersion":3,"schemaMin":3,"schemaMax":3,"writesAllowed":false},"attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":false,"heartbeatAt":null,"attachmentReady":false,"uploadFrozen":null},"migration":{"ready":false,"pendingHoldings":-1},"billing":{"ready":false,"scanReady":false,"reconciliationReady":false,"pending":-1,"sealedMalware":-1,"reconciledAt":null,"compatibilityReady":false}}}"#
         );
     }
 

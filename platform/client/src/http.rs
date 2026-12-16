@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{Counts, InboxPort, Item};
+use crate::{Context, Counts, HEADER_NAMES, InboxPort, Item};
 
 pub struct TransportResponse {
     pub status: u16,
@@ -130,6 +130,7 @@ pub struct HttpInbox<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
+    context: Option<Context>,
     transport: T,
     items: Vec<Item>,
     wire_ids: Vec<String>,
@@ -152,6 +153,7 @@ impl<T: Transport> HttpInbox<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             headers,
+            context: None,
             transport,
             items: Vec::new(),
             wire_ids: Vec::new(),
@@ -162,6 +164,19 @@ impl<T: Transport> HttpInbox<T> {
             last_checked: None,
             expired: false,
         }
+    }
+
+    pub fn with_context(mut self, context: Context) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    pub fn set_context(&mut self, context: Option<Context>) {
+        self.context = context;
+    }
+
+    pub fn context(&self) -> Option<&Context> {
+        self.context.as_ref()
     }
 
     pub fn transport(&self) -> &T {
@@ -321,6 +336,14 @@ impl<T: Transport> HttpInbox<T> {
 
     fn send_headers(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
         let mut headers = self.headers.clone();
+        headers.retain(|(name, _)| {
+            !HEADER_NAMES
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
+        if let Some(context) = &self.context {
+            headers.extend(context.headers());
+        }
         headers.extend(extra.iter().cloned());
         headers
     }

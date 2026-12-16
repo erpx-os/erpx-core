@@ -605,6 +605,35 @@ fn inbox_base(env_base: Option<String>) -> String {
     env_base.unwrap_or_else(default_base)
 }
 
+fn context_from_env(
+    company: Option<String>,
+    assignment: Option<String>,
+    revision: Option<String>,
+    assignment_version: Option<String>,
+    branch: Option<String>,
+    department: Option<String>,
+) -> Option<erpx_client::Context> {
+    erpx_client::Context::new(
+        company?,
+        assignment?,
+        revision?.parse().ok()?,
+        assignment_version?.parse().ok()?,
+        branch,
+        department,
+    )
+}
+
+fn live_context() -> Option<erpx_client::Context> {
+    context_from_env(
+        setting("ERPX_CONTEXT_COMPANY"),
+        setting("ERPX_CONTEXT_ASSIGNMENT"),
+        setting("ERPX_CONTEXT_REVISION"),
+        setting("ERPX_CONTEXT_ASSIGNMENT_VERSION"),
+        setting("ERPX_CONTEXT_BRANCH"),
+        setting("ERPX_CONTEXT_DEPARTMENT"),
+    )
+}
+
 fn live_inbox() -> (
     erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
     Option<String>,
@@ -617,6 +646,9 @@ fn live_inbox() -> (
         None => Vec::new(),
     };
     let mut http = erpx_client::HttpInbox::new(base, slug.clone(), headers, live_transport());
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
     let error = http.refresh().err().map(|error| error.to_string());
     (erpx_client::Inbox::new(http), error, slug)
 }
@@ -2078,5 +2110,145 @@ mod tests {
 
         assert_eq!(inbox.last_checked(), checked);
         assert_eq!(snapshot(inbox.items()).len(), 2);
+    }
+
+    #[test]
+    fn context_from_env_builds_the_complete_context() {
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                Some("3".to_owned()),
+                Some("bangkok".to_owned()),
+                Some("payroll".to_owned()),
+            ),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                42,
+                3,
+                Some("bangkok".to_owned()),
+                Some("payroll".to_owned()),
+            )
+        );
+    }
+
+    #[test]
+    fn context_from_env_is_none_when_a_required_part_is_missing() {
+        assert_eq!(
+            context_from_env(
+                None,
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                Some("3".to_owned()),
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                None,
+                Some("42".to_owned()),
+                Some("3".to_owned()),
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                None,
+                Some("3".to_owned()),
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                None,
+                None,
+                None,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn context_from_env_rejects_invalid_values_and_keeps_slugs_optional() {
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("soon".to_owned()),
+                Some("3".to_owned()),
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                Some("0".to_owned()),
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("-1".to_owned()),
+                Some("3".to_owned()),
+                None,
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                Some("3".to_owned()),
+                Some("Bangkok".to_owned()),
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                Some("3".to_owned()),
+                None,
+                Some(String::new()),
+            ),
+            None
+        );
+        assert_eq!(
+            context_from_env(
+                Some("co-acme".to_owned()),
+                Some("as-7".to_owned()),
+                Some("42".to_owned()),
+                Some("3".to_owned()),
+                None,
+                None,
+            ),
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None)
+        );
     }
 }

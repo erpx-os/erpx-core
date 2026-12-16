@@ -232,3 +232,10 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | Disk cleanup (user request) | Freed ~502 GB: workspace `target/` (366 GB), `/private/tmp` lane scratch (115 GB), app `.next` dirs, old lane checkouts under `.scratch/dev/lanes` (REPORT.md files preserved under `.scratch/dev/lane-reports/`), stale scratch binaries and eight merged local branches. Credentials and the migration ledger/evidence files preserved. Disk now 512 GiB available (44% used). Two in-flight lanes were cancelled for the cleanup; their source WIP survived and replacement lanes resumed them. |
 | P03-CUT signed-in attempt | Real headless-browser session against the gateway: holding root `307` → `/sso/start?next=%2F`, which returns upstream `404 Not Found` (no handler exists in launcher/workplace). No holding session can be established, so cookie replay and logout remain unproven; unauthenticated inbox read through the edge is generic 404. Unblock: implement the upstream `/sso/start` handler. |
 | Convergence decision | Option C accepted and recorded in [p04-shell-convergence.md](p04-shell-convergence.md) §5, [ui.md](../contracts/ui.md) and the retained-journey ledger in [p05-exit-next.md](p05-exit-next.md) §6. |
+
+### Batch K addendum — 2026-12-16 (v2.2 lead session, wave seven integration)
+
+| Gate | Result |
+| --- | --- |
+| Context sender (P1+P2 interim) | Pass: all-or-nothing `x-erpx-context-*` stamping from one `Context` value (partial sets rejected by construction), native env interim keys, completion inherits headers with typed 409 and no headerless retry. Client 45 tests, UI 86 tests, clippy clean, wasm check passes. |
+| Health `client` object (G2 lane 1) | Pass: additive `{apiMin,apiMax,schemaVersion,schemaMin,schemaMax,writesAllowed}` on 200 and degraded-503 bodies; schemaVersion is the sum of applied migrations across the four tracks (currently 468 max); writesAllowed follows schema+migration+probe readiness. Runtime http tests 18/18. Pre-existing clippy failures in untouched `executive_mcp.rs` remain outside this lane. |

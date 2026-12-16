@@ -30,6 +30,124 @@ impl Counts {
     }
 }
 
+const MAX_REVISION: u64 = 9_007_199_254_740_991;
+
+pub(crate) const COMPANY_HEADER: &str = "x-erpx-context-company";
+pub(crate) const ASSIGNMENT_HEADER: &str = "x-erpx-context-assignment";
+pub(crate) const REVISION_HEADER: &str = "x-erpx-context-revision";
+pub(crate) const ASSIGNMENT_VERSION_HEADER: &str = "x-erpx-context-assignment-version";
+pub(crate) const BRANCH_HEADER: &str = "x-erpx-workspace-branch";
+pub(crate) const DEPARTMENT_HEADER: &str = "x-erpx-workspace-department";
+pub(crate) const HEADER_NAMES: [&str; 6] = [
+    COMPANY_HEADER,
+    ASSIGNMENT_HEADER,
+    REVISION_HEADER,
+    ASSIGNMENT_VERSION_HEADER,
+    BRANCH_HEADER,
+    DEPARTMENT_HEADER,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Context {
+    company: String,
+    assignment: String,
+    revision: u64,
+    assignment_version: u64,
+    branch: Option<String>,
+    department: Option<String>,
+}
+
+fn printable(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.chars().all(|ch| (' '..='~').contains(&ch))
+}
+
+fn slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'_'
+                || byte == b'-'
+        })
+}
+
+impl Context {
+    pub fn new(
+        company: impl Into<String>,
+        assignment: impl Into<String>,
+        revision: u64,
+        assignment_version: u64,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Option<Self> {
+        let company = company.into();
+        let assignment = assignment.into();
+        if !printable(&company)
+            || !printable(&assignment)
+            || revision > MAX_REVISION
+            || assignment_version == 0
+            || branch.as_deref().is_some_and(|value| !slug(value))
+            || department.as_deref().is_some_and(|value| !slug(value))
+        {
+            return None;
+        }
+        Some(Self {
+            company,
+            assignment,
+            revision,
+            assignment_version,
+            branch,
+            department,
+        })
+    }
+
+    pub fn company(&self) -> &str {
+        &self.company
+    }
+
+    pub fn assignment(&self) -> &str {
+        &self.assignment
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn assignment_version(&self) -> u64 {
+        self.assignment_version
+    }
+
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
+    }
+
+    pub fn department(&self) -> Option<&str> {
+        self.department.as_deref()
+    }
+
+    pub(crate) fn headers(&self) -> Vec<(String, String)> {
+        let mut headers = vec![
+            (COMPANY_HEADER.to_owned(), self.company.clone()),
+            (ASSIGNMENT_HEADER.to_owned(), self.assignment.clone()),
+            (REVISION_HEADER.to_owned(), self.revision.to_string()),
+            (
+                ASSIGNMENT_VERSION_HEADER.to_owned(),
+                self.assignment_version.to_string(),
+            ),
+        ];
+        if let Some(branch) = &self.branch {
+            headers.push((BRANCH_HEADER.to_owned(), branch.clone()));
+        }
+        if let Some(department) = &self.department {
+            headers.push((DEPARTMENT_HEADER.to_owned(), department.clone()));
+        }
+        headers
+    }
+}
+
 pub trait InboxPort {
     fn items(&self) -> &[Item];
     fn complete(&mut self, id: u64) -> Result<(), String>;
@@ -220,7 +338,7 @@ impl<P: InboxPort> Inbox<P> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inbox, InboxPort, MemoryInbox};
+    use super::{Context, Inbox, InboxPort, MemoryInbox};
 
     #[test]
     fn sample_has_five_pending_items() {
@@ -294,6 +412,71 @@ mod tests {
         assert!(inbox.pending_completions().is_empty());
         assert_eq!(inbox.last_checked(), None);
         assert!(!inbox.session_expired());
+    }
+
+    #[test]
+    fn context_new_holds_the_complete_set_and_its_slugs() {
+        let context = Context::new(
+            "co-acme",
+            "as-7",
+            42,
+            3,
+            Some("bangkok".to_owned()),
+            Some("payroll".to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(context.company(), "co-acme");
+        assert_eq!(context.assignment(), "as-7");
+        assert_eq!(context.revision(), 42);
+        assert_eq!(context.assignment_version(), 3);
+        assert_eq!(context.branch(), Some("bangkok"));
+        assert_eq!(context.department(), Some("payroll"));
+    }
+
+    #[test]
+    fn context_new_accepts_the_revision_bounds_without_slugs() {
+        for revision in [0, 9_007_199_254_740_991] {
+            let context = Context::new("co-acme", "as-7", revision, 1, None, None).unwrap();
+
+            assert_eq!(context.revision(), revision);
+            assert_eq!(context.branch(), None);
+            assert_eq!(context.department(), None);
+        }
+    }
+
+    #[test]
+    fn context_new_rejects_every_partial_or_invalid_set() {
+        assert_eq!(Context::new("", "as-7", 42, 3, None, None), None);
+        assert_eq!(Context::new("co-acme", "", 42, 3, None, None), None);
+        assert_eq!(
+            Context::new("co-acme", "as-7", 9_007_199_254_740_992, 3, None, None),
+            None
+        );
+        assert_eq!(Context::new("co-acme", "as-7", 42, 0, None, None), None);
+        assert_eq!(
+            Context::new("co-acme", "as-7", 42, 3, Some("Bangkok".to_owned()), None),
+            None
+        );
+        assert_eq!(
+            Context::new("co-acme", "as-7", 42, 3, None, Some("pay roll".to_owned())),
+            None
+        );
+        assert_eq!(
+            Context::new(
+                "co-acme",
+                "as-7",
+                42,
+                3,
+                Some("a".repeat(129)),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            Context::new("x".repeat(257), "as-7", 42, 3, None, None),
+            None
+        );
     }
 
     #[test]
