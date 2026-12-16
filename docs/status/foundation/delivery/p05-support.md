@@ -181,4 +181,90 @@ Behavioral confirmation (signed-in browser, development hosts only; never stagin
 
 Unverified in `-01` (by design — documentation/discovery only, no services started, no Cargo run): live presenter behavior for J7–J9 detail/section and J12 beyond directory/trace evidence (G3), desk-vs-cases record identity (G7), every write round trip including independence and audience denials (G4), and the employee-report route (G8). `-02` must close these with executable evidence before claiming standalone use.
 
+## 7. Release review submission
+
+P05-SUPPORT-05 submission for the pattern slice now in `products/support/ui` (crate `erpx-support-product-ui`, commits `1e5c2f8f94` and the `48b06db496` sweep; read for this task together with the server routes its port calls). Appended after §6 without renumbering earlier sections. Submitting evidence for review is not certification and authorizes no release (see (e)).
+
+Pattern slice, exactly: `SupportPort` (`products/support/ui/src/port.rs`) exposes four read methods — `list_tickets`, `get_ticket`, `list_incidents`, `get_incident` — over `GET /api/v1/holdings/{holding_slug}/support` and `.../support/incidents` (backend trait `SupportReadHttpBackend`, contract `support.read-http.v1`, in `modules/support/server/src/adapters/support_read_http.rs`). Screens (`products/support/ui/src/screens.rs`): `SupportHome`, `TicketList`, `TicketRecord`, `IncidentList`, `IncidentRecord`. Consumers found: Shell panel in `platform/ui/src/foundation.rs` (`SupportHome`+`TicketList`+`IncidentList`) and standalone `apps/launcher/src/support.rs` (`SupportStandalone` renders `SupportHome` only). `TicketRecord`/`IncidentRecord` are exported but no consumer found renders them.
+
+### (a) Journey-to-evidence
+
+| Journey (§2) | Covered by pattern slice | Evidence (port / screens / tests in `products/support/ui/tests/screen_tests.rs`, 22 tests) |
+| --- | --- | --- |
+| J1–J5 entry, shell, launch | No — consumed from shared P04/`platform-workplace` shell per §3; crate is a library with no login/entry surface | None in this crate. Remainder owned outside SUPPORT. |
+| J6 desk tickets list + detail | Read half only: `list_tickets`/`get_ticket` on the ticket workspace route. New form absent (no create method; test transport `Rec::post` errors "post is not used by reads"). Record-section variants absent (no section method) | Found: `http_list_tickets_parse_page`, `http_get_ticket_parse_row` (incl. `%2F` id escaping), `mock_ticket_list_then_record_selection`. Not-found: `http_not_found_detail_is_none` (404+`SUPPORT_TICKET_NOT_FOUND` → `None`). Malformed: `http_malformed_ticket_lists_are_unavailable`, `http_malformed_ticket_detail_is_unavailable_not_none`, `http_nullable_ticket_fields_stay_empty_not_malformed`. Denied/transport: see (b). Field readback: `http_get_ticket_field_service_is_managed`; `ticket_detail` renders "Managed in Field Service" read-only branch |
+| J7 support cases list + detail | Same ticket reads as J6. Desk-vs-cases record identity (G7) still unproven: one port route backs both URL families in the slice, and no test distinguishes them. Section variants absent | Same tests as J6. No cases-specific evidence; identity claim labeled unproven |
+| J8 incidents list + detail | Read half: `list_incidents`/`get_incident`. Section variants absent | Found: `http_list_incidents_parse_page`, `http_get_incident_parse_row`, `mock_incident_list_then_record_selection`. Not-found: `http_not_found_detail_is_none` (404+`SUPPORT_INCIDENT_NOT_FOUND` → `None`); generic/other-kind 404 stays `NotFound` error: `http_generic_not_found_detail_is_error_not_none`. Malformed: `http_malformed_incident_lists_are_unavailable`, `http_malformed_incident_detail_is_unavailable_not_none`. Denied/transport/validation: (b), `http_validation_errors_stay_local` |
+| J9 sessions list/detail/section | Absent remainder: no port method, no screen. Real server routes exist (`GET .../support/sessions` in `support_read_http.rs`; `.../support/auxiliary/sessions/{id}` in `support_auxiliary_http.rs`) but the port never calls them | None |
+| J10 service index + SLA | Absent remainder: `SupportHome` renders ticket/incident count tiles only, not the `DestinationIndex` service index. No SLA port method/screen; server route `GET .../support/sla` (`support.sla-workspace-http.v1`) exists uncalled | None |
+| J11 portal bindings (staff) | Absent remainder: no portal kinds, no screens, no commands in the port. Server routes exist (`support.ticket-portal-http.v1`: workspace GET/POST prepare, binding GET, `decisions` POST, `responses` POST) but none is called. Customer acknowledgement route is portal-owned (§1.2) and likewise uncalled | None |
+| Evidence (§2 round trips) | Absent remainder: no evidence port method/screen. Server read route `GET .../support/evidence` exists uncalled; atomic case/incident binding and `customer_shareable` sanitization (G4) unproven in the slice | None |
+| J12 `@record` mirrors | Partial, unproven: `TicketRecord`/`IncidentRecord` are slot-agnostic components, but no record-panel/Shell slot wiring exists in this crate or its two consumers found, so both-slots evidence (G5) is absent — not waived | No slot test |
+| All write commands (create/assign/progress/resolve/confirm, portal prepare/approve/reject/revoke/respond, SLA attach/acknowledge, session/evidence/incident commands) | Absent remainder: `SupportPort` has no write methods; server write routes exist (`.../support/native-command` POST, portal routes above) uncalled by the slice. G4 stands: no write allowed/denied evidence exists here | None |
+
+Screen helpers are tested (`error_line`, `retryable`, `ticket_rows`, `incident_rows`, `pick_ticket`, `pick_incident`, `find_ticket`, `find_incident`, `empty_pages_have_no_rows`); no test renders a Dioxus component, so loading/empty visuals and the field-managed branch are code-read, not render-proven.
+
+### (b) Allowed / denied roles
+
+Allowed (server side, code-read): the ticket read predicate requires `support.read` on the selected company/scope, with the contract's narrow `records.read` own-non-sales-order carve-out (`modules/support/server/src/adapters/support_ticket_read.rs`); the incident predicate requires `support.read` in scope. Denied handling in the slice: `HttpSupportPort` maps HTTP 401 and 403 alike to `SupportError::Unauthorized` (`port.rs` `FetchError::into_error`); the frozen `SupportError` enum (`Unauthorized`, `NotFound`, `Unavailable`, `Invalid`) has no `Forbidden` variant, so a signed-in-but-not-authorized actor and an anonymous actor present identically. Evidence: `http_unauthorized_maps_to_error` (401 `UNAUTHENTICATED` and 403 `FORBIDDEN` → `Unauthorized`) and `http_denied_and_transport_failures_stay_errors_on_details` (403 `PERMISSION_REQUIRED` on a detail read stays an error, never `None`/empty success). Screens map `Unauthorized` to the sign-in-required block with retry (`fail_block`, `error_line`/`retryable` tests). Consequence, inferred from code and labeled unproven live: the server returns Forbidden `SUPPORT_TICKET_NOT_FOUND` for an invisible ticket seen without `support.read` (commented in `support_ticket_read.rs`), which the port surfaces as sign-in-required rather than not-found. Other-holding denial is enforced server-side at target/predicate selection (code-read); the port proves only the status→error mapping above. Anonymous→sign-in redirect (J1) is shared-shell behavior, not evidenced in this crate.
+
+### (c) Data round trips
+
+Proven (recording transport only): request shape — URL, `accept`, host header, and context headers overriding a stale company header (`http_list_tickets_request_shape`); strict row parsing with malformed→`Unavailable` and nullable→empty (tests in (a)); code-aware not-found (only the exact `SUPPORT_TICKET_NOT_FOUND`/`SUPPORT_INCIDENT_NOT_FOUND` codes on 404 become `None`); transport/5xx→`Unavailable`; local validation before any call. Still owed (unproven): any live round trip against PostgreSQL through a running server — no composition implementation of `SupportReadHttpBackend` was found under `platform/` or `apps/` by search for this task, so whatever serves `.../support` in the dev gateway today (retained TS path included) is not witnessed end-to-end for this slice; reads-change-no-state is code-read only (GET handlers), not live-proven. Write round trips: none exist in the slice (see (a)).
+
+Suite run for this submission (Foundation container, bind-mounted checkout, verbatim tail):
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 0.14s
+     Running unittests src/lib.rs (target/debug/deps/erpx_support_product_ui-f1919e9ef696de9e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-aec6e2163e341c53)
+
+running 22 tests
+test error_lines_and_retry_flags ... ok
+test empty_pages_have_no_rows ... ok
+test http_denied_and_transport_failures_stay_errors_on_details ... ok
+test http_get_incident_parse_row ... ok
+test http_generic_not_found_detail_is_error_not_none ... ok
+test http_get_ticket_field_service_is_managed ... ok
+test http_get_ticket_parse_row ... ok
+test http_list_incidents_parse_page ... ok
+test http_list_tickets_request_shape ... ok
+test http_list_tickets_parse_page ... ok
+test http_malformed_incident_detail_is_unavailable_not_none ... ok
+test http_malformed_incident_lists_are_unavailable ... ok
+test http_malformed_ticket_detail_is_unavailable_not_none ... ok
+test http_not_found_detail_is_none ... ok
+test http_nullable_ticket_fields_stay_empty_not_malformed ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test http_malformed_ticket_lists_are_unavailable ... ok
+test http_validation_errors_stay_local ... ok
+test mock_failure_surfaces_error ... ok
+test mock_incident_list_then_record_selection ... ok
+test mock_ticket_list_then_record_selection ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Doc-tests erpx_support_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### (d) Known server/port gaps (reported, not fixed here)
+
+- Owner-router selector rejects raw `%`: `parse_selectors` in `support_read_http.rs` (same guard in `ticket_selection_query`, `support_http.rs`) rejects `%`, `+`, space and control bytes in `id`/`orderId`. The port percent-escapes ids (`escape()` in `port.rs`; test asserts `?id=t%2F1`). Over a raw-query pass-through an escaped id therefore fails `SUPPORT_READ_SELECTOR_INVALID`; plain `[A-Za-z0-9._~-]` ids are unaffected. Latent only via the composition router: if composition percent-decodes the query before the owner router, escaped ids work — but no such composition backend was found (see (c)), so which behavior a live call hits is unproven either way.
+- `owner_id` display fallback: `ticket_row` shows the raw `owner_id` when `owner_name` is blank (asserted in `mock_ticket_list_then_record_selection`: sub `"in_progress · u1"`); `incident_detail` always renders raw `owner_id`, while `ticket_detail` renders `owner_name` only (blank when absent). Raw user ids as display text, and list/detail disagree when the name is missing.
+- Minor (code-read): `TicketRecord`/`IncidentRecord` short-circuit an empty id to `Ok(None)`, rendering "not found" where the port itself returns `Invalid`; `pick_ticket`/`pick_incident`/`find_*` are tested helpers no screen calls.
+
+### (e) Recommendation
+
+GO to submit the pattern slice — ticket and incident reads (J6/J7 read half, J8 read half) with the denied/malformed/transport evidence above — for release review as a pattern slice only. NO-GO for certifying or releasing the SUPPORT family: J1–J5 (shared shell), J6 new-form/sections, J7 identity (G7) and sections, J9 sessions, J10 index/SLA, J11 portal bindings, evidence, J12 record-slot surfacing, and every write command remain absent port-side with no allowed+denied evidence (§3 `-05`: any journey without such evidence stays open, not waived; G4 writes have no intent rows). Blockers before family release review can pass: (1) live DB round-trip witness through a composition `SupportReadHttpBackend` (or record whichever backend actually serves the route); (2) resolution of the `%`-selector behavior on that live path; (3) port methods + screens + allowed/denied tests for sessions, SLA, portal kinds and evidence; (4) write commands with idempotency/expected-version/independence witnesses; (5) G7 desk-vs-cases identity proof and both-slots J12 evidence. The field-service readback stays read-only and the customer-portal surface stays portal-owned (§1.2); this submission claims neither.
+
 
