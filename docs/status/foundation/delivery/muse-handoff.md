@@ -1,0 +1,121 @@
+# Muse Code handoff for ERPX Foundation 1.5
+
+**Stopped at the owner's request on 2026-12-16, Asia/Bangkok.** This is a snapshot for the [master goal](../../../../GOAL.md). Use Muse Ember 1.1 for the lead and all subagents. No work has been assigned to the next session. The last running local Clippy command was interrupted deliberately. Its partial output is inconclusive.
+
+## Recover this exact checkout first
+
+| Item | State before writing the handoff |
+| --- | --- |
+| Checkout | `/Users/fluke/Desktop/Work/erpx` |
+| Branch | `codex/erpx-dioxus-foundation` |
+| Development baseline | `d1f9fee6ee1be2b888a6421271c0c0aa555f23da`, migration merged with an explicit exception |
+| Local HEAD | `4543345724b384ef921e0e6440ede85875aa439b`, native revocation predicate, local only |
+| Last verified remote | `b555399b4b9b54d79068bcac22cd8ab676bbf18a`, deferred PMS writes and route tests |
+| Review | [Draft PR 60](https://github.com/erpx-os/erpx-core/pull/60) and [failed run on the older remote](https://github.com/erpx-os/erpx-core/actions/runs/49802314636) |
+| Uncommitted implementation | 820 tracked files changed and two new Rust support files. Goal and handoff documentation are additional local changes. |
+| Untracked test sources | `tests/support/procurement/rfq-designated-step.rs` and `tests/support/procurement/rfq-request-access.rs` |
+
+- [ ] Confirm the branch, HEAD, upstream and live writers. Preserve all tracked and untracked work. A diff alone omits the two support files. Do not reset, clean, switch, blindly pull, or create another worktree. Do not terminate unrelated Muse sessions.
+- [ ] Review the local changes before assigning ownership. Commits and the PR do not contain the complete Rust integration work. Keep the migration ledger intact. Use the [Foundation handoff rules](handoff.md) and one central lead.
+- [ ] Record the new baseline and worker scopes. Review changes by owner and commit coherent, verified groups only. Never stage local logs, credentials, compiler output or private evidence.
+
+```sh
+git status --short --branch --untracked-files=all
+git rev-parse HEAD
+git rev-parse '@{u}'
+git log --oneline '@{u}..HEAD'
+git diff --stat
+git diff --cached --stat
+git ls-files --others --exclude-standard
+git diff --check
+```
+
+## Progress at the stop
+
+| Phase | Reviewed state | Next decision |
+| --- | --- | --- |
+| M00 | 5 done, 1 waived | Keep the approved merge exception visible until migration evidence is complete. |
+| P00–P02 | 4/4, 6/6, 8/8 | Inventory, architecture and contracts reviewed. These counts do not certify production behavior. |
+| P03 | 0/5 done, 2 in review, 3 blocked | Use the [runtime checklist](p03.md) and verification steps below. |
+| P04 | 4 planned | Account login, Shell, local and LAN modes, readiness. |
+| P05 | 90 planned | Parallel product delivery after P04-READY. |
+| P06–P08 | 5, 4 and 4 planned | Federation and separation, AI and licensing, beta matrix and release decisions. |
+
+[queue.json](../queue.json) owns status. [progress.md](../progress.md) is generated. The [verification record](verification.md) gives earlier check scopes. Results below apply only to the indicated revisions or working snapshots.
+
+## First parallel batch after the owner resumes
+
+The single lead session owns integration, shared files, root manifests, the lockfile, CI, the queue and Git. Assign a unique ID, base SHA, allowed paths, excluded paths, test command and return condition to each Ember worker. Assign one writer per file and resource. Workers must report changed files, evidence and any caller outside their scope. No nested agents or worker Git writes. Serialize Cargo commands on the shared target and route cross-owner changes back to the lead. Select `muse-ember-1.1` for both roles. Start subagents with the following command.
+
+```sh
+muse exec --model muse-ember-1.1 --contributor-mode off "Read AGENTS.md and GOAL.md. Work only on <task ID> at <base SHA> in <assigned paths>. Preserve all existing work. Run <focused check>. Report the diff, evidence, blockers and external callers. No nested agents or Git writes."
+```
+
+### 1. Finish the native worker build
+
+- [ ] Rerun the interrupted strict check first. The previous complete run in `.scratch/dev/f12/c12.log` found that `OriginalByteStore` was incompatible with trait objects. The subsequent local change restored concrete types, selected local storage outside the private API and gated POS MinIO reads. `c13.log` was interrupted. Check Files, POS, Legal and attachment readers for missing types, correct local fallback and unchanged authorization. Do not treat older diagnostic counts as current.
+- [ ] Check `platform/composition/src/{files_object_store,files,pos_images,records,records_command,routine_commands,manufacturing_posting_prereq,manufacturing_posting_setup}.rs`. Verify both worker and private API builds. Inspect every new feature gate against its actual consumers. Avoid excluding business logic, hiding tests, adding lint suppressions or making private APIs public to pass checks.
+- [ ] Verify RFQ test-only modules included through Rust path attributes. Eight modules now compile through integration targets instead of unused library declarations. Verify the two new support files, the RFQ award unit test and four composed PostgreSQL targets. Review all caller changes across Finance, IAM, Inventory, Operations, Legal, PMS, Procurement, Collaboration and Files. Check the staff settings parity tests retained in Work Projection.
+- [ ] The earlier private build found missing imports in two alert workers and three routine-command errors. The local fixes restored the feature-specific imports, repository trait and boxed routine input. Rerun against the latest tree. Inspect `priv1.log` and `priv2.log` for context only.
+
+```sh
+export RUSTC_WRAPPER=""
+export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cargo clippy --locked -p erpx-platform-composition --all-targets --features files-scan-worker,contracts --keep-going --message-format short -- -D warnings
+cargo check --locked -p erpx-platform-composition --lib --features files-scan-worker,contracts,private-development-api --message-format short
+cargo check --workspace --locked --all-targets --keep-going --message-format short
+bun scripts/testing/native-worker-toolchain.ts check
+bun scripts/testing/native-worker-toolchain.ts clippy
+```
+
+The export using Homebrew is macOS-specific. The wrapper override was local because sccache returned a permission error. Keep the default Cargo target. Existing repository-wide formatting drift remains. Review formatting on changed paths without rewriting unrelated files.
+
+### 2. Fix Launcher and rerun affected verification
+
+- [ ] The older remote job failed on `react-hooks/set-state-in-effect` in `platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/home/oasis-feed.tsx`. The local partial fix keys the session by API and clears results when changing filters. **Focused lint still fails** at the effect calling `load()`, which sets loading and error synchronously. See `.scratch/dev/f12/feedlint.log`. Separate initial request completion from user-triggered loading state. Test rapid filter changes, response ordering, cancellation, retry, pagination, reply drafts and switching companies. No browser verification of this partial fix has occurred.
+- [ ] Earlier checks passed for all 21 route typechecks, 1,993 tests across 120 TypeScript suites, POS lint with warnings, and 192 Identity tests across 33 suites. Later changes require fresh verification. Keep Rust test files out of Vitest. Run the CI-selected affected checks from the current diff.
+- [ ] Repeat workspace inputs, architecture, catalogue, structure and docs checks. Regenerate derived files from their source. Check the next GitHub run against the exact pushed SHA and record both job results.
+
+```sh
+bun scripts/testing/scoped-lint.ts --app=apps
+bun scripts/testing/scoped-lint.ts --app=pos
+bun scripts/testing/workspace-tasks.ts --check
+bun scripts/architecture/check.ts
+bun scripts/testing/workspace-catalogue.ts --check
+bun run structure:check
+bun scripts/docs/check-documentation.ts
+python3 scripts/docs/foundation-progress.py
+python3 scripts/docs/foundation-crates.py --check
+python3 scripts/docs/foundation-trace.py --check
+python3 scripts/docs/foundation-mounts.py --check
+python3 scripts/testing/foundation/check.py --self-test
+python3 scripts/testing/foundation/check.py
+```
+
+### 3. Close migration exceptions with evidence
+
+- [ ] `retire.technology.next-read-family-20` advanced in local commit `4543345724`. Rust owns the full revocation fragment. The former TS helper was removed. The outer scope builder remains in TS. The previous head remains for N−1. A native suite passed 39 tests and the isolated PostgreSQL predicate check passed seven scenarios. See [the results](verification.md#native-session-revocation-and-client-compatibility). Review the wider consumer inventory, permission changes and the HTTP caller before closure. The local disposable test script is `.scratch/dev/f12/iam-db.py`.
+- [ ] `retire.talent.standing-delegation-residue` still uses `withTalentAttachmentContentRead`. The Rust application port passed 19 mock tests. Implement the PostgreSQL `AttachmentLeasePort`, integrate the Files dispatcher, preserve lock order, revalidate identity, permission and source images, retain denial evidence, and commit before releasing bytes. Prove rollback and races on disposable PostgreSQL before removing the TS path. Local investigation notes are in `.scratch/dev/f12/fileslock.md`.
+- [ ] `integration.final` remains open. Review the [migration register](migration.csv), including the 156 blocked tasks and overlapping packet inventory, by 2026-12-23. Do not count a waiver as acceptance.
+
+### 4. Resume P03 in separate scopes
+
+- [ ] P03-CAT is in review. Commit `97ac29791e` added native Ed25519 validation. Persist the registry, supply actual trusted keys and revocation data and open an independently built signed product from Shell. The signed fixture alone cannot prove deployment.
+- [ ] P03-RENDER is in review. The mock inbox was exercised in native macOS, Blitz WebGPU and the separately built DOM fallback at 360, 768 and 1440 pixels. The focused Rust run passed 27 tests. Verify automatic fallback, screen readers, keyboard, release size and real state. Preview images are local under `.scratch/dev/f12/` as `blitz1440.png`, `screen360.png` and `after.png`.
+- [ ] P03-CUT is blocked. The edge executable still uses an empty upstream. Keep the existing gateway until Account, Holding, signed-in and denied flows, cookies, logout, replay and rollback have passed.
+- [ ] P03-DEV is blocked. Linux ARM64 in the dedicated Colima profile `erpx-foundation` passed the earlier 21-test run. Check the profile state before reuse. Verify Linux AMD64, WSL2, editor attach and clean-fork cold and warm builds. See the [Dev Container guide](../../../../.devcontainer/foundation/README.md).
+- [ ] P03-QUALITY is blocked by integration, CI and project sync. Last observed GitHub permission was `read:project`. When write access is granted, create a new public Community board under `erpx-os` using [community.csv](../community.csv). Leave personal board #3 untouched. No Community board was created.
+
+## Operating limits
+
+Keep the existing development gateway on 3100, the private production service on 3101 and PostgreSQL on 5432. Do not touch staging, retired databases, reserved ports, Cloudflare routes or production configuration. Do not run full production acceptance. Follow AGENTS.md for authorized end-of-work checks once execution resumes. No fresh service verification was performed during the stop. Local scratch paths are optional evidence and never belong in Git.
+
+For every batch, record the exact source revision, changed paths, tests and outcomes, retained consumers, blockers, reviewer and next action. Only the lead session may accept reviewed work and advance the register. Obtain separate approval for release.
+
+## Resume addendum — 2026-12-16 lead session
+
+The owner resumed work with one Muse Ember 1.1 lead session and parallel Ember subagent lanes on disjoint scopes. The checkout matched this handoff exactly (HEAD `4543345724`, 824 tracked dirty files, two untracked RFQ support files); all work was preserved and no lane edited outside its scope.
+
+Completed in this session: the composition library is green under both the worker clippy gate and the private-API check (the interrupted `OriginalByteStore` failure is gone); all-targets clippy went from 219 errors in 26 test targets to exit 0 with test-only fixes; the Launcher `oasis-feed` lint error is fixed; P03-CAT gained the format-1 file-store registry (5 tests); P03-RENDER gained 40 pure-logic UI tests; the edge binary gained a fail-closed loopback upstream proxy (14 tests); the Talent PostgreSQL `AttachmentLeasePort` slice landed with its leased-database suite at 3/3 and the mock suite at 19/19; the revocation suite reran at 39/39. Evidence is recorded in [verification.md](verification.md) and [p03.md](p03.md). Queue statuses did not advance: P03-CAT and P03-RENDER remain in review, P03-CUT, P03-DEV and P03-QUALITY remain blocked.
+
+Next executable actions, in order: wire the Files dispatcher arm for the talent reader with the generic-target exclusion and resolve the revoked-actor parity delta before deleting the TypeScript lease; smoke the deployed control-read-plan HTTP caller including a fail-closed negative; run the P03-DEV ARM64 clean-fork re-profile on the running Colima profile; verify a real Account and Holding upstream behind the edge proxy on shadow ports with signed-in, denied, replay and logout matrices; supply trusted keys with fresh revocation data and open an independently built signed product from Shell; measure release size and exercise automatic fallback, screen readers and native keyboard focus for P03-RENDER. No staging, production, Cloudflare route or full-acceptance action was taken.

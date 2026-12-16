@@ -6,7 +6,7 @@ The Git base is the full commit in [queue.json](../queue.json) after merging PR 
 
 | Scope | Owner and what to preserve |
 | --- | --- |
-| Git, root Cargo, lockfile, CI, shared contracts, and registry | Codex reviews results and merges work one set at a time. When a contract changes, check N and N−1 consumers |
+| Git, root Cargo, lockfile, CI, shared contracts, and registry | The Muse Ember 1.1 lead reviews results and merges work one set at a time. When a contract changes, check N and N−1 consumers |
 | application, domain, and adapter | The owner in [the crate table](crates.csv); separate write rights per file and test database |
 | Talent and Files | Do not remove the authorization check and lease while reading attachments until every caller has migrated, with test results |
 | Identity Access and POS | Do not expand user scope when changing a read plan; check company, branch, and assignee |
@@ -15,11 +15,11 @@ The Git base is the full commit in [queue.json](../queue.json) after merging PR 
 
 ## P01-QUEUE
 
-Git decides status. Codex reads the latest HEAD and checks the diff before claiming. Specify worker and resources as folder-path names or resource names, identical on every machine. Use canonical lowercase names such as `modules/pos` and `db/pos-fixture`; never use aliases. Hold a claim only once the claim commit has reached the central branch by fast-forward. If two machines start from the same base, the machine whose push is rejected must stop, fetch, and review the new items. No force push. A local check alone cannot lock another machine.
+Git decides status. The Muse Ember 1.1 lead reads the latest HEAD and checks the diff before claiming. Specify worker and resources as folder-path names or resource names, identical on every machine. Use canonical lowercase names such as `modules/pos` and `db/pos-fixture`; never use aliases. Hold a claim only once the claim commit has reached the central branch by fast-forward. If two machines start from the same base, the machine whose push is rejected must stop, fetch, and review the new items. No force push. A local check alone cannot lock another machine.
 
-1. Change planned to in_progress with worker and resources. Instruct Muse with the task ID, SHA, write scope, and checklist.
+1. Change planned to in_progress with worker and resources. Instruct Muse Ember 1.1 with the task ID, SHA, write scope, and checklist.
 2. Return the task ID, SHA, files changed, actual check results, remaining callers, limitations, and the next command. Keep temporary logs only in .scratch/dev.
-3. Stop the writer before submitting for review or blocked. Record evidence as paths relative to Foundation. Wait for Codex to review the results and change to done only when the criteria are met. Waived work must name the approver and limitations. The implementer must not accept their own work.
+3. Stop the writer before submitting for review or blocked. Record evidence as paths relative to Foundation. Wait for the Muse Ember 1.1 lead to review the results and change to done only when the criteria are met. Waived work must name the approver and limitations. The implementer must not accept their own work.
 4. Run `python3 scripts/docs/foundation-progress.py --write`, then run it again without --write. The in-memory rehearsal rejects duplicate IDs and a claim on modules/pos/server overlapping modules/pos, then accepts the handoff after A stops writing and gives the evidence to B.
 5. Commit JSON and Markdown together. Verify the SHA on the remote again. Send to GitHub Projects only the columns in [community.csv](../community.csv), using Phase as the key to update the existing row. Check the totals in every column after sync. If the board is broken, recreate it from Git. Never revert Git status to match the board. Never send machine names, user names, paths, customers, permission data, or Enterprise details.
 

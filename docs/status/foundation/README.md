@@ -1,8 +1,10 @@
 # ERPX Foundation 1.5
 
-Use the [task register](queue.json) and [architecture](architecture.md) on `codex/erpx-dioxus-foundation`. Codex coordinates the branch. Muse workers receive disjoint paths, a base revision, a check and a return condition. Only the lead closes work after review. Keep the original Rust migration ledger unchanged.
+Use the [task register](queue.json) and [architecture](architecture.md) on `codex/erpx-dioxus-foundation`. The Muse Ember 1.1 lead coordinates the branch. Muse Ember 1.1 workers receive disjoint paths, a base revision, a check and a return condition. Only the lead closes work after review. Keep the original Rust migration ledger unchanged.
 
 ## Start here
+
+Read the [master goal](../../../GOAL.md) and [paused work and resume checklist](delivery/muse-handoff.md) before assigning any new work.
 
 Open [progress](progress.md) for reviewed deliverables and the next task. See the [verification record](delivery/verification.md) for checks and remaining migration work. P00–P02 cover discovery, project structure and contract design. Track the [P03 runtime transition](delivery/p03.md) separately. A completed design does not certify a product, a production rollout or the remaining migration work.
 

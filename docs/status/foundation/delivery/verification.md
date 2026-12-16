@@ -55,8 +55,8 @@ cargo clippy --workspace --locked --lib --keep-going --features erpx-platform-co
 
 | Task | Evidence and retained consumers | Next check |
 | --- | --- | --- |
-| `retire.talent.standing-delegation-residue` | Rust lease tests exercise the application port. Files still calls `withTalentAttachmentContentRead` in the TypeScript attachment service. | Bind the PostgreSQL transaction, prove lock order, denial auditing and revalidation, and verify commit before byte delivery. |
-| `retire.technology.next-read-family-20` | Removed the TypeScript probe and switched its only production caller to the complete Rust fragment. The larger scope builder remains in TypeScript. | Review the full family inventory and test the deployed caller before closing the migration register. |
+| `retire.talent.standing-delegation-residue` | The PostgreSQL `AttachmentLeasePort` is implemented in composition and its leased-database suite passes (lock order, denial auditing, revalidation, commit before byte delivery). Files still calls `withTalentAttachmentContentRead` in the TypeScript attachment service; no dispatcher arm consumes the native reader yet. | Wire the Files dispatcher (including the generic-target exclusion) behind the signed transport, prove native serving, then delete the TypeScript lease path. Resolve the revoked-actor parity delta recorded in the resume addendum below. |
+| `retire.technology.next-read-family-20` | Removed the TypeScript probe and switched its only production caller to the complete Rust fragment. The larger scope builder remains in TypeScript. The 39-test native suite was rerun green on 2026-12-16. | Smoke the deployed control-read-plan HTTP caller (including one fail-closed negative) before closing. The migration ledger itself is unchanged on this branch. |
 | `integration.final` | The merge carried a check waiver. The [migration register](migration.csv) distinguishes blocked tasks from blocked packets. | Verify both retirements, review the 156 task waivers by 2026-12-23 and rerun integration checks. Keep production acceptance separate. |
 
 ## Reproduce
@@ -102,3 +102,26 @@ A disposable PostgreSQL 18 cluster ran a prepared 22-parameter read against synt
 | Revoke it in this company | No |
 | Remove revocations and expire the active context | No |
 | Restore expiry and advance the assignment version | No |
+
+## Resume session 2026-12-16 — Muse Ember 1.1 lead
+
+The paused checkout was resumed as one lead session with parallel Ember subagents on disjoint scopes. All pre-existing dirty work was preserved. Results below apply to the integrated tree at the resume commits on `codex/erpx-dioxus-foundation`; the original migration ledger was not changed on this branch.
+
+| Gate | Result |
+| --- | --- |
+| Composition clippy, all targets, `files-scan-worker,contracts`, `-D warnings` | Pass. The strict run started at 219 errors in 26 test/example targets; fixes were confined to test files (boxed records calls, RFQ glob visibility, module-load deduplication, per-module `dead_code` allows on path-included test modules following existing test precedent). The staged `GenericFilesLinkSetExecutor` in composition `files.rs` has no consumer yet and stays staged; it is not hidden by a suppression. |
+| Private API lib check (`private-development-api`) | Pass. Files, POS, Legal and attachment readers compile; local storage selection is concrete in non-private builds and MinIO-gated only where configured. |
+| Native worker lib clippy (`-D warnings`) | Pass. `OriginalByteStore` trait-object incompatibility from the earlier interrupted run is gone. |
+| Catalog persistence | Pass: 5 new persistence tests, plus Trust 6 and Catalog 9. Format 1 file store, atomic rename, corrupt snapshots fail closed. |
+| UI logic tests | Pass: 40 new `erpx-ui` tests for `visible()`/`step()`/`snapshot()`. |
+| Edge proxy | Pass: 14 tests (7 gate + 7 proxy) and clippy clean. Real upstream, response streaming, WebSocket upgrade and browser cookie matrices remain open. |
+| Reproduce set (`erpx-edge`, `erpx-catalog`, `erpx-client`, `erpx-ui`) | Pass: 79 tests, 0 failed. |
+| Session revocation (`control_read_plan`) | Pass: 39 tests. The earlier 39-vs-33 discrepancy was a file-local `#[test]` count; the filtered binary runs 39. Deployed HTTP caller smoke remains open. |
+| RFQ award unit tests | Pass: 12 tests. Composed PostgreSQL RFQ targets compile under the clippy gate; execution belongs to the leased-database harness. |
+| Talent attachment lease | Pass: mock suite 19/19 and new leased-PostgreSQL suite 3/3 (candidate and offer happy paths with exactly one allowed audit each, non-transactional refusal, route drift, four image-drift triggers, missing-object denial committed with one denied audit, witness drift rollback, lock contention without deadlock, two-company parallel reads). |
+| Launcher lint | Pass: `react-hooks/set-state-in-effect` fixed in `oasis-feed.tsx` by separating the pure fetch from synchronous state announcements; scoped lint for `apps` exits 0 (418 pre-existing warnings elsewhere) and for `pos` exits 0 (388 pre-existing warnings). No browser verification of the feed behavior has occurred. |
+| Repository gates | Pass: test catalogue (2,732 suites), layout/structure, workspace tasks and catalogue checks, architecture boundaries, documentation check (319 Markdown files), Foundation crates/trace/mounts checks, Foundation self-checks (12 cases) and package inspection (0 findings). |
+
+Talent parity delta: the TypeScript lease committed an inner 404 denial audit for a revoked actor. The native harness authorizer revalidates after the action and throws `WORK_ROLE_UNAVAILABLE`, rolling the unit back so no denied audit is committed. Sibling native suites pin the same recheck behavior. The dispatcher slice must decide whether to accept this delta or route talent reads so the committed-denial semantics are preserved before the TypeScript path is deleted.
+
+Retained next actions: Files dispatcher arm for the talent reader (with the generic-target exclusion in the same change); deployed HTTP smoke for the revocation read-plan kind including a fail-closed negative; P03-CAT trusted-key supply, revocation freshness and Shell opening of an independently built signed product; P03-RENDER automatic fallback, screen-reader and native keyboard exercise, and release-size measurement (the Colima `erpx-foundation` profile is running on this host for the P03-DEV re-profile); P03-CUT real Account and Holding upstream verification behind the proxy on shadow ports; P03-QUALITY board write access remains unavailable.

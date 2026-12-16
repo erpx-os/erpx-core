@@ -16,11 +16,11 @@ ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directo
 
 Use English for all documentation, plans, task descriptions, issue and pull request text, commit messages, code, tests, diagnostics and generated reports. Preserve localized product strings, Unicode fixtures, legal identifiers and immutable evidence. Keep translations in localization resources. Review generated output after editing its source.
 
-On `codex/erpx-dioxus-foundation`, follow `docs/production-plan.md#foundation` and `docs/status/foundation/queue.json`. The previous migration coordinator and its branch-only push instructions apply only on the migration branch. Do not change its ledger, claim its tasks or overwrite its evidence. Codex coordinates Foundation, reviews shared contracts and owns Git. Run independent, bounded tasks with `muse exec --model muse-ember-1.1 --contributor-mode off`. Keep one writer per path and resource. Never commit credentials or raw agent logs.
+On `codex/erpx-dioxus-foundation`, follow `docs/production-plan.md#foundation` and `docs/status/foundation/queue.json`. The previous migration coordinator and its branch-only push instructions apply only on the migration branch. Do not change its ledger, claim its tasks or overwrite its evidence. The owner paused implementation for handoff. When the owner resumes work, the Muse Ember 1.1 lead coordinates Foundation, reviews shared contracts and owns Git. Read [GOAL.md](GOAL.md) and the [resume checklist](docs/status/foundation/delivery/muse-handoff.md) first. Run independent, bounded tasks with `muse exec --model muse-ember-1.1 --contributor-mode off`. Keep one writer per path and resource. Never commit credentials or raw agent logs.
 
 ## Development with AI agents
 
-- Codex leads. Delegate routine analysis, refactoring, implementation and tests to parallel Muse CLI workers with disjoint write scopes.
+- One Muse Ember 1.1 session is the sole Foundation lead. Delegate routine analysis, refactoring, implementation and tests to parallel Muse Ember 1.1 subagents with disjoint write scopes.
 - Apply Domain-Driven Design and Hexagonal Architecture using Ports and Adapters. Keep each business rule with its bounded context and point dependencies inward.
 - Separate commands and queries with CQRS. Queries must not change business state. Use the simplest storage and deployment model that satisfies the use case.
 - Migrate user tasks from Next.js to Dioxus. Preserve business outcomes, data, permissions and supported links. Redesign screens and flows for usability across platforms.

@@ -2,6 +2,8 @@
 
 ## Foundation
 
+Start with the [master goal](../GOAL.md) and [Muse handoff](status/foundation/delivery/muse-handoff.md). A single Muse Ember 1.1 lead coordinates parallel Muse Ember 1.1 subagents when the owner resumes.
+
 The active delivery track on `codex/erpx-dioxus-foundation` is [ERPX 1.5](status/foundation/README.md). Use its [task register](status/foundation/queue.json) for this branch and the original migration ledger for historical evidence. Migration completion and production acceptance remain unverified. The migration instructions below govern work on `codex/rust-backend-migration`.
 
 <a id="rust-migration-current"></a>
