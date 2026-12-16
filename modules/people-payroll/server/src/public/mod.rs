@@ -204,3 +204,23 @@ pub mod native_lock_sql {
         NativeLockStatement, PP_LOCK_TECH_RETRY_OPERATION, lock_statement,
     };
 }
+pub mod native_r3_payment_batches;
+pub mod native_r3_payroll_account_mappings;
+pub mod native_r3_payroll_advances;
+pub mod native_r3_payroll_other_remittances;
+pub mod native_r3_payroll_posting_prerequisites;
+pub mod native_r3_payroll_recoveries;
+pub mod native_r3_payroll_run_writes;
+pub mod native_r3_people_core_writes;
+pub mod native_r3_people_directory_access;
+pub mod native_r3_people_hire_consume;
+pub mod native_r3_people_lifecycle_cases;
+pub mod native_r3_people_lifecycle_extras;
+pub mod native_r3_people_lifecycle_read;
+pub mod native_r3_people_lifecycle_writes;
+pub mod native_r3_people_org_drafts;
+pub mod native_r3_people_org_readiness;
+pub mod native_r3_people_org_writes;
+pub mod native_r3_people_time_entries;
+pub mod native_r3_hire_handoff_pay_group;
+pub mod native_r3_people_explorer_detail;

@@ -3304,14 +3304,10 @@
 @source "../../../../platform/workplace/src/components/workspace-menu.tsx";
 @source "../../../../platform/workplace/src/entries/workspace.tsx";
 @source "../../../../platform/workplace/src/holding-proxy.ts";
-@source "../../../../platform/workplace/src/lib/bounded-json-body.ts";
-@source "../../../../platform/workplace/src/lib/native-field-family.ts";
 @source "../../../../platform/workplace/src/lib/native-learning.ts";
 @source "../../../../platform/workplace/src/lib/product-entry.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/work/reports/route.ts";
 @source "../../../../platform/workplace/src/routes/choose-work-role/native-role-form.tsx";
 @source "../../../../platform/workplace/src/routes/choose-work-role/page.tsx";
 @source "../../../../platform/workplace/src/routes/error.tsx";

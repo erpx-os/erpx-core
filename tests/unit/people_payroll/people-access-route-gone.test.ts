@@ -1,105 +1,130 @@
-// People-access L02 route-gone witness (r51w02 draft): lands in the
-// routes[3] stamp commit with the TS deletions + gateway pins + register
-// flip. Fails pre-land by construction (handler/shim present, pins
-// absent, native_r3_people_access mount absent at HEAD bd421acd424a).
-// Mirrors tests/unit/collaboration/beta-route-gone.test.ts.
-// Install as: tests/unit/people_payroll/people-access-route-gone.test.ts
-// (suite people_payroll.people-access.route-gone.unit; manifest entry:
-//  { "id": "people_payroll.people-access.route-gone.unit", "lane": "unit",
-//    "owner": "people_payroll", "modules": ["people_payroll"],
-//    "files": ["tests/unit/people_payroll/people-access-route-gone.test.ts"],
-//    "fixture": "none", "requires": { "jobs": false, "scanner": false },
-//    "ci": { "critical": true,
-//      "reason": "People access L02 route-gone, native route and gateway assertions." },
-//    "apps": ["apps/people"],
-//    "packages": ["@erpx/people-payroll-server", "@erpx/product-people-ui"] }
-//  — lead verifies package names against suite-manifest precedent at land time.)
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { holdingHosts } from '../../../platform/contracts/src/holding-hosts';
+import { loadNativeApiPaths } from '../../../scripts/local/native-api-paths';
+import { nativeApiPath } from '../../../scripts/local/native-api-proxy';
 
-const root = resolve(__dirname, "../../..");
-const read = (p: string) => readFileSync(resolve(root, p), "utf8");
-const exists = (p: string) => existsSync(resolve(root, p));
+const repoFile = (p: string) => fileURLToPath(new URL(`../../../${p}`, import.meta.url));
+const read = (p: string) => readFileSync(repoFile(p), 'utf8');
+const checkedIn = loadNativeApiPaths(repoFile('scripts/local/native-api-paths.json'));
 
-const HANDLER =
-  "products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts";
-const SHIM =
-  "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts";
-const PDA = "platform/composition/src/private_development_api.rs";
-const SLICE =
-  "modules/people-payroll/server/src/adapters/native_r3_people_access/http.rs";
-const PINS = "scripts/local/native-api-paths.json";
-const REGISTER = "docs/status/next-api-route-retirement.json";
-// Retained stack: SSR presenters still call TS peopleAccessData server-side.
-const KEPT = [
-  "modules/people-payroll/server/src/application/people-access.ts",
-  "modules/people-payroll/server/src/adapters/people-access.ts",
-  "modules/people-payroll/server/src/public/people-access.ts",
-  "modules/identity-access/server/src/adapters/presentation-context-queries.ts",
-  "modules/people-payroll/ui/src/components/access-explorer.tsx",
-  "modules/identity-access/server/src/adapters/native-user-management.ts",
-];
-const EXPECTED_PINS = [
-  { method: "GET", path: "people/access/tree" },
-  { method: "GET", path: "people/access/entries" },
-  { method: "GET", path: "people/access/objects/{id}" },
-  { method: "GET", path: "people/access/compare" },
-  { method: "GET", path: "iam/user-management" },
-];
-const EXPECTED_ROUTES = [
-  "/api/v1/holdings/{holding_slug}/people/access/tree",
-  "/api/v1/holdings/{holding_slug}/people/access/entries",
-  "/api/v1/holdings/{holding_slug}/people/access/objects/{id}",
-  "/api/v1/holdings/{holding_slug}/people/access/compare",
-];
+const combos = [
+  ['GET', 'people/access'],
+  ['GET', 'people/access/tree'],
+  ['GET', 'people/access/entries'],
+  ['GET', 'people/access/objects/{id}'],
+  ['GET', 'people/access/compare'],
+  ['GET', 'people/access/management'],
+] as const;
 
-describe("people access L02 route-gone", () => {
-  it("deletes the TS handler and app shim, keeps the SSR stack", () => {
-    expect(exists(HANDLER), HANDLER).toBe(false);
-    expect(exists(SHIM), SHIM).toBe(false);
-    for (const file of KEPT) expect(exists(file), file).toBe(true);
-  });
+// Built from the combos (leave-admin precedent) so unrelated checked-in
+// platform entries cannot break this owner test.
+const environment = {
+  ERPX_DEV_NATIVE_PATHS: holdingHosts
+    .flatMap(({ hostname, holdingSlug }) =>
+      combos.map(
+        ([method, path]) =>
+          `${hostname}|${method}|/api/v1/holdings/${holdingSlug}/${path}`,
+      ),
+    )
+    .join(','),
+  ERPX_DEV_NATIVE_REWRITES: '/people/access/management=/iam/user-management',
+};
 
-  it("mounts the native people-access router in PDA", () => {
-    const pda = read(PDA);
-    expect(pda).toContain("people_access_targets");
-    expect(pda).toContain("native_r3_people_access::router");
-    const slice = read(SLICE);
-    for (const route of EXPECTED_ROUTES) expect(slice).toContain(route);
-  });
-
-  it("pins every native subpath plus the management successor", () => {
-    const pins = JSON.parse(read(PINS)) as {
-      holdingPaths: Array<{ method: string; path: string }>;
+describe('people-access catch-all route-gone (native-owned)', () => {
+  it('deletes the TS catch-all handler, the sole app consumer, and the package export', () => {
+    for (const file of [
+      'products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts',
+      'apps/people/src/app/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts',
+    ])
+      expect(existsSync(repoFile(file)), file).toBe(false);
+    const pkg = JSON.parse(read('products/people/ui/package.json')) as {
+      exports?: Record<string, string>;
     };
-    for (const pin of EXPECTED_PINS) {
-      expect(
-        pins.holdingPaths.some(
-          (p) => p.method === pin.method && p.path === pin.path,
-        ),
-        `${pin.method} ${pin.path}`,
-      ).toBe(true);
-    }
-  });
-
-  it("stamps register routes[3] retired with gateway entries", () => {
-    const register = JSON.parse(read(REGISTER)) as {
-      routes: Array<{
-        path: string;
-        status?: string;
-        deleteReady?: boolean;
-        gatewayEntries?: string[];
-      }>;
-    };
-    const entry = register.routes.find(
-      (r) => r.path === "/api/v1/holdings/{holdingSlug}/people/access/{...path}",
-    );
-    expect(entry?.status).toBe("retired");
-    expect(entry?.deleteReady).toBe(true);
-    expect(entry?.gatewayEntries?.length).toBeGreaterThan(0);
     expect(
-      entry?.gatewayEntries?.some((g) => g.includes("people/access/entries")),
-    ).toBe(true);
+      pkg.exports?.[
+        './routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route'
+      ],
+    ).toBeUndefined();
+  });
+
+  it('pins every GET subpath including the management alias on every public holding host', () => {
+    for (const [method, path] of combos)
+      expect(checkedIn.holdingPaths, `${method} ${path}`).toContainEqual({ method, path });
+    expect(checkedIn.rewrites ?? []).toContain(
+      '/people/access/management=/iam/user-management',
+    );
+    for (const { hostname, holdingSlug } of holdingHosts) {
+      for (const [method, path] of combos) {
+        const url = `/api/v1/holdings/${holdingSlug}/${path.replace('{id}', 'person:p-1')}`;
+        expect(nativeApiPath(environment, url, hostname, method), `${method} ${url}`).toBe(
+          true,
+        );
+        expect(nativeApiPath(environment, url, hostname, 'POST'), `${method} ${url}`).toBe(
+          false,
+        );
+        expect(nativeApiPath(environment, url, 'unregistered.example.test', method)).toBe(
+          false,
+        );
+      }
+    }
+    const [first, second] = holdingHosts;
+    if (!first || !second) throw new Error('two holding hosts required');
+    expect(
+      nativeApiPath(
+        environment,
+        `/api/v1/holdings/${first.holdingSlug}/people/access`,
+        second.hostname,
+        'GET',
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps the exact native owner routes and the composition mount', () => {
+    const http = read(
+      'modules/people-payroll/server/src/adapters/native_r3_people_access/http.rs',
+    );
+    for (const route of [
+      '"/api/v1/holdings/{holding_slug}/people/access"',
+      '"/api/v1/holdings/{holding_slug}/people/access/tree"',
+      '"/api/v1/holdings/{holding_slug}/people/access/entries"',
+      '"/api/v1/holdings/{holding_slug}/people/access/objects/{id}"',
+      '"/api/v1/holdings/{holding_slug}/people/access/compare"',
+      '"/api/v1/holdings/{holding_slug}/people/access/{*path}"',
+    ])
+      expect(http, route).toContain(route);
+    const composition = read('platform/composition/src/private_development_api.rs');
+    expect(composition).toContain('native_r3_people_access');
+    expect(composition).toContain('PeopleAccessData::bind');
+  });
+
+  it('pins owner dispatch parity against the retained TS contract', () => {
+    const domain = read(
+      'modules/people-payroll/server/src/adapters/native_r3_people_access/domain.rs',
+    );
+    for (const key of [
+      'ACCESS_OBJECT_NOT_FOUND',
+      'People access resource not found.',
+      'INVALID_CURSOR',
+      'COMPARISON_LIMIT',
+      'COMPARISON_CONTEXT',
+      'PERMISSION_REQUIRED',
+      'assemble_access_data',
+    ])
+      expect(domain, key).toContain(key);
+    const postgres = read(
+      'modules/people-payroll/server/src/adapters/native_r3_people_access/postgres.rs',
+    );
+    expect(postgres).toContain('hr_people');
+    expect(postgres).toContain('hr_engagements');
+    expect(postgres).toContain('SQL_PEOPLE_ACCESS_IDENTITIES');
+    expect(postgres).toContain('SQL_PEOPLE_ACCESS_HIERARCHIES');
+    const application = read(
+      'modules/people-payroll/server/src/adapters/native_r3_people_access/application.rs',
+    );
+    expect(application).toContain('PgPeopleAccessDataPort');
+    expect(application).toContain('PeopleAccessOverviewRead');
+    expect(application).toContain('PeopleAccessNodesRead');
   });
 });

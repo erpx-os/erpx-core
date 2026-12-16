@@ -12,7 +12,7 @@ use crate::domain::native_r3_people_explorer_detail::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Map, Value, json};
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 pub type PeopleExplorerFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -68,24 +68,105 @@ pub trait PeopleExplorerPorts: Send + Sync {
     ) -> PeopleExplorerFuture<'a, Value>;
     fn staff<'a>(&'a self, actor: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value>;
     fn payroll<'a>(&'a self, actor: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value>;
-    fn lifecycle<'a>(
-        &'a self,
-        actor: &'a PeopleExplorerActor,
-    ) -> PeopleExplorerFuture<'a, Value>;
+    fn lifecycle<'a>(&'a self, actor: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value>;
     fn branding<'a>(&'a self, actor: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value>;
     fn administration<'a>(
         &'a self,
         actor: &'a PeopleExplorerActor,
     ) -> PeopleExplorerFuture<'a, Value>;
-    fn authority<'a>(
-        &'a self,
-        actor: &'a PeopleExplorerActor,
-    ) -> PeopleExplorerFuture<'a, Value>;
+    fn authority<'a>(&'a self, actor: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value>;
     fn history<'a>(
         &'a self,
         actor: &'a PeopleExplorerActor,
         engagement_id: Option<&'a str>,
     ) -> PeopleExplorerFuture<'a, Value>;
+}
+
+/// Retained `organizationOverview(write, actor, search)` (Organization
+/// owner). The full overview object travels as JSON.
+pub trait OrganizationOverviewPort: Send + Sync {
+    fn overview<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+        search: &'a PeopleExplorerSearch,
+    ) -> PeopleExplorerFuture<'a, Value>;
+}
+
+/// Retained `staffSettings(write, actor)` (Operations owner):
+/// `{levels, people, departments, canManage}`.
+pub trait StaffSettingsPort: Send + Sync {
+    fn staff_settings<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+    ) -> PeopleExplorerFuture<'a, Value>;
+}
+
+/// Retained `nativeListBrandProfiles(actor)` (Brand owner):
+/// `{holding, branches, storefront}`.
+pub trait BrandProfilesPort: Send + Sync {
+    fn brand_profiles<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+    ) -> PeopleExplorerFuture<'a, Value>;
+}
+
+/// Retained `administrationAccess(actor)` (platform runtime owner).
+/// Only `owner`/`manageOrganization` are consumed by the explorer
+/// branding projection; the binding returns the full access object.
+pub trait AdministrationAccessPort: Send + Sync {
+    fn administration_access<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+    ) -> PeopleExplorerFuture<'a, Value>;
+}
+
+/// Retained `appointmentOverview(write, actor)` (Organization owner):
+/// department-authority seats/history/policies/departments projection.
+pub trait AppointmentOverviewPort: Send + Sync {
+    fn appointment_overview<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+    ) -> PeopleExplorerFuture<'a, Value>;
+}
+
+/// Retained `workforcePurchaseControls(actor)` attach on `getPerson`
+/// (Commercial owner). The binding owns enforcement-mode resolution:
+/// `Ok(None)` omits the `workforcePurchase` key (TS `disabled` mode),
+/// `Ok(Some(controls))` attaches `{newWork, settleExisting, history,
+/// revision}`, and `Err` propagates exactly as the TS authority read
+/// did (the explorer orchestrator swallows person errors to null).
+pub trait WorkforcePurchaseControlsPort: Send + Sync {
+    fn workforce_purchase_controls<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+    ) -> PeopleExplorerFuture<'a, Option<Value>>;
+}
+
+/// Retained `effectiveGpoRules(actor)` rows for the lifecycle GPO
+/// decoration (Identity Access owner, HTTP transport in TS). Each row
+/// carries `id`, `position_id`, `connection_id` and
+/// `directory_config_status`. Absent binding fails the lifecycle
+/// branch closed; no empty-rules fallback is fabricated.
+pub trait GpoRulesPort: Send + Sync {
+    fn effective_gpo_rules<'a>(
+        &'a self,
+        actor: &'a PeopleExplorerActor,
+    ) -> PeopleExplorerFuture<'a, Vec<Value>>;
+}
+
+/// Cross-owner bindings for `bounded_people_explorer_ports`. Every
+/// field is optional: a missing binding fails its branch closed with
+/// `unavailable` (never a TS fallback), except workforce controls,
+/// whose absence omits the attach key (TS `disabled` parity).
+#[derive(Clone, Default)]
+pub struct PeopleExplorerBindings {
+    pub organization: Option<Arc<dyn OrganizationOverviewPort>>,
+    pub staff: Option<Arc<dyn StaffSettingsPort>>,
+    pub branding: Option<Arc<dyn BrandProfilesPort>>,
+    pub administration: Option<Arc<dyn AdministrationAccessPort>>,
+    pub authority: Option<Arc<dyn AppointmentOverviewPort>>,
+    pub workforce_purchase_controls: Option<Arc<dyn WorkforcePurchaseControlsPort>>,
+    pub gpo_rules: Option<Arc<dyn GpoRulesPort>>,
 }
 
 fn on(tab: &str, name: &str) -> bool {
@@ -103,10 +184,7 @@ fn pay_only_person(detail: Value) -> Value {
         person.retain(|key, _| {
             matches!(
                 key.as_str(),
-                "id" | "engagement_id"
-                    | "engagement_version"
-                    | "pay_group_id"
-                    | "currency"
+                "id" | "engagement_id" | "engagement_version" | "pay_group_id" | "currency"
             )
         });
     }
@@ -142,7 +220,12 @@ fn strip_pay_fields(private_person: &mut Value) {
 
 /// Retained branding props: profile fields spread, administration flags
 /// projected, storefront limited to Holding-scope actors.
-fn branding_props(branch: &Value, access: &Value, actor: &PeopleExplorerActor, slug: &str) -> Value {
+fn branding_props(
+    branch: &Value,
+    access: &Value,
+    actor: &PeopleExplorerActor,
+    slug: &str,
+) -> Value {
     let mut out = Map::new();
     // `canonicalUiHref("/holdings/{slug}")` is the identity for a bare
     // workspace base (no workspace path remains to rewrite).
@@ -212,8 +295,7 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
         },
     };
     let selected_person = facts.person_id.is_some();
-    let restricted_detail =
-        selected_person && local && (can_manage || can_read_pay);
+    let restricted_detail = selected_person && local && (can_manage || can_read_pay);
     let organization = if local
         && (can_manage
             || (can_read_pay && kind == PeopleExplorerKind::Position && on(&tab, "compensation")))
@@ -269,9 +351,7 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
     } else {
         None
     };
-    let authority = if can_manage
-        && local
-        && (search.department.is_some() || search.team.is_some())
+    let authority = if can_manage && local && (search.department.is_some() || search.team.is_some())
     {
         ports.authority(actor).await?
     } else {
@@ -316,8 +396,8 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::domain::native_r3_people_explorer_detail::unavailable;
     use super::*;
+    use crate::domain::native_r3_people_explorer_detail::unavailable;
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
@@ -406,10 +486,7 @@ mod tests {
                 }
             })
         }
-        fn lifecycle<'a>(
-            &'a self,
-            _: &'a PeopleExplorerActor,
-        ) -> PeopleExplorerFuture<'a, Value> {
+        fn lifecycle<'a>(&'a self, _: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value> {
             self.mark("lifecycle");
             Box::pin(async move { Ok(json!({"settings": {}})) })
         }
@@ -424,10 +501,7 @@ mod tests {
             self.mark("administration");
             Box::pin(async move { Ok(json!({"owner": true, "manageOrganization": true})) })
         }
-        fn authority<'a>(
-            &'a self,
-            _: &'a PeopleExplorerActor,
-        ) -> PeopleExplorerFuture<'a, Value> {
+        fn authority<'a>(&'a self, _: &'a PeopleExplorerActor) -> PeopleExplorerFuture<'a, Value> {
             self.mark("authority");
             Box::pin(async move { Ok(json!({"id": "seat-1"})) })
         }

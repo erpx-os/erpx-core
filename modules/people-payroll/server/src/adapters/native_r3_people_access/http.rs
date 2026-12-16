@@ -3,19 +3,21 @@
 //! `Cache-Control` mirror the retired Next route; the pure projections live
 //! in `domain`, the assembled data is a composition port, and the
 //! `management` subpath stays with the native user-management service
-//! (not mounted here).
+//! (`GET .../iam/user-management`, identity-access owner, already mounted):
+//! the gateway rewrite `/people/access/management=/iam/user-management`
+//! owns that alias after cutover, so this router deliberately does not
+//! serve it and unmatched subpaths keep the retained 404 answer.
 
-use super::application::{AccessFuture, PeopleAccessDataPort};
+use super::application::PeopleAccessDataPort;
 use super::domain::{
     AccessActor, AccessData, AccessTarget, access_comparison, access_detail, access_entries,
-    access_metadata, configuration_invalid, invalid, not_found, unavailable, valid_id, valid_slug,
+    access_metadata, configuration_invalid, forbidden, invalid, not_found, resource_not_found,
+    valid_id, valid_slug,
 };
-use super::postgres::PgPeopleAccessPeopleRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -126,8 +128,18 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(targets: BTreeMap<(String, String), Arc<AccessPorts>>) -> Router {
-    Router::new()
+fn finish(
+    targets: BTreeMap<(String, String), Arc<AccessPorts>>,
+    include_base: bool,
+) -> Router {
+    let mut router = Router::new();
+    if include_base {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/people/access",
+            get(metadata),
+        );
+    }
+    router
         .route(
             "/api/v1/holdings/{holding_slug}/people/access/tree",
             get(metadata),
@@ -144,13 +156,29 @@ fn finish(targets: BTreeMap<(String, String), Arc<AccessPorts>>) -> Router {
             "/api/v1/holdings/{holding_slug}/people/access/compare",
             get(compare),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/access/{*path}",
+            get(unknown),
+        )
         .with_state(Arc::new(AppState { targets }))
 }
 
 /// Router for the lead to mount on the private native People Payroll axum
 /// service. Each target carries its data assembly port.
 pub fn router(targets: Vec<(AccessTarget, Arc<AccessPorts>)>) -> Result<Router, BusinessError> {
-    Ok(finish(configure(targets)?))
+    Ok(finish(configure(targets)?, true))
+}
+
+/// Subpath-only variant for composition merges where another mounted
+/// router owns the exact base `GET .../people/access` (the organization
+/// access projection in PDA): merging [`router`] there would duplicate
+/// the base route and panic. This variant registers only `tree`,
+/// `entries`, `objects/{id}`, `compare` and the retained 404 catch-all,
+/// which axum keeps disjoint from the exact base route.
+pub fn router_without_base(
+    targets: Vec<(AccessTarget, Arc<AccessPorts>)>,
+) -> Result<Router, BusinessError> {
+    Ok(finish(configure(targets)?, false))
 }
 
 /// Reader-injection path used by owner-local contract tests.
@@ -235,11 +263,7 @@ async fn with_data(
     let ports = ports_for(state, headers, slug)?;
     let who = actor(headers)?;
     if !who.has("iam.read") {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "FORBIDDEN",
-            "Your role cannot read People access.",
-        ));
+        return Err(forbidden());
     }
     let data = ports.data.data(&who).await?;
     run(&data)
@@ -306,6 +330,13 @@ async fn detail(
     }
 }
 
+/// Retained catch-all answer for every subpath this owner does not serve
+/// (including `management`, which the gateway rewrite sends to the native
+/// user-management route instead).
+async fn unknown() -> Response {
+    error_response(resource_not_found())
+}
+
 async fn compare(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -328,6 +359,9 @@ async fn compare(
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::AccessFuture;
+    use super::super::domain::unavailable;
+    use super::super::postgres::PgPeopleAccessPeopleRead;
     use super::*;
 
     struct FakeData;
@@ -425,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn subpaths_dispatch_and_gate_on_iam_read() {
         let base = "/api/v1/holdings/acme/people/access";
-        let (code, body) = serve(ports(false), request(&format!("{base}/tree"), "iam.read")).await;
+        let (code, body) = serve(ports(false), request(base, "iam.read")).await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["root"], json!("root"));
 
@@ -452,10 +486,10 @@ mod tests {
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("COMPARISON_LIMIT"));
 
-        let (code, _) = serve(ports(false), request(&format!("{base}/tree"), "people.read")).await;
+        let (code, _) = serve(ports(false), request(base, "people.read")).await;
         assert_eq!(code, 403);
 
-        let (code, _) = serve(ports(true), request(&format!("{base}/tree"), "iam.read")).await;
+        let (code, _) = serve(ports(true), request(base, "iam.read")).await;
         assert_eq!(code, 503);
     }
 
@@ -491,6 +525,77 @@ mod tests {
         .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["total"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn unserved_subpaths_keep_the_retained_not_found_answer() {
+        let base = "/api/v1/holdings/acme/people/access";
+        for suffix in ["/foo", "/objects", "/objects/a/b", "/management"] {
+            let (code, body) = serve(
+                ports(false),
+                request(&format!("{base}{suffix}"), "iam.read"),
+            )
+            .await;
+            assert_eq!(code, 404, "{suffix}");
+            assert_eq!(body["error"]["code"], json!("NOT_FOUND"), "{suffix}");
+            assert_eq!(
+                body["error"]["message"],
+                json!("People access resource not found."),
+                "{suffix}"
+            );
+        }
+        // The wildcard must not shadow the exact object route.
+        let (code, _) = serve(
+            ports(false),
+            request(&format!("{base}/objects/person:p-1"), "iam.read"),
+        )
+        .await;
+        assert_eq!(code, 200);
+    }
+
+    #[tokio::test]
+    async fn subpath_router_serves_subpaths_without_the_base_route() {
+        // Merge contract: PDA keeps the organization router on the exact
+        // base path, so this variant must not register it (axum would
+        // panic on the duplicate merge) while subpaths keep working.
+        let router = router_without_base(vec![(target(), ports(false))]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let base = "/api/v1/holdings/acme/people/access";
+        let (code, _) = http(addr, request(base, "iam.read")).await;
+        assert_eq!(code, 404);
+        let (code, body) = http(addr, request(&format!("{base}/tree"), "iam.read")).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["root"], json!("root"));
+        server.abort();
+    }
+
+    #[test]
+    fn full_router_panics_over_an_owned_base_but_subpath_router_merges() {
+        // PDA already mounts the organization access router on the exact
+        // base path; axum merge panics on the duplicate registration.
+        let base_owner = || {
+            Router::new()
+                .route(
+                    "/api/v1/holdings/{holding_slug}/people/access",
+                    get(unknown),
+                )
+                .with_state(Arc::new(AppState {
+                    targets: BTreeMap::new(),
+                }))
+        };
+        let full = std::panic::AssertUnwindSafe(|| {
+            router(vec![(target(), ports(false))]).unwrap().merge(base_owner())
+        });
+        assert!(std::panic::catch_unwind(full).is_err());
+        let subpaths = router_without_base(vec![(target(), ports(false))])
+            .unwrap()
+            .merge(base_owner());
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| subpaths)).is_ok());
     }
 
     #[test]

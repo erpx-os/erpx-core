@@ -3168,6 +3168,222 @@
       "path": "people/payroll/recoveries/{id}/agreement"
     },
     {
+      "method": "POST",
+      "path": "people/organization/acceptance/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/acceptance/review"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/acceptance/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/invite"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/invitations/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/invitations/{id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/grant"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{person}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "people/time-entries/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/pay-groups/{id}/account-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/cost-assignments/{id}/verify"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/account-mappings/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/recoveries"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/recoveries/{id}/consent"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/recoveries/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/recoveries/{id}/recognize"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/other-remittances"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/other-remittances/bank-evidence"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/other-remittances/bank-evidence/ignore"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/remit"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/advances"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/advances/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/export"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "people/payments/batches/{id}/import-result"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/save"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/discard"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/rebase"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/drafts/{id}/continue"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/publish"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/adopt"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/packages/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/packages/draft"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/packages/publish"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/position/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/position/bind"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/{id}/request-access"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/tasks/{id}/final-pay"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/confirmations"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/charts"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/periods"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/posting-prerequisites/rates"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/issue-payslips"
+    },
+    {
       "method": "GET",
       "path": "people/payroll/thai-configuration"
     },
@@ -3250,6 +3466,14 @@
     {
       "method": "GET",
       "path": "legal/citations"
+    },
+    {
+      "method": "GET",
+      "path": "people/access"
+    },
+    {
+      "method": "GET",
+      "path": "people/access/management"
     },
     {
       "method": "GET",
@@ -3406,6 +3630,130 @@
     {
       "method": "POST",
       "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "people/hire-handoffs"
+    },
+    {
+      "method": "POST",
+      "path": "people/hire-handoffs/consume"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/draft"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/batch/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/batch/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/placements/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/draft"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/cases/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/rehire"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/settings"
+    },
+    {
+      "method": "POST",
+      "path": "people/lifecycle/tasks/{id}/complete"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/adjustments"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/adjustment-edit"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/corrections"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/corrections/{id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/submit-review"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/export-review"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/accounting-preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/people"
+    },
+    {
+      "method": "POST",
+      "path": "people/engagements"
+    },
+    {
+      "method": "POST",
+      "path": "people/engagements/{id}/pay-group"
+    },
+    {
+      "method": "POST",
+      "path": "people/engagements/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/compensation"
+    },
+    {
+      "method": "POST",
+      "path": "people/compensation/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/pay-groups"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/thai-profiles"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/thai-profiles/{id}/decision"
     },
     {
       "method": "POST",
@@ -3910,6 +4258,18 @@
     {
       "method": "GET",
       "path": "pos/images/{image_id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/posting-prerequisites"
+    },
+    {
+      "method": "GET",
+      "path": "people/lifecycle"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/readiness"
     }
   ],
   "platform": [
@@ -5170,6 +5530,8 @@
     "/records/search=/records/native-search",
     "/posts/=/feed/",
     "/staff/staff/=/staff-settings/",
-    "/technology/organization=/people/access"
+    "/technology/organization=/people/access",
+    "/people/directory-operations=/technology/directory",
+    "/people/access/management=/iam/user-management"
   ]
 }

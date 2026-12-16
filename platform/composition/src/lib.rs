@@ -69,6 +69,7 @@ pub mod finance_charts_list;
 pub mod finance_intercompany_workspace;
 pub mod finance_periods_list;
 pub mod finance_statement_package;
+pub mod people_ports;
 pub mod finance_instrument_command;
 pub mod finance_asset_policy_command;
 pub mod finance_book_adjustment_command;

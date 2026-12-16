@@ -92,7 +92,11 @@ impl PeopleExplorerKind {
 }
 
 /// Retained `peopleExplorerTabs(kind, manage, pay)`, in retained order.
-pub fn people_explorer_tabs(kind: PeopleExplorerKind, manage: bool, pay: bool) -> Vec<&'static str> {
+pub fn people_explorer_tabs(
+    kind: PeopleExplorerKind,
+    manage: bool,
+    pay: bool,
+) -> Vec<&'static str> {
     match kind {
         PeopleExplorerKind::Person => {
             let mut tabs = vec!["Profile"];
@@ -199,6 +203,34 @@ pub fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "PEOPLE_PAYROLL_EXPLORER_DETAIL_UNAVAILABLE",
         "The native People Payroll explorer service is unavailable.",
+    )
+}
+
+/// Retained `directoryPerson` miss (`404 PERSON_NOT_FOUND`).
+pub fn person_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "PERSON_NOT_FOUND",
+        "Person not found in this workspace.",
+    )
+}
+
+/// Retained `getPerson` gate (`403 PERSON_DETAILS_FORBIDDEN`): neither
+/// `people.manage` nor compensation read/self access.
+pub fn person_details_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PERSON_DETAILS_FORBIDDEN",
+        "Open the Holding directory to view this person's work contact details.",
+    )
+}
+
+/// Retained lifecycle `readable` gate (`403 PERMISSION_REQUIRED`).
+pub fn permission_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PERMISSION_REQUIRED",
+        "People access is unavailable for this role.",
     )
 }
 
