@@ -1,0 +1,486 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_learn_product_ui::port::{
+    Assignment, AssignmentPage, Course, CoursePage, Fut, HttpLearnPort, LearnError, LearnPort,
+};
+use erpx_learn_product_ui::screens::{
+    Pick, assignment_rows, course_rows, dur_text, error_line, find_assignment, find_course,
+    pick_assignment, pick_course, retryable, score_text,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    courses: Vec<Course>,
+    assignments: Vec<Assignment>,
+    fail: Option<LearnError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            courses: vec![
+                Course {
+                    id: "c1".to_owned(),
+                    title: "Safety basics".to_owned(),
+                    description: "Shop floor safety".to_owned(),
+                    provider: "Acme Learn".to_owned(),
+                    duration_min: 45,
+                    required_for: "All staff".to_owned(),
+                    state: "published".to_owned(),
+                },
+                Course {
+                    id: "c2".to_owned(),
+                    title: "Privacy".to_owned(),
+                    description: "Data handling".to_owned(),
+                    provider: "Northstar".to_owned(),
+                    duration_min: 30,
+                    required_for: String::new(),
+                    state: "draft".to_owned(),
+                },
+            ],
+            assignments: vec![
+                Assignment {
+                    id: "a1".to_owned(),
+                    course_id: "c1".to_owned(),
+                    course_title: "Safety basics".to_owned(),
+                    learner_name: "Niran".to_owned(),
+                    due_date: "2026-01-15".to_owned(),
+                    state: "in_progress".to_owned(),
+                    score_bps: Some(9000),
+                },
+                Assignment {
+                    id: "a2".to_owned(),
+                    course_id: "c2".to_owned(),
+                    course_title: "Privacy".to_owned(),
+                    learner_name: "Mali".to_owned(),
+                    due_date: "2026-02-01".to_owned(),
+                    state: "assigned".to_owned(),
+                    score_bps: None,
+                },
+            ],
+            fail: None,
+        }
+    }
+}
+
+impl LearnPort for Mock {
+    fn list_courses<'a>(&'a self) -> Fut<'a, CoursePage> {
+        let page = CoursePage {
+            items: self.courses.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_course<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Course>> {
+        let found = self.courses.iter().find(|course| course.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        let page = AssignmentPage {
+            items: self.assignments.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
+        let found = self
+            .assignments
+            .iter()
+            .find(|item| item.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_course_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_courses()).expect("course page");
+    let rows = course_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Safety basics");
+    assert_eq!(rows[0].sub, "Acme Learn · published");
+    assert_eq!(rows[0].amount, "45 min");
+    assert_eq!(pick_course(&page, "c2"), Pick::Show("c2".to_owned()));
+    assert_eq!(
+        pick_course(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let found = run(mock.get_course("c2")).expect("course read");
+    assert_eq!(found.map(|course| course.title), Some("Privacy".to_owned()));
+    let absent = run(mock.get_course("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_course(&page, "c1").is_some());
+}
+
+#[test]
+fn mock_assignment_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_assignments()).expect("assignment page");
+    let rows = assignment_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Safety basics");
+    assert_eq!(rows[0].sub, "Niran · in_progress");
+    assert_eq!(rows[0].amount, "90%");
+    assert_eq!(rows[1].amount, "");
+    assert_eq!(pick_assignment(&page, "a1"), Pick::Show("a1".to_owned()));
+    assert_eq!(
+        pick_assignment(&page, "nope"),
+        Pick::Missing("nope".to_owned())
+    );
+    assert!(find_assignment(&page, "a2").is_some());
+    let found = run(mock.get_assignment("a1")).expect("assignment read");
+    assert_eq!(
+        found.map(|item| item.learner_name),
+        Some("Niran".to_owned())
+    );
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let courses = CoursePage { items: Vec::new() };
+    let assignments = AssignmentPage { items: Vec::new() };
+    assert!(course_rows(&courses).is_empty());
+    assert!(assignment_rows(&assignments).is_empty());
+    assert_eq!(pick_course(&courses, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(
+        pick_assignment(&assignments, "x"),
+        Pick::Missing("x".to_owned())
+    );
+}
+
+#[test]
+fn dur_and_score_text() {
+    assert_eq!(dur_text(45), "45 min");
+    assert_eq!(dur_text(0), "0 min");
+    assert_eq!(score_text(Some(9000)), "90%");
+    assert_eq!(score_text(Some(9050)), "90.5%");
+    assert_eq!(score_text(Some(9055)), "90.55%");
+    assert_eq!(score_text(Some(0)), "0%");
+    assert_eq!(score_text(Some(-500)), "-5%");
+    assert_eq!(score_text(None), "");
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&LearnError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&LearnError::Unauthorized));
+    assert_eq!(
+        error_line(&LearnError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&LearnError::NotFound));
+    assert_eq!(
+        error_line(&LearnError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&LearnError::Unavailable("down".to_owned())));
+    assert!(!retryable(&LearnError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(LearnError::Unavailable("down".to_owned()));
+    let err = run(mock.list_courses()).expect_err("page must fail");
+    assert_eq!(err, LearnError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpLearnPort<Rec> {
+    HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+const WS_BODY: &str = r#"{"data":{"courses":[{"id":"c1","company_id":"co1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","duration_minutes":45,"required_for":"All staff","status":"published","created_by":"u1","reviewed_by":"u2","reviewed_at":1,"version":1,"created_at":1,"updated_at":1},{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1}],"assignments":[{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"u2","version":2,"created_at":1,"updated_at":2,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1}],"people":[],"canWrite":true,"canReview":false,"actorId":"u1"},"context":{}}"#;
+
+const DETAIL_BODY: &str = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"u1","assignment":{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":2,"learner_id":"p1","due_date":"2026-01-15","status":"completed","attendance":"attended","score_bps":9050,"result_evidence":"sheet","completion_reason":"done","created_by":"u2","version":3,"created_at":1,"updated_at":3,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1},"history":[],"handoff":null,"certificate":null,"benefitContinuation":null},"context":{}}"#;
+
+#[test]
+fn http_list_courses_request_shape() {
+    let rec = Rec::new(200, WS_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_courses()).expect("page");
+    assert_eq!(page.items.len(), 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_courses_parse_page() {
+    let port = http(Rec::new(200, WS_BODY));
+    let page = run(port.list_courses()).expect("page");
+    assert_eq!(page.items.len(), 2);
+    let first = &page.items[0];
+    assert_eq!(first.id, "c1");
+    assert_eq!(first.title, "Safety basics");
+    assert_eq!(first.provider, "Acme Learn");
+    assert_eq!(first.duration_min, 45);
+    assert_eq!(first.required_for, "All staff");
+    assert_eq!(first.state, "published");
+    assert_eq!(page.items[1].required_for, "");
+    assert_eq!(page.items[1].state, "draft");
+}
+
+#[test]
+fn http_list_assignments_parse_page() {
+    let rec = Rec::new(200, WS_BODY);
+    let port = http(rec.clone());
+    let page = run(port.list_assignments()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert_eq!(item.id, "a1");
+    assert_eq!(item.course_id, "c1");
+    assert_eq!(item.course_title, "Safety basics");
+    assert_eq!(item.learner_name, "Niran");
+    assert_eq!(item.due_date, "2026-01-15");
+    assert_eq!(item.state, "in_progress");
+    assert_eq!(item.score_bps, Some(9000));
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+    );
+}
+
+#[test]
+fn http_get_course_finds_in_workspace() {
+    let rec = Rec::new(200, WS_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_course("c2")).expect("course");
+    let course = got.expect("some course");
+    assert_eq!(course.title, "Privacy");
+    assert_eq!(course.duration_min, 30);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+    );
+    let port = http(Rec::new(200, WS_BODY));
+    assert_eq!(run(port.get_course("gone")).expect("read"), None);
+}
+
+#[test]
+fn http_get_assignment_parse_detail() {
+    let rec = Rec::new(200, DETAIL_BODY);
+    let port = http(rec.clone());
+    let got = run(port.get_assignment("a1")).expect("assignment");
+    let item = got.expect("some assignment");
+    assert_eq!(item.state, "completed");
+    assert_eq!(item.score_bps, Some(9050));
+    assert_eq!(item.learner_name, "Niran");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/assignments/a1"
+    );
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_courses()).expect_err("must be unauthorized");
+    assert_eq!(err, LearnError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_assignment("a1")).expect_err("must be unauthorized");
+    assert_eq!(err, LearnError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Assignment not found"}}"#,
+    ));
+    assert_eq!(run(port.get_assignment("a9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_assignments()).expect_err("list 404 must fail");
+    assert_eq!(err, LearnError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_assignments()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"LEARNING_READ_UNAVAILABLE","message":"The workspace is unavailable."}}"#,
+    ));
+    let err = run(port.list_courses()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("The workspace is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpLearnPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_courses()).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_course("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("course id is required".to_owned())
+    );
+    let err = run(port.get_assignment("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        LearnError::Invalid("assignment id is required".to_owned())
+    );
+}
