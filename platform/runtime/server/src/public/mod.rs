@@ -1,4 +1,4 @@
-pub use crate::adapters::cli::validate_foundation_address;
+pub use crate::adapters::cli::{validate_foundation_address, validate_lan_address};
 pub mod control_plane_read_port;
 pub mod native_command;
 pub mod native_command_http;

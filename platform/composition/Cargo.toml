@@ -99,6 +99,7 @@ nix.workspace = true
 reqwest.workspace = true
 ring = { workspace = true, optional = true }
 rustls.workspace = true
+tokio-rustls.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]

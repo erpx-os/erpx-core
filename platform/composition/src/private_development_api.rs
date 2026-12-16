@@ -133,7 +133,7 @@ use erpx_platform_runtime_server::public::{
         attest_worker_database, load_migrations, migrate_database,
         verify_current_migration_inventory,
     },
-    validate_foundation_address,
+    validate_foundation_address, validate_lan_address,
 };
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
@@ -3024,17 +3024,33 @@ struct LocalConfigurationDocument {
     data_home: String,
     database: LocalDatabaseDocument,
     holding_database: LocalDatabaseDocument,
+    #[serde(default)]
+    lan_sharing: bool,
+    #[serde(default)]
+    lan_listen: Option<String>,
+    #[serde(default)]
+    lan_tls_cert: Option<String>,
+    #[serde(default)]
+    lan_tls_key: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalDatabaseDocument {
     url: String,
 }
+#[derive(Clone)]
+pub struct LocalLanConfiguration {
+    listen: SocketAddr,
+    tls_cert: std::path::PathBuf,
+    tls_key: std::path::PathBuf,
+}
+
 pub struct LocalApiConfiguration {
     listen: SocketAddr,
     data_home: std::path::PathBuf,
     database: RuntimeDatabase,
     holding_database: RuntimeDatabase,
+    lan: Option<LocalLanConfiguration>,
 }
 impl fmt::Debug for LocalApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3116,11 +3132,41 @@ impl LocalApiConfiguration {
         if !control_name.is_empty() && control_name == holding_name {
             return Err("LOCAL_DATABASES_MUST_BE_DISTINCT");
         }
+        let lan = if doc.lan_sharing {
+            let (lan_listen, lan_tls_cert, lan_tls_key) = match (
+                &doc.lan_listen,
+                &doc.lan_tls_cert,
+                &doc.lan_tls_key,
+            ) {
+                (Some(listen), Some(cert), Some(key)) => (listen, cert, key),
+                _ => return Err("LOCAL_LAN_CONFIGURATION_INVALID"),
+            };
+            let listen =
+                validate_lan_address(lan_listen).map_err(|_| "LOCAL_LAN_CONFIGURATION_INVALID")?;
+            let tls_cert = std::path::PathBuf::from(lan_tls_cert);
+            let tls_key = std::path::PathBuf::from(lan_tls_key);
+            if !tls_cert.is_absolute() || !tls_key.is_absolute() {
+                return Err("LOCAL_LAN_CONFIGURATION_INVALID");
+            }
+            Some(LocalLanConfiguration {
+                listen,
+                tls_cert,
+                tls_key,
+            })
+        } else if doc.lan_listen.is_some()
+            || doc.lan_tls_cert.is_some()
+            || doc.lan_tls_key.is_some()
+        {
+            return Err("LOCAL_LAN_CONFIGURATION_INVALID");
+        } else {
+            None
+        };
         Ok(Self {
             listen,
             data_home,
             database,
             holding_database,
+            lan,
         })
     }
     pub fn listen_address(&self) -> SocketAddr {
@@ -3327,6 +3373,128 @@ async fn apply_local_migrations(
     Ok(())
 }
 
+struct LanListener {
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+impl axum::serve::Listener for LanListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.listener.accept().await {
+                Ok((stream, address)) => match self.acceptor.accept(stream).await {
+                    Ok(tls) => return (tls, address),
+                    Err(_) => continue,
+                },
+                Err(_) => continue,
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+fn pem_first_der(pem: &str, label: &str) -> Option<Vec<u8>> {
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let body = pem.split(&begin).nth(1)?.split(&end).next()?;
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    base64_decode(&compact)
+}
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some((byte - b'A') as u32),
+            b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut decoded = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let padding = chunk.iter().filter(|byte| **byte == b'=').count();
+        if padding > 2 {
+            return None;
+        }
+        let mut accumulator = 0u32;
+        for (index, byte) in chunk.iter().enumerate() {
+            accumulator <<= 6;
+            if *byte != b'=' {
+                accumulator |= value(*byte)?;
+            }
+            let _ = index;
+        }
+        decoded.push((accumulator >> 16) as u8);
+        if padding < 2 {
+            decoded.push((accumulator >> 8) as u8);
+        }
+        if padding < 1 {
+            decoded.push(accumulator as u8);
+        }
+    }
+    Some(decoded)
+}
+
+async fn local_lan_listener(
+    lan: &LocalLanConfiguration,
+) -> Result<(LanListener, String), &'static str> {
+    let cert_pem = fs::read_to_string(&lan.tls_cert).map_err(|_| "LOCAL_LAN_TLS_UNAVAILABLE")?;
+    let key_meta = fs::metadata(&lan.tls_key).map_err(|_| "LOCAL_LAN_TLS_UNAVAILABLE")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if key_meta.permissions().mode() & 0o077 != 0 {
+            return Err("LOCAL_LAN_TLS_UNAVAILABLE");
+        }
+    }
+    let key_pem = fs::read_to_string(&lan.tls_key).map_err(|_| "LOCAL_LAN_TLS_UNAVAILABLE")?;
+    let cert_der = pem_first_der(&cert_pem, "CERTIFICATE").ok_or("LOCAL_LAN_TLS_INVALID")?;
+    let key_der = pem_first_der(&key_pem, "PRIVATE KEY")
+        .or_else(|| pem_first_der(&key_pem, "RSA PRIVATE KEY"))
+        .or_else(|| pem_first_der(&key_pem, "EC PRIVATE KEY"))
+        .ok_or("LOCAL_LAN_TLS_INVALID")?;
+    let fingerprint = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&cert_der)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "LOCAL_LAN_TLS_INVALID")?
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert_der.into()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key_der.into()),
+    )
+    .map_err(|_| "LOCAL_LAN_TLS_INVALID")?;
+    let listener = tokio::net::TcpListener::bind(lan.listen)
+        .await
+        .map_err(|_| "LOCAL_LAN_LISTEN_FAILED")?;
+    Ok((
+        LanListener {
+            listener,
+            acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(config)),
+        },
+        fingerprint,
+    ))
+}
+
 pub async fn run_local_api_file(
     path: &Path,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
@@ -3334,6 +3502,7 @@ pub async fn run_local_api_file(
     let configuration = LocalApiConfiguration::from_file(path)?;
     check_local_data_home(&configuration.data_home)?;
     apply_local_migrations(&configuration).await?;
+    let lan = configuration.lan.clone();
     let configuration = configuration.into_development_configuration()?;
     let runtime = assemble_development_api(
         configuration,
@@ -3341,6 +3510,11 @@ pub async fn run_local_api_file(
         Arc::new(SystemAuthenticationSecrets),
     )
     .await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown.await;
+        let _ = shutdown_tx.send(true);
+    });
     let listener = match tokio::net::TcpListener::bind(runtime.listen_address()).await {
         Ok(listener) => listener,
         Err(_) => {
@@ -3352,9 +3526,43 @@ pub async fn run_local_api_file(
         "Local API listening on {}; readiness remains unavailable.",
         runtime.listen_address()
     );
-    let result = axum::serve(listener, runtime.router())
-        .with_graceful_shutdown(shutdown)
-        .await;
+    let mut shutdown_rx_loopback = shutdown_rx.clone();
+    let loopback = axum::serve(listener, runtime.router())
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx_loopback.wait_for(|value| *value).await;
+        });
+    let lan_serve = match &lan {
+        Some(lan) => match local_lan_listener(lan).await {
+            Ok((lan_listener, fingerprint)) => {
+                eprintln!(
+                    "Local API LAN listening on {} with certificate fingerprint {fingerprint}.",
+                    lan.listen
+                );
+                let mut shutdown_rx_lan = shutdown_rx.clone();
+                Some(Box::pin(std::future::IntoFuture::into_future(
+                    axum::serve(lan_listener, runtime.router())
+                        .with_graceful_shutdown(async move {
+                            let _ = shutdown_rx_lan.wait_for(|value| *value).await;
+                        }),
+                )))
+            }
+            Err(code) => {
+                runtime.close().await;
+                return Err(code);
+            }
+        },
+        None => None,
+    };
+    let result = match lan_serve {
+        Some(mut lan_serve) => {
+            let mut loopback = Box::pin(std::future::IntoFuture::into_future(loopback));
+            tokio::select! {
+                result = loopback.as_mut() => result,
+                result = lan_serve.as_mut() => result,
+            }
+        }
+        None => loopback.await,
+    };
     runtime.close().await;
     result.map_err(|_| "PRIVATE_API_HTTP_FAILED")
 }
@@ -27891,7 +28099,7 @@ mod local_configuration_tests {
         document["lanSharing"] = true.into();
         assert_eq!(
             LocalApiConfiguration::parse(&document.to_string()).err(),
-            Some("PRIVATE_LOCAL_API_CONFIGURATION_INVALID")
+            Some("LOCAL_LAN_CONFIGURATION_INVALID")
         );
     }
 
@@ -27943,6 +28151,41 @@ mod local_configuration_tests {
         assert_eq!(
             LocalApiConfiguration::parse(&document.to_string()).err(),
             Some("LOCAL_DATABASES_MUST_BE_DISTINCT")
+        );
+    }
+
+    #[test]
+    fn lan_sharing_requires_complete_private_configuration() {
+        let mut base = document();
+        base["lanSharing"] = true.into();
+        base["lanListen"] = "192.168.1.50:3443".into();
+        base["lanTlsCert"] = "/tmp/erpx-local-data/lan.crt".into();
+        base["lanTlsKey"] = "/tmp/erpx-local-data/lan.key".into();
+        let parsed = LocalApiConfiguration::parse(&base.to_string()).expect("valid LAN");
+        let lan = parsed.lan.expect("LAN configured");
+        assert_eq!(lan.listen.to_string(), "192.168.1.50:3443");
+
+        for (field, value) in [
+            ("lanListen", serde_json::json!("8.8.8.8:3443")),
+            ("lanListen", serde_json::json!("127.0.0.1:3443")),
+            ("lanListen", serde_json::json!("192.168.1.50:3100")),
+            ("lanTlsCert", serde_json::json!("relative.crt")),
+            ("lanTlsKey", serde_json::json!("relative.key")),
+        ] {
+            let mut doc = document();
+            doc[field] = value;
+            assert_eq!(
+                LocalApiConfiguration::parse(&doc.to_string()).err(),
+                Some("LOCAL_LAN_CONFIGURATION_INVALID"),
+                "{field}"
+            );
+        }
+
+        let mut doc = base.clone();
+        doc["lanSharing"] = false.into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&doc.to_string()).err(),
+            Some("LOCAL_LAN_CONFIGURATION_INVALID")
         );
     }
 
