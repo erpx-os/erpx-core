@@ -3,7 +3,6 @@ use crate::application::target_assignment::TargetAssignmentRepository;
 use crate::domain::target_assignment::{TargetAssignmentRow, TargetPriceRow};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId};
 use sqlx::{PgConnection, Row};
-use std::future::Future;
 
 // Retained TS owner SQL (adapters/billing_owner_write.rs):
 // `billing_rd_target_assignment` and `selected_target_price`.
@@ -31,58 +30,54 @@ impl<'c> PgTargetAssignmentRepository<'c> {
 impl TargetAssignmentRepository for PgTargetAssignmentRepository<'_> {
     type Error = erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>;
 
-    fn assignment(
+    async fn assignment(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Option<TargetAssignmentRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(ASSIGNMENT_SQL)
+    ) -> Result<Option<TargetAssignmentRow>, Self::Error> {
+        let row = sqlx::query(ASSIGNMENT_SQL)
             .bind(holding.as_str())
             .bind(month)
             .fetch_optional(&mut *self.connection)
             .await?;
-            row.map(|row| {
-                Ok(TargetAssignmentRow {
-                    holding_id: row.try_get("holding_id")?,
-                    effective_month: row.try_get("effective_month")?,
-                    price_id: row.try_get("price_id")?,
-                    mode: row.try_get("mode")?,
-                    service_started_at: row.try_get("service_started_at")?,
-                })
+        row.map(|row| {
+            Ok(TargetAssignmentRow {
+                holding_id: row.try_get("holding_id")?,
+                effective_month: row.try_get("effective_month")?,
+                price_id: row.try_get("price_id")?,
+                mode: row.try_get("mode")?,
+                service_started_at: row.try_get("service_started_at")?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 
-    fn assigned_price(
+    async fn assigned_price(
         &mut self,
         price_id: &str,
         month: &str,
-    ) -> impl Future<Output = Result<Option<TargetPriceRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(ASSIGNED_PRICE_SQL)
+    ) -> Result<Option<TargetPriceRow>, Self::Error> {
+        let row = sqlx::query(ASSIGNED_PRICE_SQL)
             .bind(price_id)
             .bind(month)
             .fetch_optional(&mut *self.connection)
             .await?;
-            row.map(|row| {
-                Ok(TargetPriceRow {
-                    id: row.try_get("id")?,
-                    effective_month: row.try_get("effective_month")?,
-                    base_monthly_satang: row.try_get("base_monthly_satang")?,
-                    included_original_bytes: row.try_get("included_original_bytes")?,
-                    storage_satang_per_gb_month: row.try_get("storage_satang_per_gb_month")?,
-                    ai_markup_percent: row.try_get("ai_markup_percent")?,
-                    seat_terms_status: row.try_get("seat_terms_status")?,
-                    included_seats: row.try_get("included_seats")?,
-                    seat_monthly_satang: row.try_get("seat_monthly_satang")?,
-                    storage_allowance_mode: row.try_get("storage_allowance_mode")?,
-                    rating_enabled: row.try_get("rating_enabled")?,
-                })
+        row.map(|row| {
+            Ok(TargetPriceRow {
+                id: row.try_get("id")?,
+                effective_month: row.try_get("effective_month")?,
+                base_monthly_satang: row.try_get("base_monthly_satang")?,
+                included_original_bytes: row.try_get("included_original_bytes")?,
+                storage_satang_per_gb_month: row.try_get("storage_satang_per_gb_month")?,
+                ai_markup_percent: row.try_get("ai_markup_percent")?,
+                seat_terms_status: row.try_get("seat_terms_status")?,
+                included_seats: row.try_get("included_seats")?,
+                seat_monthly_satang: row.try_get("seat_monthly_satang")?,
+                storage_allowance_mode: row.try_get("storage_allowance_mode")?,
+                rating_enabled: row.try_get("rating_enabled")?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 }
 

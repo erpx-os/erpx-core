@@ -393,6 +393,14 @@ pub struct PosOAuthState {
     pub livemode: bool,
     pub expires_at: i64,
 }
+pub struct StoreResult<'a> {
+    pub kind: &'a str,
+    pub source_id: &'a str,
+    pub account: &'a str,
+    pub provider_id: &'a str,
+    pub evidence: &'a Value,
+    pub now: i64,
+}
 pub struct PgStripeWorkRepository<'a> {
     connection: &'a mut PgConnection,
 }
@@ -588,13 +596,16 @@ impl<'a> PgStripeWorkRepository<'a> {
     pub async fn store_result(
         &mut self,
         job: &LeasedStripeWork,
-        kind: &str,
-        source_id: &str,
-        account: &str,
-        provider_id: &str,
-        evidence: &Value,
-        now: i64,
+        r: &StoreResult<'_>,
     ) -> Result<(), StripeDbError> {
+        let StoreResult {
+            kind,
+            source_id,
+            account,
+            provider_id,
+            evidence,
+            now,
+        } = *r;
         self.require_lease(job, now).await?;
         if !["connection", "checkout", "promptpay", "payment", "cancel", "refund", "settlement", "balance_sync"].contains(&kind)
             || source_id.is_empty()
@@ -1154,15 +1165,14 @@ impl PgStripeWorkRepository<'_> {
             _ => return Err(invalid().into()),
         };
         let facts = serde_json::json!({"state":"paid","sessionId":session_id,"paymentIntentId":payment_intent_id,"paidAt":paid_at,"amountMinor":payment.amount_minor,"currency":payment.currency});
-        self.store_result(
-            job,
+        self.store_result(job, &StoreResult {
             kind,
-            &payment.payment_id,
-            &payment.account_id,
-            session_id,
-            &facts,
+            source_id: &payment.payment_id,
+            account: &payment.account_id,
+            provider_id: session_id,
+            evidence: &facts,
             now,
-        )
+        })
         .await?;
         sqlx::query("UPDATE pos_payments SET provider_id=$1,provider_received_at=COALESCE(provider_received_at,$2),updated_at=$3 WHERE id=$4 AND company_id=$5")
             .bind(session_id).bind(paid_at).bind(now).bind(&payment.payment_id).bind(&payment.company_id).execute(&mut *self.connection).await?;
@@ -1259,15 +1269,14 @@ impl PgStripeWorkRepository<'_> {
         sqlx::query("UPDATE pos_payments SET provider_id=$1,checkout_url=$2,expires_at=$3,state='pending',updated_at=$4,version=version+1 WHERE id=$5 AND company_id=$6")
             .bind(session_id).bind(url).bind(expires_at).bind(now).bind(&payment.payment_id).bind(&payment.company_id).execute(&mut *self.connection).await?;
         let facts = serde_json::json!({"state":"open","sessionId":session_id,"url":url,"expiresAt":expires_at,"amountMinor":payment.amount_minor,"currency":payment.currency});
-        self.store_result(
-            job,
-            "checkout",
-            &payment.payment_id,
-            &payment.account_id,
-            session_id,
-            &facts,
+        self.store_result(job, &StoreResult {
+            kind: "checkout",
+            source_id: &payment.payment_id,
+            account: &payment.account_id,
+            provider_id: session_id,
+            evidence: &facts,
             now,
-        )
+        })
         .await?;
         let mut next = job.payload.clone();
         let mut snapshot = payment.clone();
@@ -1349,15 +1358,14 @@ impl PgStripeWorkRepository<'_> {
             _ => return Err(invalid().into()),
         };
         let facts = serde_json::json!({"state":"open","paymentIntentId":payment_intent_id,"qrData":qr_code,"expiresAt":expires_at,"amountMinor":payment.amount_minor,"currency":payment.currency});
-        self.store_result(
-            job,
+        self.store_result(job, &StoreResult {
             kind,
-            &payment.payment_id,
-            &payment.account_id,
-            payment_intent_id,
-            &facts,
+            source_id: &payment.payment_id,
+            account: &payment.account_id,
+            provider_id: payment_intent_id,
+            evidence: &facts,
             now,
-        )
+        })
         .await?;
         let mut next = job.payload.clone();
         let mut snapshot = payment.clone();
@@ -1432,15 +1440,14 @@ impl PgStripeWorkRepository<'_> {
             crate::application::stripe::StripeWork::CancelPayment { .. } => "cancel",
             _ => return Err(invalid().into()),
         };
-        self.store_result(
-            job,
+        self.store_result(job, &StoreResult {
             kind,
-            &payment.payment_id,
-            &payment.account_id,
-            payment_intent_id,
-            &serde_json::json!({"state":"cancelled","paymentIntentId":payment_intent_id}),
+            source_id: &payment.payment_id,
+            account: &payment.account_id,
+            provider_id: payment_intent_id,
+            evidence: &serde_json::json!({"state":"cancelled","paymentIntentId":payment_intent_id}),
             now,
-        )
+        })
         .await?;
         Ok(true)
     }
@@ -1518,15 +1525,14 @@ impl PgStripeWorkRepository<'_> {
             crate::application::stripe::StripeWork::CancelPayment { .. } => "cancel",
             _ => return Err(invalid().into()),
         };
-        self.store_result(
-            job,
+        self.store_result(job, &StoreResult {
             kind,
-            &payment.payment_id,
-            &payment.account_id,
-            session,
-            &serde_json::json!({"state":"expired","sessionId":session}),
+            source_id: &payment.payment_id,
+            account: &payment.account_id,
+            provider_id: session,
+            evidence: &serde_json::json!({"state":"expired","sessionId":session}),
             now,
-        )
+        })
         .await?;
         Ok(true)
     }
@@ -1591,7 +1597,7 @@ impl PgStripeWorkRepository<'_> {
         if state != crate::domain::stripe::StripeRefundEvidence::Pending
             || matches!(job.payload.work, StripeWork::Refund { .. })
         {
-            self.store_result(job,"refund",rp,&payment.account_id,provider,&serde_json::json!({"state":name,"paymentId":payment.payment_id,"paymentIntentId":intent,"amountMinor":amount,"currency":payment.currency}),now).await?;
+            self.store_result(job,&StoreResult{kind:"refund",source_id:rp,account:&payment.account_id,provider_id:provider,evidence:&serde_json::json!({"state":name,"paymentId":payment.payment_id,"paymentIntentId":intent,"amountMinor":amount,"currency":payment.currency}),now}).await?;
         }
         if state == crate::domain::stripe::StripeRefundEvidence::Pending
             && matches!(job.payload.work, StripeWork::Refund { .. })
@@ -1671,7 +1677,7 @@ impl PgStripeWorkRepository<'_> {
             return Err(invalid().into());
         }
         sqlx::query("UPDATE pos_payments SET provider_id=$1,state='pending',version=version+1,updated_at=$2 WHERE id=$3 AND company_id=$4 AND state IN('requested','pending','exception') AND provider_received_at IS NULL").bind(session).bind(now).bind(&p.payment_id).bind(&p.company_id).execute(&mut *self.connection).await?;
-        self.store_result(job,"checkout",&p.payment_id,&p.account_id,session,&serde_json::json!({"state":"pending","sessionId":session,"amountMinor":p.amount_minor,"currency":p.currency}),now).await?;
+        self.store_result(job,&StoreResult{kind:"checkout",source_id:&p.payment_id,account:&p.account_id,provider_id:session,evidence:&serde_json::json!({"state":"pending","sessionId":session,"amountMinor":p.amount_minor,"currency":p.currency}),now}).await?;
         let mut next = job.payload.clone();
         let mut payment = p.clone();
         payment.provider_id = Some(session.into());
@@ -1855,7 +1861,7 @@ impl PgStripeWorkRepository<'_> {
                         .map(Into::into);
                     if intent_event && payment.method != "stripe_promptpay" {
                         if let Some(cs) = session_id {
-                            payment.provider_id = Some(cs.into());
+                            payment.provider_id = Some(cs);
                         }
                     } else {
                         payment.provider_id = Some(object_id.into());

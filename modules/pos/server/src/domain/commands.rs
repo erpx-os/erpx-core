@@ -1398,16 +1398,15 @@ fn parse_catalog(value: &serde_json::Value) -> Result<CatalogSaveInput, Business
             .get("substitution")
             .and_then(serde_json::Value::as_bool)
             == Some(true)
-        {
-            if choice["replacesProductIds"].as_array().is_none_or(|ids| {
+            && choice["replacesProductIds"].as_array().is_none_or(|ids| {
                 ids.iter()
                     .any(|id| id.as_str().is_none_or(|id| !base_ids.contains(id)))
-            }) {
-                return Err(request_invalid(
-                    "POS_MODIFIER_INVALID",
-                    "Explicitly enable substitutions and choose existing base ingredients to replace.",
-                ));
-            }
+            })
+        {
+            return Err(request_invalid(
+                "POS_MODIFIER_INVALID",
+                "Explicitly enable substitutions and choose existing base ingredients to replace.",
+            ));
         }
     }
     if kind != "recipe" && ingredient_modifiers {

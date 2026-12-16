@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { executiveExternalTokensSql } from '../../../platform/runtime/server/src/adapters/read-tail-sql';
+import { executiveTokenActiveSql, executiveTokenByHashSql } from '../../../platform/runtime/server/src/adapters/read-tail-sql';
 
 const srcRoot = resolve(__dirname, '../../../platform/runtime/server/src');
 const adapterDir = resolve(srcRoot, 'adapters');
@@ -25,22 +25,22 @@ const callers = [
 ] as const;
 
 describe('Runtime read-tail r8 executive_external_tokens parameterized family', () => {
-  test('canonical helper renders byte-identical SQL for every family member and stays read-only', () => {
-    expect(executiveExternalTokensSql(tokenColumns, ' WHERE secret_hash=?')).toBe(pre[0]);
-    expect(executiveExternalTokensSql(tokenColumns, ' WHERE id=? AND revoked_at IS NULL AND expires_at>?')).toBe(pre[1]);
+  test('canonical frozen literals are byte-identical SQL for every family member and stay read-only', () => {
+    expect(executiveTokenByHashSql).toBe(pre[0]);
+    expect(executiveTokenActiveSql).toBe(pre[1]);
     for (const sql of pre) readOnly(sql);
   });
 
-  test('the family is one owner literal, composed by every named adapter, never inlined', () => {
+  test('the family literals are owned once in the contract, composed by every named adapter, never inlined', () => {
     const shared = src('read-tail-sql.ts');
     const contract = JSON.parse(src('read-tail-sources.json')) as Record<string, string>;
-    expect(contract.executiveExternalTokens).toBe('SELECT {columns} FROM executive_external_tokens{suffix}');
-    expect(Object.values(contract).filter(value => value === 'SELECT {columns} FROM executive_external_tokens{suffix}')).toHaveLength(1);
-    expect(contract.executiveExternalTokens.match(/\{columns\}/g) ?? []).toHaveLength(1);
-    expect(contract.executiveExternalTokens.match(/\{suffix\}/g) ?? []).toHaveLength(1);
+    expect(contract.executiveTokenByHash).toBe(pre[0]);
+    expect(contract.executiveTokenActive).toBe(pre[1]);
+    for (const literal of pre) expect(Object.values(contract).filter(value => value === literal)).toHaveLength(1);
     expect(shared).not.toContain('SELECT');
-    expect(shared).toContain('sources.executiveExternalTokens');
-    readOnly(contract.executiveExternalTokens);
+    expect(shared).toContain('sources.executiveTokenByHash');
+    expect(shared).toContain('sources.executiveTokenActive');
+    for (const literal of pre) readOnly(literal);
     let uses = 0;
     for (const [name, count] of callers) {
       const text = src(name);
@@ -49,7 +49,6 @@ describe('Runtime read-tail r8 executive_external_tokens parameterized family', 
       uses += count;
     }
     expect(uses).toBe(0);
-    // Parameterized helper retained as contract shape; live reads use frozen consts.
     const connections = src('executive/connections.ts');
     expect(connections.match(/prepare\(executiveTokenByHashSql\)/g) ?? []).toHaveLength(1);
     expect(connections.match(/prepare\(executiveTokenActiveSql\)/g) ?? []).toHaveLength(1);

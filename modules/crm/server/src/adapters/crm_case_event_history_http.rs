@@ -9,7 +9,7 @@
 //! database or falls back to TypeScript: an unregistered target, an invalid
 //! query or an invalid reply fails closed.
 use erpx_platform_runtime_server::public::http_support::{
-    Body, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
     State, StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -285,6 +285,7 @@ async fn read_case_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::Body;
 
     fn target(host: &str, slug: &str, origin: &str) -> CrmCaseEventHistoryHttpTarget {
         CrmCaseEventHistoryHttpTarget {

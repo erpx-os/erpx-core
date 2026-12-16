@@ -21,7 +21,6 @@ async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cooki
 async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
 import {payrollSourceReadScope,payrollNotificationTarget} from "@erpx/people-payroll-server/public/record-purchases";
 import {inboxPageNative} from "../../support/helpers/inbox-fixture";
-import {peopleReferenceRows} from "@erpx/people-payroll-server/public/people-purchases";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 // The retained Payroll finance-history helper exercises product workspace role

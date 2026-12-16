@@ -8,7 +8,8 @@
 mod fixture;
 
 use erpx_benefits_server::public::executive_evidence::{
-    BenefitEvidenceAction, BenefitEvidenceFilters, BenefitEvidenceRequest, read_benefit_evidence,
+    BenefitEvidenceAction, BenefitEvidenceFilters, BenefitEvidenceRequest, BenefitEvidenceScope,
+    read_benefit_evidence,
 };
 use erpx_benefits_server::public::payroll_source::{
     BenefitsPayrollQuery, BenefitsPayrollScope, BenefitsPayrollSourceRepository,
@@ -766,13 +767,16 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
                     let open = open.clone();
                     let evidence_actor = evidence_actor.clone();
                     Box::pin(async move {
+                        let scope = BenefitEvidenceScope {
+                            assignment_id: "evidence-assignment",
+                            person_id: Some("person-owner"),
+                            reviewer: false,
+                            history_allowed: true,
+                        };
                         let found = read_benefit_evidence(
                             connection,
                             &evidence_actor,
-                            "evidence-assignment",
-                            Some("person-owner"),
-                            false,
-                            true,
+                            scope,
                             BenefitEvidenceAction::Search,
                             search,
                         )
@@ -780,10 +784,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
                         let detail = read_benefit_evidence(
                             connection,
                             &evidence_actor,
-                            "evidence-assignment",
-                            Some("person-owner"),
-                            false,
-                            true,
+                            scope,
                             BenefitEvidenceAction::Open,
                             open,
                         )

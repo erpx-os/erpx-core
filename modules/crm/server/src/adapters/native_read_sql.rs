@@ -157,11 +157,6 @@ const READS: &[NativeReadStatement] = &[
     READ_LEAD_PROJECTION_SCOPE_READ_DENIED,
 ];
 
-/// Whether a kind is an allow-listed owner read (never a write command).
-pub fn is_read(kind: &str) -> bool {
-    read_statement(kind).is_some()
-}
-
 /// Resolve an owner read kind to its planned statement. Lead, purchase witness,
 /// access-guard and workspace families live in their own owner modules but
 /// share this registry.
@@ -272,11 +267,6 @@ pub fn write_statement(kind: &str) -> Option<&'static NativeWriteStatement> {
     WRITES.iter().find(|statement| statement.kind == kind)
 }
 
-/// Whether a kind is an allow-listed owner write (never a read).
-pub fn is_write(kind: &str) -> bool {
-    write_statement(kind).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,8 +280,8 @@ mod tests {
         assert!(!read.sql.to_ascii_uppercase().contains("DELETE"));
         assert_eq!(read.bind_count, 2);
         assert_eq!(read.sql.matches('?').count(), 2);
-        assert!(is_read(RD_COLLAB_NOTIFICATION_LEAD));
-        assert!(!is_read("crm_stmt_1"));
+        assert!(read_statement(RD_COLLAB_NOTIFICATION_LEAD).is_some());
+        assert!(read_statement("crm_stmt_1").is_none());
         assert!(read_statement("not_a_native_read").is_none());
     }
 
@@ -301,7 +291,7 @@ mod tests {
         assert_eq!(read.sql, "SELECT ");
         assert_eq!(read.bind_count, 0);
         assert_eq!(read.sql.matches('?').count(), 0);
-        assert!(is_read(CRM_RD_SELECT_BODY_HEAD));
+        assert!(read_statement(CRM_RD_SELECT_BODY_HEAD).is_some());
         // Composition identity: head plus body reproduces the retired
         // `crmSelectBodySql(body)` rendering byte for byte.
         for body in [
@@ -1126,7 +1116,7 @@ mod tests {
             assert_eq!(write.bind_count, binds, "{kind}");
             assert_eq!(write.sql.matches('?').count(), binds, "{kind}");
             assert!(write.sql.starts_with("UPDATE "), "{kind}");
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
             assert!(read_statement(kind).is_none(), "{kind}");
         }
         assert_eq!(
@@ -1214,7 +1204,7 @@ mod tests {
         );
         assert_eq!(write.bind_count, 1);
         assert_eq!(write.sql.matches('?').count(), 1);
-        assert!(is_write(CRM_WRITE_COMMAND_ASSERTION_CLEAR));
+        assert!(write_statement(CRM_WRITE_COMMAND_ASSERTION_CLEAR).is_some());
         assert!(read_statement(CRM_WRITE_COMMAND_ASSERTION_CLEAR).is_none());
     }
 }

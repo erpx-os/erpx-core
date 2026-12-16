@@ -249,10 +249,10 @@ impl PosStripeOAuthHttpState {
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
         let company = unique_header(headers, "x-erpx-context-company")?;
-        if let Some(value) = company {
-            if CompanyId::new(value).is_err() {
-                return Err(invalid_request());
-            }
+        if let Some(value) = company
+            && CompanyId::new(value).is_err()
+        {
+            return Err(invalid_request());
         }
         let mut candidates = self
             .targets

@@ -341,7 +341,8 @@ describe('commerce read-tail r11 warehouse/product guard dedupe', () => {
     for (const name of ['RD_MASTER_PRODUCT_SOURCE', 'RD_MASTER_WAREHOUSE_SOURCE', 'RD_EXPENSE_RECEIPT_IMAGE']) expect(posStartupSource, name).not.toContain(name);
     expect(posStartupSource).toContain("'commerce_rd_posting_receipt'");
     expect(posStartupSource).not.toContain('RD_POSTING_RECEIPT');
-    expect(plans).toContain('pub const RD_EXEC_METRIC_SALES_FULFILLMENT_RATE_BRANCH: &str = "commerce_rd_exec_metric_sales_fulfillment_rate_branch";');
+    expect(plans).toContain('pub const RD_EXEC_METRIC_SALES_FULFILLMENT_RATE_BRANCH: &str =');
+    expect(plans).toContain('"commerce_rd_exec_metric_sales_fulfillment_rate_branch"');
     expect(plans).toContain(`COALESCE((SELECT n.display_name FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) n WHERE n.id=o.branch_id AND n.company_id=o.company_id),'Company-wide')`);
     expect(plans).toContain('kind: RD_EXEC_METRIC_SALES_FULFILLMENT_RATE_BRANCH,');
     const lockPlans = JSON.parse(
@@ -631,11 +632,8 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
       }
       const text = await readFile(adapters(file), 'utf8');
       expect(text.split(literal).length - 1, `${name} inline in ${file}`).toBe(0);
-      if (name === 'COMMERCE_PURCHASE_ORDER_VERSION_GUARD_SQL') expect(text, `${name} native kind in ${file}`).toContain('RD_GUARD_PURCHASE_ORDER_VERSION');
-      else {
-        expect(text, `${name} native kind in ${file}`).toContain("'commerce_rd_guard_return_invoice_unrejected'");
-        expect(text, `${name} native kind in ${file}`).not.toContain('RD_GUARD_RETURN_INVOICE_UNREJECTED');
-      }
+      expect(text, `${name} native kind in ${file}`).toContain("'commerce_rd_guard_return_invoice_unrejected'");
+      expect(text, `${name} native kind in ${file}`).not.toContain('RD_GUARD_RETURN_INVOICE_UNREJECTED');
       if (call) expect(text.split(call).length - 1, `${name} call sites`).toBe(uses);
     }
     const withholding = await readFile(adapters('finance-withholding-source.ts'), 'utf8');
@@ -1144,7 +1142,8 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       ['RD_EXEC_SALES_CANCELLATION_VALUE_EVIDENCE', 'commerce_rd_exec_sales_cancellation_value_evidence', 'o.approved_by IS NOT NULL AND o.currency=?', 16],
       ['RD_EXEC_SALES_FULFILLMENT_EVIDENCE', 'commerce_rd_exec_sales_fulfillment_evidence', 'EXISTS(SELECT 1 FROM commerce_order_lines l WHERE l.order_id=o.id)', 15],
     ] as const) {
-      expect(plans).toContain(`pub const ${kind}: &str = "${wire}";`);
+      expect(plans).toContain(`pub const ${kind}: &str =`);
+      expect(plans).toContain(`"${wire}"`);
       expect(plans).toContain(marker);
       expect(plans).toContain(`kind: ${kind},`);
       expect(plans).toContain(`${binds}usize`);
@@ -1368,7 +1367,8 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     // Lane483 P1 cutover round6: attachment-scope bridge consts retired; the
     // attachment-read scopeKind ternary carries the exact wire literals.
     for (const [kind, wire] of [['RD_ATTACHMENT_CURRENT_SCOPE_BASE','commerce_rd_attachment_current_scope_base'],['RD_ATTACHMENT_CURRENT_SCOPE_AUTHORITY','commerce_rd_attachment_current_scope_authority'],['RD_ATTACHMENT_CURRENT_SCOPE_HR','commerce_rd_attachment_current_scope_hr'],['RD_ATTACHMENT_CURRENT_SCOPE_AUTHORITY_HR','commerce_rd_attachment_current_scope_authority_hr']] as const) {
-      expect(plans).toContain(`pub const ${kind}: &str = "${wire}";`);
+      expect(plans).toContain(`pub const ${kind}: &str =`);
+      expect(plans).toContain(`"${wire}"`);
       expect(plans).toContain(`kind: ${kind},`);
       expect(bridge).not.toContain(`export const ${kind} = '${wire}';`);
     }
@@ -1885,7 +1885,7 @@ describe('native Commerce hospitality-setup reads', () => {
     const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
     for (const { rd, wire, sqlConst, binds, literal } of cases) {
       expect(plans, wire).toContain(`pub const ${rd}: &str = "${wire}";`);
-      const match = plans.match(new RegExp(`const ${sqlConst}: &str =\\s*\\n\\s*"((?:[^"\\\\]|\\\\.)*)";`));
+      const match = plans.match(new RegExp(`const ${sqlConst}: &str =\\s*"((?:[^"\\\\]|\\\\.)*)";`));
       expect(match, sqlConst).not.toBeNull();
       const sql = JSON.parse(`"${match![1]}"`) as string;
       expect(sql, wire).toBe(literal);

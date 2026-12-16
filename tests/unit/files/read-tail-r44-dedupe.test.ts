@@ -62,7 +62,7 @@ const render = (text: string) => text
   .replaceAll('" + UPLOAD_INTENTS_EXISTS_HEAD_SQL + "', H1)
   .replaceAll('${UPLOAD_INTENTS_EXISTS_HEAD_SQL}', H1)
   .replaceAll('${ATTACHMENT_STAR_ID_HEAD_SQL}', H2)
-  .replaceAll(`"${H2}"`)
+  .replaceAll('ATTACHMENT_STAR_ID_HEAD_SQL', `"${H2}"`)
   .replaceAll('${SCAN_ATTEMPTS_OR_EXISTS_HEAD_SQL}', H3)
   .replace(F2, H4 + 'upload_intents u ON u.id=a.upload_id JOIN (${socialDraftFilesReadSql}) d ON d.id=a.owner_id\n')
   .replaceAll('ATTACHMENT_EVENTS_WHERE_HEAD_SQL + "', '"' + H5)
@@ -96,12 +96,15 @@ describe('Files read-tail r44 byte-oracle dedupe', () => {
     for (const head of [H1, H2, H3]) {
       expect(head).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
     }
-    const helper = src('adapters/read-tail-r44-source-sql.ts');
-    for (const name of ['UPLOAD_INTENTS_EXISTS_HEAD_SQL', 'SCAN_ATTEMPTS_OR_EXISTS_HEAD_SQL']) {
-      expect(count(helper, `export const ${name} =`)).toBe(0);
-      expect(count(helper, '${' + name + '}')).toBe(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/read-tail-r44-source-sql.ts'))).toBe(false);
+    const helper = src('adapters/witness_head.rs');
+    for (const name of ['upload_intents_exists', 'attachment_star_id', 'scan_attempts_or_exists']) {
+      expect(count(helper, `pub fn ${name}(`)).toBe(1);
     }
-    expect(helper).toContain('witness-head-sources.json');
+    expect(helper).toContain('include_str!("witness-head-sources.json")');
+    expect(helper).toContain(H1);
+    expect(helper).toContain(H2);
+    expect(helper).toContain(H3);
     expect(helper).not.toMatch(/prepare\(|\.bind\(|nativeWrite\(/);
   });
 
@@ -120,7 +123,12 @@ describe('Files read-tail r44 byte-oracle dedupe', () => {
     expect(contract).toContain(H3);
     // Novel: the retired r26 helper is gone; scanPendingSql is distinct.
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-r26-source-sql.ts'))).toBe(false);
-    expect(src('adapters/scan-pending-dedupe-sql.ts')).not.toContain(H3);
+    expect(existsSync(resolve(srcRoot, 'adapters/scan-pending-dedupe-sql.ts'))).toBe(false);
+    const scanPending = src('adapters/scan_pending_head.rs');
+    expect(count(scanPending, 'pub fn scan_pending_head(')).toBe(1);
+    expect(scanPending).toContain('include_str!("scan-pending-head-sources.json")');
+    expect(scanPending).not.toContain(H3);
+    expect(src('adapters/scan-pending-head-sources.json')).not.toContain(H3);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/read-tail-r43-source-sql.ts'))).toBe(false);
   });
 

@@ -71,7 +71,7 @@ function matchesNativeTemplate(template: string, path: string): boolean {
   });
 }
 
-export function nativeApiPath(environment: NodeJS.ProcessEnv, url: string, host?: string, method?: string): boolean {
+export function nativeApiPath(environment: Readonly<Record<string, string | undefined>>, url: string, host?: string, method?: string): boolean {
   const path = url.split("?")[0];
   return (environment.ERPX_DEV_NATIVE_PATHS ?? "").split(",").filter(Boolean).some(entry => {
     const fields = entry.split("|");

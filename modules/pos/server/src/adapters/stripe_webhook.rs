@@ -42,7 +42,7 @@ fn decode_signature(value: &str) -> Option<[u8; 32]> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     };
-    for (i, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (i, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         output[i] = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(output)

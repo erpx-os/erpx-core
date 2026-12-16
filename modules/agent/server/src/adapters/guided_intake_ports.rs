@@ -1144,19 +1144,34 @@ impl AiUsageStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AiUsageStatement<'a> {
+    pub id: &'a str,
+    pub snapshot: &'a AiProviderSnapshot,
+    pub feature: &'a str,
+    pub status: AiUsageStatus,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub branch_id: Option<&'a str>,
+    pub now: i64,
+}
+
 /// Write one provider-usage row with the retained funding-source decision and
 /// the existing `ag_provider_usage_insert` owner ledger on the caller's unit.
 pub async fn ai_usage_statement(
     connection: &mut PgConnection,
-    id: &str,
-    snapshot: &AiProviderSnapshot,
-    feature: &str,
-    status: AiUsageStatus,
-    input_tokens: i64,
-    output_tokens: i64,
-    branch_id: Option<&str>,
-    now: i64,
+    usage: AiUsageStatement<'_>,
 ) -> Result<Value, GuidedIntakeError> {
+    let AiUsageStatement {
+        id,
+        snapshot,
+        feature,
+        status,
+        input_tokens,
+        output_tokens,
+        branch_id,
+        now,
+    } = usage;
     let funding_source = usage_funding_source(snapshot);
     let values = vec![
         json!(id),
@@ -1283,14 +1298,7 @@ pub trait GuidedIntakeOwnerPorts: Send + Sync {
     fn usage_statement<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        id: &'a str,
-        snapshot: &'a AiProviderSnapshot,
-        feature: &'a str,
-        status: AiUsageStatus,
-        input_tokens: i64,
-        output_tokens: i64,
-        branch_id: Option<&'a str>,
-        now: i64,
+        usage: AiUsageStatement<'a>,
     ) -> GuidedIntakeOwnerFuture<'a, Value>;
 }
 
@@ -1381,26 +1389,9 @@ impl GuidedIntakeOwnerPorts for PgGuidedIntakeOwner {
     fn usage_statement<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        id: &'a str,
-        snapshot: &'a AiProviderSnapshot,
-        feature: &'a str,
-        status: AiUsageStatus,
-        input_tokens: i64,
-        output_tokens: i64,
-        branch_id: Option<&'a str>,
-        now: i64,
+        usage: AiUsageStatement<'a>,
     ) -> GuidedIntakeOwnerFuture<'a, Value> {
-        Box::pin(ai_usage_statement(
-            connection,
-            id,
-            snapshot,
-            feature,
-            status,
-            input_tokens,
-            output_tokens,
-            branch_id,
-            now,
-        ))
+        Box::pin(ai_usage_statement(connection, usage))
     }
 }
 

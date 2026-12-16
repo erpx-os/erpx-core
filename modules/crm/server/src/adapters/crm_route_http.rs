@@ -226,7 +226,7 @@ pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError
         }
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let name = percent_decode(name, guest)?;
-        let value = percent_decode(&value, guest)?;
+        let value = percent_decode(value, guest)?;
         pairs.push((name, value));
     }
     if guest {

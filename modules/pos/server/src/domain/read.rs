@@ -531,7 +531,7 @@ fn base64url_decode(input: &str) -> Option<Vec<u8>> {
         end -= 1;
         padding += 1;
     }
-    if padding > 2 || (padding > 0 && bytes.len() % 4 != 0) {
+    if padding > 2 || (padding > 0 && !bytes.len().is_multiple_of(4)) {
         return None;
     }
     let core = &bytes[..end];
@@ -1671,13 +1671,12 @@ fn front_public_value(mut value: Value) -> Result<Value, BusinessError> {
                 *row = front_public_value(std::mem::take(row))?;
             }
         }
-        Value::Number(number) => {
+        Value::Number(number)
             if number
                 .as_i64()
-                .is_none_or(|n| !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&n))
-            {
-                return Err(source_invalid());
-            }
+                .is_none_or(|n| !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&n)) =>
+        {
+            return Err(source_invalid());
         }
         _ => {}
     }
@@ -2182,11 +2181,12 @@ pub fn assemble_backoffice(
         return Err(source_invalid());
     }
     if let Some(settings) = owned.settings.as_mut() {
-        if !accounting {
-            if let Some(raw)=settings["service_policy_json"].as_str() {
-                let policy=crate::domain::service_policy::PosServicePolicy::parse(raw)?;
-                settings["service_policy_json"]=Value::String(policy.public_value()?.to_string());
-            }
+        if !accounting
+            && let Some(raw) = settings["service_policy_json"].as_str()
+        {
+            let policy = crate::domain::service_policy::PosServicePolicy::parse(raw)?;
+            settings["service_policy_json"] =
+                Value::String(policy.public_value()?.to_string());
         }
         if !accounting && !reports {
             settings

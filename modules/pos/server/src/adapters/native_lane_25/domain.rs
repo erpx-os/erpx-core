@@ -171,13 +171,12 @@ pub fn validate(query: &EvidenceQuery) -> Result<(), BusinessError> {
     {
         return Err(invalid());
     }
-    if let Some(cursor) = &query.cursor {
-        if !calendar_date(&cursor.event_date)
+    if let Some(cursor) = &query.cursor
+        && (!calendar_date(&cursor.event_date)
             || !bounded(&cursor.id, 1, MAX_ID_LEN)
-            || cursor.id.chars().any(char::is_control)
-        {
-            return Err(invalid());
-        }
+            || cursor.id.chars().any(char::is_control))
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -357,7 +356,7 @@ pub fn valid_day_closes_row(row: &DayClosesRow) -> bool {
     let ccy = get("currency").and_then(|value| value.as_deref());
     id.is_some_and(|value| bounded(value, 1, MAX_ID_LEN))
         && date.is_some_and(calendar_date)
-        && ccy.is_some_and(|value| currency(value))
+        && ccy.is_some_and(currency)
         && get("snapshot_json").and_then(|value| value.as_deref()).is_some()
 }
 

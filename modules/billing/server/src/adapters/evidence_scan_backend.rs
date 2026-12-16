@@ -36,14 +36,12 @@ use crate::adapters::evidence_transfer_backend::{
 };
 use crate::application::BillingFuture;
 use crate::application::evidence_scan::{
-    EvidenceDrainPorts, EvidenceScanPort, FailClosedEvidenceScanPort,
-    drain_billing_evidence_scans,
+    EvidenceDrainPorts, EvidenceScanPort, FailClosedEvidenceScanPort, drain_billing_evidence_scans,
 };
 use crate::application::evidence_transfer::{
     EvidenceByteStore, EvidenceIntakePorts, FailClosedEvidenceIntake, UnavailableEvidenceByteStore,
 };
 use crate::domain::evidence_scan::ScanVerdict;
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId, TimestampMillis};
 use std::path::Path;
@@ -232,10 +230,7 @@ impl BoundEvidenceDrainPorts {
         }
     }
 
-    pub fn with_clock(
-        mut self,
-        clock: Arc<dyn Fn() -> TimestampMillis + Send + Sync>,
-    ) -> Self {
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> TimestampMillis + Send + Sync>) -> Self {
         self.clock = clock;
         self
     }
@@ -326,10 +321,7 @@ impl BillingEvidenceScanHttpBackend for BillingEvidenceScanBackend {
                 .actor(request.headers, &self.holding_id)
                 .await?;
             actor.require_evidence_upload(&self.holding_id, self.ports.now())?;
-            let mut repository = self
-                .repository
-                .clone()
-                .ok_or_else(backend_unavailable)?;
+            let mut repository = self.repository.clone().ok_or_else(backend_unavailable)?;
             let processed = drain_billing_evidence_scans(
                 &mut repository,
                 self.ports.as_ref(),
@@ -348,6 +340,7 @@ impl BillingEvidenceScanHttpBackend for BillingEvidenceScanBackend {
 mod tests {
     use super::*;
     use crate::adapters::evidence_transfer_backend::BillingEvidenceIntake;
+    use erpx_platform_runtime_server::public::http_support::HeaderMap;
     use erpx_platform_shared_server::public::HoldingId;
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {

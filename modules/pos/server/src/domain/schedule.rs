@@ -120,13 +120,12 @@ impl PosMenuSchedule {
         {
             return Err(invalid());
         }
-        if let Some(days) = &self.days_of_week {
-            if days.is_empty()
+        if let Some(days) = &self.days_of_week
+            && (days.is_empty()
                 || days.len() > 7
-                || days.iter().collect::<BTreeSet<_>>().len() != days.len()
-            {
-                return Err(invalid());
-            }
+                || days.iter().collect::<BTreeSet<_>>().len() != days.len())
+        {
+            return Err(invalid());
         }
         if self.provenance.as_deref().is_some_and(|text| {
             text.trim().is_empty() || text.len() > 500 || text.chars().any(char::is_control)
@@ -226,10 +225,10 @@ impl PosMenuSchedule {
                 profile.validate(false)?;
                 result.reason = result.reason.or(profile.own_reason(local)?);
                 result.demo_default |= profile.demo_default;
-                if let Some(source) = &profile.provenance {
-                    if !result.provenance.contains(source) {
-                        result.provenance.push(source.clone());
-                    }
+                if let Some(source) = &profile.provenance
+                    && !result.provenance.contains(source)
+                {
+                    result.provenance.push(source.clone());
                 }
             } else {
                 result.reason = Some("Menu schedule needs configuration");

@@ -2,6 +2,17 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
+const projsFixture = vi.hoisted(() => ({
+  commerce_fulfillments: 'SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments',
+  commerce_orders: 'SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders',
+  commerce_products: 'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products',
+  commerce_returns: 'SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns',
+  commerce_settings: 'SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings',
+  commerce_warehouses: 'SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses',
+}));
+vi.mock('../../../modules/commerce/server/src/public/commercial-owner-projection-sources', () => ({
+  commercialOwnerProjectionSources: async () => projsFixture,
+}));
 import {
   LOCK_CART,
   LOCK_CHECKOUT,
@@ -28,11 +39,12 @@ const po = read('adapters/package-obligations.ts');
 
 // Deterministic stubs for the owner projection subqueries. The same stubs feed
 // the pre-r29 oracles; the native contract resolves them from the real owners.
+const projs = await commerce();
 const resolved = (sql: string) => sql
   .replace('<parties>', financeParties)
-  .replace('<warehouses>', commerce.commerce_warehouses)
-  .replace('<orders>', commerce.commerce_orders)
-  .replace('<products>', commerce.commerce_products);
+  .replace('<warehouses>', projs.commerce_warehouses)
+  .replace('<orders>', projs.commerce_orders)
+  .replace('<products>', projs.commerce_products);
 
 // Byte oracles copied verbatim from HEAD (base SHA 81d5eaf835021b61868d75632322dd6add11d738).
 // The cart/checkout identity/image arrays are the exact 409 guard projections;
@@ -94,6 +106,12 @@ describe('Ecommerce read-tail r29 ordered-list fold', () => {
     expect((composed(true).match(/\?/g) ?? []).length).toBe(1);
     expect(pb).toContain('ecommerceNativeRead(database,kind,[target.id])');
     expect(pb.match(/ecommerceSourceIdentity\(/g) ?? []).toHaveLength(0);
+    const commerceRust = readFileSync(resolve(__dirname, '../../../modules/commerce/server/src/adapters/native_commerce_read_sql.rs'), 'utf8');
+    for (const kind of ['commerce_rd_dedupe_fulfillments', 'commerce_rd_dedupe_orders', 'commerce_rd_dedupe_products', 'commerce_rd_dedupe_returns', 'commerce_rd_dedupe_settings', 'commerce_rd_dedupe_warehouses'])
+      expect(commerceRust).toContain(kind);
+    for (const sql of [projsFixture.commerce_fulfillments, projsFixture.commerce_orders, projsFixture.commerce_products, projsFixture.commerce_returns, projsFixture.commerce_settings, projsFixture.commerce_warehouses])
+      expect(commerceRust).toContain(sql);
+    expect(projs).toEqual(projsFixture);
   });
 
   test('protected locks, native source and executive metric port are untouched', () => {

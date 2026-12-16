@@ -8,8 +8,9 @@ pub use crate::adapters::target::{
     execute_approve_target, execute_approve_target_with_customer_port,
 };
 pub use crate::application::approve_target::{
-    ApproveAccountSnapshot, ApproveTargetRepository, StripeCustomerPort, TargetPeriodRow,
-    UnavailableStripeCustomer, advance_billing, approve_target_with_period,
+    ApproveAccountSnapshot, ApproveFacts, ApproveTargetRepository, InvoiceInsert, NewPeriod,
+    ScheduledChange, StripeCustomerPort, TargetPeriodRow, UnavailableStripeCustomer,
+    advance_billing, approve_target_with_period,
     execute_approve_target as execute_approve_target_with,
 };
 pub use crate::domain::approve_target::{

@@ -3461,7 +3461,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
         &'a mut self,
         refund_id: &'a str,
         actor_id: &'a str,
-        now: TimestampMillis,
+        _now: TimestampMillis,
     ) -> Fut<'a, bool> {
         Box::pin(async move {
             self.ready().await?;
@@ -4311,10 +4311,9 @@ impl PgPosCommandRepository<'_> {
         self.ready().await?;
         let sale:Value=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,party_id,number,currency,business_date,state,invoice_id,issuer_json,subtotal_minor,discount_minor,tax_minor,total_minor FROM pos_sales WHERE id=$1 AND company_id=$2 AND branch_id=$3) r").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::commands::not_found)?;
         let mut lines:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT l.id,l.sale_id,l.product_id,l.name,l.quantity_milli,l.price_minor,l.tax_bps,l.tax_inclusive,l.discount_minor,l.bill_discount_minor,l.subtotal_minor,l.tax_minor,l.modifiers_json,l.note FROM pos_lines l JOIN pos_sales s ON s.id=l.sale_id WHERE l.sale_id=$1 AND s.company_id=$2 AND s.branch_id=$3 ORDER BY l.id LIMIT 201) r").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).fetch_all(&mut *self.connection).await?;
-        if let Some(charge) = self.read_charge(&request.sale_id).await? {
-            if charge.amounts.total_minor > 0 {
+        let charge = self.read_charge(&request.sale_id).await?;
+        if let Some(charge) = charge.filter(|charge| charge.amounts.total_minor > 0) {
                 lines.push(serde_json::json!({"id":format!("charge:{}",request.sale_id),"sale_id":request.sale_id,"product_id":null,"name":charge.label,"quantity_milli":1000,"price_minor":if charge.policy.tax_inclusive {charge.amounts.total_minor}else{charge.amounts.subtotal_minor},"tax_bps":charge.policy.tax_bps,"tax_inclusive":charge.policy.tax_inclusive,"discount_minor":0,"bill_discount_minor":0,"subtotal_minor":charge.amounts.subtotal_minor,"tax_minor":charge.amounts.tax_minor,"modifiers_json":"[]","note":format!("{} guests; approved bill policy",charge.guest_count)}));
-            }
         }
         let payments=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT p.id,p.sale_id,p.method,p.state,p.amount_minor,p.tendered_minor,p.reference,p.refunded_minor FROM pos_payments p JOIN pos_sales s ON s.id=p.sale_id WHERE p.sale_id=$1 AND p.company_id=$2 AND s.company_id=$2 AND s.branch_id=$3 AND p.state='succeeded' ORDER BY p.created_at,p.id LIMIT 101) r").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).fetch_all(&mut *self.connection).await?;
         let snapshot = crate::domain::commands::build_pos_sale_document(

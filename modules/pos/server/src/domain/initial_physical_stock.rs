@@ -82,7 +82,7 @@ pub(crate) fn valid_date(date: &str) -> bool {
     let year: u32 = date[0..4].parse().unwrap_or(0);
     let month: u32 = date[5..7].parse().unwrap_or(0);
     let day: u32 = date[8..10].parse().unwrap_or(0);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -104,7 +104,7 @@ fn expected_string(value: &Value) -> BusinessError {
     }
 }
 
-fn as_object<'a>(value: &'a Value) -> Result<&'a Map<String, Value>, BusinessError> {
+fn as_object(value: &Value) -> Result<&Map<String, Value>, BusinessError> {
     value.as_object().ok_or_else(|| match value {
         Value::Null => invalid("Invalid input: expected object, received null"),
         Value::Bool(_) => invalid("Invalid input: expected object, received boolean"),

@@ -8,7 +8,8 @@ use crate::adapters::service_teams::{
     overlapping_teams, service_member, service_team_options, validate_service_scope,
 };
 use crate::adapters::support_command_receipt::{
-    SupportCommandReceipt, replay_support_receipt, retain_support_receipt,
+    SupportCommandReceipt, SupportRequestHash, replay_support_receipt, retain_support_receipt,
+    support_request_hash,
 };
 use crate::application::service_teams::{
     OrgNode, RecordScope, ServiceTeamActor, ServiceTeamPlan, ServiceTeamPorts, ServiceTeamRow,
@@ -251,17 +252,17 @@ impl ServiceTeamPorts for PgServiceTeams<'_> {
         id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = crate::adapters::support_command_receipt::support_request_hash(
-            &actor.user_id,
-            &actor.assignment_id,
-            &actor.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &actor.assignment_id,
+            role: &actor.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
-            id,
+            record_id: id,
             input,
-        );
+        });
         replay_support_receipt(self.connection, key, operation, &actor.user_id, id, &hash)
             .await
             .map_err(business)

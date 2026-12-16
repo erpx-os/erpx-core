@@ -481,12 +481,14 @@ fn read_only_gate(v2_enabled: bool, read_only_env: bool) -> bool {
 
 /// `EvidenceIntakePorts` assembled from the bound scanner port, the
 /// read-only/freeze switches, and one content-detection function.
+pub type EvidenceDetect = Arc<dyn Fn(&[u8], &str) -> Option<String> + Send + Sync>;
+
 pub struct BillingEvidenceIntake {
     scanner: Arc<dyn BillingEvidenceScannerPort>,
     read_only: bool,
     uploads_frozen: bool,
     live_env: bool,
-    detect: Arc<dyn Fn(&[u8], &str) -> Option<String> + Send + Sync>,
+    detect: EvidenceDetect,
 }
 
 impl BillingEvidenceIntake {
@@ -494,7 +496,7 @@ impl BillingEvidenceIntake {
         scanner: Arc<dyn BillingEvidenceScannerPort>,
         read_only: bool,
         uploads_frozen: bool,
-        detect: Arc<dyn Fn(&[u8], &str) -> Option<String> + Send + Sync>,
+        detect: EvidenceDetect,
     ) -> Self {
         Self {
             scanner,

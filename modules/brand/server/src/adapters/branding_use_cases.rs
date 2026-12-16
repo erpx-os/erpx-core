@@ -34,29 +34,38 @@ pub struct BrandingMutationCommon {
 }
 
 #[derive(Clone, Debug)]
+pub struct ProfileMutation {
+    pub input: UpdateProfileInput,
+    pub current: Option<BrandingProfile>,
+    pub previous_attachment_id: Option<String>,
+    pub previous_publication_id: Option<String>,
+    pub result: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct StorefrontMutation {
+    pub input: UpdateStorefrontInput,
+    pub current: BrandingStorefront,
+    pub previous_attachment_id: Option<String>,
+    pub previous_publication_id: Option<String>,
+    pub result: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct MediaMutation {
+    pub input: BrandMediaInput,
+    pub current_profile: Option<BrandingProfile>,
+    pub current_storefront: Option<BrandingStorefront>,
+    pub previous_attachment_id: Option<String>,
+    pub previous_publication_id: Option<String>,
+    pub result: Value,
+}
+
+#[derive(Clone, Debug)]
 pub enum BrandingMutationAction {
-    Profile {
-        input: UpdateProfileInput,
-        current: Option<BrandingProfile>,
-        previous_attachment_id: Option<String>,
-        previous_publication_id: Option<String>,
-        result: Value,
-    },
-    Storefront {
-        input: UpdateStorefrontInput,
-        current: BrandingStorefront,
-        previous_attachment_id: Option<String>,
-        previous_publication_id: Option<String>,
-        result: Value,
-    },
-    Media {
-        input: BrandMediaInput,
-        current_profile: Option<BrandingProfile>,
-        current_storefront: Option<BrandingStorefront>,
-        previous_attachment_id: Option<String>,
-        previous_publication_id: Option<String>,
-        result: Value,
-    },
+    Profile(Box<ProfileMutation>),
+    Storefront(Box<StorefrontMutation>),
+    Media(Box<MediaMutation>),
 }
 
 #[derive(Clone, Debug)]
@@ -287,13 +296,13 @@ pub async fn update_brand_profile<P: BrandingPorts>(
                     input: command_input,
                     now,
                 },
-                action: BrandingMutationAction::Profile {
+                action: BrandingMutationAction::Profile(Box::new(ProfileMutation {
                     input,
                     current,
                     previous_attachment_id,
                     previous_publication_id,
                     result: result.clone(),
-                },
+                })),
             },
             &result,
         )
@@ -362,13 +371,13 @@ pub async fn update_storefront<P: BrandingPorts>(
                     input: command_input,
                     now,
                 },
-                action: BrandingMutationAction::Storefront {
+                action: BrandingMutationAction::Storefront(Box::new(StorefrontMutation {
                     input,
                     current,
                     previous_attachment_id,
                     previous_publication_id,
                     result: result.clone(),
-                },
+                })),
             },
             &result,
         )
@@ -512,14 +521,14 @@ pub async fn attach_brand_media<P: BrandingPorts>(
                     input: command_input,
                     now,
                 },
-                action: BrandingMutationAction::Media {
+                action: BrandingMutationAction::Media(Box::new(MediaMutation {
                     input,
                     current_profile,
                     current_storefront,
                     previous_attachment_id,
                     previous_publication_id,
                     result: result.clone(),
-                },
+                })),
             },
             &result,
         )

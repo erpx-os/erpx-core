@@ -1,8 +1,12 @@
-import {describe,it,expect,vi} from 'vitest';
+import {describe,it,expect,vi,afterEach} from 'vitest';
 import {existsSync,readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {setIdentityControlReadForTest} from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 vi.mock('server-only',()=>({}));
+
+const guardHead=readFileSync(resolve(__dirname,'../../../modules/identity-access/server/src/adapters/control_read_plan.rs'),'utf8').match(/pub const SQL_GUARD_ASSIGNMENT_READ_HEAD: &str =\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g,'"')??'';
+afterEach(()=>setIdentityControlReadForTest(undefined));
 
 const srcRoot=resolve(__dirname,'../../../modules/assets/server/src');
 const src=(p:string)=>readFileSync(resolve(srcRoot,p),'utf8');
@@ -33,18 +37,19 @@ describe('Assets read-tail r35 scope-tuple universal head family',()=>{
  it('keeps every real scope-tuple call site byte-identical with unchanged binds',async()=>{
   const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const {assignmentReadSql}=await import('@erpx/identity-access-server/adapters/record-source-authority');
+  setIdentityControlReadForTest(async kind=>({sql:kind==='pc_guard_assignment_read_head'?guardHead:'',values:[]}));
   const tuple=(alias:string)=>`(SELECT ?::text company_id,?::text branch_id,?::text department_id) ${alias}`;
   const tupleSql=(alias:string)=>tuple(alias);
   // Attachment authority assertion: the FROM fragment still carries the same tuple.
   const authorityFrom=` ${tupleSql('asset_file_scope')}`;
   expect(authorityFrom).toBe(` ${tuple('asset_file_scope')}`);
-  expect(assetProjectionFromSql(assignmentReadSql('asset_file_scope','records.write'),authorityFrom))
-   .toBe(`SELECT ${assignmentReadSql('asset_file_scope','records.write')} FROM ${tuple('asset_file_scope')}`);
+  expect(assetProjectionFromSql(await assignmentReadSql('asset_file_scope','records.write'),authorityFrom))
+   .toBe(`SELECT ${await assignmentReadSql('asset_file_scope','records.write')} FROM ${tuple('asset_file_scope')}`);
   // Current-scope check and the assignment-allowed probe keep the same tuple alias.
   expect(assetProjectionFromSql('1',tupleSql('workforce_actor_scope'),' WHERE scope.active'))
    .toBe(`SELECT 1 FROM${tuple('workforce_actor_scope')} WHERE scope.active`);
-  expect(assetProjectionFromSql(`${assignmentReadSql('scope','records.read')} allowed`,` ${tupleSql('scope')}`))
-   .toBe(`SELECT ${assignmentReadSql('scope','records.read')} allowed FROM ${tuple('scope')}`);
+  expect(assetProjectionFromSql(`${await assignmentReadSql('scope','records.read')} allowed`,` ${tupleSql('scope')}`))
+   .toBe(`SELECT ${await assignmentReadSql('scope','records.read')} allowed FROM ${tuple('scope')}`);
   // Three tuple binds remain in the same company/branch/department order.
   expect((tupleSql('scope').match(/\?::text/g)??[])).toHaveLength(3);
   expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);

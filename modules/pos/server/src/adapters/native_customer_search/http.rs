@@ -142,16 +142,14 @@ fn parse_query(query: Option<&str>) -> Result<String, BusinessError> {
     if query.len() > MAX_QUERY_BYTES {
         return Err(invalid());
     }
-    let mut seen = false;
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
         }
         let (name, value) = pair.split_once('=').ok_or_else(invalid)?;
-        if decode(name)? != "q" || seen {
+        if decode(name)? != "q" {
             return Err(invalid());
         }
-        seen = true;
         return decode(value);
     }
     Ok(String::new())

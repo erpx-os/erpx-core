@@ -236,10 +236,12 @@ fn workspace_query(request: &Request) -> Result<String, BusinessError> {
 }
 
 fn work_query(request: &Request) -> Result<(), BusinessError> {
-    if let Some(raw) = request.uri().query() {
-        if raw.len() > QUERY_LIMIT || !raw.is_empty() {
-            return Err(malformed());
-        }
+    if request
+        .uri()
+        .query()
+        .is_some_and(|raw| raw.len() > QUERY_LIMIT || !raw.is_empty())
+    {
+        return Err(malformed());
     }
     Ok(())
 }

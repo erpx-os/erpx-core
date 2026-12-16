@@ -109,7 +109,7 @@ fn variance_detail(variance_minor: Option<i64>) -> String {
     let fraction = magnitude % 100;
     if fraction == 0 {
         format!("Variance {sign}{whole}")
-    } else if fraction % 10 == 0 {
+    } else if fraction.is_multiple_of(10) {
         format!("Variance {sign}{whole}.{}", fraction / 10)
     } else {
         format!("Variance {sign}{whole}.{fraction:02}")
@@ -152,7 +152,7 @@ impl PosWorkRow {
                         && variance_minor.is_none_or(|value| {
                             (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&value)
                         })
-                        && closed_at.is_none_or(|value| stamp(value))
+                        && closed_at.is_none_or(stamp)
                 }
                 Self::Job {
                     state, created_at, ..

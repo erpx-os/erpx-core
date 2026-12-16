@@ -25,7 +25,8 @@
 //! first inside every phase transaction (`withWorkSocialAiPhase`).
 use crate::adapters::credential::CredentialKeys;
 use crate::adapters::guided_intake_ports::{
-    AiProviderEnv, AiProviderSnapshot, AiUsageStatus, GuidedIntakeError, ai_snapshot_holds,
+    AiProviderEnv, AiProviderSnapshot, AiUsageStatement, AiUsageStatus, GuidedIntakeError,
+    ai_snapshot_holds,
     ai_usage_statement, lock_ai_request_budget, resolve_ai_endpoint, sha256_hex,
 };
 use crate::application::transport::GeneratedJson;
@@ -852,14 +853,16 @@ impl PgSocialAiDraftPort {
                         }
                         ai_usage_statement(
                             connection,
-                            &draft_id,
-                            snapshot,
-                            "social",
-                            AiUsageStatus::Succeeded,
-                            input_tokens,
-                            output_tokens,
-                            branch_id.as_deref(),
-                            now_ms,
+                            AiUsageStatement {
+                                id: &draft_id,
+                                snapshot,
+                                feature: "social",
+                                status: AiUsageStatus::Succeeded,
+                                input_tokens,
+                                output_tokens,
+                                branch_id: branch_id.as_deref(),
+                                now: now_ms,
+                            },
                         )
                         .await
                         .map_err(tx_error)?;
@@ -894,14 +897,16 @@ impl PgSocialAiDraftPort {
                     if let Some(snapshot) = &provider_snapshot {
                         ai_usage_statement(
                             connection,
-                            &draft_id,
-                            snapshot,
-                            "social",
-                            AiUsageStatus::Failed,
-                            0,
-                            0,
-                            branch_id.as_deref(),
-                            now_ms,
+                            AiUsageStatement {
+                                id: &draft_id,
+                                snapshot,
+                                feature: "social",
+                                status: AiUsageStatus::Failed,
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                branch_id: branch_id.as_deref(),
+                                now: now_ms,
+                            },
                         )
                         .await
                         .map_err(tx_error)?;

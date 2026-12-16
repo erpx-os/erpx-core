@@ -150,16 +150,14 @@ fn parse_property(query: Option<&str>) -> Result<Option<String>, BusinessError> 
     if query.len() > MAX_QUERY_BYTES {
         return Err(invalid());
     }
-    let mut seen = false;
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
         }
         let (name, value) = pair.split_once('=').ok_or_else(invalid)?;
-        if decode(name)? != "property" || seen {
+        if decode(name)? != "property" {
             return Err(invalid());
         }
-        seen = true;
         let value = decode(value)?;
         // The retained route forwards `?property=` as an empty string, so keep
         // it distinct from an absent filter rather than rewriting its meaning.

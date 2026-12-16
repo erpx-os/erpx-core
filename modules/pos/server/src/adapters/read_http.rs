@@ -908,7 +908,7 @@ fn valid_report_date(value: &str) -> bool {
     let y: u32 = value[..4].parse().unwrap_or(0);
     let m: usize = value[5..7].parse().unwrap_or(0);
     let d: u32 = value[8..].parse().unwrap_or(0);
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
     let days = [
         0,
         31,

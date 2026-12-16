@@ -654,10 +654,10 @@ const ROSTER_BINDINGS: [&str; 8] = [
 /// malformed, mismatched or duplicate fact fails closed (None).
 fn eng_fragment_from_facts(facts: &Value, artifact: &str) -> Option<String> {
     let facts = facts.as_object()?;
-    if let Some(scope) = facts.get("scope") {
-        if scope.as_str() != Some("isolated-engineering") {
-            return None;
-        }
+    if let Some(scope) = facts.get("scope")
+        && scope.as_str() != Some("isolated-engineering")
+    {
+        return None;
     }
     let run = facts.get("run")?.as_str()?;
     let fingerprint = facts.get("sourceFingerprint")?.as_str()?;

@@ -33,7 +33,7 @@ const config = JSON.stringify({
   holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }],
 });
 
-const actor = {
+const actorBase = {
   holdingId: 'h001',
   holdingSlug: 'acme',
   companyId: 'company-1',
@@ -44,7 +44,8 @@ const actor = {
   departmentId: null,
   modules: {},
   iam: { permissions: ['records.read', 'records.review'] },
-} as never;
+};
+const actor = actorBase as never;
 
 const ok = (data: unknown) =>
   new Response(JSON.stringify({ data }), {
@@ -372,7 +373,7 @@ describe('talent metric gate native execution (r10w30)', () => {
     expect(nativeRequest).not.toHaveBeenCalled();
 
     moduleAccess.mockReturnValue(true);
-    const reviewerless = { ...actor, iam: { permissions: ['records.read'] } } as never;
+    const reviewerless = { ...actorBase, iam: { permissions: ['records.read'] } } as never;
     await expect(talentMetricHistoryAccessFromNative({} as never, reviewerless)).resolves.toEqual({
       'open-requisitions': false,
       'application-stage-counts': false,

@@ -11,10 +11,10 @@ use erpx_benefits_server::public::command_http::{
     BenefitsCommandHttpResponse,
 };
 use erpx_benefits_server::public::executive_evidence::{
-    BenefitEvidenceAction, BenefitEvidenceRequest, BenefitsExecutiveEvidenceAction,
-    BenefitsExecutiveEvidenceHttpBackend, BenefitsExecutiveEvidenceHttpFuture,
-    BenefitsExecutiveEvidenceHttpRequest, BenefitsExecutiveEvidenceHttpResponse,
-    read_benefit_evidence,
+    BenefitEvidenceAction, BenefitEvidenceRequest, BenefitEvidenceScope,
+    BenefitsExecutiveEvidenceAction, BenefitsExecutiveEvidenceHttpBackend,
+    BenefitsExecutiveEvidenceHttpFuture, BenefitsExecutiveEvidenceHttpRequest,
+    BenefitsExecutiveEvidenceHttpResponse, read_benefit_evidence,
 };
 use erpx_benefits_server::public::workspace::{
     BenefitsActor, BenefitsEntitlement, BenefitsEntitlementPort, BenefitsFuture,
@@ -634,10 +634,12 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
                         let result = read_benefit_evidence(
                             connection,
                             &actor,
-                            current.selection().assignment().id.as_str(),
-                            person_id.as_deref(),
-                            reviewer,
-                            entitlement.history_allowed,
+                            BenefitEvidenceScope {
+                                assignment_id: current.selection().assignment().id.as_str(),
+                                person_id: person_id.as_deref(),
+                                reviewer,
+                                history_allowed: entitlement.history_allowed,
+                            },
                             owner_action,
                             request,
                         )

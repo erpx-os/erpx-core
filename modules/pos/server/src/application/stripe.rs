@@ -762,18 +762,14 @@ impl StripeWorkPayload {
                 payment,
                 refund_instructions_attempts,
                 ..
-            } => {
-                // TS pos-core.ts:1561-1563 bounds corrections at ten, and
-                // pos-stripe.ts:795 locks them to PromptPay refunds.
-                if refund_instructions_attempts.len() > 10
-                    || refund_instructions_attempts
-                        .iter()
-                        .any(|email| !crate::domain::commands::valid_email(email))
-                    || (!refund_instructions_attempts.is_empty()
-                        && payment.method != "stripe_promptpay")
-                {
-                    return Err(provider_mismatch());
-                }
+            } if refund_instructions_attempts.len() > 10
+                || refund_instructions_attempts
+                    .iter()
+                    .any(|email| !crate::domain::commands::valid_email(email))
+                || (!refund_instructions_attempts.is_empty()
+                    && payment.method != "stripe_promptpay") =>
+            {
+                return Err(provider_mismatch());
             }
             _ => {}
         }
@@ -1587,8 +1583,7 @@ pub async fn perform_stripe_work<P: StripeProviderPort, A: StripeWorkAuthority>(
             // more than the bounded 100 pages fail closed. The walk
             // itself settles nothing; returns carry no money fields.
             let mut after: Option<String> = None;
-            let mut pages: u32 = 0;
-            for page in 0..100u32 {
+            for (pages, page) in (1_u32..).zip(0..100u32) {
                 let list = call(
                     provider,
                     authority,
@@ -1608,7 +1603,6 @@ pub async fn perform_stripe_work<P: StripeProviderPort, A: StripeWorkAuthority>(
                     .get("has_more")
                     .and_then(Value::as_bool)
                     .ok_or_else(provider_mismatch)?;
-                pages += 1;
                 if !has_more {
                     return Ok(StripeWorkOutcome::BalanceSync {
                         account_id: account_id.clone(),

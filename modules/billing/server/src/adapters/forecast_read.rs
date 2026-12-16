@@ -116,59 +116,55 @@ impl SeatForecastRepository for PgSeatForecastRepository<'_> {
         }
     }
 
-    fn usage_snapshot(
+    async fn usage_snapshot(
         &mut self,
         holding: &HoldingId,
         source_month: &str,
-    ) -> impl Future<Output = Result<Option<UsageSnapshotRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT snapshot_id,refreshed_at,source_count::bigint source_count,\
-                 storage_coverage,active_seat_count::bigint active_seat_count,\
-                 active_seat_observed_at FROM billing_usage_snapshots \
-                 WHERE holding_id=$1 AND month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(source_month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(UsageSnapshotRow {
-                    snapshot_id: row.try_get("snapshot_id")?,
-                    refreshed_at: row.try_get("refreshed_at")?,
-                    source_count: i32::try_from(row.try_get::<i64, _>("source_count")?)
-                        .map_err(|_| source_invalid())?,
-                    storage_coverage: row.try_get("storage_coverage")?,
-                    active_seat_count: row.try_get("active_seat_count")?,
-                    active_seat_observed_at: row.try_get("active_seat_observed_at")?,
-                })
+    ) -> Result<Option<UsageSnapshotRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT snapshot_id,refreshed_at,source_count::bigint source_count,\
+             storage_coverage,active_seat_count::bigint active_seat_count,\
+             active_seat_observed_at FROM billing_usage_snapshots \
+             WHERE holding_id=$1 AND month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(source_month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(UsageSnapshotRow {
+                snapshot_id: row.try_get("snapshot_id")?,
+                refreshed_at: row.try_get("refreshed_at")?,
+                source_count: i32::try_from(row.try_get::<i64, _>("source_count")?)
+                    .map_err(|_| source_invalid())?,
+                storage_coverage: row.try_get("storage_coverage")?,
+                active_seat_count: row.try_get("active_seat_count")?,
+                active_seat_observed_at: row.try_get("active_seat_observed_at")?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 
-    fn retained_storage_totals(
+    async fn retained_storage_totals(
         &mut self,
         holding: &HoldingId,
         source_month: &str,
         snapshot_id: &str,
-    ) -> impl Future<Output = Result<Option<RetainedStorageTotalsRow>, Self::Error>> + Send {
-        async move {
-            let row: (String, String) = sqlx::query_as(
-                "SELECT COUNT(*)::text row_count,\
-                 COALESCE(SUM(quantity) FILTER (WHERE meter_kind='storage' AND active_at_period_end),0)::text active_original_bytes \
-                 FROM billing_usage_meters WHERE holding_id=$1 AND month=$2 AND snapshot_id=$3",
-            )
-            .bind(holding.as_str())
-            .bind(source_month)
-            .bind(snapshot_id)
-            .fetch_one(&mut *self.connection)
-            .await?;
-            Ok(Some(RetainedStorageTotalsRow {
-                row_count: row.0,
-                active_original_bytes: row.1,
-            }))
-        }
+    ) -> Result<Option<RetainedStorageTotalsRow>, Self::Error> {
+        let row: (String, String) = sqlx::query_as(
+            "SELECT COUNT(*)::text row_count,\
+             COALESCE(SUM(quantity) FILTER (WHERE meter_kind='storage' AND active_at_period_end),0)::text active_original_bytes \
+             FROM billing_usage_meters WHERE holding_id=$1 AND month=$2 AND snapshot_id=$3",
+        )
+        .bind(holding.as_str())
+        .bind(source_month)
+        .bind(snapshot_id)
+        .fetch_one(&mut *self.connection)
+        .await?;
+        Ok(Some(RetainedStorageTotalsRow {
+            row_count: row.0,
+            active_original_bytes: row.1,
+        }))
     }
 }
 

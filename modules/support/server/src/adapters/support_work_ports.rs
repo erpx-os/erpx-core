@@ -36,7 +36,9 @@ use crate::adapters::native_support_read_sql::{
     RD_EVIDENCE_ELIGIBILITY, RD_INCIDENT_BY_ID, RD_INCIDENT_WORK, RD_SESSION_BY_ID,
     RD_SESSION_TARGET_ELIGIBLE, RD_TICKET_BY_ID, RD_TICKET_WORK, read_statement,
 };
-use crate::adapters::support_command_receipt::{replay_support_receipt, support_request_hash};
+use crate::adapters::support_command_receipt::{
+    SupportRequestHash, replay_support_receipt, support_request_hash,
+};
 use crate::adapters::support_ticket_read::{read_incident_links, read_session_capabilities};
 use crate::application::incident::{IncidentPorts, IncidentTicketSnapshot};
 use crate::application::session::{SessionPorts, SessionTicketSnapshot};
@@ -267,17 +269,17 @@ impl TicketPorts for PgTicketPorts<'_> {
         record_id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = support_request_hash(
-            &actor.user_id,
-            &self.assignment_id,
-            &self.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &self.assignment_id,
+            role: &self.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        );
+        });
         replay_support_receipt(
             self.connection,
             key,
@@ -915,17 +917,17 @@ impl IncidentPorts for PgIncidentPorts<'_> {
         record_id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = support_request_hash(
-            &actor.user_id,
-            &self.assignment_id,
-            &self.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &self.assignment_id,
+            role: &self.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        );
+        });
         replay_support_receipt(
             self.connection,
             key,
@@ -1446,17 +1448,17 @@ impl SessionPorts for PgSessionPorts<'_> {
         record_id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = support_request_hash(
-            &actor.user_id,
-            &self.assignment_id,
-            &self.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &self.assignment_id,
+            role: &self.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        );
+        });
         replay_support_receipt(
             self.connection,
             key,

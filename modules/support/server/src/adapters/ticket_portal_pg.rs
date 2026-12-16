@@ -4,7 +4,8 @@
 //! rechecked here; Commercial package purposes, replay and receipt/audit/outbox
 //! retention run in this adapter without importing composition modules.
 use crate::adapters::support_command_receipt::{
-    SupportCommandReceipt, replay_support_receipt, retain_support_receipt, support_request_hash,
+    SupportCommandReceipt, SupportRequestHash, replay_support_receipt, retain_support_receipt,
+    support_request_hash,
 };
 use crate::adapters::support_ticket_read::SupportReadScope;
 use crate::adapters::ticket_portal::{
@@ -622,17 +623,17 @@ impl<'a> PgTicketPortal<'a> {
         record_id: &str,
         input: &Value,
     ) -> String {
-        support_request_hash(
-            &actor.user_id,
-            &actor.assignment_id,
-            &actor.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &actor.assignment_id,
+            role: &actor.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        )
+        })
     }
 }
 

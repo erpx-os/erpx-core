@@ -1,5 +1,5 @@
 import 'server-only';
-import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
+import type { SqlDatabase, SqlResult } from '@erpx/platform-runtime-server/public/runtime/types';
 import { nativeSystemNotificationStatement } from './native-system-notification';
 
 /** Native-owned roster notification statements (system context; no actor). */
@@ -9,7 +9,7 @@ export function rosterNotifications(database: SqlDatabase) {
       fact0: string, fact1: string, fact2: string, fact3: string, fact4: string,
       fact5: string, fact6: string, fact7: number, fact8: string, fact9: number,
       fact10: number, fact11: string | null,
-    ): Promise<any> {
+    ): Promise<SqlResult> {
       const stmt = await nativeSystemNotificationStatement(
         database, fact1,
         {
@@ -29,7 +29,7 @@ export function rosterNotifications(database: SqlDatabase) {
     async applyNotice(
       fact0: string, fact1: string, fact2: string, fact3: 'roster_week' | 'roster_request',
       fact4: string, fact5: number, fact6: string, fact7: number,
-    ): Promise<any> {
+    ): Promise<SqlResult> {
       const stmt = await nativeSystemNotificationStatement(
         database, fact1,
         { userId: fact2, recordType: fact3, recordId: fact4, recordVersion: fact5, message: fact6, kind: 'explicit' },
@@ -40,7 +40,7 @@ export function rosterNotifications(database: SqlDatabase) {
     async applyNotifyManagers(
       fact0: string, fact1: string, fact2: string, fact3: string, fact4: number,
       fact5: 'A roster change needs your review.', fact6: number,
-    ): Promise<any> {
+    ): Promise<SqlResult> {
       const stmt = await nativeSystemNotificationStatement(
         database, fact1,
         { userId: fact2, recordType: 'roster_request', recordId: fact3, recordVersion: fact4, message: fact5, kind: 'explicit' },

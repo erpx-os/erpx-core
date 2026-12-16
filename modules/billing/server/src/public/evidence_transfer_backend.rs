@@ -6,7 +6,7 @@
 pub use crate::adapters::evidence_transfer_backend::{
     BillingEvidenceIntake, BillingEvidenceScannerPort, BillingEvidenceSessionPort,
     BillingEvidenceTransferBackend, ClamdBillingEvidenceConfig, ClamdBillingEvidenceScanner,
-    FailClosedBillingEvidenceScannerPort, FailClosedBillingEvidenceSessionPort,
+    EvidenceDetect, FailClosedBillingEvidenceScannerPort, FailClosedBillingEvidenceSessionPort,
     FilesystemEvidenceByteStore, HeaderBillingEvidenceSessionPort, InMemoryEvidenceByteStore,
     detect_evidence_media_type,
 };

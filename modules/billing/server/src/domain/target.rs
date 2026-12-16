@@ -66,7 +66,7 @@ fn safe_sum(values: impl IntoIterator<Item = i128>) -> Result<i64, BusinessError
         .into_iter()
         .try_fold(0_i128, |sum, value| sum.checked_add(value))
         .ok_or_else(invalid_number)?;
-    if total > i128::from(MAX_SAFE_INTEGER) {
+    if total > MAX_SAFE_INTEGER {
         return Err(invalid_number());
     }
     Ok(total as i64)
@@ -1438,7 +1438,7 @@ pub fn calculate_target_period(
                 sum.checked_add(i128::from(line.amount_satang.unwrap_or(0)))
             })
             .ok_or_else(source_invalid)?;
-        if total > i128::from(MAX_SAFE_INTEGER) {
+        if total > MAX_SAFE_INTEGER {
             return Err(source_invalid());
         }
         view.total_satang = Some(total as i64);

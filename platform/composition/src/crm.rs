@@ -21,8 +21,9 @@ use erpx_crm_server::public::activities_http::{
 };
 use erpx_crm_server::public::activities_native::{
     ActivityActor, ActivityChangeInput, ActivityChangePlan, ActivityCreateInput,
-    ActivityCreatePlan, ActivityFacts, PgCrmActivityCommands, PreparedCrmActivityReassign,
-    RetainedCrmActivityReassign, create_record_id, require_lead_open, validate_change,
+    ActivityCreatePlan, ActivityFacts, InsertActivityArgs, PgCrmActivityCommands,
+    PreparedCrmActivityReassign, RetainedCrmActivityReassign, UpdateActivityArgs,
+    create_record_id, require_lead_open, validate_change,
     validate_create,
 };
 use erpx_crm_server::public::activity_source::{
@@ -36,7 +37,8 @@ use erpx_crm_server::public::leads_http::{
     CrmLeadCommandHttpTarget, crm_lead_command_http_router,
 };
 use erpx_crm_server::public::leads_native::{
-    ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, LeadActor, LeadChangeInput, LeadChangeReceipt,
+    ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, CrmQualificationArgs, LeadActor,
+    LeadChangeInput, LeadChangeReceipt,
     OpportunityChangeInput, OpportunityChangeReceipt, OwnedCrmQualificationRetention,
     PgCrmLeadCommands, PreparedLeadChange, PreparedOpportunityChange, QualifiedCrmLeadFacts,
     RetainedCrmLeadChange, RetainedCrmOpportunityChange, apply_crm_qualification_retained,
@@ -1781,13 +1783,15 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 let actor = actor_for(self.current)?;
                 let retained = apply_crm_qualification_retained(
                     c,
-                    &actor,
-                    self.command.lead_id(),
-                    &command_key,
-                    &input,
-                    &currency,
-                    &link,
-                    now,
+                    CrmQualificationArgs {
+                        actor: &actor,
+                        lead_id: self.command.lead_id(),
+                        command_key: &command_key,
+                        input: &input,
+                        currency: &currency,
+                        link: &link,
+                        now,
+                    },
                 )
                 .await?;
                 let facts = qualified_lead_notification_facts(retained.facts());
@@ -2824,15 +2828,15 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for ActivityEffects<'_, W> {
             PreparedActivity::Create(prepared) => {
                 let id = create_record_id(&command_key);
                 PgCrmActivityCommands::new(c)
-                    .insert_activity(
-                        &actor.company_id,
-                        &id,
-                        &command_key,
-                        &actor.user_id,
-                        &prepared.plan,
-                        &prepared.input,
+                    .insert_activity(InsertActivityArgs {
+                        company_id: &actor.company_id,
+                        record_id: &id,
+                        command_key: &command_key,
+                        created_by: &actor.user_id,
+                        plan: &prepared.plan,
+                        input: &prepared.input,
                         now,
-                    )
+                    })
                     .await?;
                 let source = StoredActivityNotice {
                     facts: CrmActivityNotificationFacts {
@@ -2859,16 +2863,16 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for ActivityEffects<'_, W> {
             PreparedActivity::Change(prepared) => {
                 let activity_id = self.command.record_id();
                 PgCrmActivityCommands::new(c)
-                    .update_activity(
-                        &actor.company_id,
-                        &activity_id,
-                        &command_key,
-                        &actor.user_id,
-                        &prepared.record,
-                        &prepared.input,
-                        &prepared.plan,
+                    .update_activity(UpdateActivityArgs {
+                        company_id: &actor.company_id,
+                        record_id: &activity_id,
+                        command_key: &command_key,
+                        actor_id: &actor.user_id,
+                        record: &prepared.record,
+                        input: &prepared.input,
+                        plan: &prepared.plan,
                         now,
-                    )
+                    })
                     .await?;
                 let source = StoredActivityNotice {
                     facts: CrmActivityNotificationFacts {

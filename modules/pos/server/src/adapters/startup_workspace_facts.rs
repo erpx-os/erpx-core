@@ -575,7 +575,7 @@ impl PgStartupWorkspaceFactsRead {
         branch: Option<&str>,
     ) -> Result<MasterChoices, BusinessError> {
         let mut conn = self.conn().await?;
-        master_choices(&mut *conn, company, branch).await
+        master_choices(&mut conn, company, branch).await
     }
 
     pub async fn organization_nodes(
@@ -583,7 +583,7 @@ impl PgStartupWorkspaceFactsRead {
         company: &str,
     ) -> Result<Vec<RawOrgNode>, BusinessError> {
         let mut conn = self.conn().await?;
-        organization_nodes(&mut *conn, company).await
+        organization_nodes(&mut conn, company).await
     }
 
     pub async fn startup_facts(
@@ -592,7 +592,7 @@ impl PgStartupWorkspaceFactsRead {
         branch: Option<&str>,
     ) -> Result<WorkspaceFacts, BusinessError> {
         let mut conn = self.conn().await?;
-        startup_facts(&mut *conn, company, branch).await
+        startup_facts(&mut conn, company, branch).await
     }
 
     pub async fn finance_master_source(
@@ -602,7 +602,7 @@ impl PgStartupWorkspaceFactsRead {
         currency: &str,
     ) -> Result<FinanceMasterSource, BusinessError> {
         let mut conn = self.conn().await?;
-        finance_master_source(&mut *conn, company, chart_id, currency).await
+        finance_master_source(&mut conn, company, chart_id, currency).await
     }
 
     pub async fn bootstrap_refs(
@@ -611,7 +611,7 @@ impl PgStartupWorkspaceFactsRead {
         mapping: &PostingConfiguration,
     ) -> Result<BootstrapRefs, BusinessError> {
         let mut conn = self.conn().await?;
-        bootstrap_refs(&mut *conn, company, mapping).await
+        bootstrap_refs(&mut conn, company, mapping).await
     }
 }
 

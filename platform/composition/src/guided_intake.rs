@@ -12,7 +12,7 @@
 use crate::private_development_api::DevelopmentApiConfiguration;
 use erpx_agent_server::public::governance::{AssistantGovernance, AssistantPolicy};
 use erpx_agent_server::public::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatus,
+    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatement, AiUsageStatus,
     AssistantInvocationOutcome, AssistantInvocationTurn, GuidedIntakeActor,
     ai_snapshot_guard, ai_usage_statement,
     assistant_governance_context, assistant_governance_guards, assistant_quota_guard,
@@ -430,13 +430,16 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
         ready_turn(&mut connection, request, result, sources_json, self.now).await?;
         usage_write(
             &mut connection,
-            &snapshot,
-            request.key.clone(),
-            AiUsageStatus::Succeeded,
-            input_tokens,
-            output_tokens,
-            request.branch_id.as_deref(),
-            self.now,
+            AiUsageStatement {
+                id: &request.key,
+                snapshot: &snapshot,
+                feature: "guided-intake",
+                status: AiUsageStatus::Succeeded,
+                input_tokens,
+                output_tokens,
+                branch_id: request.branch_id.as_deref(),
+                now: self.now,
+            },
         )
         .await
     }
@@ -452,13 +455,16 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
         let snapshot = snapshot_from_value(&provider.snapshot)?;
         usage_write(
             &mut connection,
-            &snapshot,
-            request.key.clone(),
-            AiUsageStatus::Failed,
-            0,
-            0,
-            request.branch_id.as_deref(),
-            self.now,
+            AiUsageStatement {
+                id: &request.key,
+                snapshot: &snapshot,
+                feature: "guided-intake",
+                status: AiUsageStatus::Failed,
+                input_tokens: 0,
+                output_tokens: 0,
+                branch_id: request.branch_id.as_deref(),
+                now: self.now,
+            },
         )
         .await
     }
@@ -573,28 +579,12 @@ fn leap(year: i64) -> bool {
 
 async fn usage_write(
     connection: &mut PgConnection,
-    snapshot: &AiProviderSnapshot,
-    id: String,
-    status: AiUsageStatus,
-    input_tokens: i64,
-    output_tokens: i64,
-    branch_id: Option<&str>,
-    now: i64,
+    usage: AiUsageStatement<'_>,
 ) -> Result<(), BusinessError> {
-    ai_usage_statement(
-        connection,
-        &id,
-        snapshot,
-        "guided-intake",
-        status,
-        input_tokens,
-        output_tokens,
-        branch_id,
-        now,
-    )
-    .await
-    .map(|_| ())
-    .map_err(into_business)
+    ai_usage_statement(connection, usage)
+        .await
+        .map(|_| ())
+        .map_err(into_business)
 }
 
 // ---------------------------------------------------------------------------

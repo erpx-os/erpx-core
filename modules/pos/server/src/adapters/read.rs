@@ -794,14 +794,14 @@ impl PgPosWorkspaceRead<'_> {
         serializable(self.connection).await?;
         let company = actor.company_id().as_str();
         let branch = actor.branch_id().map(|b| b.as_str());
-        let mut s = PosBackofficeOwnedSource::default();
-        s.settings=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,catalogue_schedules_json,service_policy_json,accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id=$1) r")
+        let settings=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,catalogue_schedules_json,service_policy_json,accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id=$1) r")
             .bind(company).fetch_optional(&mut *self.connection).await?;
-        s.registers=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,warehouse_id,name,mode,active,version,property_id FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) ORDER BY name,id LIMIT 201) r")
+        let registers=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,warehouse_id,name,mode,active,version,property_id FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) ORDER BY name,id LIMIT 201) r")
             .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
-        if s.registers.len() > MAX_REGISTERS {
+        if registers.len() > MAX_REGISTERS {
             return Err(crate::domain::read::limit_exceeded().into());
         }
+        let mut s = PosBackofficeOwnedSource { settings, registers, ..Default::default() };
         if tab == PosWorkspaceTab::Settings {
             s.catalogue=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('product_id',c.product_id,'barcode',c.barcode,'category',c.category,'kind',c.kind,'station',c.station,'recipe_json',c.recipe_json,'modifiers_json',c.modifiers_json,'tax_inclusive',c.tax_inclusive,'version',c.version,'enabled',c.enabled,'image_id',c.image_id,'schedule_json',c.schedule_json,'register_ids_json',COALESCE((SELECT jsonb_agg(rc.register_id ORDER BY rc.register_id) FROM pos_register_catalog rc JOIN pos_registers r ON r.id=rc.register_id WHERE rc.product_id=c.product_id AND rc.enabled=true AND r.active=true AND r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2)),'[]'::jsonb)::text) FROM pos_catalog c WHERE c.company_id=$1 ORDER BY c.product_id LIMIT 1001")
                 .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;

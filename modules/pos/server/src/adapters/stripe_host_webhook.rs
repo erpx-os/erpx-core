@@ -355,10 +355,10 @@ async fn webhook(
     if route.holding_id == NATIVE_PROVIDER_HOLDING_ID {
         return respond_failure(Failure::NativeRequired);
     }
-    if let Some(expected) = &expected_holding_id {
-        if *expected != route.holding_id {
-            return respond_failure(Failure::HoldingMismatch);
-        }
+    if let Some(expected) = &expected_holding_id
+        && *expected != route.holding_id
+    {
+        return respond_failure(Failure::HoldingMismatch);
     }
     match target.backend.accept(&event, &route).await {
         Ok(()) => respond_json(StatusCode::OK, serde_json::json!({"received": true})),

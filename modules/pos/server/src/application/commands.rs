@@ -3812,7 +3812,7 @@ where
         .accounting_prepared_by
         .as_deref()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| accounting_review_required().into())?;
+        .ok_or_else(accounting_review_required)?;
     if repository
         .same_person(&actor.company_id, actor.user_id.as_str(), prepared_by)
         .await?
@@ -4173,20 +4173,16 @@ where
     // the create-refund kind can carry them (a check-refund job already
     // has a provider refund, so its email lock below still applies).
     let mut native_attempts: Option<Vec<String>> = None;
-    if native {
-        if let Ok(parsed) =
+    if native
+        && let Ok(parsed) =
             serde_json::from_str::<crate::application::stripe::StripeWorkPayload>(&job.payload_json)
-        {
-            if parsed.validate().is_ok() {
-                if let crate::application::stripe::StripeWork::Refund {
-                    refund_instructions_attempts: attempts,
-                    ..
-                } = &parsed.work
-                {
-                    native_attempts = Some(attempts.clone());
-                }
-            }
-        }
+        && parsed.validate().is_ok()
+        && let crate::application::stripe::StripeWork::Refund {
+            refund_instructions_attempts: attempts,
+            ..
+        } = &parsed.work
+    {
+        native_attempts = Some(attempts.clone());
     }
     let mut native_corrected_payload: Option<String> = None;
     let mut refund_instructions_attempts: Option<Vec<String>> = None;
@@ -6570,8 +6566,9 @@ where
         }
         repository.delete_reservations(&f.id).await?;
     }
-    if let Some((source, debit, credit, date)) = journal {
-        if cost > 0 {
+    if let Some((source, debit, credit, date)) = journal
+        && cost > 0
+    {
             let accounts: serde_json::Value =
                 serde_json::from_str(&f.accounts_json).map_err(|_| source_invalid())?;
             let account = |key: &str| {
@@ -6614,7 +6611,6 @@ where
                 })
                 .await
                 .map_err(R::Error::from)?;
-        }
     }
     let reserved = target == "queued";
     if !repository
@@ -7290,10 +7286,10 @@ where
     let mut invoice_lines = repository
         .invoice_menu_lines(&sale.id, &accounts.revenue)
         .await?;
-    if let Some(charge) = &charge {
-        if charge.amounts.total_minor > 0 {
+    if let Some(charge) = &charge
+        && charge.amounts.total_minor > 0
+    {
             invoice_lines.push(PosInvoiceLine{source_line_id:format!("charge:{}",sale.id),description:charge.label.clone(),quantity_milli:1000,unit_price_minor:if charge.policy.tax_inclusive{charge.amounts.total_minor}else{charge.amounts.subtotal_minor},tax_bps:charge.policy.tax_bps,subtotal_minor:charge.amounts.subtotal_minor,tax_minor:charge.amounts.tax_minor,account_id:charge.policy.revenue_account_id.clone().ok_or_else(source_invalid)?,source_snapshot:serde_json::json!({"kind":"pos_service_charge","saleId":sale.id,"policy":charge.policy,"guests":charge.guest_count,"baseMinor":charge.amounts.base_minor})});
-        }
     }
     finance
         .record_invoice(&PosInvoiceRequest {
@@ -7909,14 +7905,14 @@ where
             credit: 0,
         });
     }
-    if let Some((amounts, account)) = charge {
-        if amounts.subtotal_minor > 0 {
-            refund_lines.push(PosJournalLine {
-                account_id: account,
-                debit: amounts.subtotal_minor,
-                credit: 0,
-            });
-        }
+    if let Some((amounts, account)) = charge
+        && amounts.subtotal_minor > 0
+    {
+        refund_lines.push(PosJournalLine {
+            account_id: account,
+            debit: amounts.subtotal_minor,
+            credit: 0,
+        });
     }
     if refund.tax_minor > 0 {
         refund_lines.push(PosJournalLine {

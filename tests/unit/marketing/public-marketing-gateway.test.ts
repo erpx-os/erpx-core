@@ -64,7 +64,7 @@ async function call(port: number, path: string, init: { method?: string; headers
 }
 
 const validBody = JSON.stringify({ contactName: "Ab", contactDetail: "a@b.c", brief: "brief text", consentAccepted: true, source: "src" });
-const postHeaders = (extra: Record<string, string> = {}) => ({
+const postHeaders = (extra: Record<string, string> = {}): Record<string, string> => ({
   host: "forms-dev-erpx.jesadakorn.com", origin: "https://forms-dev-erpx.jesadakorn.com",
   "content-type": "application/json", "idempotency-key": "key-12345678", cookie: "session=secret", ...extra,
 });

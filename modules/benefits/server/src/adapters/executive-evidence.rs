@@ -116,6 +116,14 @@ pub struct BenefitEvidenceResult {
     pub rows: Vec<EvidenceAccessRow>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BenefitEvidenceScope<'a> {
+    pub assignment_id: &'a str,
+    pub person_id: Option<&'a str>,
+    pub reviewer: bool,
+    pub history_allowed: bool,
+}
+
 fn valid_date(value: &str) -> bool {
     value.len() == 10
         && value.as_bytes()[4] == b'-'
@@ -193,16 +201,10 @@ fn urlencode(value: &str) -> String {
     result
 }
 
-/// Owner read and projection. `assignment_id` is rechecked by the owner against
-/// the selected Company; `person_id` is the current worker for self visibility
-/// and `reviewer` grants the retained reviewer scope.
 pub async fn read_benefit_evidence(
     connection: &mut PgConnection,
     actor: &BenefitsActor,
-    assignment_id: &str,
-    person_id: Option<&str>,
-    reviewer: bool,
-    history_allowed: bool,
+    scope: BenefitEvidenceScope<'_>,
     action: BenefitEvidenceAction,
     input: BenefitEvidenceRequest,
 ) -> Result<BenefitEvidenceResult, BusinessError> {
@@ -226,7 +228,7 @@ pub async fn read_benefit_evidence(
     {
         return Err(forbidden());
     }
-    if !history_allowed {
+    if !scope.history_allowed {
         return Err(forbidden());
     }
     let record_id = match action {
@@ -282,7 +284,7 @@ pub async fn read_benefit_evidence(
         sql.push_str(&format!(" AND {alias}.id=$7"));
     }
     sql.push_str(&format!(" ORDER BY {alias}.id COLLATE \"C\" LIMIT $8"));
-    if !reviewer && person_id.is_none() && election {
+    if !scope.reviewer && scope.person_id.is_none() && election {
         return Ok(BenefitEvidenceResult {
             data: search_empty(&input.metric, &input.query_hash),
             rows: Vec::new(),
@@ -290,9 +292,9 @@ pub async fn read_benefit_evidence(
     }
     let statement = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(actor.company_id.as_str())
-        .bind(reviewer)
-        .bind(person_id)
-        .bind(assignment_id)
+        .bind(scope.reviewer)
+        .bind(scope.person_id)
+        .bind(scope.assignment_id)
         .bind(input.query.as_str())
         .bind(cursor.as_deref())
         .bind(record_id.as_deref())

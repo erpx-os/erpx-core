@@ -93,7 +93,7 @@ describe('finance sales native tabs (receipts list + quotations/orders documents
     expect(presenter).toContain('salesWorkspace(actor, search)');
     for (const tab of ['quote', 'sales', 'receipts']) {
       const screen = read(`platform/workplace/src/routes/holdings/[holdingSlug]/finance/documents/sales/${tab}/_screen.tsx`);
-      expect(screen).toContain('salesWorkspace(actor, search)', tab);
+      expect(screen, tab).toContain('salesWorkspace(actor, search)');
     }
   });
 });

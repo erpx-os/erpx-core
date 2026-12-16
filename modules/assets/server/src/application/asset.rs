@@ -523,6 +523,12 @@ async fn registration_cost<R: AssetRepository>(
     Ok(cost_minor)
 }
 
+pub struct CreateAssetInput<'a> {
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub at: i64,
+}
+
 pub async fn create_asset<
     R: AssetRepository,
     L: AssetCommandLedger<Error = R::Error>,
@@ -533,10 +539,9 @@ pub async fn create_asset<
     ledger: &mut L,
     cost: &mut M,
     catalogue: &dyn AssetCurrencyCatalogue,
-    raw: &Value,
-    key: &str,
-    at: i64,
+    input: CreateAssetInput<'_>,
 ) -> Result<AssetChangeOutcome<R::Receipt>, R::Error> {
+    let CreateAssetInput { raw, key, at } = input;
     actor.require("records.write")?;
     actor.require_module()?;
     validate_registration_currency(catalogue, raw)?;

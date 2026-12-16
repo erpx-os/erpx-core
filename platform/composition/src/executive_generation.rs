@@ -2,7 +2,8 @@
 
 use crate::business_http::BusinessScopeSlugs;
 use erpx_agent_server::public::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatus, ai_usage_matches,
+    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatement, AiUsageStatus,
+    ai_usage_matches,
     ai_usage_statement, executive_generation_budget_available, lock_ai_provider_snapshot_sources,
     lock_ai_request_budget, resolve_ai_provider,
 };
@@ -720,14 +721,16 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for SettlementEffects<'_, C> {
         };
         ai_usage_statement(
             connection,
-            self.dispatch.job_id.as_str(),
-            &self.dispatch.provider,
-            "executive-canvas",
-            self.plan.usage,
-            self.plan.input_tokens,
-            self.plan.output_tokens,
-            branch,
-            now,
+            AiUsageStatement {
+                id: self.dispatch.job_id.as_str(),
+                snapshot: &self.dispatch.provider,
+                feature: "executive-canvas",
+                status: self.plan.usage,
+                input_tokens: self.plan.input_tokens,
+                output_tokens: self.plan.output_tokens,
+                branch_id: branch,
+                now,
+            },
         )
         .await?;
         Ok(())

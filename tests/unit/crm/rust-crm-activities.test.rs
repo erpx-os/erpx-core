@@ -4,8 +4,8 @@
 //! by design (TS-owned cross-owner eligibility join).
 use erpx_crm_server::public::activities_native::{
     ActivitiesFuture, ActivityActor, ActivityChangeInput, ActivityCreateInput, ActivityFacts,
-    ActivityRepository, LeadFacts, change_activity, create_activity, prepare_activity_reassign,
-    validate_change, validate_create,
+    ActivityRepository, InsertActivityArgs, LeadFacts, UpdateActivityArgs, change_activity,
+    create_activity, prepare_activity_reassign, validate_change, validate_create,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::json;
@@ -98,30 +98,17 @@ impl ActivityRepository for Fake {
 
     fn insert_activity<'a>(
         &'a mut self,
-        _company_id: &'a str,
-        record_id: &'a str,
-        _command_key: &'a str,
-        _created_by: &'a str,
-        _plan: &'a erpx_crm_server::public::activities_native::ActivityCreatePlan,
-        _input: &'a ActivityCreateInput,
-        _now: i64,
+        args: InsertActivityArgs<'a>,
     ) -> ActivitiesFuture<'a, (), Self::Error> {
-        self.inserted = Some(record_id.to_owned());
+        self.inserted = Some(args.record_id.to_owned());
         Box::pin(async { Ok(()) })
     }
 
     fn update_activity<'a>(
         &'a mut self,
-        _company_id: &'a str,
-        record_id: &'a str,
-        _command_key: &'a str,
-        _actor_id: &'a str,
-        _record: &'a ActivityFacts,
-        _input: &'a ActivityChangeInput,
-        plan: &'a erpx_crm_server::public::activities_native::ActivityChangePlan,
-        _now: i64,
+        args: UpdateActivityArgs<'a>,
     ) -> ActivitiesFuture<'a, (), Self::Error> {
-        self.updated = Some((record_id.to_owned(), plan.status.clone()));
+        self.updated = Some((args.record_id.to_owned(), args.plan.status.clone()));
         Box::pin(async { Ok(()) })
     }
 }

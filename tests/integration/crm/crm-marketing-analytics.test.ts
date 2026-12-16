@@ -12,7 +12,8 @@ import {bookRuleSchema,prepareBookRule,decideBookRule} from "@erpx/finance-serve
 import {createCRMLead,changeCRMOpportunity,getCRMLead} from "@erpx/crm-server/public/crm";
 import {changeCRMIdentity,crmIdentities} from "@erpx/crm-server/public/crm-identities";
 import {linkNativeQuote,qualifyNativeLead,winNativePmsLead} from "./crm-lead-command-oracle";
-import {changeMarketingCampaign,marketingCostSources} from "@erpx/marketing-server/public/marketing-campaigns";
+import {changeMarketingCampaign} from "@erpx/marketing-server/public/marketing-campaigns";
+import {marketingCostSources} from "@erpx/marketing-server/adapters/campaigns";
 import {createMarketingAsset,createMarketingCandidate,changeMarketing} from "@erpx/marketing-server/public/marketing";
 import {crmAnalytics,marketingAnalytics,analyticsOptions} from "@erpx/crm-server/public/crm-marketing-report";
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));

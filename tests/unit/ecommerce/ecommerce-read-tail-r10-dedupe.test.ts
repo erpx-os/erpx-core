@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { commercialOwnerProjectionSources as commerceProjectionSources } from '../../../modules/commerce/server/src/public/commercial-owner-projection-sources';
+const commerceProducts = 'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products';
 // Frozen finance_parties projection bytes (kind finance_rd_owner_projection_finance_parties);
 // the finance builder is async/native-planned, so the oracle no longer splices it synchronously.
 const financeParties = 'SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties';
@@ -13,7 +13,7 @@ const src = readFileSync(resolve(srcRoot, 'adapters/ecommerce.ts'), 'utf8');
 // Pre-dedupe projection-existence guards copied verbatim from HEAD, kept only
 // as byte-identity oracles.
 const head = {
-  product: `EXISTS(SELECT 1 FROM (${commerceProjectionSources.commerce_products}) commerce_products WHERE id=? AND company_id=? AND status='active')`,
+  product: `EXISTS(SELECT 1 FROM (${commerceProducts}) commerce_products WHERE id=? AND company_id=? AND status='active')`,
   party: `EXISTS(SELECT 1 FROM (${financeParties}) finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active')`,
 };
 
@@ -23,7 +23,7 @@ const activeProjectionAssertion = (source: string, alias: string, predicate: str
 
 describe('Ecommerce read-tail r10 projection-existence guard family', () => {
   test('one parameterized guard rebuilds product and party callers byte-identically', () => {
-    expect(activeProjectionAssertion(commerceProjectionSources.commerce_products, 'commerce_products', "status='active'")).toBe(head.product);
+    expect(activeProjectionAssertion(commerceProducts, 'commerce_products', "status='active'")).toBe(head.product);
     expect(activeProjectionAssertion(financeParties, 'finance_parties', "kind='customer' AND status='active'")).toBe(head.party);
   });
 
