@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 18/95 | 0 | 0 | 0 | 1 | 76 |
+| P05 | 18/95 | 0 | 0 | 1 | 1 | 75 |
 | P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
@@ -84,7 +84,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-PMS-04 · planned · Verify correctness
 - [ ] P05-PMS-05 · planned · Submit for release review
 - [x] P05-FINANCE-01 · [done](delivery/p05-finance.md) · Define scope
-- [ ] P05-FINANCE-02 · planned · Standalone use
+- [ ] P05-FINANCE-02 · [in_progress](delivery/p05-finance.md) · Standalone use
 - [ ] P05-FINANCE-03 · planned · Open in ERPX
 - [ ] P05-FINANCE-04 · planned · Verify correctness
 - [ ] P05-FINANCE-05 · planned · Submit for release review

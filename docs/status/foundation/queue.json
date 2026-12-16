@@ -264,7 +264,7 @@
     },
     {
       "id": "P08-UPGRADE",
-      "title": "Rehearse install, upgrade to N and N−1, restore, and data verification",
+      "title": "Rehearse install, upgrade to N and N\u22121, restore, and data verification",
       "status": "planned"
     },
     {
@@ -364,7 +364,12 @@
     {
       "id": "P05-FINANCE-02",
       "title": "Standalone use",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-finance.md",
+      "resources": [
+        "products/finance/ui"
+      ]
     },
     {
       "id": "P05-FINANCE-03",
