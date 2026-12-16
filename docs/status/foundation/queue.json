@@ -506,7 +506,7 @@
     {
       "id": "P05-SUPPLY-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-supply.md",
       "resources": [
@@ -657,7 +657,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-learn.md",
       "resources": [
-        "products/learn/ui-dioxus"
+        "products/learn/ui-dioxus",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
