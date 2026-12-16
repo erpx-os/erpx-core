@@ -5391,9 +5391,6 @@ mod guard_tests {
         assert!(block(registry.row_visible(&member, &row("projects"))).unwrap());
         assert!(!block(registry.row_visible(&member, &row("finance"))).unwrap());
 
-        // Unknown module: 404 even when the actor lists it (TS assertModule
-        // order — known-module check precedes permission/module access),
-        // and unknown targets/rows stay hidden.
         let stranger = actor(&["nope-not-a-module"]);
         assert_eq!(
             block(context.authorize_source(&stranger, "nope-not-a-module", "record-1"))
@@ -5410,9 +5407,6 @@ mod guard_tests {
         );
         assert!(!block(registry.row_visible(&stranger, &row("nope-not-a-module"))).unwrap());
 
-        // Field-service native module (slice-1b): direct reads fail closed
-        // with the retained 503 even without a pool; registry rows for the
-        // native module are hidden instead of failing the page.
         let field_actor = actor(&["field_service"]);
         assert_eq!(
             block(context.authorize_source(&field_actor, "field_service", "record-1"))

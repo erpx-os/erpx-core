@@ -1393,7 +1393,6 @@ impl PosCatalogImageBinder {
     }
 
     /// TS requirePosImageSource bind mode (pos-image-source.ts:67-84)
-    /// and prepareAttachmentBinding checks/guards/steps
     /// (service.ts:613-659), inline form. Bound/bound answers Ok;
     /// draft/draft executes the bind; anything else is the TS 404.
     pub async fn bind_draft(

@@ -1156,7 +1156,6 @@ impl<C: Clock + Send + Sync + 'static> PmsImportHttpBackend for PmsImportBackend
     }
 }
 
-/// Build the owner router bound to a backend; the lead mounts the result.
 pub fn pms_import_router(
     host: impl Into<String>,
     holding_slug: impl Into<String>,

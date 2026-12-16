@@ -317,17 +317,11 @@ fn storage_failure() -> BusinessError {
 pub(crate) type HoldingOriginalStore = erpx_files_server::public::canonical_original::LocalOriginalStore;
 
 #[cfg(feature = "private-field-api")]
-/// The registered Holding's selected read provider. A configured remote reader
-/// owns its own local fallback and only consults it after S3 reports no object.
 pub(crate) enum HoldingOriginalStore {
     Local(Arc<LocalOriginalStore>),
     Minio(Box<MinioOriginalStore>),
 }
 
-/// MinIO original-store config from the deployment storage
-/// environment (same carrier `HoldingOriginalStore::from_runtime`
-/// reads): no endpoint configured -> `Ok(None)` (local-only), a
-/// partial config fails closed.
 #[cfg(feature = "private-field-api")]
 pub(crate) fn minio_config_for_holding(
     _holding_id: &HoldingId,

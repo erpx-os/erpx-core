@@ -232,3 +232,11 @@ EXIT:101
 Attribution check: one of the 50 finance errors falls in a touched file (`hospitality_tax_documents_http.rs:476` E0433 `HeaderName` not found), but HEAD already uses `HeaderName` at line 479 with no import, so that failure pre-dates this change and is unchanged by it except for the 3-line shift. No error references any other touched file.
 
 Remaining: the 18 `platform/composition` lines above still stand against a repository-wide reading of the no-added-comments rule and need their own assignment if that reading is intended; the workspace check should be rerun on a settled tree once the concurrent lanes finish.
+
+## P03-QUALITY composition comment limb — worker result, 2026-12-16
+
+- HEAD at start: `737d7599cc2c69b385f5c0bad26d6e508aa2df9d` (`git rev-parse HEAD`, matching the assignment). HEAD advanced during the task to `5cfe81d2d964942ead0b88a1121fb11afead78d9` (identity-access fixtures only; none of the five files below), so the edits and check were made on the current tree.
+- Method: `git show f037456033 -- <files>` enumerated the added line-start comment lines per file; exactly those lines were removed, including the single middle line of a pre-existing doc block in `pos_images.rs`. No bare `//!` lines and no trailing comments were added by that commit in these files. All pre-existing comments and code are untouched.
+- Removed: 18 lines — `platform/composition/src/files_object_store.rs` 6, `platform/composition/src/records.rs` 6, `platform/composition/src/procurement.rs` 4, `platform/composition/src/pms_import_http.rs` 1, `platform/composition/src/pos_images.rs` 1.
+- Diff verification: `git diff` shows 5 files changed, 18 deletions, 0 insertions in the `.rs` files; every deleted line is one of the enumerated f037-added comment lines.
+- Check (`RUSTC_WRAPPER=""`, `PKG_CONFIG_PATH=/opt/homebrew/opt/libarchive/lib/pkgconfig`): `cargo check --locked -p erpx-platform-composition --lib --features existing-business --message-format short` passed (`Finished dev profile in 8.30s`, no errors).

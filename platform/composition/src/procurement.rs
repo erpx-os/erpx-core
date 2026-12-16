@@ -913,10 +913,6 @@ impl<C: Clock + Send + Sync + 'static> ProcurementService<C> {
             .await
     }
 
-    /// Native supplier-bill decision: retained `finance.read`,
-    /// `finance.write` and `finance.approve` permissions with
-    /// settle-existing admission. A return of a draft invoice voids it
-    /// and clears its links in-unit.
     pub async fn decide_bill(
         &self,
         host: &str,
