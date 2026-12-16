@@ -444,7 +444,7 @@ struct TransferBody {
     reason: String,
 }
 
-fn decode_command(value: serde_json::Value) -> Result<PmsGuestAccountCommand, BusinessError> {
+pub fn decode_command(value: serde_json::Value) -> Result<PmsGuestAccountCommand, BusinessError> {
     let operation = value
         .get("operation")
         .and_then(serde_json::Value::as_str)

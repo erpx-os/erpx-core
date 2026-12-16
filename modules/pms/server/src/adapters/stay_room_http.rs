@@ -352,7 +352,7 @@ struct CommandBody {
     expected_stay_version: Option<i64>,
 }
 
-fn decode_command(value: serde_json::Value) -> Result<PmsStayRoomCommand, BusinessError> {
+pub fn decode_command(value: serde_json::Value) -> Result<PmsStayRoomCommand, BusinessError> {
     let body: CommandBody = serde_json::from_value(value).map_err(|_| command_invalid())?;
     let operation = PmsStayRoomOperation::parse(&body.operation).ok_or_else(command_invalid)?;
     let mut command = PmsStayRoomCommand {

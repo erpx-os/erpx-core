@@ -303,7 +303,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const pms = read('platform/composition/src/pms.rs');
     expect(pms).toContain('fn workspace_command');
     expect(pms).toContain('"reservation.create"');
-    expect(pms).toContain('workspace_reservation_create');
+    expect(pms).toContain('workspace_reservation_command');
     expect(pms).toContain('"PMS_WORKSPACE_COMMAND_UNAVAILABLE"');
     // night.start/resume/step: domain parses the ops, the HTTP adapter
     // and the composition backend exist, and the router is mounted in
@@ -392,7 +392,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'PmsReservationOperation::Create',
     );
     expect(read('modules/pms/server/src/application/reservation.rs')).toContain('create_pre_plan_guards');
-    expect(read('platform/composition/src/pms.rs')).toContain('workspace_reservation_create');
+    expect(read('platform/composition/src/pms.rs')).toContain('workspace_reservation_command');
     // night.*: domain/app/postgres ports, HTTP adapter and composition
     // backend exist, and the router is mounted in composition
     // (native_lane_mounts.rs, W5); the bare workspace_command dispatch
@@ -567,7 +567,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const pmsComposition = read('platform/composition/src/pms.rs');
     expect(pmsComposition).toContain('fn workspace_command');
     expect(pmsComposition).toContain('"reservation.create"');
-    expect(pmsComposition).toContain('workspace_reservation_create');
+    expect(pmsComposition).toContain('workspace_reservation_command');
     // night.start/resume/step: domain parses all three, the HTTP adapter
     // and the composition backend exist, and the router is mounted via
     // native_lane_mounts (W5), outside private_development_api; the bare

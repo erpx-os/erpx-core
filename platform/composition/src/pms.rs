@@ -5,140 +5,32 @@ use crate::business_http::BusinessScopeSlugs;
 use crate::pms_night_audit_guard::precompute_night_guard;
 use crate::pms_staff_directory::precompute_staff_directory;
 use crate::pms_workspace_facts::precompute_workspace_cross_owner;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use erpx_commercial_server::public::capability_decision::{
-    PgCapabilityDecisionReader, PurchasedAccess, purchased_accesses,
+    purchased_accesses, PgCapabilityDecisionReader, PurchasedAccess,
 };
 use erpx_commercial_server::public::purchases::{
-    PackageEnforcementMode, current_package_catalogue,
+    current_package_catalogue, PackageEnforcementMode,
 };
 use erpx_finance_server::public::money_snapshot::{
-    MoneySnapshotInput, lock_money_snapshot_sources,
+    lock_money_snapshot_sources, MoneySnapshotInput,
 };
 use erpx_finance_server::public::pms_money_capture::{
     FinancePmsMoneyCaptureRepository, PgFinancePmsMoneyCapture,
 };
 use erpx_finance_server::public::{
-    FinanceActor, FinanceCollation, JournalAuthority, JournalDraft, JournalError, JournalLineInput,
-    JournalStatus, PgJournalPreparation, PgJournalStore, embedded_currency_rules, prepare_journal,
+    embedded_currency_rules, prepare_journal, FinanceActor, FinanceCollation, JournalAuthority,
+    JournalDraft, JournalError, JournalLineInput, JournalStatus, PgJournalPreparation,
+    PgJournalStore,
 };
 use erpx_identity_access_server::public::{
-    AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
-};
-use erpx_pms_server::public::booking::{
-    PgPmsBookingMailRepository, PmsBookingCatalog, PmsBookingEmailClaim, PmsBookingEmailRow,
-    PmsBookingMailCipher, PmsBookingMailConfig, PmsBookingMailFacts, PmsBookingMailKind,
-    PmsBookingMailRepository, PmsBookingPaymentDrainReport, PmsBookingPurchaseGuard,
-    PmsGuestDocumentResponse, PmsManageBookingResponse,
-    PmsBookingSettlementOutcome, PmsBookingTokenRef, PmsBookingTokenRow,
-    PmsPosConnection, PmsPublicBookingAllocationInsert, PmsPublicBookingChangeInsert,
-    PmsPublicBookingChangeLookup, PmsPublicBookingChangePaymentInsert, PmsPublicBookingChangeRow,
-    PmsPublicBookingCheckoutFacts, PmsPublicBookingCheckoutRequest,
-    PmsPublicBookingCheckoutSession, PmsPublicBookingPaymentInsert, PmsPublicBookingPaymentIntentFacts,
-    PmsPublicBookingPaymentRow, PmsPublicBookingReceipt, PmsPublicBookingRefundSourceRow,
-    PmsPublicBookingRepository, PmsPublicBookingSnapshot, PmsPublicBookingStripe,
-    PmsPublicBookingStripeReader, PmsPublicOffersHotel, PublicBookingPaymentStatus,
-    PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
-    UnavailablePmsBookingRefundProcessor, booking_payment_status, cancel_public_reservation,
-    confirm_booking_change, create_public_reservation, drain_pending_booking_payments,
-    guest_booking_document, manage_booking, booking_rate_limit, public_catalog, public_change_quote, public_offers,
-    public_quote,
-    queue_booking_mail_on_postgres, recover_booking_access,
-    reconcile_booking_payment, staff_booking_search_on_postgres, StaffBookingScope,
-    PmsStaffBookingAuthority, StaffBookingChangeOutcome, staff_change_confirm,
-    staff_change_quote,
-};
-use erpx_pms_server::public::money_capture::PmsMoneyQuote;
-use erpx_pms_server::public::front_desk::{
-    PgPmsFrontDeskRead, PmsFrontDeskSelection, lock_front_desk_sources, pms_front_desk,
-};
-use erpx_pms_server::public::guest_account::{
-    PgPmsGuestAccountRepository, PmsGuestAccountActor, PmsGuestAccountCommand,
-    PmsGuestAccountHttpBackend, PmsGuestAccountHttpCommandRequest, PmsGuestAccountHttpContext,
-    PmsGuestAccountHttpFuture, PmsGuestAccountHttpResponse, lock_guest_account_sources,
-    pms_guest_account,
-};
-use erpx_pms_server::public::night_audit::{
-    PgPmsNightAuditRepository, PmsNightAuditActor, PmsNightAuditCommand, PmsNightAuditHttpBackend,
-    PmsNightAuditHttpCommandRequest, PmsNightAuditHttpContext, PmsNightAuditHttpFuture,
-    PmsNightAuditHttpResponse, lock_night_audit_sources, pms_night_audit,
-};
-use erpx_pms_server::public::payment_status::{
-    PgPmsPaymentStatusRead, PmsPaymentStatusFacts, PmsPaymentStatusFuture,
-    PmsPaymentStatusHttpBackend, PmsPaymentStatusRequest, PmsPaymentStatusView, pms_payment_status,
-};
-use erpx_pms_server::public::pms_http::{
-    PmsHttpBackend, PmsHttpBookingDrainRequest, PmsHttpBookingPaymentStatusRequest,
-    PmsHttpBookingReconcileRequest, PmsHttpCreateReservationRequest, PmsHttpFrontDeskRequest,
-    PmsHttpFuture, PmsHttpPublicCancelRequest, PmsHttpPublicCatalogRequest, PmsHttpPublicRateLimitRequest,
-    PmsHttpPublicChangeConfirmRequest, PmsHttpPublicChangeQuoteRequest,
-    PmsHttpPublicDocumentRequest, PmsHttpPublicManageRequest, PmsHttpPublicOffersRequest,
-    PmsHttpPublicQuoteRequest, PmsHttpPublicRecoverRequest, PmsHttpReadRequest,
-    PmsHttpRefundContextRequest, PmsHttpRefundRequest, PmsHttpResponse,
-    PmsHttpStaffBookingChangeRequest, PmsHttpStaffBookingSearchRequest,
-    PmsHttpStripeRefundRequest, PmsHttpWorkspaceCommandRequest,
-    PmsHttpWorkspaceRequest,
-    PmsRefundContextSelection, PmsWorkspaceSelection,
-};
-use erpx_pms_server::public::refund::{
-    PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsProviderReceipt, PmsProviderRefund,
-    PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail, PmsRefundPart, PmsRefundPayment,
-    PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository,
-    PmsRefundRequest, PmsRefundResult, PmsRefundSelection, approve_refund, parse_parts,
-    recover_receipt, refunds_for_finance, request_refund, retry_refund, settle_refund,
-};
-use erpx_pms_server::public::report::{
-    PgPmsReportRead, PmsReportEntries, PmsReportEntriesRequest, PmsReportHttpBackend,
-    PmsReportHttpFuture, PmsReportHttpResponse, PmsReportRange, PmsReportRangeRequest,
-    pms_range_report, pms_report_entries,
-};
-use erpx_pms_server::public::reservation::{
-    PgPmsReservationRepository, PmsReservationActor, PmsReservationCommand,
-    PmsReservationCommandInput, PmsReservationCreateInput, PmsReservationGuestInput,
-    PmsReservationHttpBackend, PmsReservationHttpCommandRequest, PmsReservationHttpContext,
-    PmsReservationHttpFuture, PmsReservationHttpResponse, PmsReservationLine,
-    PmsReservationOperation, invalid as reservation_invalid, lock_reservation_sources,
-    pms_reservation,
-};
-use erpx_pms_server::public::room_board::{
-    PgPmsBoardRead, PmsBoardActor, PmsBoardEntitlement, PmsBoardEntitlementPort,
-    PmsBoardRepository, PmsBoardSelection, PmsPropertyRow, PmsRecord,
-    not_found as pms_property_not_found, pms_room_board,
-    validate_properties,
-};
-use erpx_pms_server::public::pms_workspace::{
-    PgPmsWorkspaceRead, PmsWorkspaceCrossOwner, PmsWorkspaceRepository, gates, pms_workspace,
-};
-use erpx_pms_server::public::room_command::{
-    PgPmsRoomCommandRepository, PmsRoomAssigneeScopePort, PmsRoomCommandActor,
-    PmsRoomCommandHttpBackend, PmsRoomCommandHttpCommandRequest, PmsRoomCommandHttpContext,
-    PmsRoomCommandHttpFuture, PmsRoomCommandHttpResponse, PmsRoomCommandInput,
-    lock_room_command_sources, pms_room_command,
-};
-use erpx_pms_server::public::stay_room::{
-    PgPmsStayRoomRepository, PmsStayRoomActor, PmsStayRoomCommand, PmsStayRoomEntitlement,
-    PmsStayRoomEntitlementPort, PmsStayRoomHttpBackend, PmsStayRoomHttpCommandRequest,
-    PmsStayRoomHttpContext, PmsStayRoomHttpFuture, PmsStayRoomHttpResponse, lock_stay_room_sources,
-    pms_stay_room,
-};
-use erpx_pms_server::public::stripe_payment::{
-    CounterIntentFacts, CounterPaymentProvider, CounterPaymentRow, CounterPurchaseGuard,
-    CounterRefundFacts, PgPmsCounterPaymentRepository,
-};
-use erpx_pms_server::public::stripe_refund::{
-    PgPmsStripeRefundPurchaseGuard, PgPmsStripeRefundRepository, PmsStripeRefundEffectsPoster,
-    PmsStripeRefundRepository, StripeRefundApproveFacts, approve_stripe_refund,
-    recover_stripe_refund, request_stripe_refund,
-};
-use erpx_pos_server::public::stripe::StripeMode;
-use erpx_pos_server::public::stripe_provider::{
-    StripeApiClient, StripeHttpMethod, StripeProviderPort, StripeProviderRequest,
+    AccountPolicy, DeviceProof, RequestAudience,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
@@ -148,7 +40,113 @@ use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
 };
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use erpx_pms_server::public::booking::{
+    booking_payment_status, booking_rate_limit, cancel_public_reservation, confirm_booking_change,
+    create_public_reservation, drain_pending_booking_payments, guest_booking_document,
+    manage_booking, public_catalog, public_change_quote, public_offers, public_quote,
+    queue_booking_mail_on_postgres, reconcile_booking_payment, recover_booking_access,
+    staff_booking_search_on_postgres, staff_change_confirm, staff_change_quote,
+    PgPmsBookingMailRepository, PmsBookingCatalog, PmsBookingEmailClaim, PmsBookingEmailRow,
+    PmsBookingMailCipher, PmsBookingMailConfig, PmsBookingMailFacts, PmsBookingMailKind,
+    PmsBookingMailRepository, PmsBookingPaymentDrainReport, PmsBookingPurchaseGuard,
+    PmsBookingSettlementOutcome, PmsBookingTokenRef, PmsBookingTokenRow, PmsGuestDocumentResponse,
+    PmsManageBookingResponse, PmsPosConnection, PmsPublicBookingAllocationInsert,
+    PmsPublicBookingChangeInsert, PmsPublicBookingChangeLookup,
+    PmsPublicBookingChangePaymentInsert, PmsPublicBookingChangeRow, PmsPublicBookingCheckoutFacts,
+    PmsPublicBookingCheckoutRequest, PmsPublicBookingCheckoutSession,
+    PmsPublicBookingPaymentInsert, PmsPublicBookingPaymentIntentFacts, PmsPublicBookingPaymentRow,
+    PmsPublicBookingReceipt, PmsPublicBookingRefundSourceRow, PmsPublicBookingRepository,
+    PmsPublicBookingSnapshot, PmsPublicBookingStripe, PmsPublicBookingStripeReader,
+    PmsPublicOffersHotel, PmsStaffBookingAuthority, PublicBookingPaymentStatus,
+    PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
+    StaffBookingChangeOutcome, StaffBookingScope, UnavailablePmsBookingRefundProcessor,
+};
+use erpx_pms_server::public::front_desk::{
+    lock_front_desk_sources, pms_front_desk, PgPmsFrontDeskRead, PmsFrontDeskSelection,
+};
+use erpx_pms_server::public::guest_account::{
+    decode_guest_account_command, lock_guest_account_sources, pms_guest_account,
+    PgPmsGuestAccountRepository, PmsGuestAccountActor, PmsGuestAccountCommand,
+    PmsGuestAccountHttpBackend, PmsGuestAccountHttpCommandRequest, PmsGuestAccountHttpContext,
+    PmsGuestAccountHttpFuture, PmsGuestAccountHttpResponse, PmsGuestAccountOperation,
+};
+use erpx_pms_server::public::money_capture::PmsMoneyQuote;
+use erpx_pms_server::public::night_audit::{
+    decode_night_audit_command, lock_night_audit_sources, pms_night_audit,
+    PgPmsNightAuditRepository, PmsNightAuditActor, PmsNightAuditCommand, PmsNightAuditHttpBackend,
+    PmsNightAuditHttpCommandRequest, PmsNightAuditHttpContext, PmsNightAuditHttpFuture,
+    PmsNightAuditHttpResponse,
+};
+use erpx_pms_server::public::payment_status::{
+    pms_payment_status, PgPmsPaymentStatusRead, PmsPaymentStatusFacts, PmsPaymentStatusFuture,
+    PmsPaymentStatusHttpBackend, PmsPaymentStatusRequest, PmsPaymentStatusView,
+};
+use erpx_pms_server::public::pms_http::{
+    PmsHttpBackend, PmsHttpBookingDrainRequest, PmsHttpBookingPaymentStatusRequest,
+    PmsHttpBookingReconcileRequest, PmsHttpCreateReservationRequest, PmsHttpFrontDeskRequest,
+    PmsHttpFuture, PmsHttpPublicCancelRequest, PmsHttpPublicCatalogRequest,
+    PmsHttpPublicChangeConfirmRequest, PmsHttpPublicChangeQuoteRequest,
+    PmsHttpPublicDocumentRequest, PmsHttpPublicManageRequest, PmsHttpPublicOffersRequest,
+    PmsHttpPublicQuoteRequest, PmsHttpPublicRateLimitRequest, PmsHttpPublicRecoverRequest,
+    PmsHttpReadRequest, PmsHttpRefundContextRequest, PmsHttpRefundRequest, PmsHttpResponse,
+    PmsHttpStaffBookingChangeRequest, PmsHttpStaffBookingSearchRequest, PmsHttpStripeRefundRequest,
+    PmsHttpWorkspaceCommandRequest, PmsHttpWorkspaceRequest, PmsRefundContextSelection,
+    PmsWorkspaceSelection,
+};
+use erpx_pms_server::public::pms_workspace::{
+    gates, pms_workspace, PgPmsWorkspaceRead, PmsWorkspaceCrossOwner, PmsWorkspaceRepository,
+};
+use erpx_pms_server::public::refund::{
+    approve_refund, parse_parts, recover_receipt, refunds_for_finance, request_refund,
+    retry_refund, settle_refund, PgPmsRefundRepository, PmsBoardFuture, PmsPosting,
+    PmsProviderReceipt, PmsProviderRefund, PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail,
+    PmsRefundPart, PmsRefundPayment, PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard,
+    PmsRefundRepository, PmsRefundRequest, PmsRefundResult, PmsRefundSelection,
+};
+use erpx_pms_server::public::report::{
+    pms_range_report, pms_report_entries, PgPmsReportRead, PmsReportEntries,
+    PmsReportEntriesRequest, PmsReportHttpBackend, PmsReportHttpFuture, PmsReportHttpResponse,
+    PmsReportRange, PmsReportRangeRequest,
+};
+use erpx_pms_server::public::reservation::{
+    invalid as reservation_invalid, lock_reservation_sources, pms_reservation,
+    PgPmsReservationRepository, PmsReservationActor, PmsReservationCancelInput,
+    PmsReservationChangeInput, PmsReservationCommand, PmsReservationCommandInput,
+    PmsReservationCreateInput, PmsReservationGuestInput, PmsReservationHttpBackend,
+    PmsReservationHttpCommandRequest, PmsReservationHttpContext, PmsReservationHttpFuture,
+    PmsReservationHttpResponse, PmsReservationLine, PmsReservationOperation,
+};
+use erpx_pms_server::public::room_board::{
+    not_found as pms_property_not_found, pms_room_board, validate_properties, PgPmsBoardRead,
+    PmsBoardActor, PmsBoardEntitlement, PmsBoardEntitlementPort, PmsBoardRepository,
+    PmsBoardSelection, PmsPropertyRow, PmsRecord,
+};
+use erpx_pms_server::public::room_command::{
+    decode_room_command, lock_room_command_sources, pms_room_command, PgPmsRoomCommandRepository,
+    PmsRoomAssigneeScopePort, PmsRoomCommandActor, PmsRoomCommandHttpBackend,
+    PmsRoomCommandHttpCommandRequest, PmsRoomCommandHttpContext, PmsRoomCommandHttpFuture,
+    PmsRoomCommandHttpResponse, PmsRoomCommandInput,
+};
+use erpx_pms_server::public::stay_room::{
+    decode_stay_room_command, lock_stay_room_sources, pms_stay_room, PgPmsStayRoomRepository,
+    PmsStayRoomActor, PmsStayRoomCommand, PmsStayRoomEntitlement, PmsStayRoomEntitlementPort,
+    PmsStayRoomHttpBackend, PmsStayRoomHttpCommandRequest, PmsStayRoomHttpContext,
+    PmsStayRoomHttpFuture, PmsStayRoomHttpResponse,
+};
+use erpx_pms_server::public::stripe_payment::{
+    CounterIntentFacts, CounterPaymentProvider, CounterPaymentRow, CounterPurchaseGuard,
+    CounterRefundFacts, PgPmsCounterPaymentRepository,
+};
+use erpx_pms_server::public::stripe_refund::{
+    approve_stripe_refund, recover_stripe_refund, request_stripe_refund,
+    PgPmsStripeRefundPurchaseGuard, PgPmsStripeRefundRepository, PmsStripeRefundEffectsPoster,
+    PmsStripeRefundRepository, StripeRefundApproveFacts,
+};
+use erpx_pos_server::public::stripe::StripeMode;
+use erpx_pos_server::public::stripe_provider::{
+    StripeApiClient, StripeHttpMethod, StripeProviderPort, StripeProviderRequest,
+};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -478,7 +476,9 @@ impl PmsCounterStripeProviderImpl {
     }
 
     async fn get(&self, row: &CounterPaymentRow, path: String) -> Result<Value, BusinessError> {
-        let client = self.client(row.livemode).ok_or_else(refund_provider_unavailable)?;
+        let client = self
+            .client(row.livemode)
+            .ok_or_else(refund_provider_unavailable)?;
         let request = StripeProviderRequest {
             mode: if row.livemode {
                 StripeMode::Live
@@ -1043,11 +1043,15 @@ impl PmsBookingMailCipher for PmsBookingMailCipherImpl {
                 .and_then(Value::as_str)
                 .ok_or_else(booking_mail_cipher_invalid)
         };
-        let nonce_bytes =
-            STANDARD.decode(field("iv")?).map_err(|_| booking_mail_cipher_invalid())?;
-        let mut body =
-            STANDARD.decode(field("body")?).map_err(|_| booking_mail_cipher_invalid())?;
-        let tag = STANDARD.decode(field("tag")?).map_err(|_| booking_mail_cipher_invalid())?;
+        let nonce_bytes = STANDARD
+            .decode(field("iv")?)
+            .map_err(|_| booking_mail_cipher_invalid())?;
+        let mut body = STANDARD
+            .decode(field("body")?)
+            .map_err(|_| booking_mail_cipher_invalid())?;
+        let tag = STANDARD
+            .decode(field("tag")?)
+            .map_err(|_| booking_mail_cipher_invalid())?;
         if nonce_bytes.len() != 12 || tag.len() != 16 {
             return Err(booking_mail_cipher_invalid());
         }
@@ -1095,14 +1099,17 @@ impl<'a, C: Clock + Send + Sync + 'static> CapturingBookingRepository<'a, C> {
     }
 }
 
-impl<C: Clock + Send + Sync + 'static> PmsBookingMailRepository for CapturingBookingRepository<'_, C> {
+impl<C: Clock + Send + Sync + 'static> PmsBookingMailRepository
+    for CapturingBookingRepository<'_, C>
+{
     type Error = Error;
 
     fn load_mail_facts<'a>(
         &'a mut self,
         property_id: &'a str,
         reservation_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBookingMailFacts, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBookingMailFacts, Self::Error>
+    {
         self.inner.load_mail_facts(property_id, reservation_id)
     }
 
@@ -1124,7 +1131,11 @@ impl<C: Clock + Send + Sync + 'static> PmsBookingMailRepository for CapturingBoo
         &'a mut self,
         lease_until: i64,
         now: i64,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsBookingEmailClaim>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsBookingEmailClaim>,
+        Self::Error,
+    > {
         self.inner.claim_next_email(lease_until, now)
     }
 
@@ -1181,16 +1192,26 @@ impl<C: Clock + Send + Sync + 'static> PmsBookingMailRepository for CapturingBoo
         &'a mut self,
         token_hash: &'a str,
         now: i64,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsBookingTokenRef>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsBookingTokenRef>,
+        Self::Error,
+    > {
         self.inner.read_access_token(token_hash, now)
     }
 }
 
-impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingBookingRepository<'_, C> {
+impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
+    for CapturingBookingRepository<'_, C>
+{
     fn load_locked_snapshot<'a>(
         &'a mut self,
         property_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsPublicBookingSnapshot, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        PmsPublicBookingSnapshot,
+        Self::Error,
+    > {
         self.inner.load_locked_snapshot(property_id)
     }
 
@@ -1203,21 +1224,30 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
 
     fn load_public_catalog<'a>(
         &'a mut self,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBookingCatalog, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBookingCatalog, Self::Error>
+    {
         self.inner.load_public_catalog()
     }
 
     fn read_receipt<'a>(
         &'a mut self,
         key: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPublicBookingReceipt>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsPublicBookingReceipt>,
+        Self::Error,
+    > {
         self.inner.read_receipt(key)
     }
 
     fn read_pos_connection<'a>(
         &'a mut self,
         company_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPosConnection>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsPosConnection>,
+        Self::Error,
+    > {
         self.inner.read_pos_connection(company_id)
     }
 
@@ -1281,8 +1311,14 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         response_json: &'a str,
         now: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
-        self.inner
-            .insert_receipt(key, property_id, body_hash, reservation_id, response_json, now)
+        self.inner.insert_receipt(
+            key,
+            property_id,
+            body_hash,
+            reservation_id,
+            response_json,
+            now,
+        )
     }
 
     fn insert_payment<'a>(
@@ -1295,7 +1331,11 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
     fn read_payment<'a>(
         &'a mut self,
         attempt_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPublicBookingPaymentRow>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsPublicBookingPaymentRow>,
+        Self::Error,
+    > {
         self.inner.read_payment(attempt_id)
     }
 
@@ -1313,7 +1353,11 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
     fn lock_payment<'a>(
         &'a mut self,
         attempt_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPublicBookingPaymentRow>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsPublicBookingPaymentRow>,
+        Self::Error,
+    > {
         self.inner.lock_payment(attempt_id)
     }
 
@@ -1323,7 +1367,8 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         payment_intent_id: &'a str,
         now: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
-        self.inner.record_payment_intent(attempt_id, payment_intent_id, now)
+        self.inner
+            .record_payment_intent(attempt_id, payment_intent_id, now)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1334,8 +1379,12 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         provider_succeeded_at: Option<i64>,
         paid_at: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
-        self.inner
-            .mark_payment_paid_observed(attempt_id, payment_intent_id, provider_succeeded_at, paid_at)
+        self.inner.mark_payment_paid_observed(
+            attempt_id,
+            payment_intent_id,
+            provider_succeeded_at,
+            paid_at,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1346,8 +1395,12 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         provider_succeeded_at: Option<i64>,
         paid_at: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
-        self.inner
-            .mark_payment_paid_locked(attempt_id, payment_intent_id, provider_succeeded_at, paid_at)
+        self.inner.mark_payment_paid_locked(
+            attempt_id,
+            payment_intent_id,
+            provider_succeeded_at,
+            paid_at,
+        )
     }
 
     fn insert_allocation<'a>(
@@ -1385,14 +1438,23 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         refund_requested_at: Option<i64>,
         now: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
-        self.inner
-            .mark_payment_settled_out(attempt_id, status, refund_state, refund_requested_at, now)
+        self.inner.mark_payment_settled_out(
+            attempt_id,
+            status,
+            refund_state,
+            refund_requested_at,
+            now,
+        )
     }
 
     fn read_booking_change<'a>(
         &'a mut self,
         payment_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPublicBookingChangeRow>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Option<PmsPublicBookingChangeRow>,
+        Self::Error,
+    > {
         self.inner.read_booking_change(payment_id)
     }
 
@@ -1407,7 +1469,11 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
     fn read_online_refund_sources<'a>(
         &'a mut self,
         stay_id: &'a str,
-    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsPublicBookingRefundSourceRow>, Self::Error> {
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Vec<PmsPublicBookingRefundSourceRow>,
+        Self::Error,
+    > {
         self.inner.read_online_refund_sources(stay_id)
     }
 
@@ -1438,7 +1504,8 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         reservation_id: &'a str,
         attempt_id: &'a str,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<String>, Self::Error> {
-        self.inner.read_attempt_receipt_response(reservation_id, attempt_id)
+        self.inner
+            .read_attempt_receipt_response(reservation_id, attempt_id)
     }
 
     fn write_context<'a>(
@@ -1479,7 +1546,8 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         reservation_id: &'a str,
         now: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
-        self.inner.expire_pending_booking_changes(reservation_id, now)
+        self.inner
+            .expire_pending_booking_changes(reservation_id, now)
     }
 
     fn insert_booking_change<'a>(
@@ -1795,9 +1863,7 @@ impl PmsPublicBookingStripeReader for PmsBookingStripeReaderImpl {
                     if object_id == Some(intent_id.as_str()) {
                         let created = event.get("created").and_then(Value::as_i64);
                         return match created {
-                            Some(created) if created > 0 => {
-                                Ok(created.saturating_mul(1000))
-                            }
+                            Some(created) if created > 0 => Ok(created.saturating_mul(1000)),
                             _ => Err(pending()),
                         };
                     }
@@ -2030,6 +2096,122 @@ const PMS_PURCHASE_CAPABILITIES: [&str; 10] = [
     "finance.hotel-posting",
 ];
 
+/// TS `pmsCommandPurchases` scopes (domain/package-commands.ts) restricted to
+/// the bare-claimed operations: (capability, settle_existing) pairs. Purpose
+/// history applies only to DUE `booking.retry_email` and is not read here.
+fn pms_workspace_purchase_scopes(operation: &str) -> Vec<(&'static str, bool)> {
+    let settle = operation.starts_with("payment.")
+        || operation.starts_with("refund.")
+        || operation.starts_with("credit.")
+        || operation.starts_with("cash.")
+        || operation.starts_with("night.")
+        || operation.starts_with("charge.correction.")
+        || matches!(
+            operation,
+            "reservation.cancel"
+                | "block.release"
+                | "stay.assign"
+                | "charge.reverse"
+                | "guest_account.transfer"
+                | "task.assign"
+                | "task.start"
+                | "task.complete"
+                | "task.inspect"
+                | "maintenance.close"
+        );
+    let capability = if operation.starts_with("night.") {
+        "pms.night-audit"
+    } else if operation.starts_with("reservation.") || operation.starts_with("booking.") {
+        "pms.reservations"
+    } else if operation.starts_with("room.")
+        || operation.starts_with("room_type.")
+        || operation.starts_with("rate.")
+        || operation.starts_with("block.")
+    {
+        "pms.rooms"
+    } else if operation.starts_with("task.") || operation.starts_with("maintenance.") {
+        "pms.housekeeping"
+    } else if operation.starts_with("guest_account.")
+        || operation.starts_with("charge.")
+        || operation.starts_with("payment.")
+        || operation.starts_with("refund.")
+        || operation.starts_with("credit.")
+    {
+        "pms.guest-accounts"
+    } else {
+        "pms.front-desk"
+    };
+    let mut scopes = vec![(capability, settle)];
+    if operation.starts_with("charge.")
+        || operation.starts_with("payment.")
+        || operation.starts_with("refund.")
+        || operation.starts_with("credit.")
+        || operation.starts_with("night.")
+        || operation == "guest_account.transfer"
+    {
+        scopes.push(("finance.hotel-posting", settle));
+    }
+    scopes
+}
+
+/// Enforced-mode purchase gate for one bare workspace command. Disabled mode
+/// reads no facts (S2 pattern); shadow reads facts without denying. Denial
+/// mirrors TS checkPurchasedCapability: 403 + decision code via
+/// PackageDecisionCode::as_code (a &'static str, no leak) + fixed message.
+async fn pms_workspace_purchase_gate(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    operation: &str,
+    now: i64,
+) -> Result<(), Error> {
+    let mode = pms_package_mode()?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(());
+    }
+    let scopes = pms_workspace_purchase_scopes(operation);
+    let catalogue = current_package_catalogue()?;
+    let facts = PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
+        .facts()
+        .await?;
+    let capabilities: Vec<String> = scopes
+        .iter()
+        .map(|(capability, _)| capability.to_string())
+        .collect();
+    let accesses = purchased_accesses(
+        &catalogue,
+        &facts,
+        company.as_str(),
+        &capabilities,
+        mode,
+        TimestampMillis::new(now),
+    )?;
+    if mode == PackageEnforcementMode::Enforced {
+        for (capability, settle) in &scopes {
+            let access = &accesses[*capability];
+            let allowed = if *settle {
+                access.settle_existing
+            } else {
+                access.new_work
+            };
+            if !allowed {
+                let code = if *settle {
+                    access.codes.settle_existing
+                } else {
+                    access.codes.new_work
+                }
+                .as_code();
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    code,
+                    "This package does not permit the requested work.",
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// TS mode source (`pmsPackageEnforcementMode`, commercial
 /// adapters/development-package-enforcement.ts): the PMS env key only.
 /// Unset means disabled; invalid values and non-local enforcement fail
@@ -2039,9 +2221,7 @@ fn pms_package_mode() -> Result<PackageEnforcementMode, BusinessError> {
     let mode = match std::env::var("ERPX_PMS_PACKAGE_ENFORCEMENT").as_deref() {
         Ok("shadow") => PackageEnforcementMode::Shadow,
         Ok("enforced") => PackageEnforcementMode::Enforced,
-        Ok("disabled") | Err(std::env::VarError::NotPresent) => {
-            PackageEnforcementMode::Disabled
-        }
+        Ok("disabled") | Err(std::env::VarError::NotPresent) => PackageEnforcementMode::Disabled,
         _ => {
             return Err(BusinessError::new(
                 FailureKind::Unavailable,
@@ -2095,6 +2275,26 @@ fn pms_purchases_value(accesses: &BTreeMap<String, PurchasedAccess>) -> Value {
     )
 }
 
+/// TS-exact branch-area gate (application/pms.ts pmsCommand): department-
+/// scoped or beta actors are refused after the per-operation permission
+/// require and before any repository borrow. Message has no trailing period.
+fn pms_workspace_branch_gate(actor: &PmsBoardActor, beta: bool) -> Result<(), BusinessError> {
+    if actor.department_id.is_some() || beta {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PMS_BRANCH_REQUIRED",
+            "Select a company or branch area",
+        ));
+    }
+    Ok(())
+}
+
+fn pms_workspace_has_attachments(command: &Value) -> bool {
+    command
+        .get("attachmentSetIds")
+        .and_then(Value::as_array)
+        .is_some_and(|ids| !ids.is_empty())
+}
 
 fn context(current: &AuthorizedWorkContext) -> Value {
     let selected = current.selection();
@@ -2186,9 +2386,11 @@ impl JournalAuthority for PmsStripeRefundJournalAuthority {
 fn pms_journal_error(error: PgTransactionError<JournalError>) -> BusinessError {
     match error {
         PgTransactionError::Persistence(_) => refund_provider_unavailable(),
-        PgTransactionError::Business(error) => {
-            BusinessError::new(error.kind, error.code, "The PMS Finance posting was rejected.")
-        }
+        PgTransactionError::Business(error) => BusinessError::new(
+            error.kind,
+            error.code,
+            "The PMS Finance posting was rejected.",
+        ),
     }
 }
 
@@ -2207,9 +2409,13 @@ fn pms_minor_decimal(value: i64) -> String {
 /// liability accounts resolve outside `accounts`.
 fn pms_posting_account(config: &Value, account: &str) -> Option<String> {
     let resolved = if account == "cancellationFee" {
-        config.get("bookingFees").and_then(|value| value.get("account"))
+        config
+            .get("bookingFees")
+            .and_then(|value| value.get("account"))
     } else if account == "refundPayable" || account == "unallocated" {
-        config.get("onlineAccounting").and_then(|value| value.get(account))
+        config
+            .get("onlineAccounting")
+            .and_then(|value| value.get(account))
     } else {
         config.get("accounts").and_then(|value| value.get(account))
     };
@@ -2267,8 +2473,8 @@ async fn post_pms_journals<C: Clock + Send + Sync + 'static>(
         }
         let mut lines = Vec::with_capacity(posting.lines.len());
         for line in &posting.lines {
-            let account_id =
-                pms_posting_account(&config, &line.account).ok_or_else(refund_provider_unavailable)?;
+            let account_id = pms_posting_account(&config, &line.account)
+                .ok_or_else(refund_provider_unavailable)?;
             lines.push(JournalLineInput {
                 account_id,
                 description: Some(posting.source.clone()),
@@ -2294,7 +2500,8 @@ async fn post_pms_journals<C: Clock + Send + Sync + 'static>(
             lines,
         };
         let journal_key = uuid::Uuid::new_v4().to_string();
-        let key = CommandKey::new(journal_key.clone()).map_err(|_| refund_provider_unavailable())?;
+        let key =
+            CommandKey::new(journal_key.clone()).map_err(|_| refund_provider_unavailable())?;
         let rules = embedded_currency_rules().map_err(|_| refund_provider_unavailable())?;
         let collation = FinanceCollation::english().map_err(|_| refund_provider_unavailable())?;
         let mut authority = PmsStripeRefundJournalAuthority {
@@ -2311,9 +2518,15 @@ async fn post_pms_journals<C: Clock + Send + Sync + 'static>(
                 &collation,
             )
             .map_err(pms_journal_error)?;
-            prepare_journal(&mut ports, finance_actor, &draft, &key, JournalStatus::Posted)
-                .await
-                .map_err(pms_journal_error)?
+            prepare_journal(
+                &mut ports,
+                finance_actor,
+                &draft,
+                &key,
+                JournalStatus::Posted,
+            )
+            .await
+            .map_err(pms_journal_error)?
         };
         PgJournalStore::new(
             finance_actor.holding_id.clone(),
@@ -2358,7 +2571,7 @@ async fn sync_pms_allocations<C: Clock + Send + Sync + 'static>(
     has_effects: bool,
 ) -> Result<(), BusinessError> {
     use erpx_pms_server::public::stripe_refund::{
-        PmsAllocationGuestData, PmsAllocationReceipt, plan_sync_allocations,
+        plan_sync_allocations, PmsAllocationGuestData, PmsAllocationReceipt,
     };
     if has_effects {
         let mut data: BTreeMap<String, PmsAllocationGuestData> = BTreeMap::new();
@@ -2388,22 +2601,21 @@ async fn sync_pms_allocations<C: Clock + Send + Sync + 'static>(
             if guest.invoice_id.is_none() && opening.is_empty() {
                 continue;
             }
-            let receipt_rows: Vec<(String, String)> =
-                sqlx::query_as::<_, (String, String)>(
-                    "SELECT COALESCE(finance_id,id),snapshot_json FROM pms_documents \
+            let receipt_rows: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
+                "SELECT COALESCE(finance_id,id),snapshot_json FROM pms_documents \
                      WHERE property_id=$1 AND guest_account_id=$2 \
                      AND (kind='receipt' OR (kind='opening' AND finance_id IS NOT NULL)) \
                      ORDER BY created_at,id",
-                )
-                .bind(property.id.as_str())
-                .bind(&guest.id)
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|_| refund_provider_unavailable())?;
+            )
+            .bind(property.id.as_str())
+            .bind(&guest.id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|_| refund_provider_unavailable())?;
             let mut receipts = Vec::with_capacity(receipt_rows.len());
             for (document_id, snapshot_json) in receipt_rows {
-                let snapshot: Value =
-                    serde_json::from_str(&snapshot_json).map_err(|_| refund_provider_unavailable())?;
+                let snapshot: Value = serde_json::from_str(&snapshot_json)
+                    .map_err(|_| refund_provider_unavailable())?;
                 let Some(source) = snapshot
                     .get("entries")
                     .and_then(Value::as_array)
@@ -2484,11 +2696,8 @@ async fn sync_pms_allocations<C: Clock + Send + Sync + 'static>(
     Ok(())
 }
 
-fn pms_record_tuple(
-    row: (String, String, i64, i64, String),
-) -> Result<PmsRecord, BusinessError> {
-    let data: Value =
-        serde_json::from_str(&row.4).map_err(|_| refund_provider_unavailable())?;
+fn pms_record_tuple(row: (String, String, i64, i64, String)) -> Result<PmsRecord, BusinessError> {
+    let data: Value = serde_json::from_str(&row.4).map_err(|_| refund_provider_unavailable())?;
     Ok(PmsRecord {
         id: row.0,
         kind: row.1,
@@ -2559,9 +2768,7 @@ async fn booking_allocation_facts(
             records.push(pms_record_tuple(row)?);
         }
     }
-    Ok(
-        erpx_pms_server::public::stripe_refund::PmsRefundAllocationFacts::from_records(&records),
-    )
+    Ok(erpx_pms_server::public::stripe_refund::PmsRefundAllocationFacts::from_records(&records))
 }
 
 /// Real Finance poster for booking-refund effects (TS `post`/`document`/
@@ -2717,14 +2924,13 @@ async fn post_booking_refund_effects<C: Clock + Send + Sync + 'static>(
         .execute(&mut *connection)
         .await
         .map_err(|_| refund_provider_unavailable())?;
-        let property_name: String = sqlx::query_scalar(
-            "SELECT name FROM pms_properties WHERE id=$1",
-        )
-        .bind(property.id.as_str())
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|_| refund_provider_unavailable())?
-        .ok_or_else(refund_provider_unavailable)?;
+        let property_name: String =
+            sqlx::query_scalar("SELECT name FROM pms_properties WHERE id=$1")
+                .bind(property.id.as_str())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| refund_provider_unavailable())?
+                .ok_or_else(refund_provider_unavailable)?;
         let snapshot = serde_json::json!({
             "property": {
                 "name": property_name,
@@ -3211,8 +3417,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         // for confirm :3412); the owner also exports the
                         // staff_booking_change dispatch over both.
                         if let Some(kind) = action.strip_suffix("-quote") {
-                            let mut repository =
-                                PgPmsBookingMailRepository::new(connection);
+                            let mut repository = PgPmsBookingMailRepository::new(connection);
                             // Missing items forwards Null; the owner
                             // parse_change_items refuses PMS_CHANGE_INPUT.
                             let raw = serde_json::json!({"items": items});
@@ -3237,8 +3442,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 )
                                 .into());
                             };
-                            let Some(token) =
-                                proposal_token.filter(|token| !token.is_empty())
+                            let Some(token) = proposal_token.filter(|token| !token.is_empty())
                             else {
                                 return Err(BusinessError::new(
                                     FailureKind::InvalidInput,
@@ -3247,9 +3451,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 )
                                 .into());
                             };
-                            let Some(cipher) =
-                                PmsBookingMailCipherImpl::from_env()
-                            else {
+                            let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
                                 return Err(unavailable().into());
                             };
                             let mut repository = CapturingBookingRepository::new(
@@ -3489,9 +3691,17 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let now = self.clock.now().get();
-        let status = booking_payment_status(&mut repository, &stripe, &cipher, &guard, &config, &token, now)
-            .await
-            .map_err(business)?;
+        let status = booking_payment_status(
+            &mut repository,
+            &stripe,
+            &cipher,
+            &guard,
+            &config,
+            &token,
+            now,
+        )
+        .await
+        .map_err(business)?;
         unit.commit().await.map_err(|_| unavailable())?;
         Ok(status)
     }
@@ -3650,9 +3860,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let mut repository = PgPmsBookingMailRepository::new(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let now = self.clock.now().get();
-        let quoted = public_change_quote(&mut repository, &guard, &config, &token, &kind, &raw, now)
-            .await
-            .map_err(business)?;
+        let quoted =
+            public_change_quote(&mut repository, &guard, &config, &token, &kind, &raw, now)
+                .await
+                .map_err(business)?;
         unit.commit().await.map_err(|_| unavailable())?;
         Ok(quoted)
     }
@@ -3925,29 +4136,27 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         // attaches nothing; the owner entitlement stub
                         // stays inert behind this gate.
                         let mode = pms_package_mode()?;
-                        let purchases_enforced =
-                            mode == PackageEnforcementMode::Enforced;
-                        let purchases =
-                            if mode == PackageEnforcementMode::Disabled {
-                                None
-                            } else {
-                                let catalogue = current_package_catalogue()?;
-                                let facts = PgCapabilityDecisionReader::new(
-                                    company.clone(),
-                                    connection,
-                                    &catalogue,
-                                )
-                                .facts()
-                                .await?;
-                                Some(purchased_accesses(
-                                    &catalogue,
-                                    &facts,
-                                    company.as_str(),
-                                    &PMS_PURCHASE_CAPABILITIES.map(str::to_owned),
-                                    mode,
-                                    TimestampMillis::new(now),
-                                )?)
-                            };
+                        let purchases_enforced = mode == PackageEnforcementMode::Enforced;
+                        let purchases = if mode == PackageEnforcementMode::Disabled {
+                            None
+                        } else {
+                            let catalogue = current_package_catalogue()?;
+                            let facts = PgCapabilityDecisionReader::new(
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .facts()
+                            .await?;
+                            Some(purchased_accesses(
+                                &catalogue,
+                                &facts,
+                                company.as_str(),
+                                &PMS_PURCHASE_CAPABILITIES.map(str::to_owned),
+                                mode,
+                                TimestampMillis::new(now),
+                            )?)
+                        };
                         if purchases
                             .as_ref()
                             .is_some_and(|accesses| !accesses["pms.front-desk"].history)
@@ -4001,12 +4210,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         // mirrors the owner resolution (property_id find,
                         // else first); the owner re-resolves on the
                         // workspace repository.
-                        let mut cross_owner = precompute_workspace_cross_owner(
-                            connection,
-                            &actor,
-                            selected.as_ref(),
-                        )
-                        .await?;
+                        let mut cross_owner =
+                            precompute_workspace_cross_owner(connection, &actor, selected.as_ref())
+                                .await?;
                         // Staff rows (TS `readAssignments`) precomputed on
                         // this connection before the repository borrows it,
                         // like cross-owner facts above. The owner asks for
@@ -4034,9 +4240,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let mut repository = PgPmsWorkspaceRead::new(connection);
                         let mut entitlement = PmsPurchasesEntitlement {
                             enforced: purchases_enforced,
-                            history_allowed: purchases.as_ref().is_some_and(
-                                |accesses| accesses["pms.front-desk"].history,
-                            ),
+                            history_allowed: purchases
+                                .as_ref()
+                                .is_some_and(|accesses| accesses["pms.front-desk"].history),
                         };
                         let data = pms_workspace(
                             &actor,
@@ -4059,10 +4265,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let mut data = data.workspace.value();
                         if let Some(accesses) = purchases.as_ref() {
                             if let Some(object) = data.as_object_mut() {
-                                object.insert(
-                                    "purchases".into(),
-                                    pms_purchases_value(accesses),
-                                );
+                                object.insert("purchases".into(), pms_purchases_value(accesses));
                             }
                         }
                         Ok(PmsHttpResponse {
@@ -4110,10 +4313,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         current.require_permission("pms.read")?;
                         let mut repository = PgPmsRefundRepository::new(connection);
                         let refund_context = repository
-                            .request_with_payment_context(
-                                &selection.request_id,
-                                company.as_str(),
-                            )
+                            .request_with_payment_context(&selection.request_id, company.as_str())
                             .await?
                             .ok_or_else(|| {
                                 BusinessError::new(
@@ -4273,8 +4473,8 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     now,
                                 )
                                 .await?;
-                                let property = pre_property
-                                    .ok_or_else(|| Error::from(unavailable()))?;
+                                let property =
+                                    pre_property.ok_or_else(|| Error::from(unavailable()))?;
                                 let request = repository
                                     .request(&outcome.result.id)
                                     .await?
@@ -4381,8 +4581,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     .ok_or_else(|| Error::from(unavailable()))?;
                                 let cipher = PmsBookingMailCipherImpl::from_env()
                                     .ok_or_else(|| Error::from(unavailable()))?;
-                                for ((property, _guest_ids, payment), (reservation_id, holding_slug)) in
-                                    jobs.iter().zip(queued.iter())
+                                for (
+                                    (property, _guest_ids, payment),
+                                    (reservation_id, holding_slug),
+                                ) in jobs.iter().zip(queued.iter())
                                 {
                                     if payment.reservation_id != *reservation_id
                                         || payment.holding_slug != *holding_slug
@@ -4465,9 +4667,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     now,
                                 )
                                 .await?;
-                                let property = pre_property
-                                    .ok_or_else(|| Error::from(unavailable()))?;
-                                let guest_ids = pre_guest.map(|guest| vec![guest]).unwrap_or_default();
+                                let property =
+                                    pre_property.ok_or_else(|| Error::from(unavailable()))?;
+                                let guest_ids =
+                                    pre_guest.map(|guest| vec![guest]).unwrap_or_default();
                                 drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
@@ -4606,10 +4809,8 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     "Payment not found",
                                 )
                             })?;
-                        let property = repository
-                            .property(&property_id)
-                            .await?
-                            .ok_or_else(|| {
+                        let property =
+                            repository.property(&property_id).await?.ok_or_else(|| {
                                 BusinessError::new(
                                     FailureKind::NotFound,
                                     "PMS_NOT_FOUND",
@@ -5278,12 +5479,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             )
             .await
     }
-    /// Apply one bare-workspace `reservation.create` command over PMS-owned
-    /// rows. The bare path carries no loopback work-context selectors, so
-    /// the authorizer-resolved current selection is authoritative and the
-    /// actor is built from it directly; `reservation_command` remains the
-    /// loopback variant that cross-checks supplied selectors.
-    pub async fn workspace_reservation_create(
+    /// Apply one bare-workspace reservation command (`reservation.create` /
+    /// `reservation.change` / `reservation.cancel`) over PMS-owned rows. The
+    /// bare path carries no loopback work-context selectors, so the
+    /// authorizer-resolved current selection is authoritative and the actor
+    /// is built from it directly; `reservation_command` remains the loopback
+    /// variant that cross-checks supplied selectors.
+    pub async fn workspace_reservation_command(
         &self,
         host: &str,
         proof: DeviceProof,
@@ -5295,6 +5497,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
+        let operation = command.operation().as_str();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -5320,17 +5523,20 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(connection, &company, operation, now).await?;
                         let selected = current.selection();
                         let assignment = selected.assignment();
                         let actor = PmsReservationActor {
-                            board: pms_actor(current)?,
+                            board,
                             assignment_id: assignment.id.as_str().to_owned(),
                             role: assignment.role.clone(),
                             revision: selected.revision(),
                             assignment_version: assignment.version,
                         };
                         let mut repository = PgPmsReservationRepository::new(connection);
-                        let now = clock.now().get();
                         let result =
                             pms_reservation(&actor, &key, &command, &mut repository, now).await?;
                         Ok(PmsReservationHttpResponse {
@@ -5338,6 +5544,380 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 .map_err(|_| Error::from(unavailable()))?,
                             context: context(current),
                         })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace guest-account/charge command over PMS-owned
+    /// rows (loopback sibling: `guest_account`).
+    pub async fn workspace_guest_account(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsGuestAccountCommand,
+    ) -> Result<PmsGuestAccountHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        let operation = command.operation().as_str();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsGuestAccountSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(connection, &company, operation, now).await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsGuestAccountActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsGuestAccountRepository::new(connection);
+                        let result =
+                            pms_guest_account(&actor, &key, &command, &mut repository, now).await?;
+                        Ok(PmsGuestAccountHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace stay-room command (loopback sibling:
+    /// `stay_room`). The entitlement stub stays inert; the purchase gate
+    /// above is the bare-path authority (decision D4).
+    pub async fn workspace_stay_room(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsStayRoomCommand,
+    ) -> Result<PmsStayRoomHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let operation = command.operation().as_str();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: "pms.frontdesk".into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsStayRoomSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission("pms.frontdesk")?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(connection, &company, operation, now).await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsStayRoomActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsStayRoomRepository::new(connection);
+                        let mut entitlement = PmsStayRoomEntitlementImpl;
+                        let result = pms_stay_room(
+                            &actor,
+                            &key,
+                            &command,
+                            &mut repository,
+                            &mut entitlement,
+                            now,
+                        )
+                        .await?;
+                        Ok(PmsStayRoomHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace room/housekeeping command (loopback sibling:
+    /// `room_command`). The TaskAssign assignee precompute is preserved
+    /// verbatim from the sibling, before the gates and repository borrow.
+    pub async fn workspace_room_command(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: erpx_pms_server::public::room_command::PmsRoomCommand,
+    ) -> Result<PmsRoomCommandHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        let operation = command.operation().as_str();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsRoomCommandSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let board = pms_actor(current)?;
+                        let now = clock.now().get();
+                        // Retained `readAssignments2`: the selected owner must be
+                        // a current assignment for this company/branch. The read
+                        // runs before the PMS repository borrows the connection
+                        // and stays inside the same serializable snapshot.
+                        let assignee_allowed = match &command.input {
+                            PmsRoomCommandInput::TaskAssign { assignee_id, .. } => {
+                                let branch = board.branch_id.as_deref().unwrap_or("");
+                                sqlx::query_scalar::<_, i32>(
+                                    "SELECT 1 FROM assignments \
+                                     WHERE user_id=$1 AND company_id=$2 AND revoked_at IS NULL \
+                                     AND valid_from<=$3 AND valid_until>$3 \
+                                     AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$4))",
+                                )
+                                .bind(assignee_id)
+                                .bind(&board.company_id)
+                                .bind(now)
+                                .bind(branch)
+                                .fetch_optional(&mut *connection)
+                                .await?
+                                .is_some()
+                            }
+                            _ => true,
+                        };
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        pms_workspace_purchase_gate(connection, &company, operation, now).await?;
+                        let actor = PmsRoomCommandActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsRoomCommandRepository::new(connection);
+                        let mut scope = PmsRoomAssigneeScope(assignee_allowed);
+                        let result = pms_room_command(
+                            &actor,
+                            &key,
+                            &command,
+                            &mut repository,
+                            &mut scope,
+                            now,
+                        )
+                        .await?;
+                        Ok(PmsRoomCommandHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace day-close command (loopback sibling:
+    /// `night_audit`). Guard precompute preserved verbatim from the sibling;
+    /// `night.step` decodes worker=false and the owner rejects it.
+    pub async fn workspace_night_audit(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsNightAuditCommand,
+    ) -> Result<PmsNightAuditHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        let operation = command.operation().as_str();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsNightAuditSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let board = pms_actor(current)?;
+                        let now = clock.now().get();
+                        // Guard facts are read on this connection before the
+                        // repository borrows it and stay inside the same
+                        // serializable snapshot; a failed precompute leaves
+                        // an empty guard that fails closed at the port.
+                        let mut guard = precompute_night_guard(connection, &board, &command).await;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        pms_workspace_purchase_gate(connection, &company, operation, now).await?;
+                        let actor = PmsNightAuditActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsNightAuditRepository::new(connection);
+                        let result = pms_night_audit(
+                            &actor,
+                            &key,
+                            &command,
+                            &mut repository,
+                            &mut guard,
+                            now,
+                        )
+                        .await?;
+                        Ok(PmsNightAuditHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Bare-path `charge.reverse` rejection. Execution stays with the
+    /// correction-review flow; after permission, branch and purchase gates
+    /// this service always refuses with the TS correction-required conflict.
+    /// The TS POS-entry pre-check (`PMS_POS_REVERSAL_REQUIRED`) is not
+    /// reproduced (decision D2); the command body is therefore not read.
+    pub async fn workspace_charge_reverse(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+    ) -> Result<PmsHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: "pms.approve".into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsGuestAccountSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission("pms.approve")?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            "charge.reverse",
+                            now,
+                        )
+                        .await?;
+                        Err(Error::from(BusinessError::new(
+                            FailureKind::Conflict,
+                            "PMS_CORRECTION_REQUEST_REQUIRED",
+                            "Request a charge correction and have another authorized person review it.",
+                        )))
                     })
                 },
             )
@@ -5732,23 +6312,127 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         Box::pin(async move {
             let (proof, mut selection) = self.context(request.headers)?;
             selection.mutation = true;
-            // Only `reservation.create` is flipped to the native staff
-            // reservation port; every other bare operation keeps the
-            // trait-default fail-closed response until its own flip.
-            if request.operation != "reservation.create" {
+            // TS order step 2 (application/pms.ts pmsCommand): the internal
+            // POS charge rejection fires before permission, purchases and
+            // branch gates. The bare path never executes ChargeImport.
+            if request.operation == "charge.import_pos" {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "PMS_INTERNAL_COMMAND",
+                    "Restaurant charges must come from a POS transaction",
+                ));
+            }
+            // No claimed native op binds attachments (TS binds them only for
+            // task.complete inside the same transaction, which no split
+            // native call reproduces — decision D6). Fail closed for every
+            // operation carrying attachmentSetIds instead of dropping them.
+            if pms_workspace_has_attachments(&request.command) {
                 return Err(BusinessError::new(
                     FailureKind::Unavailable,
                     "PMS_WORKSPACE_COMMAND_UNAVAILABLE",
                     "The native Hotel workspace command is unavailable.",
                 ));
             }
-            let command = workspace_reservation_create_command(&request.command)?;
             let key = CommandKey::new(request.idempotency_key)?;
-            let reply = self
-                .service
-                .workspace_reservation_create(request.host, proof, selection, key, command)
-                .await
-                .map_err(business)?;
+            let reply = match request.operation {
+                "reservation.create" | "reservation.change" | "reservation.cancel" => {
+                    let command =
+                        workspace_reservation_command(&request.command, request.operation)?;
+                    let reply = self
+                        .service
+                        .workspace_reservation_command(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "guest_account.create"
+                | "guest_account.update"
+                | "charge.add"
+                | "guest_account.adjustment"
+                | "guest_account.transfer" => {
+                    let command = decode_guest_account_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    debug_assert!(command.operation() != PmsGuestAccountOperation::ChargeImport);
+                    let reply = self.service
+                        .workspace_guest_account(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "stay.assign" | "stay.move" => {
+                    let command = decode_stay_room_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self.service
+                        .workspace_stay_room(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "room_type.save" | "room.save" | "room.dnd" | "room.observe" | "task.create"
+                | "task.assign" | "task.start" | "task.complete" | "task.inspect"
+                | "maintenance.open" | "maintenance.close" | "block.create" | "block.release" => {
+                    let command = decode_room_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self.service
+                        .workspace_room_command(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "night.start" | "night.resume" | "night.step" => {
+                    // night.step decodes worker:false; the owner rejects it
+                    // with PMS_WORKER_ONLY on the bare path exactly as on the
+                    // loopback subpath.
+                    let command = decode_night_audit_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self.service
+                        .workspace_night_audit(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "charge.reverse" => {
+                    let reply = self
+                    .service
+                    .workspace_charge_reverse(request.host, proof, selection)
+                    .await
+                    .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                },
+                _ => {
+                    return Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "PMS_WORKSPACE_COMMAND_UNAVAILABLE",
+                        "The native Hotel workspace command is unavailable.",
+                    ));
+                }
+            };
             Ok(PmsHttpResponse {
                 data: reply.data,
                 context: reply.context,
@@ -5764,7 +6448,12 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
             let (proof, selection) = self.context(request.headers)?;
             let context_selection = request.selection.clone();
             self.service
-                .refund_context(request.host, proof, move || Ok(selection), context_selection)
+                .refund_context(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    context_selection,
+                )
                 .await
                 .map_err(business)
         })
@@ -5821,30 +6510,23 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         .await
                         .map_err(business)
                 }
-                "approve" => {
-                    self.service
-                        .stripe_refund_approve(
-                            request.host,
-                            proof,
-                            selection,
-                            request.payment_id,
-                        )
-                        .await
-                        .map_err(business)
-                }
-                "recover" => {
-                    self.service
-                        .stripe_refund_recover(
-                            request.host,
-                            proof,
-                            selection,
-                            request.payment_id,
-                            request.reason,
-                            request.payer_email,
-                        )
-                        .await
-                        .map_err(business)
-                }
+                "approve" => self
+                    .service
+                    .stripe_refund_approve(request.host, proof, selection, request.payment_id)
+                    .await
+                    .map_err(business),
+                "recover" => self
+                    .service
+                    .stripe_refund_recover(
+                        request.host,
+                        proof,
+                        selection,
+                        request.payment_id,
+                        request.reason,
+                        request.payer_email,
+                    )
+                    .await
+                    .map_err(business),
                 _ => Err(BusinessError::new(
                     FailureKind::Unavailable,
                     "PMS_STRIPE_REFUND_UNAVAILABLE",
@@ -5902,9 +6584,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                     "proposal": quoted.proposal,
                     "token": quoted.token,
                 }),
-                StaffBookingChangeOutcome::Confirm(confirmed) => {
-                    booking_response_data(&confirmed)
-                }
+                StaffBookingChangeOutcome::Confirm(confirmed) => booking_response_data(&confirmed),
             };
             Ok(PmsHttpResponse {
                 data,
@@ -6067,7 +6747,10 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                     .map(Value::String)
                     .unwrap_or(Value::Null),
             );
-            data.insert("attemptToken".to_owned(), Value::String(status.attempt_token));
+            data.insert(
+                "attemptToken".to_owned(),
+                Value::String(status.attempt_token),
+            );
             data.insert("expiresAt".to_owned(), serde_json::json!(status.expires_at));
             if let Some(token) = status.management_token {
                 data.insert("managementToken".to_owned(), Value::String(token));
@@ -6168,11 +6851,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
             // router presented the bounded management token.
             let quoted = self
                 .service
-                .public_change_quote(
-                    request.token.clone(),
-                    request.kind.to_owned(),
-                    request.raw,
-                )
+                .public_change_quote(request.token.clone(), request.kind.to_owned(), request.raw)
                 .await?;
             Ok(PmsHttpResponse {
                 data: serde_json::json!({
@@ -6235,7 +6914,10 @@ fn booking_response_data(response: &PublicBookingResponse) -> Value {
         data.insert("managementToken".to_owned(), Value::String(token.clone()));
     }
     if let Some(attempt_token) = &response.attempt_token {
-        data.insert("attemptToken".to_owned(), Value::String(attempt_token.clone()));
+        data.insert(
+            "attemptToken".to_owned(),
+            Value::String(attempt_token.clone()),
+        );
         data.insert(
             "checkoutUrl".to_owned(),
             response
@@ -6256,10 +6938,14 @@ fn booking_response_data(response: &PublicBookingResponse) -> Value {
 /// propertyId, expectedVersion, input}`) onto the staff reservation port
 /// input. Field shapes mirror the retained TS engine input; presence and
 /// bounds are re-validated by the domain command before execution.
-fn workspace_reservation_create_command(
+fn workspace_reservation_command(
     command: &Value,
+    operation_text: &str,
 ) -> Result<PmsReservationCommand, BusinessError> {
-    fn req_str(object: &serde_json::Map<String, Value>, key: &str) -> Result<String, BusinessError> {
+    fn req_str(
+        object: &serde_json::Map<String, Value>,
+        key: &str,
+    ) -> Result<String, BusinessError> {
         object
             .get(key)
             .and_then(Value::as_str)
@@ -6288,83 +6974,177 @@ fn workspace_reservation_create_command(
             .and_then(Value::as_i64)
             .ok_or_else(reservation_invalid)
     }
+    fn opt_int(
+        object: &serde_json::Map<String, Value>,
+        key: &str,
+    ) -> Result<Option<i64>, BusinessError> {
+        match object.get(key) {
+            None => Ok(None),
+            Some(value) => value.as_i64().map(Some).ok_or_else(reservation_invalid),
+        }
+    }
+    fn reservation_lines(
+        input: &serde_json::Map<String, Value>,
+    ) -> Result<Vec<PmsReservationLine>, BusinessError> {
+        let room_values = input
+            .get("rooms")
+            .and_then(Value::as_array)
+            .ok_or_else(reservation_invalid)?;
+        let mut rooms = Vec::with_capacity(room_values.len());
+        for value in room_values {
+            let room = value.as_object().ok_or_else(reservation_invalid)?;
+            let child_ages = match room.get("childAges") {
+                None => Vec::new(),
+                Some(Value::Array(ages)) => {
+                    let mut parsed = Vec::with_capacity(ages.len());
+                    for age in ages {
+                        parsed.push(age.as_i64().ok_or_else(reservation_invalid)?);
+                    }
+                    parsed
+                }
+                Some(_) => return Err(reservation_invalid()),
+            };
+            let quantity = match room.get("quantity") {
+                None => 1,
+                Some(value) => value.as_i64().ok_or_else(reservation_invalid)?,
+            };
+            rooms.push(PmsReservationLine {
+                type_id: req_str(room, "typeId")?,
+                rate_id: req_str(room, "rateId")?,
+                arrival: req_str(room, "arrival")?,
+                departure: req_str(room, "departure")?,
+                adults: req_int(room, "adults")?,
+                child_ages,
+                quantity,
+            });
+        }
+        Ok(rooms)
+    }
     let root = command.as_object().ok_or_else(reservation_invalid)?;
-    if root.get("operation").and_then(Value::as_str) != Some("reservation.create") {
+    if root.get("operation").and_then(Value::as_str) != Some(operation_text) {
         return Err(reservation_invalid());
     }
     let input = root
         .get("input")
         .and_then(Value::as_object)
         .ok_or_else(reservation_invalid)?;
-    let guest = match input.get("guest") {
-        None => None,
-        Some(value) => {
-            let guest = value.as_object().ok_or_else(reservation_invalid)?;
-            Some(PmsReservationGuestInput {
-                name: req_str(guest, "name")?,
-                email: req_str(guest, "email")?,
-                phone: req_str(guest, "phone")?,
+    let operation =
+        PmsReservationOperation::parse(operation_text).ok_or_else(reservation_invalid)?;
+    let input_value = match operation {
+        PmsReservationOperation::Create => {
+            let guest = match input.get("guest") {
+                None => None,
+                Some(value) => {
+                    let guest = value.as_object().ok_or_else(reservation_invalid)?;
+                    Some(PmsReservationGuestInput {
+                        name: req_str(guest, "name")?,
+                        email: req_str(guest, "email")?,
+                        phone: req_str(guest, "phone")?,
+                    })
+                }
+            };
+            PmsReservationCommandInput::Create(PmsReservationCreateInput {
+                guest_id: opt_string(input, "guestId")?,
+                guest,
+                source: req_str(input, "source")?,
+                campaign_code: opt_text(input, "campaignCode")?,
+                external_ref: opt_text(input, "externalRef")?,
+                group_name: opt_text(input, "groupName")?,
+                notes: opt_text(input, "notes")?,
+                block_id: opt_text(input, "blockId")?,
+                quote: opt_string(input, "quote")?,
+                payment_pending: match input.get("paymentPending") {
+                    None => false,
+                    Some(Value::Bool(value)) => *value,
+                    Some(_) => return Err(reservation_invalid()),
+                },
+                currency: opt_string(input, "currency")?,
+                rooms: reservation_lines(input)?,
+            })
+        }
+        PmsReservationOperation::Change => {
+            PmsReservationCommandInput::Change(PmsReservationChangeInput {
+                reservation_id: req_str(input, "reservationId")
+                    .or_else(|_| req_str(input, "id"))?,
+                expected_reservation_version: opt_int(input, "expectedReservationVersion")?,
+                reason: opt_text(input, "reason")?,
+                notes: opt_string(input, "notes")?,
+                group_name: opt_string(input, "groupName")?,
+                campaign_code: opt_string(input, "campaignCode")?,
+                rooms: reservation_lines(input)?,
+            })
+        }
+        PmsReservationOperation::Cancel => {
+            PmsReservationCommandInput::Cancel(PmsReservationCancelInput {
+                reservation_id: req_str(input, "id")
+                    .or_else(|_| req_str(input, "reservationId"))?,
+                expected_reservation_version: opt_int(input, "expectedReservationVersion")?,
+                reason: opt_text(input, "reason")?,
+                // TS engine defaults fee to 0 and posts a fee charge for
+                // fee != 0; the owner refuses fee > 0 (decision D1).
+                fee: opt_int(input, "fee")?.unwrap_or(0),
             })
         }
     };
-    let room_values = input
-        .get("rooms")
-        .and_then(Value::as_array)
-        .ok_or_else(reservation_invalid)?;
-    let mut rooms = Vec::with_capacity(room_values.len());
-    for value in room_values {
-        let room = value.as_object().ok_or_else(reservation_invalid)?;
-        let child_ages = match room.get("childAges") {
-            None => Vec::new(),
-            Some(Value::Array(ages)) => {
-                let mut parsed = Vec::with_capacity(ages.len());
-                for age in ages {
-                    parsed.push(age.as_i64().ok_or_else(reservation_invalid)?);
-                }
-                parsed
-            }
-            Some(_) => return Err(reservation_invalid()),
-        };
-        let quantity = match room.get("quantity") {
-            None => 1,
-            Some(value) => value.as_i64().ok_or_else(reservation_invalid)?,
-        };
-        rooms.push(PmsReservationLine {
-            type_id: req_str(room, "typeId")?,
-            rate_id: req_str(room, "rateId")?,
-            arrival: req_str(room, "arrival")?,
-            departure: req_str(room, "departure")?,
-            adults: req_int(room, "adults")?,
-            child_ages,
-            quantity,
-        });
-    }
     let mut command = PmsReservationCommand {
-        operation: PmsReservationOperation::Create,
+        operation,
         property_id: req_str(root, "propertyId")?,
         expected_version: req_int(root, "expectedVersion")?,
-        input: PmsReservationCommandInput::Create(PmsReservationCreateInput {
-            guest_id: opt_string(input, "guestId")?,
-            guest,
-            source: req_str(input, "source")?,
-            campaign_code: opt_text(input, "campaignCode")?,
-            external_ref: opt_text(input, "externalRef")?,
-            group_name: opt_text(input, "groupName")?,
-            notes: opt_text(input, "notes")?,
-            block_id: opt_text(input, "blockId")?,
-            quote: opt_string(input, "quote")?,
-            payment_pending: match input.get("paymentPending") {
-                None => false,
-                Some(Value::Bool(value)) => *value,
-                Some(_) => return Err(reservation_invalid()),
-            },
-            currency: opt_string(input, "currency")?,
-            rooms,
-        }),
+        input: input_value,
     };
     command.normalize();
     command.validate()?;
     Ok(command)
+}
+
+/// Flatten one bare workspace command ({operation,propertyId,expectedVersion,
+/// input}) into the flat body its loopback subpath decoder expects (TS
+/// precedent nativePmsGuestAccountBody). Engine inputs name their target
+/// `id`; flat bodies name it per family, and every flat body is
+/// deny_unknown_fields without an `id` field — so a consumed `id` alias is
+/// removed, never copied. Aliases (engine schema -> flat field):
+/// stay.assign/move id->stayId; room_type.save id->typeId;
+/// room.save/room.dnd/room.observe id->roomId;
+/// task.assign/start/complete/inspect id->taskId;
+/// maintenance.close/block.release id->blockId;
+/// guest_account.transfer id->entryId. night.resume/step keep `id` (their
+/// flat bodies name it `id`). Non-object input flattens to {} so the family
+/// decoder emits its own invalid code for missing required fields.
+fn workspace_flat_command(command: &Value, operation: &str) -> Value {
+    let root = command.as_object();
+    let input = root
+        .and_then(|object| object.get("input"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut flat = input;
+    let alias = match operation {
+        "stay.assign" | "stay.move" => Some("stayId"),
+        "room_type.save" => Some("typeId"),
+        "room.save" | "room.dnd" | "room.observe" => Some("roomId"),
+        "task.assign" | "task.start" | "task.complete" | "task.inspect" => Some("taskId"),
+        "maintenance.close" | "block.release" => Some("blockId"),
+        "guest_account.transfer" => Some("entryId"),
+        _ => None,
+    };
+    if let Some(field) = alias {
+        if !flat.contains_key(field) {
+            if let Some(id) = flat.get("id").cloned() {
+                flat.insert(field.to_owned(), id);
+            }
+        }
+        flat.remove("id");
+    }
+    if let Some(root) = root {
+        if let Some(value) = root.get("propertyId") {
+            flat.insert("propertyId".to_owned(), value.clone());
+        }
+        if let Some(value) = root.get("expectedVersion") {
+            flat.insert("expectedVersion".to_owned(), value.clone());
+        }
+    }
+    flat.insert("operation".to_owned(), Value::String(operation.to_owned()));
+    Value::Object(flat)
 }
 
 pub struct PmsPaymentStatusBackend<C> {
@@ -6379,7 +7159,11 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         service: Arc<PmsService<C>>,
     ) -> Self {
-        Self { policy, scopes, service }
+        Self {
+            policy,
+            scopes,
+            service,
+        }
     }
 
     fn context(
@@ -6404,9 +7188,7 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusBackend<C> {
     }
 }
 
-impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend
-    for PmsPaymentStatusBackend<C>
-{
+impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsPaymentStatusBackend<C> {
     fn status<'a>(
         &'a self,
         request: PmsPaymentStatusRequest<'a>,

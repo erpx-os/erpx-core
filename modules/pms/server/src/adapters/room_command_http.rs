@@ -508,7 +508,7 @@ struct BlockCreateBody {
     quantity: i64,
 }
 
-fn decode_command(value: serde_json::Value) -> Result<PmsRoomCommand, BusinessError> {
+pub fn decode_command(value: serde_json::Value) -> Result<PmsRoomCommand, BusinessError> {
     let operation = value
         .get("operation")
         .and_then(serde_json::Value::as_str)

@@ -383,7 +383,7 @@ struct StepBody {
     id: String,
 }
 
-fn decode_command(value: serde_json::Value) -> Result<PmsNightAuditCommand, BusinessError> {
+pub fn decode_command(value: serde_json::Value) -> Result<PmsNightAuditCommand, BusinessError> {
     let operation = value
         .get("operation")
         .and_then(serde_json::Value::as_str)

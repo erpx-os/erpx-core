@@ -4,7 +4,7 @@
 pub use crate::adapters::room_command_http::{
     PmsRoomCommandHttpBackend, PmsRoomCommandHttpCommandRequest, PmsRoomCommandHttpContext,
     PmsRoomCommandHttpFuture, PmsRoomCommandHttpResponse, PmsRoomCommandHttpTarget,
-    pms_room_command_router,
+    decode_command as decode_room_command, pms_room_command_router,
 };
 pub use crate::adapters::room_command_postgres::{
     PgPmsRoomCommandRepository, lock_room_command_sources,

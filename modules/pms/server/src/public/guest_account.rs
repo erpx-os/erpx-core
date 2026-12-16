@@ -6,7 +6,7 @@
 pub use crate::adapters::guest_account_http::{
     PmsGuestAccountHttpBackend, PmsGuestAccountHttpCommandRequest, PmsGuestAccountHttpContext,
     PmsGuestAccountHttpFuture, PmsGuestAccountHttpResponse, PmsGuestAccountHttpTarget,
-    pms_guest_account_router,
+    decode_command as decode_guest_account_command, pms_guest_account_router,
 };
 pub use crate::adapters::guest_account_postgres::{
     PgPmsGuestAccountRepository, lock_guest_account_sources,
