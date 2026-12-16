@@ -386,22 +386,110 @@ fn http_list_scenarios_parse_page() {
 }
 
 #[test]
-fn http_get_records_are_unavailable_without_call() {
-    let rec = Rec::new(200, "{}");
+fn http_get_spec_derives_record_from_list() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[{"id":"l1"},{"id":"l2"}],"operations":[{"id":"o1"}]},{"id":"spec2","name":"Widget B","mode":"make","output_product_id":"prod2","batch_quantity_milli":2500,"expected_yield_bps":9000,"status":"draft","version":1,"lines":[],"operations":[]}]},"context":{}}"#,
+    );
     let port = http(rec.clone());
-    let err = run(port.get_spec("spec1")).expect_err("spec record must be unavailable");
+    let found = run(port.get_spec("spec2")).expect("spec record");
+    let spec = found.expect("picked spec must be present");
+    assert_eq!(spec.id, "spec2");
+    assert_eq!(spec.name, "Widget B");
+    assert_eq!(spec.output_product_id, "prod2");
+    assert_eq!(spec.batch_quantity_milli, 2_500);
+    assert_eq!(spec.state, "draft");
+    assert_eq!(spec.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_get_scenario_derives_record_from_workspace() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[{"id":"s1"}]}],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let found = run(port.get_scenario("scn1")).expect("scenario record");
+    let scenario = found.expect("picked scenario must be present");
+    assert_eq!(scenario.id, "scn1");
+    assert_eq!(scenario.specification_id, "spec1");
+    assert_eq!(scenario.specification_version, 3);
+    assert_eq!(scenario.demand_quantity_milli, 25_000);
+    assert_eq!(scenario.due_date, "2026-09-01");
+    assert_eq!(scenario.capacity_minutes, 480);
+    assert_eq!(scenario.state, "calculated");
+    assert_eq!(scenario.shortage_count, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+    );
+}
+
+#[test]
+fn http_get_records_missing_id_is_none() {
+    let spec_port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[],"operations":[]}]},"context":{}}"#,
+    ));
+    assert_eq!(run(spec_port.get_spec("gone")).expect("missing spec"), None);
+    let scenario_port = http(Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(scenario_port.get_scenario("gone")).expect("missing scenario"),
+        None
+    );
+    let not_found_port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(not_found_port.get_spec("gone")).expect("list 404 spec"),
+        None
+    );
+    let not_found_port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(not_found_port.get_scenario("gone")).expect("list 404 scenario"),
+        None
+    );
+}
+
+#[test]
+fn http_get_records_transport_failure_is_error() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_spec("spec1")).expect_err("spec transport must fail");
     assert_eq!(
         err,
-        ManufacturingError::Unavailable("specification record is not available".to_owned())
+        ManufacturingError::Unavailable("connection refused".to_owned())
     );
-    let err = run(port.get_scenario("scn1")).expect_err("scenario record must be unavailable");
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_scenario("scn1")).expect_err("scenario transport must fail");
     assert_eq!(
         err,
-        ManufacturingError::Unavailable(
-            "planning scenario record is not available".to_owned()
-        )
+        ManufacturingError::Unavailable("connection refused".to_owned())
     );
-    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"UNAVAILABLE","message":"Reload the current BOM."}}"#,
+    ));
+    let err = run(port.get_spec("spec1")).expect_err("spec 503 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("Reload the current BOM.".to_owned())
+    );
 }
 
 #[test]

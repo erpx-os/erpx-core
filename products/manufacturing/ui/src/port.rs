@@ -293,9 +293,11 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>> {
         Box::pin(async move {
             self.check_record(id, "specification id is required")?;
-            Err(ManufacturingError::Unavailable(
-                "specification record is not available".into(),
-            ))
+            match self.list_specs().await {
+                Ok(page) => Ok(page.items.into_iter().find(|spec| spec.id == id)),
+                Err(ManufacturingError::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            }
         })
     }
 
@@ -315,9 +317,11 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>> {
         Box::pin(async move {
             self.check_record(id, "planning scenario id is required")?;
-            Err(ManufacturingError::Unavailable(
-                "planning scenario record is not available".into(),
-            ))
+            match self.list_scenarios().await {
+                Ok(page) => Ok(page.items.into_iter().find(|scenario| scenario.id == id)),
+                Err(ManufacturingError::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            }
         })
     }
 }
