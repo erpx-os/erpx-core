@@ -10000,17 +10000,17 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50898,
+    "revision": 50904,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
-      "runId": "run-20261216-muse-lead-r18",
+      "runId": "run-20261216-muse-lead-r19",
       "agentId": "muse-lead",
-      "startedAt": "2026-12-16T03:35:06.837Z",
-      "heartbeatAt": "2026-12-16T06:11:53.966Z",
-      "expiresAt": "2026-12-16T06:41:53.966Z",
-      "generation": 366,
-      "tokenHash": "953f96efb0808ae9f066060766b9088d6e16e74f1d5bd424ca408fd31ab2aab7"
+      "startedAt": "2026-12-16T06:52:04.288Z",
+      "heartbeatAt": "2026-12-16T06:52:04.288Z",
+      "expiresAt": "2026-12-16T07:22:04.289Z",
+      "generation": 367,
+      "tokenHash": "fbb52c01daf0749b2ba93be8fff091a131233f8febb81af945e4c212762c8811"
     },
     "coordinationPolicy": {
       "updatedAt": "2026-12-12T18:01:06.328Z",
@@ -304258,21 +304258,14 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T03:36:26.954Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
+        "lastPushedSha": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
         "checks": [
           {
             "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-legal-server --lib legal",
@@ -304285,17 +304278,51 @@
             "result": "passed",
             "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
             "evidence": "16 passed via scratch vitest config; catalogue registration owed by lead"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-legal-server --lib legal",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-legal/REPORT.md: 319 passed"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/legal/legal-catchall-route-gone.test.ts tests/unit/legal/legal-application.test.ts tests/integration/legal/legal-approval-writers.test.ts",
+            "result": "passed",
+            "sourceSha": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
+            "evidence": "80 passed at lead integration (route-gone suite catalogued legal.native-legal-route-gone.unit)"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-platform-composition --features private-development-api,existing-business,business-http,files-scan-worker -p erpx-legal-server",
+            "result": "passed",
+            "sourceSha": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
+            "evidence": "WT check green at lead (EXIT=0); staged-tree keep-going errors only pre-existing people-payroll explorer residue (2x native_r3_explorer_detail), zero errors from legal delta"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
+            "evidence": "git ls-tree .ts census under modules/legal/server/src identical at base 1790b5e1e7 and bind 83728b5868 (163 files; deletions were TS route handler + lib/native-legal in ui/app layers)",
+            "before": 163,
+            "after": 163,
+            "residual": [
+              {
+                "path": "modules/legal/server/src/**/*.ts (remaining TS statements)",
+                "writes": 163,
+                "removalTaskId": "retire.legal.residual-statements",
+                "removalCondition": "Native Legal owner ports replace the remaining TypeScript statements in modules/legal/server/src (service/use-case TS retained for presenter + jobs consumers), then delete the statements and package exports once no TS caller remains; retire.legal.residual-statements owns the tail."
+              }
+            ]
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
+          "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:07:45.902Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "Lead composition fragment/lock plan route mounts 5 remaining sync SEL sites (access visibility, runtime-gate predicate, record-purchases, r29 sources, native-legal-lock) like fam27 read/guard/write; or reassign to retire.legal.residual. Dead listClause cut committed (W129)."
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Owner-side done, 319 cargo + 16 vitest pass (REPORT r18-legal). Lead: composition mounts/bindings (Files upload ports), exact missing pins table, catalogue-register route-gone suite, rewrite 3 handler-importing tests, delete handler+re-export+lib/native-legal, stamp+commit+push."
         },
         "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-20",
@@ -304308,7 +304335,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Owner-side done, 319 cargo + 16 vitest pass (REPORT r18-legal). Lead: composition mounts/bindings (Files upload ports), exact missing pins table, catalogue-register route-gone suite, rewrite 3 handler-importing tests, delete handler+re-export+lib/native-legal, stamp+commit+push."
+        "nextAction": "legal migrated 244/248 (bind 83728b5868, register 82c931d95d); waivers W-SOURCES/W-UPLOAD-STAGING/W-REFERENCES/W-WAVE3/W-PARITY stand; next family technology wiring"
       },
       {
         "goalId": "G4",
@@ -496938,12 +496965,12 @@
         "requiredPorts": [],
         "status": "in_progress",
         "claim": {
-          "runId": "run-20261216-muse-lead-r18",
+          "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T03:36:23.527Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
+          "claimedAt": "2026-12-16T06:52:10.035Z",
+          "heartbeatAt": "2026-12-16T06:52:10.035Z",
+          "expiresAt": "2026-12-16T07:22:10.035Z",
+          "generation": 367
         },
         "baseSha": null,
         "implementedCommit": null,
@@ -496959,12 +496986,12 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261215-muse-lead-r12",
-          "agentId": "r16w09",
-          "at": "2026-12-15T13:12:09.403Z",
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
           "previousStatus": "in_progress",
-          "reason": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
-          "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "R2 package received (REPORT-R2.md, cargo check finance-server pass); R3 worker main/r18-finance-r3/16 spawned for remaining owner gaps; lead restore 19 DG POST families from HEAD + composition binds + pins at finance integration"
         },
         "scopeRefinementRequired": false,
         "id": "impl.r16w09.finance-catchall",
@@ -497273,14 +497300,14 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "ready_for_integration",
+        "status": "integrating",
         "claim": {
-          "runId": "run-20261216-muse-lead-r18",
+          "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T03:36:26.077Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
+          "claimedAt": "2026-12-16T06:52:10.969Z",
+          "heartbeatAt": "2026-12-16T06:52:10.969Z",
+          "expiresAt": "2026-12-16T07:22:10.969Z",
+          "generation": 367
         },
         "baseSha": null,
         "implementedCommit": null,
@@ -497296,12 +497323,12 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261215-muse-lead-r12",
-          "agentId": "r16w16",
-          "at": "2026-12-15T13:12:09.403Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
-          "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Owner executors done (REPORT r18-technology). Lead: composition wiring of fail-closed arms, evidence PDA mount/admission + files generic prepare, organization PDA alias, PP public registry exports, base GET technology pin, register/gateway sync, TS deletions, stamp."
         },
         "scopeRefinementRequired": false,
         "id": "impl.r16w16.technology-catchall",
@@ -497515,14 +497542,14 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "ready_for_integration",
+        "status": "integrating",
         "claim": {
-          "runId": "run-20261216-muse-lead-r18",
+          "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T03:36:28.668Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
+          "claimedAt": "2026-12-16T06:52:11.897Z",
+          "heartbeatAt": "2026-12-16T06:52:11.897Z",
+          "expiresAt": "2026-12-16T07:22:11.897Z",
+          "generation": 367
         },
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
         "implementedCommit": null,
@@ -497538,12 +497565,12 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261215-muse-lead-r12",
-          "agentId": "r16w22",
-          "at": "2026-12-15T13:12:09.403Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
-          "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Census+design complete (S0-S7 plan, blocks B1-B8, REPORT r18-front). Lead: add S-slice tasks per REPORT; front impl train after pms/explorer/people per goal order."
         },
         "scopeRefinementRequired": false,
         "id": "impl.r16w22.front-catchall",
@@ -501251,21 +501278,21 @@
           "census:people-catchall"
         ],
         "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T04:29:05.446Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "handoff": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Prep spec delivered REPORT.md (484 lines) in .scratch/dev/lanes/r18-prep-people/; people integration after explorer-detail terminal; Table D owner lanes/waivers + Table A/B mounts/pins lead-side"
+        },
         "deliverables": [
           ".scratch/dev/lanes/r18-prep-people/REPORT.md"
         ],
@@ -501290,21 +501317,21 @@
           "census:finance-pins"
         ],
         "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T04:29:06.310Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "handoff": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Prep delivered; see lane REPORT.md + drafts; lead integrates serially at family turn (pos now, finance/front later)"
+        },
         "deliverables": [
           ".scratch/dev/lanes/r18-prep-finance/REPORT.md"
         ],
@@ -501329,21 +501356,21 @@
           "census:explorer-bind"
         ],
         "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T04:29:07.200Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "handoff": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Prep delivered; see lane REPORT.md; lead integrates serially at family turn"
+        },
         "deliverables": [
           ".scratch/dev/lanes/r18-prep-explorer/REPORT.md"
         ],
@@ -501368,21 +501395,21 @@
           "census:front-pos-pms"
         ],
         "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T04:29:08.082Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "handoff": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Prep delivered; see lane REPORT.md + drafts; lead integrates serially at family turn (pos now, finance/front later)"
+        },
         "deliverables": [
           ".scratch/dev/lanes/r18-prep-front-a/REPORT.md"
         ],
@@ -501407,21 +501434,21 @@
           "census:front-rest"
         ],
         "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T04:29:08.934Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "handoff": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Prep delivered; see lane REPORT.md; lead integrates serially at family turn"
+        },
         "deliverables": [
           ".scratch/dev/lanes/r18-prep-front-b/REPORT.md"
         ],
@@ -501446,21 +501473,21 @@
           "census:pos-oauth-images"
         ],
         "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T04:29:09.829Z",
-          "heartbeatAt": "2026-12-16T06:11:53.966Z",
-          "expiresAt": "2026-12-16T06:41:53.966Z",
-          "generation": 366
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "handoff": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "at": "2026-12-16T06:52:04.288Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "nextAction": "Prep delivered; see lane REPORT.md + drafts; lead integrates serially at family turn (pos now, finance/front later)"
+        },
         "deliverables": [
           ".scratch/dev/lanes/r18-prep-pos/REPORT.md"
         ],
@@ -501475,20 +501502,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 4015,
-      "migratedPackets": 3707,
+      "migratedPackets": 3708,
       "statusCounts": {
         "pending": 1,
         "in_progress": 1,
-        "ready_for_integration": 33,
-        "integrating": 0,
-        "migrated": 3707,
+        "ready_for_integration": 30,
+        "integrating": 2,
+        "migrated": 3708,
         "blocked": 273,
         "deferred": 0,
         "done": 0
       }
     },
-    "lastCoordinatorGeneration": 366,
-    "updatedAt": "2026-12-16T06:11:55.849Z",
+    "lastCoordinatorGeneration": 367,
+    "updatedAt": "2026-12-16T07:04:47.251Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
@@ -501524,10 +501551,10 @@
       }
     },
     "lastRecovery": {
-      "previousRunId": "run-20261216-muse-lead-r17",
-      "runId": "run-20261216-muse-lead-r18",
-      "at": "2026-12-16T03:35:06.838Z",
-      "reason": "Operator goal G4/G3 takeover (session bay-dione): inspected branch==origin codex/rust-backend-migration at 1790b5e1e7, dirty 1102 entries (161 D/737 M/204 untracked) preserved unmodified as fleet WIP; HEAD register 239/248 retired vs WT draft 226/22 stale; ledger validate passed, activeTasks=0, ready=24; previous run run-20261216-muse-lead-r17 lease expired 2026-12-15T22:27Z with no heartbeat, process, or peer session; retained TS consumers unchanged (platform/runtime jobs.ts/postgres.ts untouched); next action: reconcile register to HEAD, bind+claim tasks for 9 remaining handlers, close pms first then per-family",
+      "previousRunId": "run-20261216-muse-lead-r18",
+      "runId": "run-20261216-muse-lead-r19",
+      "at": "2026-12-16T06:52:04.289Z",
+      "reason": "r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
       "wipReviewed": true,
       "previousRunStopped": true
     },
