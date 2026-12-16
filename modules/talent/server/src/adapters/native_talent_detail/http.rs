@@ -457,6 +457,47 @@ mod tests {
         assert_eq!(body["error"]["code"], "TALENT_APPLICATION_NOT_FOUND");
     }
 
+    fn bare_request(host: &str, id: &str, headers: &str) -> String {
+        format!(
+            "GET /api/v1/holdings/acme/talent/applications/{id}/detail HTTP/1.1\r\n\
+             Host: {host}\r\nAccept: application/json\r\nConnection: close\r\n{headers}\r\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn missing_company_fails_closed() {
+        let (port, server) = serve_probe().await;
+        let (status, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            bare_request(
+                "acme.example.test",
+                "app-1",
+                "x-erpx-context-actor: user-1\r\n",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "TALENT_DETAIL_INVALID");
+    }
+
+    #[tokio::test]
+    async fn missing_actor_fails_closed() {
+        let (port, server) = serve_probe().await;
+        let (status, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            bare_request(
+                "acme.example.test",
+                "app-1",
+                "x-erpx-context-company: company-1\r\n",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "TALENT_DETAIL_INVALID");
+    }
+
     #[test]
     fn configuration_requires_exact_distinct_holdings() {
         let probe = Arc::new(Probe { purchases: None });

@@ -448,6 +448,8 @@ pub mod talent;
 #[cfg(feature = "existing-business")]
 pub mod talent_lifecycle;
 #[cfg(feature = "existing-business")]
+pub mod talent_detail_browser;
+#[cfg(feature = "existing-business")]
 pub mod catalog_verify;
 pub mod user_management_worker;
 

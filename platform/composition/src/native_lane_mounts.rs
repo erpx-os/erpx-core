@@ -1848,7 +1848,7 @@ pub fn mount(
         crate::talent_lifecycle::TalentDetailPurchaseResolver::new()
             .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
     );
-    router = router.merge(
+    let talent_detail_router =
         erpx_talent_server::public::native_talent_detail::router_for_holdings_with_purchases(
             config
                 .holdings
@@ -1866,8 +1866,34 @@ pub fn mount(
                 .collect(),
             talent_purchases,
         )
-        .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
-    );
+        .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?;
+    let mut talent_browser_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        talent_browser_targets.push((
+            holding.host.clone(),
+            holding.registration.slug.clone(),
+            crate::talent_detail_browser::TalentDetailBrowserTarget {
+                authorizer: Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.account_policy()).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.configured_holdings(),
+                    )
+                    .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
+                ),
+                holding: holding.registration.holding_id.clone(),
+            },
+        ));
+    }
+    router = router.merge(crate::talent_detail_browser::talent_detail_browser_layer(
+        talent_detail_router,
+        config.account_policy(),
+        Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+        talent_browser_targets,
+    ));
 
     // Finance: browser owner-write envelope. The same registered Holding
     // targets as the command-plan read, with the ledger-preserving backend.
