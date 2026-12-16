@@ -351,13 +351,7 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_rfq(&want).await
-            }
-        }
+        async move { p.get_rfq(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -472,13 +466,7 @@ pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_bill(&want).await
-            }
-        }
+        async move { p.get_bill(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {

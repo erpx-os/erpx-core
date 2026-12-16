@@ -401,7 +401,7 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Request not found"}}"#,
+        r#"{"error":{"code":"RFQ_NOT_FOUND","message":"Quotation request not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_rfq("rfq9")).expect("read"), None);
     let port = http(Rec::new(
@@ -436,6 +436,138 @@ fn http_unavailable_on_transport_and_server_errors() {
             "The Procurement supplier-bill workspace is unavailable.".to_owned()
         )
     );
+}
+
+#[test]
+fn http_generic_404_detail_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_rfq("rfq9")).expect_err("generic 404 must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"RFQ_NOT_FOUND","message":"Quotation request not found in this scope."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_bill("bill9")).expect_err("foreign code must fail"),
+        SupplyError::NotFound
+    );
+    let port = http(Rec::new(404, r#"{"error":{"message":"gone"}}"#));
+    assert_eq!(
+        run(port.get_bill("bill9")).expect_err("codeless 404 must fail"),
+        SupplyError::NotFound
+    );
+}
+
+#[test]
+fn http_denied_and_invalid_details_stay_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_rfq("rfq1")).expect_err("denied rfq must fail"),
+        SupplyError::Unauthorized
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"PROCUREMENT_REQUEST_INVALID","message":"bad request"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_bill("bill1")).expect_err("invalid bill must fail"),
+        SupplyError::Invalid("bad request".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_rfq("rfq1")).expect_err("transport must fail"),
+        SupplyError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_list_rfqs_malformed_is_unavailable() {
+    let cases = [
+        r#"{"data":{"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+        r#"{"data":{"rfqs":{}}}"#,
+        r#"{"data":{"rfqs":[{"id":"rfq1","status":"collecting","currency":"THB","needed_date":"2027-02-01"}]}}"#,
+        r#"{"data":{"rfqs":[{"id":"rfq1","title":"Office chairs","state":"collecting","currency":"THB","neededDate":"2027-02-01"}]}}"#,
+        r#"{"data":{"rfqs":[{"id":"","title":"Office chairs","status":"collecting","currency":"THB","needed_date":"2027-02-01"}]}}"#,
+        r#"{"data":{"rfqs":[{"id":"rfq1","title":"","status":"collecting","currency":"THB","needed_date":"2027-02-01"}]}}"#,
+        r#"{"data":{"rfqs":[{"id":"rfq1","title":"Office chairs","status":"collecting","currency":"THB","needed_date":"2027-02-01"},{"id":"rfq2","title":"Laptops","status":"review","currency":7,"needed_date":"2027-03-15"}]}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_rfqs()).expect_err("malformed rfq list must fail");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_bills_malformed_is_unavailable() {
+    let cases = [
+        r#"{"data":{"bills":[]}}"#,
+        r#"{"data":{"items":[]}}"#,
+        r#"{"data":{}}"#,
+        r#"{"data":[{"id":"bill1","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"}]}"#,
+        r#"{"data":[{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_id":"sup1","order_number":"PO-1"}]}"#,
+        r#"{"data":[{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_id":"ord1"}]}"#,
+        r#"{"data":[{"id":"bill1","reference":"INV-900","state":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"}]}"#,
+        r#"{"data":[{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","total_minor":186400,"supplier_name":"Acme","order_number":"PO-1"}]}"#,
+        r#"{"data":[{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":"170000","tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"}]}"#,
+        r#"{"data":[{"id":"bill1","reference":"","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"},{"id":"bill2","reference":"INV-901","status":"review","currency":"THB","subtotal_minor":100,"tax_minor":7,"supplier_name":"Beta","order_number":"PO-2"}]}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_bills()).expect_err("malformed bill list must fail");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_rfq_malformed_is_unavailable() {
+    let cases = [
+        r#"{"data":{}}"#,
+        r#"{"data":{"rfq":{"title":"Office chairs","status":"review","currency":"THB","needed_date":"2027-02-01"},"lines":[],"offers":[],"offerLines":[],"events":[],"current":[],"sourceBlocked":false}}"#,
+        r#"{"data":{"rfq":{"id":"other","title":"Office chairs","status":"review","currency":"THB","needed_date":"2027-02-01"},"lines":[],"offers":[],"offerLines":[],"events":[],"current":[],"sourceBlocked":false}}"#,
+        r#"{"data":{"rfq":{"id":"rfq1","title":"Office chairs","status":"review","currency":"THB","needed_date":"2027-02-01"},"offers":[],"offerLines":[],"events":[],"current":[],"sourceBlocked":false}}"#,
+        r#"{"data":{"rfq":{"id":"rfq1","title":"Office chairs","status":"review","currency":"THB","needed_date":"2027-02-01"},"lines":[],"offers":[],"offerLines":[],"events":[],"current":[]}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_rfq("rfq1")).expect_err("malformed rfq detail must fail");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_bill_malformed_is_unavailable() {
+    let cases = [
+        r#"{"data":{}}"#,
+        r#"{"data":{"bill":{"id":"other","reference":"INV-900","status":"approved","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"},"lines":[],"receipts":[],"events":[],"accounts":[],"canReview":true,"canPrepare":false}}"#,
+        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"approved","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"},"lines":[],"receipts":[],"events":[],"canReview":true,"canPrepare":false}}"#,
+        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"approved","currency":"THB","tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1"},"lines":[],"receipts":[],"events":[],"accounts":[],"canReview":true,"canPrepare":false}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_bill("bill1")).expect_err("malformed bill detail must fail");
+        assert!(
+            matches!(err, SupplyError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
 }
 
 #[test]

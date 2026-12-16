@@ -147,25 +147,42 @@ impl<T: Transport> HttpSupplyPort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, SupplyError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(SupplyError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(SupplyError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, SupplyError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, SupplyError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, SupplyError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(SupplyError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
     }
 
@@ -177,13 +194,30 @@ impl<T: Transport> HttpSupplyPort<T> {
     }
 }
 
-fn map_status(status: u16, body: &str) -> SupplyError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => SupplyError::Unauthorized,
-        404 => SupplyError::NotFound,
-        400 | 422 => SupplyError::Invalid(message),
-        _ => SupplyError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> SupplyError {
+        match self {
+            FetchError::Transport(message) => SupplyError::Unavailable(message),
+            FetchError::Invalid(message) => SupplyError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => SupplyError::Unauthorized,
+                404 => SupplyError::NotFound,
+                400 | 422 => SupplyError::Invalid(message),
+                _ => SupplyError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -193,6 +227,11 @@ fn error_message(body: &str) -> Option<String> {
         .get("message")?
         .as_str()
         .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -208,56 +247,51 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_default()
+fn req_text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn minor_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
-}
-
-fn total_of(row: &Value) -> i64 {
-    let total = minor_of(row, &["subtotal_minor"]).saturating_add(minor_of(row, &["tax_minor"]));
-    if total != 0 {
-        total
-    } else {
-        minor_of(row, &["total_minor", "totalMinor"])
-    }
+fn req_minor(row: &Value, key: &str) -> Option<i64> {
+    row.get(key).and_then(Value::as_i64)
 }
 
 fn rfq_of(row: &Value) -> Option<Rfq> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = req_text(row, "id")?;
+    let title = req_text(row, "title")?;
+    if id.is_empty() || title.is_empty() {
+        return None;
+    }
     Some(Rfq {
-        title: {
-            let found = text_of(row, &["title"]);
-            if found.is_empty() { id.clone() } else { found }
-        },
         id,
-        status: text_of(row, &["status", "state"]),
-        currency: text_of(row, &["currency"]),
-        needed_date: text_of(row, &["needed_date", "neededDate"]),
+        title,
+        status: req_text(row, "status")?,
+        currency: req_text(row, "currency")?,
+        needed_date: req_text(row, "needed_date")?,
     })
 }
 
 fn bill_of(row: &Value) -> Option<Bill> {
-    let id = row.get("id")?.as_str()?.to_owned();
+    let id = req_text(row, "id")?;
+    let reference = req_text(row, "reference")?;
+    if id.is_empty() || reference.is_empty() {
+        return None;
+    }
     Some(Bill {
-        reference: {
-            let found = text_of(row, &["reference"]);
-            if found.is_empty() { id.clone() } else { found }
-        },
         id,
-        supplier: text_of(row, &["supplier_name", "supplier_id"]),
-        order_number: text_of(row, &["order_number", "order_id"]),
-        total_minor: total_of(row),
-        currency: text_of(row, &["currency"]),
-        state: text_of(row, &["status", "state"]),
+        reference,
+        supplier: req_text(row, "supplier_name")?,
+        order_number: req_text(row, "order_number")?,
+        total_minor: req_minor(row, "subtotal_minor")?.checked_add(req_minor(row, "tax_minor")?)?,
+        currency: req_text(row, "currency")?,
+        state: req_text(row, "status")?,
     })
+}
+
+fn array_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<(), SupplyError> {
+    match data.get(key) {
+        Some(Value::Array(_)) => Ok(()),
+        _ => Err(SupplyError::Unavailable(format!("missing {label}"))),
+    }
 }
 
 fn data_of(body: &str) -> Result<Value, SupplyError> {
@@ -268,20 +302,20 @@ fn data_of(body: &str) -> Result<Value, SupplyError> {
         .ok_or_else(|| SupplyError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
-}
-
 impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
     fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
         Box::pin(async move {
             let reply = self.get("/procurement-rfqs")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("rfqs")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(rfq_of).collect())
-                .unwrap_or_default();
+            let rows = data.get("rfqs").and_then(Value::as_array).ok_or_else(|| {
+                SupplyError::Unavailable("missing rfqs in Supply response".into())
+            })?;
+            let items = rows
+                .iter()
+                .map(|row| {
+                    rfq_of(row).ok_or_else(|| SupplyError::Unavailable("malformed rfq row".into()))
+                })
+                .collect::<Result<Vec<Rfq>, SupplyError>>()?;
             Ok(RfqPage { items })
         })
     }
@@ -290,11 +324,26 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             self.check_id(id, "rfq id is required")?;
             let suffix = format!("/procurement-rfqs/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["RFQ_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(rfq_of(nested(&data, "rfq")))
+            let raw = data
+                .get("rfq")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| SupplyError::Unavailable("missing rfq".into()))?;
+            for key in ["lines", "offers", "offerLines", "events", "current"] {
+                array_of(&data, key, key)?;
+            }
+            if !matches!(data.get("sourceBlocked"), Some(Value::Bool(_))) {
+                return Err(SupplyError::Unavailable("missing sourceBlocked".into()));
+            }
+            let rfq =
+                rfq_of(raw).ok_or_else(|| SupplyError::Unavailable("malformed rfq row".into()))?;
+            if rfq.id != id {
+                return Err(SupplyError::Unavailable("rfq id mismatch".into()));
+            }
+            Ok(Some(rfq))
         })
     }
 
@@ -302,16 +351,16 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             let reply = self.get("/supplier-bills")?;
             let data = data_of(&reply.body)?;
-            let rows = match &data {
-                Value::Array(rows) => Some(rows),
-                _ => data
-                    .get("bills")
-                    .or_else(|| data.get("items"))
-                    .and_then(Value::as_array),
-            };
+            let rows = data.as_array().ok_or_else(|| {
+                SupplyError::Unavailable("missing bills in Supply response".into())
+            })?;
             let items = rows
-                .map(|rows| rows.iter().filter_map(bill_of).collect())
-                .unwrap_or_default();
+                .iter()
+                .map(|row| {
+                    bill_of(row)
+                        .ok_or_else(|| SupplyError::Unavailable("malformed bill row".into()))
+                })
+                .collect::<Result<Vec<Bill>, SupplyError>>()?;
             Ok(BillPage { items })
         })
     }
@@ -320,11 +369,28 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         Box::pin(async move {
             self.check_id(id, "bill id is required")?;
             let suffix = format!("/supplier-bills/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["SUPPLIER_BILL_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(bill_of(nested(&data, "bill")))
+            let raw = data
+                .get("bill")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| SupplyError::Unavailable("missing bill".into()))?;
+            for key in ["lines", "receipts", "events", "accounts"] {
+                array_of(&data, key, key)?;
+            }
+            for key in ["canReview", "canPrepare"] {
+                if !matches!(data.get(key), Some(Value::Bool(_))) {
+                    return Err(SupplyError::Unavailable(format!("missing {key}")));
+                }
+            }
+            let bill = bill_of(raw)
+                .ok_or_else(|| SupplyError::Unavailable("malformed bill row".into()))?;
+            if bill.id != id {
+                return Err(SupplyError::Unavailable("bill id mismatch".into()));
+            }
+            Ok(Some(bill))
         })
     }
 }
