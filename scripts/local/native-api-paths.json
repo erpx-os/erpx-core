@@ -2017,6 +2017,22 @@
     },
     {
       "method": "POST",
+      "path": "finance/calculation-runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/calculation-runs/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "finance/calculation-runs/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/calculation-runs/{id}/reject"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {
