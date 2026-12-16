@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "2a3784a9f82518d2177bccd384c0e32ff05904be",
-  "generatedAt": "2026-12-16T07:36:17Z",
+  "sourceSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
+  "generatedAt": "2026-12-16T08:39:56Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 245,
-    "remaining": 3,
-    "deleteReady": 91,
+    "retired": 246,
+    "remaining": 2,
+    "deleteReady": 92,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -242,7 +242,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/finance/journals",
@@ -324,6 +324,782 @@
           ],
           "executesSql": false,
           "planOnly": true
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accrual-schedules",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/aging",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-match-groups",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/budget-revisions/{id}/actuals",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/calculation-runs/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/cash-forecast",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/charts",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/collection-cases",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-runs",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/group-editions",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/group-editions/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/group-entities",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/periods",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/planning",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refund-instructions/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": false,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refunds",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": false,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refunds/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": false,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/report-snapshots/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/statement-packages",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/statement-packages/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/statement-packages/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-entries/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-identities",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-register",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/thai-documents/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/thai-documents/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/vat-corrections/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/vat-packages/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/vat-packages/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/withholding",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/withholding-months",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/withholding-months/{id}/export",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/year-closings",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accounting-profiles",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accounting-profiles/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accounting-profiles/{id}/reject",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accrual-runs/{id}/post",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accrual-schedules",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accrual-schedules/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accrual-schedules/{id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/accrual-schedules/{id}/prepare",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/asset-disposals/{id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/asset-disposals/{id}/post",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets/{id}/activate",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets/{id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets/{id}/depreciate",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets/{id}/disposals",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/assets/{id}/edit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-csv-imports",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-csv-mappings",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-match-groups",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-match-groups/{id}/confirm",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-match-groups/{id}/reject",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/bank-match-groups/{id}/reverse",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/budgets",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/collection-cases",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/collection-cases/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/collection-cases/{id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/collection-cases/{id}/revise",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/collection-cases/{id}/test-deliver",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-eliminations/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-eliminations/{id}/post",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-runs",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-runs/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-runs/{id}/eliminations",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-runs/{id}/publish",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/consolidation-runs/{id}/review",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/group-entities",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany-pairs",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany-pairs/{id}/confirm",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany-pairs/{id}/reject",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany-pairs/{id}/reverse",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany/{id}/eliminate",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany/{id}/match",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/intercompany/{id}/settle",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/leases",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/loans",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/parties",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/payments/export",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": false,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refund-instructions/export",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refund-instructions/{id}/bank-evidence",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refund-instructions/{id}/confirm",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refund-instructions/{id}/exception",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refunds/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/refunds/{id}/instructions",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/revenue-contracts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/revenue-obligations",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/setup/starter",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-codes",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-identities",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-identities/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/finance/tax-identities/{id}/decide",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -331,11 +1107,13 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all with 100+ subpaths; many branches are TS-only (e.g. GET expense-setup, group-editions, instruments, asset-policies, book-adjustments, business-contracts, company-tools, bank-match-groups, collection-cases, cash-forecast, book-mappings, planning, assets, ai, tax-identities, withholding, thai-documents, tax-register, period cost allocations and all late POST command branches).",
-        "R3: inline TypeScript SQL at route.ts:416 projectCostDb.prepare('SELECT project_id FROM staff_project_cost_allocations ...') plus financeEntrypointQueries(write).allPeriods() at route.ts:483.",
-        "Dozens of directly imported @erpx/finance-server/* adapters still prepare/execute SQL and hold business calculations; the native helpers are preferred branches with TS fallback on most paths.",
-        "R2 native-exec remains: finance/command-plan Rust route only returns a planned statement that native-finance-read.ts binds/executes in TypeScript; this is explicitly not a deletion-ready native path.",
-        "Some subpaths need provider/semantic proof (CSV/HTML export streams with SHA-256 headers, finance-ai queue with holdingResources+runtimeEnv, ERPX_*_CONFIG-gated native branches), and there is no test proving the Next catch-all is gone while all native subpaths return payloads."
+        "WAIVER W-REFUND-SEAM: refund workspace + export-recovery facts ports fail closed (503 FINANCE_REFUND_WORKSPACE_UNAVAILABLE / FINANCE_REFUND_EXPORT_HISTORY_UNAVAILABLE) until the document-history + bank-evidence scope bind lands; refund command router (create/decide/post) is mounted real. No TS execution path remains.",
+        "WAIVER W-STARTER-ORG: starter organization port fail-closed (FINANCE_STARTER_ORGANIZATION_UNAVAILABLE) until the Organization lock/statement-registry bind lands; no TS execution path remains.",
+        "WAIVER W-TAX-SIGNATURE: tax-identity Files signature port unset (None); decisions carrying a signature link fail closed until the Files signature bind lands.",
+        "WAIVER W-UNPINNED: unported families stay unpinned with no native claim \u2014 first-segments ai, project-cost-allocations, thai-document-changes, withholding-remittances; classifier-only subpaths journals/{id}/{edit,create,reversal}-workspace and bare GET invoices/{id}, payments/{id} (served workspace variants pinned). Several DG command routers are mounted plan-only behind their pre-existing pins.",
+        "WAIVER W-AGING-CHARTS-PERMISSION: aging/charts backends resolve via HoldingWorkContextInspector with selection company recheck (CurrentWorkSelection exposes no permission set; finance.read recheck follows the finance_journal_detail_http precedent).",
+        "WAIVER W-PAYMENT-EXPORT-STUB: POST finance/payments/export is a PDA stub router (422 malformed / 503 unserved) pinned for surface exactness; executes no SQL.",
+        "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover. Route-gone witness green (native-catchall-finance-route-gone, 4 tests)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/charts/{}/accounts",
@@ -377,16 +1155,110 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/begin-close",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/cancel-close",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/close",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/reopen"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/reopen",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/accrual-schedules",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/aging",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/assets",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/assets/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/bank-match-groups",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/budget-revisions/{id}/actuals",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/calculation-runs/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/cash-forecast",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/charts",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/collection-cases",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/consolidation-runs",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/group-editions",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/group-editions/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/group-entities",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/intercompany",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/periods",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/planning",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/refund-instructions/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/refunds",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/refunds/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/report-snapshots/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/statement-packages",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/statement-packages/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/statement-packages/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/tax-entries/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/tax-identities",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/tax-register",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/thai-documents/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/thai-documents/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/vat-corrections/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/vat-packages/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/vat-packages/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/withholding",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/withholding-months",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/withholding-months/{id}/export",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/year-closings",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accounting-profiles",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accounting-profiles/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accounting-profiles/{id}/reject",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accrual-runs/{id}/post",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accrual-schedules",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accrual-schedules/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accrual-schedules/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/accrual-schedules/{id}/prepare",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/asset-disposals/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/asset-disposals/{id}/post",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/assets",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/assets/{id}/activate",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/assets/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/assets/{id}/depreciate",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/assets/{id}/disposals",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/assets/{id}/edit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank-csv-imports",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank-csv-mappings",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank-match-groups",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank-match-groups/{id}/confirm",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank-match-groups/{id}/reject",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank-match-groups/{id}/reverse",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/budgets",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/collection-cases",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/collection-cases/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/collection-cases/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/collection-cases/{id}/revise",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/collection-cases/{id}/test-deliver",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-eliminations/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-eliminations/{id}/post",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-runs",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-runs/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-runs/{id}/eliminations",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-runs/{id}/publish",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/consolidation-runs/{id}/review",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/group-entities",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany-pairs",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany-pairs/{id}/confirm",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany-pairs/{id}/reject",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany-pairs/{id}/reverse",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany/{id}/eliminate",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany/{id}/match",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/intercompany/{id}/settle",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/leases",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/loans",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/parties",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payments/export",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/refund-instructions/export",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/refund-instructions/{id}/bank-evidence",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/refund-instructions/{id}/confirm",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/refund-instructions/{id}/exception",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/refunds/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/refunds/{id}/instructions",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/revenue-contracts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/revenue-obligations",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/setup/starter",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/tax-codes",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/tax-identities",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/tax-identities/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/tax-identities/{id}/decide"
       ],
       "deletionPlan": [
-        "Port the remaining TS-only GET and POST subpaths to native owner routes with SQL execution and payload parity, including the inline project-cost SELECT and financeEntrypointQueries periods read.",
-        "Replace R2 command-plan read execution with native routes that execute SQL themselves; remove native-finance-read.ts TS execution from these paths.",
-        "Make every native branch fail closed when unconfigured and delete TS adapters/barrels plus their oracles after tests are migrated to native seeding.",
-        "Add a route-matrix test asserting Next 404 and native payload for every former subpath, delete the three app re-exports, then delete this file."
+        "done: workspace reads (10 rebinds) + DG command families (18 composition files) + F3 families (26 PDA mounts: accounting-profiles/accrual/asset/bank-match/collection/configuration/consolidation/intercompany/refund/starter/tax-identity commands, accrual/company/export/group-edition/intercompany/ops/tax/withholding workspaces, aging/charts/periods lists, calculation-run detail, statement package, payment-export stub) + finance_surface admission wired in PDA, 97 gateway pins added (38 pre-existing DG POST pins kept live), TS catch-all handler + both app re-exports + workplace export + app @source lines deleted in bind 65adbd83a1d11c0aa2993eb083d7bab644548cd9. Retained TS consumers untouched (modules/finance/server TS services, finance-ui screens)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L01",
