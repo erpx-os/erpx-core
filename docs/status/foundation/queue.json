@@ -191,8 +191,12 @@
     {
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
-      "status": "review",
-      "evidence": "delivery/p04-shell.md"
+      "status": "in_progress",
+      "worker": "w-startpage",
+      "resources": [
+        "platform/client",
+        "platform/ui/src/foundation.rs"
+      ]
     },
     {
       "id": "P04-LOCAL",
