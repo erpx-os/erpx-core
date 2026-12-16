@@ -163,7 +163,7 @@ function pdaDatabase(binding: string, jobs: boolean) {
 }
 const pdaHoldings = ['h001', 'h002', 'h003'].map(id => {
   const binding = id.toUpperCase();
-  return { holdingId: id, slug: pdaSlugs[id]!, host: pdaHosts[id]!, writeBinding: `${binding}_DB`, readBinding: `${binding}_READ_DB`, filesBinding: `${binding}_FILES`, database: pdaDatabase(`${binding}_DB`, false), readDatabase: pdaDatabase(`${binding}_READ_DB`, false), projectionDatabase: pdaDatabase(`${binding}_READ_DB`, true) };
+  return { holdingId: id, slug: pdaSlugs[id]!, host: pdaHosts[id]!, writeBinding: `${binding}_DB`, readBinding: `${binding}_READ_DB`, filesBinding: `${binding}_FILES`, database: pdaDatabase(`${binding}_DB`, false), readDatabase: pdaDatabase(`${binding}_READ_DB`, false), projectionDatabase: nativeState ? undefined : pdaDatabase(`${binding}_READ_DB`, true) };
 });
 const pdaConfigPath = `${config}/bootstrap-pda.json`;
 writeFileSync(pdaConfigPath, `${JSON.stringify({ version: 1, mode: 'development', transport: 'direct-loopback', listen: `127.0.0.1:${pdaPort}`, environment: 'development', accountHost: 'account.erpx.localhost', requireEmailVerification: true, passwordWorkers: 2, maximumRequests: 16, requestTimeoutMs: 5000, control: pdaDatabase('CONTROL_DB', false), controlRead: pdaDatabase('CONTROL_READ_DB', false), holdings: pdaHoldings, financeJournalReads: [{ holdingId: 'h001', companyId: 'acme-co' }, { holdingId: 'h002', companyId: 'northstar-co' }, { holdingId: 'h003', companyId: 'erpx-co' }], operationsCompanies: [{ holdingId: 'h001', companyId: 'acme-co' }, { holdingId: 'h002', companyId: 'northstar-co' }, { holdingId: 'h003', companyId: 'erpx-co' }], accountBootstrap: true })}\n`, { mode: 0o600 });
