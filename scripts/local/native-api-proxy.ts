@@ -330,7 +330,6 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
     "x-erpx-context-session": text("sessionId"),
     "x-erpx-context-scope-kind": text("scopeKind"),
 
-######## 02-T1..T3 test-literal fixes (r74h flagged; T3 exact-shape added by refresh)
     "x-erpx-workspace-branch": workspace ? workspace.branch : text("branchSlug"),
     "x-erpx-workspace-department": workspace ? workspace.department : text("departmentSlug"),
     ...(usageOwner ? { "x-erpx-context-scope": "holding" } : {}),
