@@ -1,0 +1,471 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_pos_product_ui::port::{
+    Fut, HttpPosPort, PosError, PosPort, Sale, SalePage, Shift, ShiftPage,
+};
+use erpx_pos_product_ui::screens::{
+    Pick, error_line, find_sale, find_shift, money, pick_sale, pick_shift, retryable, sale_rows,
+    shift_rows,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    sales: Vec<Sale>,
+    shifts: Vec<Shift>,
+    fail: Option<PosError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            sales: vec![
+                Sale {
+                    id: "s1".to_owned(),
+                    number: "S-1".to_owned(),
+                    state: "completed".to_owned(),
+                    total_minor: 12_345,
+                    currency: "THB".to_owned(),
+                    business_date: "2026-12-16".to_owned(),
+                },
+                Sale {
+                    id: "s2".to_owned(),
+                    number: "S-2".to_owned(),
+                    state: "open".to_owned(),
+                    total_minor: 5_000,
+                    currency: "THB".to_owned(),
+                    business_date: "2026-12-16".to_owned(),
+                },
+            ],
+            shifts: vec![Shift {
+                id: "sh1".to_owned(),
+                register_name: "Counter 1".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+                state: "open".to_owned(),
+                opening_minor: 10_000,
+                expected_minor: None,
+                variance_minor: None,
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl PosPort for Mock {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        let page = SalePage {
+            items: self.sales.clone(),
+            next_cursor: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_sale<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Sale>> {
+        let found = self.sales.iter().find(|sale| sale.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        let page = ShiftPage {
+            items: self.shifts.clone(),
+            next_cursor: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>> {
+        let found = self.shifts.iter().find(|shift| shift.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_sale_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_sales(None)).expect("sale page");
+    let rows = sale_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "S-1");
+    assert_eq!(rows[0].sub, "2026-12-16 · completed");
+    assert_eq!(rows[0].amount, "123.45 THB");
+    assert_eq!(pick_sale(&page, "s2"), Pick::Show("s2".to_owned()));
+    assert_eq!(pick_sale(&page, "gone"), Pick::Missing("gone".to_owned()));
+    let found = run(mock.get_sale("s2")).expect("sale read");
+    assert_eq!(found.map(|sale| sale.number), Some("S-2".to_owned()));
+    let absent = run(mock.get_sale("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_sale(&page, "s1").is_some());
+}
+
+#[test]
+fn mock_shift_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_shifts()).expect("shift page");
+    let rows = shift_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Counter 1");
+    assert_eq!(rows[0].sub, "2026-12-16 · open");
+    assert_eq!(rows[0].amount, "100.00");
+    assert_eq!(pick_shift(&page, "sh1"), Pick::Show("sh1".to_owned()));
+    assert_eq!(pick_shift(&page, "nope"), Pick::Missing("nope".to_owned()));
+    assert!(find_shift(&page, "sh1").is_some());
+    let found = run(mock.get_shift("sh1")).expect("shift read");
+    assert_eq!(
+        found.map(|shift| shift.register_name),
+        Some("Counter 1".to_owned())
+    );
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let sales = SalePage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    let shifts = ShiftPage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    assert!(sale_rows(&sales).is_empty());
+    assert!(shift_rows(&shifts).is_empty());
+    assert_eq!(pick_sale(&sales, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(pick_shift(&shifts, "x"), Pick::Missing("x".to_owned()));
+}
+
+#[test]
+fn money_formats_minor_units() {
+    assert_eq!(money(186_400, "THB"), "1,864.00 THB");
+    assert_eq!(money(0, "THB"), "0.00 THB");
+    assert_eq!(money(5, ""), "0.05");
+    assert_eq!(money(-500, "USD"), "-5.00 USD");
+    assert_eq!(money(1_234_567_890, "THB"), "12,345,678.90 THB");
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&PosError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&PosError::Unauthorized));
+    assert_eq!(
+        error_line(&PosError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&PosError::NotFound));
+    assert_eq!(
+        error_line(&PosError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&PosError::Unavailable("down".to_owned())));
+    assert!(!retryable(&PosError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(PosError::Unavailable("down".to_owned()));
+    let err = run(mock.list_sales(None)).expect_err("page must fail");
+    assert_eq!(err, PosError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpPosPort<Rec> {
+    HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn http_list_sales_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"previousCursor":null,"nextCursor":null,"hasMore":false}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_sales(Some("cur/1"))).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=history&cursor=cur%2F1"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_sales_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":"cur2","hasMore":true}},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_sales(None)).expect("page");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    assert_eq!(page.items.len(), 1);
+    let sale = &page.items[0];
+    assert_eq!(sale.id, "s1");
+    assert_eq!(sale.number, "S-1");
+    assert_eq!(sale.state, "completed");
+    assert_eq!(sale.total_minor, 12_345);
+    assert_eq!(sale.currency, "THB");
+    assert_eq!(sale.business_date, "2026-12-16");
+}
+
+#[test]
+fn http_get_sale_parse_workspace() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_sale("s1")).expect("sale");
+    let sale = got.expect("some sale");
+    assert_eq!(sale.number, "S-1");
+    assert_eq!(sale.total_minor, 12_345);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?sale=s1"
+    );
+}
+
+#[test]
+fn http_list_shifts_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"expected_minor":null,"variance_minor":null,"cash_expected_minor":10000}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_shifts()).expect("page");
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(page.items.len(), 1);
+    let shift = &page.items[0];
+    assert_eq!(shift.register_name, "Counter 1");
+    assert_eq!(shift.opening_minor, 10_000);
+    assert_eq!(shift.expected_minor, None);
+    assert_eq!(shift.variance_minor, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts"
+    );
+}
+
+#[test]
+fn http_get_shift_selects_from_list() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"expected_minor":null,"variance_minor":null}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_shift("sh1")).expect("shift");
+    assert_eq!(
+        got.map(|shift| shift.register_name),
+        Some("Counter 1".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[]},"context":{}}"#,
+    ));
+    assert_eq!(run(port.get_shift("gone")).expect("read"), None);
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_sales(None)).expect_err("must be unauthorized");
+    assert_eq!(err, PosError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_sale("s1")).expect_err("must be unauthorized");
+    assert_eq!(err, PosError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"POS_NOT_FOUND","message":"The selected sale is outside this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_sale("s9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_shifts()).expect_err("list 404 must fail");
+    assert_eq!(err, PosError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.get_shift("sh9")).expect_err("record 404 must fail");
+    assert_eq!(err, PosError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_shifts()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"POS_READ_UNAVAILABLE","message":"The workspace read is unavailable."}}"#,
+    ));
+    let err = run(port.list_sales(None)).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        PosError::Unavailable("The workspace read is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpPosPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_sales(None)).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        PosError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_sale("")).expect_err("empty id must fail");
+    assert_eq!(err, PosError::Invalid("sale id is required".to_owned()));
+    let err = run(port.get_shift("")).expect_err("empty id must fail");
+    assert_eq!(err, PosError::Invalid("shift id is required".to_owned()));
+}
