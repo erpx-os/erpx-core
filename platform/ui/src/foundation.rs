@@ -244,14 +244,62 @@ fn setting(_name: &str) -> Option<String> {
     None
 }
 
+fn slug_for_host(host: &str) -> Option<&'static str> {
+    let lowered = host.to_ascii_lowercase();
+    let host = lowered.strip_suffix(":443").unwrap_or(&lowered);
+    match host {
+        "acme.jesadakorn.com" => Some("acme"),
+        "northstar.jesadakorn.com" => Some("northstar"),
+        "admin.jesadakorn.com" => Some("erpx"),
+        "ezze-dev.jesadakorn.com" => Some("ezze"),
+        _ => None,
+    }
+}
+
+fn slug_from(env_slug: Option<&str>, host: Option<&str>) -> String {
+    if let Some(slug) = env_slug.filter(|slug| !slug.is_empty()) {
+        return slug.to_owned();
+    }
+    host.and_then(slug_for_host)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn location_host() -> Option<String> {
+    web_sys::window()?.location().hostname().ok()
+}
+
+fn live_slug() -> String {
+    let env_slug = setting("ERPX_HOLDING_SLUG");
+    #[cfg(target_arch = "wasm32")]
+    let host = location_host();
+    #[cfg(not(target_arch = "wasm32"))]
+    let host: Option<String> = None;
+    slug_from(env_slug.as_deref(), host.as_deref())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn default_base() -> String {
+    String::new()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_base() -> String {
+    "http://127.0.0.1:3100".to_owned()
+}
+
+fn inbox_base(env_base: Option<String>) -> String {
+    env_base.unwrap_or_else(default_base)
+}
+
 fn live_inbox() -> (
     erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
     Option<String>,
     String,
 ) {
-    let slug = setting("ERPX_HOLDING_SLUG").unwrap_or_default();
-    let base = setting("ERPX_INBOX_BASE_URL")
-        .unwrap_or_else(|| "http://127.0.0.1:3100".to_owned());
+    let slug = live_slug();
+    let base = inbox_base(setting("ERPX_INBOX_BASE_URL"));
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -1155,5 +1203,85 @@ mod tests {
         assert_eq!(counts(&rows), (2, 0, 2));
         assert!(rows[0].done);
         assert_eq!(ids(&visible(&rows, Filter::Open, "")), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn slug_for_host_maps_each_registered_holding_host_to_its_slug() {
+        assert_eq!(slug_for_host("acme.jesadakorn.com"), Some("acme"));
+        assert_eq!(
+            slug_for_host("northstar.jesadakorn.com"),
+            Some("northstar")
+        );
+        assert_eq!(slug_for_host("admin.jesadakorn.com"), Some("erpx"));
+        assert_eq!(slug_for_host("ezze-dev.jesadakorn.com"), Some("ezze"));
+    }
+
+    #[test]
+    fn slug_for_host_rejects_the_account_and_retired_console_hosts() {
+        assert_eq!(slug_for_host("account-dev-erpx.jesadakorn.com"), None);
+        assert_eq!(slug_for_host("console-dev-erpx.jesadakorn.com"), None);
+    }
+
+    #[test]
+    fn slug_for_host_rejects_unknown_and_empty_hosts() {
+        assert_eq!(slug_for_host("example.com"), None);
+        assert_eq!(slug_for_host("localhost"), None);
+        assert_eq!(slug_for_host("127.0.0.1"), None);
+        assert_eq!(slug_for_host(""), None);
+        assert_eq!(slug_for_host("acme.jesadakorn.com."), None);
+    }
+
+    #[test]
+    fn slug_for_host_ignores_host_case_and_the_default_https_port() {
+        assert_eq!(slug_for_host("ACME.JESADAKORN.COM"), Some("acme"));
+        assert_eq!(slug_for_host("acme.jesadakorn.com:443"), Some("acme"));
+        assert_eq!(slug_for_host("acme.jesadakorn.com:8443"), None);
+    }
+
+    #[test]
+    fn slug_from_prefers_the_env_slug_over_the_location_host() {
+        assert_eq!(
+            slug_from(Some("custom"), Some("acme.jesadakorn.com")),
+            "custom"
+        );
+    }
+
+    #[test]
+    fn slug_from_derives_the_slug_from_the_host_without_an_env_slug() {
+        assert_eq!(
+            slug_from(None, Some("northstar.jesadakorn.com")),
+            "northstar"
+        );
+        assert_eq!(slug_from(Some(""), Some("admin.jesadakorn.com")), "erpx");
+    }
+
+    #[test]
+    fn slug_from_is_empty_without_an_env_slug_or_a_holding_host() {
+        assert_eq!(slug_from(None, None), "");
+        assert_eq!(
+            slug_from(None, Some("account-dev-erpx.jesadakorn.com")),
+            ""
+        );
+        assert_eq!(slug_from(Some(""), None), "");
+    }
+
+    #[test]
+    fn inbox_base_keeps_an_explicit_env_base() {
+        assert_eq!(
+            inbox_base(Some("https://gateway.example.test".to_owned())),
+            "https://gateway.example.test"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn inbox_base_defaults_to_the_dev_gateway_on_native() {
+        assert_eq!(inbox_base(None), "http://127.0.0.1:3100");
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn inbox_base_defaults_to_the_same_origin_on_wasm() {
+        assert_eq!(inbox_base(None), "");
     }
 }

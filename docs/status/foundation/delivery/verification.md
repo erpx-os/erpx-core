@@ -187,3 +187,13 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | P03-QUALITY local evidence | Foundation self-checks (12 cases, 0 findings), trace (1681 cases) and mounts (1897 routes, 72 jobs) pass; no dependency-direction violations among the foundation crates. Two open findings: 84 added comments in one earlier non-foundation commit, and GitHub Projects write access still unavailable (`read:project` only). P03-QUALITY stays blocked on the external item. |
 | P05-EXIT-NEXT-MAP | Exit map recorded: 1681 cases, 0 proven replacements (`verified_owner` 0/1513), 253 unassigned, `next` in 121 manifests, 4424 retained TS server files. Map lives in [p05-exit-next.md](p05-exit-next.md); owner assignment for unassigned cases gates `-02` work. |
 | P04-SHELL audit | Gap list G1–G8 recorded in [p04-shell.md](p04-shell.md); G1 (browser transport wiring) closed by the lane above. G2 (holding/branch/role context + location-derived slug) is next. |
+
+### Batch F addendum — 2026-12-16 (v2.2 lead session, wave three integration)
+
+| Gate | Result |
+| --- | --- |
+| P04-SHELL G2 | Pass: `slug_for_host` exact-match derivation (edge HOLDINGS hosts, account/console excluded) + env precedence, wasm location host, same-origin relative base on wasm. `erpx-ui` 60 tests, `erpx-client` 14, clippy clean, wasm32 check passes. G3–G8 remain open in [p04-shell.md](p04-shell.md); task in review. |
+| P03-DEV AMD64 | Emulated measurements recorded in the Dev Container guide: Foundation AMD64 image 626,860,021 B, cold build 77s / warm 1s under QEMU; default variant AMD64 build blocked by Bun segfaulting without AVX under emulation. Native AMD64, editor attach and WSL 2 remain open; task back to blocked with evidence. |
+| P04-LOCAL audit | Six gaps (G1–G6) recorded in [p04-local.md](p04-local.md). Lead decision: Local mode owns a per-install data home; developer profiles keep the shared cluster. Task in review. |
+| EXIT owners | Proposed assignments for all 253 unassigned cases recorded in [p05-exit-owners.md](p05-exit-owners.md): direct 4, proposed 71, needs-review 178. MAP task in review pending lead accept/reject per group. |
+| Wave-one/three queues | P04-LOGIN in review (pure paths proven; PG-level fixtures open). |

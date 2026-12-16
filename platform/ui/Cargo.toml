@@ -13,5 +13,8 @@ path = "src/lib.rs"
 dioxus = { workspace = true, default-features = false }
 erpx-client = { path = "../client" }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "=0.3.104", features = ["Location", "Window"] }
+
 [lints]
 workspace = true
