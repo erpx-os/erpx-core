@@ -379,9 +379,15 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
         Box::pin(async move {
             self.check_record(id, "assignment id is required")?;
-            Err(ItError::Unavailable(
-                "assignment record is not available".into(),
-            ))
+            let Some(reply) = self.get_opt("/iam/assignments")? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let found = rows_of(&data, "assignments")
+                .iter()
+                .find(|row| text_of(row, &["id"]) == id)
+                .and_then(|row| assignment_of(row));
+            Ok(found)
         })
     }
 }

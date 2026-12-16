@@ -426,15 +426,58 @@ fn http_list_assignments_parse_workspace() {
 }
 
 #[test]
-fn http_get_assignment_is_unavailable_without_call() {
-    let rec = Rec::new(200, "{}");
-    let port = http(rec.clone());
-    let err = run(port.get_assignment("as-1")).expect_err("assignment record must be unavailable");
-    assert_eq!(
-        err,
-        ItError::Unavailable("assignment record is not available".to_owned())
+fn http_get_assignment_derives_picked_row_from_list() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","company_id":"co1","scope_kind":"company","source":"manual","version":3,"active":true},{"id":"as-2","user_id":"u-2","role":"role-viewer","scope_kind":"branch","source":"directory","version":1,"active":false}],"roles":[{"id":"role-admin","name":"Admin"}],"evaluatedAt":99},"context":{}}"#,
     );
-    assert!(rec.calls().is_empty());
+    let port = http(rec.clone());
+    let found = run(port.get_assignment("as-2")).expect("assignment read");
+    let assignment = found.expect("some assignment");
+    assert_eq!(assignment.id, "as-2");
+    assert_eq!(assignment.user_id, "u-2");
+    assert_eq!(assignment.role, "role-viewer");
+    assert_eq!(assignment.scope_kind, "branch");
+    assert_eq!(assignment.source, "directory");
+    assert_eq!(assignment.version, 1);
+    assert!(!assignment.active);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_get_assignment_missing_id_is_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"assignments":[{"id":"as-1","user_id":"u-1","role":"role-admin","scope_kind":"company","source":"manual","version":3,"active":true}],"roles":[],"evaluatedAt":99},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_assignment("gone")).expect("missing read"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    );
+}
+
+#[test]
+fn http_get_assignment_transport_failure_is_unavailable() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.get_assignment("as-1")).expect_err("must be unavailable");
+    assert_eq!(err, ItError::Unavailable("connection refused".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
 }
 
 #[test]
