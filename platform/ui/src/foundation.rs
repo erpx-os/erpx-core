@@ -1834,9 +1834,26 @@ fn live_pos_port() -> PosPort {
         live_transport(),
     );
     if let Some(context) = live_context() {
-        http = http.with_context(context);
+        http = http.with_context(pos_context(context));
     }
     PosPort(Arc::new(http))
+}
+
+fn pos_context(context: erpx_client::Context) -> erpx_client::Context {
+    let context = context.with_module("pos").with_destination("pos");
+    match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => context.with_proof(cookie),
+        None => context,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn live_pos_context_carries_pos_stamp() {
+    let context = erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("context");
+    let context = pos_context(context);
+    assert_eq!(context.module(), Some("pos"));
+    assert_eq!(context.destination(), Some("pos"));
 }
 
 #[component]

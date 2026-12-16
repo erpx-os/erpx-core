@@ -469,3 +469,49 @@ fn http_validation_errors_stay_local() {
     let err = run(port.get_shift("")).expect_err("empty id must fail");
     assert_eq!(err, PosError::Invalid("shift id is required".to_owned()));
 }
+
+#[test]
+fn http_port_emits_stamp_when_context_carries_it() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let context = ctx()
+        .with_module("pos")
+        .with_destination("pos")
+        .with_proof("__Host-erpx-product=proof-1");
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(context);
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), Some("pos"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-destination"),
+        Some("pos")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-proof"),
+        Some("__Host-erpx-product=proof-1")
+    );
+}
+
+#[test]
+fn http_port_omits_stamp_when_context_has_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+}

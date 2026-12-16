@@ -41,13 +41,19 @@ pub(crate) const REVISION_HEADER: &str = "x-erpx-context-revision";
 pub(crate) const ASSIGNMENT_VERSION_HEADER: &str = "x-erpx-context-assignment-version";
 pub(crate) const BRANCH_HEADER: &str = "x-erpx-workspace-branch";
 pub(crate) const DEPARTMENT_HEADER: &str = "x-erpx-workspace-department";
-pub(crate) const HEADER_NAMES: [&str; 6] = [
+pub(crate) const MODULE_HEADER: &str = "x-erpx-context-module";
+pub(crate) const DESTINATION_HEADER: &str = "x-erpx-context-destination";
+pub(crate) const PROOF_HEADER: &str = "x-erpx-context-proof";
+pub(crate) const HEADER_NAMES: [&str; 9] = [
     COMPANY_HEADER,
     ASSIGNMENT_HEADER,
     REVISION_HEADER,
     ASSIGNMENT_VERSION_HEADER,
     BRANCH_HEADER,
     DEPARTMENT_HEADER,
+    MODULE_HEADER,
+    DESTINATION_HEADER,
+    PROOF_HEADER,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,11 +64,20 @@ pub struct Context {
     assignment_version: u64,
     branch: Option<String>,
     department: Option<String>,
+    module: Option<String>,
+    destination: Option<String>,
+    proof: Option<String>,
 }
 
 fn printable(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
+        && value.chars().all(|ch| (' '..='~').contains(&ch))
+}
+
+fn header_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 8192
         && value.chars().all(|ch| (' '..='~').contains(&ch))
 }
 
@@ -104,7 +119,34 @@ impl Context {
             assignment_version,
             branch,
             department,
+            module: None,
+            destination: None,
+            proof: None,
         })
+    }
+
+    pub fn with_module(mut self, module: impl Into<String>) -> Self {
+        let module = module.into();
+        if slug(&module) {
+            self.module = Some(module);
+        }
+        self
+    }
+
+    pub fn with_destination(mut self, destination: impl Into<String>) -> Self {
+        let destination = destination.into();
+        if slug(&destination) {
+            self.destination = Some(destination);
+        }
+        self
+    }
+
+    pub fn with_proof(mut self, proof: impl Into<String>) -> Self {
+        let proof = proof.into();
+        if header_safe(&proof) {
+            self.proof = Some(proof);
+        }
+        self
     }
 
     pub fn company(&self) -> &str {
@@ -131,6 +173,18 @@ impl Context {
         self.department.as_deref()
     }
 
+    pub fn module(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+
+    pub fn destination(&self) -> Option<&str> {
+        self.destination.as_deref()
+    }
+
+    pub fn proof(&self) -> Option<&str> {
+        self.proof.as_deref()
+    }
+
     pub(crate) fn headers(&self) -> Vec<(String, String)> {
         let mut headers = vec![
             (COMPANY_HEADER.to_owned(), self.company.clone()),
@@ -146,6 +200,15 @@ impl Context {
         }
         if let Some(department) = &self.department {
             headers.push((DEPARTMENT_HEADER.to_owned(), department.clone()));
+        }
+        if let Some(module) = &self.module {
+            headers.push((MODULE_HEADER.to_owned(), module.clone()));
+        }
+        if let Some(destination) = &self.destination {
+            headers.push((DESTINATION_HEADER.to_owned(), destination.clone()));
+        }
+        if let Some(proof) = &self.proof {
+            headers.push((PROOF_HEADER.to_owned(), proof.clone()));
         }
         headers
     }
@@ -595,7 +658,10 @@ impl<P: InboxPort> Inbox<P> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Context, Inbox, InboxPort, MemoryInbox, Preference, Section, WorkContext};
+    use super::{
+        Context, DESTINATION_HEADER, Inbox, InboxPort, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
+        Preference, Section, WorkContext,
+    };
 
     #[test]
     fn sample_has_five_pending_items() {
@@ -734,6 +800,58 @@ mod tests {
             Context::new("x".repeat(257), "as-7", 42, 3, None, None),
             None
         );
+    }
+
+    #[test]
+    fn context_new_has_no_stamp_until_set() {
+        let context = Context::new("co-acme", "as-7", 42, 3, None, None).unwrap();
+
+        assert_eq!(context.module(), None);
+        assert_eq!(context.destination(), None);
+        assert_eq!(context.proof(), None);
+        assert!(!context
+            .headers()
+            .iter()
+            .any(|(name, _)| name == MODULE_HEADER
+                || name == DESTINATION_HEADER
+                || name == PROOF_HEADER));
+    }
+
+    #[test]
+    fn context_stamp_builders_hold_valid_values() {
+        let context = Context::new("co-acme", "as-7", 42, 3, None, None)
+            .unwrap()
+            .with_module("pos")
+            .with_destination("pos")
+            .with_proof("__Host-erpx-product=abc123");
+
+        assert_eq!(context.module(), Some("pos"));
+        assert_eq!(context.destination(), Some("pos"));
+        assert_eq!(context.proof(), Some("__Host-erpx-product=abc123"));
+        let headers = context.headers();
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == MODULE_HEADER && value == "pos"));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == DESTINATION_HEADER && value == "pos"));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == PROOF_HEADER
+                && value == "__Host-erpx-product=abc123"));
+    }
+
+    #[test]
+    fn context_stamp_builders_reject_invalid_values() {
+        let context = Context::new("co-acme", "as-7", 42, 3, None, None)
+            .unwrap()
+            .with_module("POS")
+            .with_destination("pos sale")
+            .with_proof("abc\r\nx-erpx-context-module: crm");
+
+        assert_eq!(context.module(), None);
+        assert_eq!(context.destination(), None);
+        assert_eq!(context.proof(), None);
     }
 
     #[test]

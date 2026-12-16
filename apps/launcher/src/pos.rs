@@ -43,6 +43,13 @@ fn context() -> Option<erpx_client::Context> {
         setting("ERPX_POS_BRANCH"),
         setting("ERPX_POS_DEPARTMENT"),
     )
+    .map(|context| {
+        let context = context.with_module("pos").with_destination("pos");
+        match setting("ERPX_INBOX_COOKIE") {
+            Some(cookie) => context.with_proof(cookie),
+            None => context,
+        }
+    })
 }
 
 #[component]
@@ -63,5 +70,17 @@ pub fn PosStandalone() -> Element {
     let port: Arc<dyn PosPort> = Arc::new(http);
     rsx! {
         { PosHome(port, slug) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::context;
+
+    #[test]
+    fn standalone_context_carries_pos_stamp() {
+        let context = context().expect("context");
+        assert_eq!(context.module(), Some("pos"));
+        assert_eq!(context.destination(), Some("pos"));
     }
 }

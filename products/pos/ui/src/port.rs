@@ -68,13 +68,16 @@ pub trait PosPort: Send + Sync {
     fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>>;
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
 ];
 
 pub struct HttpPosPort<T: Transport> {
@@ -133,6 +136,15 @@ impl<T: Transport> HttpPosPort<T> {
             }
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
+            }
+            if let Some(module) = context.module() {
+                out.push((CTX_HEADERS[6].to_owned(), module.to_owned()));
+            }
+            if let Some(destination) = context.destination() {
+                out.push((CTX_HEADERS[7].to_owned(), destination.to_owned()));
+            }
+            if let Some(proof) = context.proof() {
+                out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
         }
         if !out
