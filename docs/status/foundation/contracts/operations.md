@@ -35,6 +35,8 @@ You may create a sample PostgreSQL copy and private file store, build the primar
 
 When LAN sharing is enabled, a second device must authenticate independently at no cost and may access only authorized tasks and data. Do not expose the database directly to clients or ship private keys with the install package. Server mode connects to an existing installation; do not create a new database over an existing one without authorization.
 
+LAN TLS decision (lead, 2026-12-17, P04-READY L0(d)): per-install fingerprint pinning. A LAN listener exists only behind TLS whose certificate fingerprint is pinned by the joining device at first pairing; Account cookies never traverse a plaintext LAN bind. Until the LAN transport implements pinning (P04-READY L8), a configured trust fingerprint is invalid configuration and LAN sharing stays unavailable rather than downgrading to plaintext or a trusted-network assumption.
+
 ## Recovery from a failed upgrade
 
 Before upgrading, back up schema and files as a matching set and verify restore works. If an upgrade stops midway or the schema does not match, stop writes immediately. Restore schema and files from the same backup set, then open read-only to verify before restarting. Do not skip a schema version that has no tested migration path, and do not hand-edit data to bypass errors. This test uses no external provider and does not release to production.
