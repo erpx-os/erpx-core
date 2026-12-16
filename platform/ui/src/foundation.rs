@@ -256,7 +256,11 @@ fn needs_recovery(work: Option<&erpx_client::WorkContext>) -> bool {
 
 fn workspace_label(work: Option<&erpx_client::WorkContext>) -> Option<String> {
     let work = work.filter(|work| work.valid())?;
-    let parts: Vec<&str> = [work.role(), work.branch_slug()]
+    let company = work
+        .company_name()
+        .or_else(|| work.company_slug())
+        .or_else(|| work.company_id());
+    let parts: Vec<&str> = [company, work.role(), work.branch_slug()]
         .into_iter()
         .flatten()
         .filter(|part| !part.is_empty())
@@ -2290,18 +2294,54 @@ mod tests {
     }
 
     #[test]
-    fn workspace_label_joins_the_held_role_and_branch() {
-        let work = work_context(true, &["finance.read"]);
+    fn workspace_label_joins_the_held_company_role_and_branch() {
+        let work = work_context(true, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
 
         assert_eq!(
             workspace_label(Some(&work)).as_deref(),
-            Some("payroll_approver · bangkok")
+            Some("Acme Corporation · payroll_approver · bangkok")
         );
+
+        let by_slug = work_context(true, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+
+        assert_eq!(
+            workspace_label(Some(&by_slug)).as_deref(),
+            Some("acme · payroll_approver · bangkok")
+        );
+
+        let by_id = work_context(true, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            None,
+            None,
+        );
+
+        assert_eq!(
+            workspace_label(Some(&by_id)).as_deref(),
+            Some("co-acme · payroll_approver · bangkok")
+        );
+
+        let only =
+            erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None)
+                .with_company(None, None, Some("Acme Corporation".to_owned()));
+
+        assert_eq!(workspace_label(Some(&only)).as_deref(), Some("Acme Corporation"));
     }
 
     #[test]
     fn workspace_label_is_absent_without_a_valid_held_context() {
-        let invalid = work_context(false, &["finance.read"]);
+        let invalid = work_context(false, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
         let bare = erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None);
 
         assert_eq!(workspace_label(None), None);
@@ -2997,6 +3037,10 @@ mod tests {
             1
         );
         let work = inbox.work_context().cloned().unwrap();
+        assert_eq!(work.company_id(), Some("co-acme"));
+        assert_eq!(work.company_slug(), Some("acme"));
+        assert_eq!(work.company_name(), None);
+        assert_eq!(inbox.company_slug(), Some("acme"));
         assert_eq!(landing(Some(&work), inbox.preference()), Some("finance".to_owned()));
         assert_eq!(
             section_ids(&ordered_sections(Some(&work), inbox.preference()))[0],

@@ -212,6 +212,9 @@ pub struct WorkContext {
     valid: bool,
     permissions: Vec<String>,
     modules: Vec<String>,
+    company_id: Option<String>,
+    company_slug: Option<String>,
+    company_name: Option<String>,
     role: Option<String>,
     branch_slug: Option<String>,
     department_slug: Option<String>,
@@ -233,6 +236,9 @@ impl WorkContext {
             valid,
             permissions,
             modules,
+            company_id: None,
+            company_slug: None,
+            company_name: None,
             role,
             branch_slug,
             department_slug,
@@ -246,6 +252,18 @@ impl WorkContext {
         self
     }
 
+    pub fn with_company(
+        mut self,
+        company_id: Option<String>,
+        company_slug: Option<String>,
+        company_name: Option<String>,
+    ) -> Self {
+        self.company_id = company_id;
+        self.company_slug = company_slug;
+        self.company_name = company_name;
+        self
+    }
+
     pub fn valid(&self) -> bool {
         self.valid
     }
@@ -256,6 +274,18 @@ impl WorkContext {
 
     pub fn modules(&self) -> &[String] {
         &self.modules
+    }
+
+    pub fn company_id(&self) -> Option<&str> {
+        self.company_id.as_deref()
+    }
+
+    pub fn company_slug(&self) -> Option<&str> {
+        self.company_slug.as_deref()
+    }
+
+    pub fn company_name(&self) -> Option<&str> {
+        self.company_name.as_deref()
     }
 
     pub fn role(&self) -> Option<&str> {
@@ -313,6 +343,18 @@ pub trait InboxPort {
 
     fn work_context(&self) -> Option<&WorkContext> {
         None
+    }
+
+    fn company_id(&self) -> Option<&str> {
+        self.work_context().and_then(|work| work.company_id())
+    }
+
+    fn company_slug(&self) -> Option<&str> {
+        self.work_context().and_then(|work| work.company_slug())
+    }
+
+    fn company_name(&self) -> Option<&str> {
+        self.work_context().and_then(|work| work.company_name())
     }
 
     fn work_error(&self) -> Option<&str> {
@@ -506,6 +548,18 @@ impl<P: InboxPort> Inbox<P> {
         self.inner.wire_id(id)
     }
 
+    pub fn company_id(&self) -> Option<&str> {
+        self.inner.company_id()
+    }
+
+    pub fn company_slug(&self) -> Option<&str> {
+        self.inner.company_slug()
+    }
+
+    pub fn company_name(&self) -> Option<&str> {
+        self.inner.company_name()
+    }
+
     pub fn counts(&self) -> Counts {
         self.inner.counts()
     }
@@ -693,6 +747,11 @@ mod tests {
             Some("payroll".to_owned()),
             Some(1893456000),
         )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        )
         .with_sections(vec![
             Section::new("payroll", "Payroll", Some("payroll.read".to_owned())),
             Section::new("finance", "Finance", None),
@@ -704,8 +763,17 @@ mod tests {
         assert_eq!(work.role(), Some("payroll_approver"));
         assert_eq!(work.branch_slug(), Some("bangkok"));
         assert_eq!(work.department_slug(), Some("payroll"));
+        assert_eq!(work.company_id(), Some("co-acme"));
+        assert_eq!(work.company_slug(), Some("acme"));
+        assert_eq!(work.company_name(), Some("Acme Corporation"));
         assert_eq!(work.expires_at(), Some(1893456000));
         assert_eq!(work.sections().len(), 2);
+
+        let bare = WorkContext::new(false, Vec::new(), Vec::new(), None, None, None, None);
+
+        assert_eq!(bare.company_id(), None);
+        assert_eq!(bare.company_slug(), None);
+        assert_eq!(bare.company_name(), None);
         assert_eq!(work.sections()[0].id(), "payroll");
         assert_eq!(work.sections()[0].label(), "Payroll");
         assert_eq!(work.sections()[0].permission(), Some("payroll.read"));
@@ -728,6 +796,12 @@ mod tests {
     fn memory_adapter_satisfies_the_port() {
         let mut port: Box<dyn InboxPort> = Box::new(MemoryInbox::sample());
 
+        assert_eq!(port.company_id(), None);
+        assert_eq!(port.company_slug(), None);
+        assert_eq!(port.company_name(), None);
+        assert_eq!(Inbox::sample().company_id(), None);
+        assert_eq!(Inbox::sample().company_slug(), None);
+        assert_eq!(Inbox::sample().company_name(), None);
         assert_eq!(port.items().len(), 5);
         assert_eq!(port.complete(5), Ok(()));
         assert!(port.items()[4].done);

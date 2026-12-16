@@ -1019,6 +1019,17 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
         .get("companyId")
         .and_then(Json::as_str)
         .map(str::to_owned);
+    let company_id = company.clone().filter(|value| !value.is_empty());
+    let company_slug = data
+        .get("companySlug")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let company_name = data
+        .get("companyName")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let context = match (company, assignment_id, revision, version) {
         (Some(company), Some(assignment), Some(revision), Some(version))
             if revision >= 0 && version > 0 =>
@@ -1048,6 +1059,7 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
         department_slug,
         expires_at,
     )
+    .with_company(company_id, company_slug, company_name)
     .with_sections(sections);
     Ok((work, context))
 }
@@ -1399,5 +1411,109 @@ impl Parser {
             return Err("unpaired surrogate".into());
         }
         char::from_u32(first).ok_or_else(|| "invalid unicode escape".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_work_context, HttpInbox, Transport, TransportResponse, WorkContext,
+    };
+    use crate::InboxPort;
+
+    struct Stub;
+
+    impl Transport for Stub {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: String::new(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: String::new(),
+            })
+        }
+    }
+
+    fn work(body: &str) -> WorkContext {
+        parse_work_context(body).unwrap().0
+    }
+
+    #[test]
+    fn company_id_slug_and_name_parse() {
+        let (work, context) = parse_work_context(
+            r#"{"data":{"valid":true,"companyId":"co-acme","companySlug":"acme","companyName":"Acme Corporation","options":[{"id":"as-7","role":"payroll_approver","companyId":"co-acme","branchSlug":"bangkok","modules":[]}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(work.company_id(), Some("co-acme"));
+        assert_eq!(work.company_slug(), Some("acme"));
+        assert_eq!(work.company_name(), Some("Acme Corporation"));
+        assert_eq!(
+            context.as_ref().map(|context| context.company()),
+            Some("co-acme")
+        );
+    }
+
+    #[test]
+    fn company_absent_parses_none() {
+        let work = work(r#"{"data":{"valid":true}}"#);
+
+        assert_eq!(work.company_id(), None);
+        assert_eq!(work.company_slug(), None);
+        assert_eq!(work.company_name(), None);
+    }
+
+    #[test]
+    fn company_invalid_parses_none() {
+        let typed =
+            work(r#"{"data":{"valid":true,"companyId":7,"companySlug":null,"companyName":true}}"#);
+        let empty =
+            work(r#"{"data":{"valid":true,"companyId":"","companySlug":"","companyName":""}}"#);
+
+        assert_eq!(typed.company_id(), None);
+        assert_eq!(typed.company_slug(), None);
+        assert_eq!(typed.company_name(), None);
+        assert_eq!(empty.company_id(), None);
+        assert_eq!(empty.company_slug(), None);
+        assert_eq!(empty.company_name(), None);
+    }
+
+    #[test]
+    fn held_company_reads_through_the_port() {
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), Stub);
+
+        assert_eq!(inbox.company_id(), None);
+        assert_eq!(inbox.company_slug(), None);
+        assert_eq!(inbox.company_name(), None);
+
+        inbox.work_context = Some(work(
+            r#"{"data":{"valid":true,"companyId":"co-acme","companySlug":"acme","companyName":"Acme Corporation"}}"#,
+        ));
+
+        assert_eq!(inbox.company_id(), Some("co-acme"));
+        assert_eq!(inbox.company_slug(), Some("acme"));
+        assert_eq!(inbox.company_name(), Some("Acme Corporation"));
+
+        inbox.work_context = Some(work(
+            r#"{"data":{"valid":false,"companyId":"co-acme","companySlug":"acme","companyName":"Acme Corporation"}}"#,
+        ));
+
+        assert_eq!(inbox.company_id(), Some("co-acme"));
+        assert_eq!(inbox.company_slug(), Some("acme"));
+        assert_eq!(inbox.company_name(), Some("Acme Corporation"));
     }
 }
