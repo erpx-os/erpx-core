@@ -570,3 +570,102 @@ fn http_validation_errors_stay_local() {
         ManufacturingError::Invalid("planning scenario id is required".to_owned())
     );
 }
+
+#[test]
+fn http_missing_collection_is_unavailable() {
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let err = run(port.list_specs()).expect_err("missing specifications must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("missing specifications list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":{}},"context":{}}"#,
+    ));
+    let err = run(port.list_specs()).expect_err("non-array specifications must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("missing specifications list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    ));
+    let err = run(port.list_scenarios()).expect_err("missing scenarios must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("missing scenarios list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    let err = run(port.get_spec("spec1")).expect_err("derived spec must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("missing specifications list".to_owned())
+    );
+}
+
+#[test]
+fn http_malformed_rows_are_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"operations":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.list_specs()).expect_err("spec without lines must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed specification row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[],"operations":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.get_spec("spec1")).expect_err("derived spec without id must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed specification row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":"10000","expected_yield_bps":9500,"status":"approved","version":3,"lines":[],"operations":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.list_specs()).expect_err("string quantity must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed specification row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2}]},"context":{}}"#,
+    ));
+    let err = run(port.list_scenarios()).expect_err("scenario without shortages must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed scenario row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.get_scenario("scn1")).expect_err("derived scenario without due date must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("malformed scenario row".to_owned())
+    );
+}
+
+#[test]
+fn http_get_records_denied_is_error_not_none() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.get_spec("spec1")).expect_err("denied spec derivation must fail");
+    assert_eq!(err, ManufacturingError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_scenario("scn1")).expect_err("denied scenario derivation must fail");
+    assert_eq!(err, ManufacturingError::Unauthorized);
+}

@@ -217,55 +217,82 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_default()
+fn text_req(row: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(value) = row.get(*key) {
+            return value.as_str().map(str::to_owned);
+        }
+    }
+    None
 }
 
-fn num_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn num_req(row: &Value, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        if let Some(value) = row.get(*key) {
+            return value.as_i64();
+        }
+    }
+    None
 }
 
-fn count_of(row: &Value, key: &str) -> usize {
-    row.get(key)
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0)
+fn count_req(row: &Value, key: &str) -> Option<usize> {
+    row.get(key)?.as_array().map(Vec::len)
 }
 
 fn spec_of(row: &Value) -> Option<Spec> {
-    let id = row.get("id")?.as_str()?.to_owned();
     Some(Spec {
-        id,
-        name: text_of(row, &["name"]),
-        mode: text_of(row, &["mode"]),
-        output_product_id: text_of(row, &["output_product_id", "outputProductId"]),
-        batch_quantity_milli: num_of(row, &["batch_quantity_milli", "batchQuantityMilli"]),
-        expected_yield_bps: num_of(row, &["expected_yield_bps", "expectedYieldBps"]),
-        state: text_of(row, &["status", "state"]),
-        version: num_of(row, &["version"]),
-        line_count: count_of(row, "lines"),
-        operation_count: count_of(row, "operations"),
+        id: row.get("id")?.as_str()?.to_owned(),
+        name: text_req(row, &["name"])?,
+        mode: text_req(row, &["mode"])?,
+        output_product_id: text_req(row, &["output_product_id", "outputProductId"])?,
+        batch_quantity_milli: num_req(row, &["batch_quantity_milli", "batchQuantityMilli"])?,
+        expected_yield_bps: num_req(row, &["expected_yield_bps", "expectedYieldBps"])?,
+        state: text_req(row, &["status", "state"])?,
+        version: num_req(row, &["version"])?,
+        line_count: count_req(row, "lines")?,
+        operation_count: count_req(row, "operations")?,
     })
 }
 
 fn scenario_of(row: &Value) -> Option<Scenario> {
-    let id = row.get("id")?.as_str()?.to_owned();
     Some(Scenario {
-        id,
-        specification_id: text_of(row, &["specification_id", "specificationId"]),
-        specification_version: num_of(row, &["specification_version", "specificationVersion"]),
-        demand_quantity_milli: num_of(row, &["demand_quantity_milli", "demandQuantityMilli"]),
-        due_date: text_of(row, &["due_date", "dueDate"]),
-        capacity_minutes: num_of(row, &["capacity_minutes", "capacityMinutes"]),
-        state: text_of(row, &["status", "state"]),
-        version: num_of(row, &["version"]),
-        shortage_count: count_of(row, "shortages"),
+        id: row.get("id")?.as_str()?.to_owned(),
+        specification_id: text_req(row, &["specification_id", "specificationId"])?,
+        specification_version: num_req(row, &["specification_version", "specificationVersion"])?,
+        demand_quantity_milli: num_req(row, &["demand_quantity_milli", "demandQuantityMilli"])?,
+        due_date: text_req(row, &["due_date", "dueDate"])?,
+        capacity_minutes: num_req(row, &["capacity_minutes", "capacityMinutes"])?,
+        state: text_req(row, &["status", "state"])?,
+        version: num_req(row, &["version"])?,
+        shortage_count: count_req(row, "shortages")?,
     })
+}
+
+fn rows_of<'a>(
+    value: Option<&'a Value>,
+    label: &str,
+) -> Result<&'a Vec<Value>, ManufacturingError> {
+    value
+        .and_then(Value::as_array)
+        .ok_or_else(|| ManufacturingError::Unavailable(format!("missing {label} list")))
+}
+
+fn specs_of(rows: &[Value]) -> Result<Vec<Spec>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            spec_of(row)
+                .ok_or_else(|| ManufacturingError::Unavailable("malformed specification row".to_owned()))
+        })
+        .collect()
+}
+
+fn scenarios_of(rows: &[Value]) -> Result<Vec<Scenario>, ManufacturingError> {
+    rows.iter()
+        .map(|row| {
+            scenario_of(row)
+                .ok_or_else(|| ManufacturingError::Unavailable("malformed scenario row".to_owned()))
+        })
+        .collect()
 }
 
 fn data_of(body: &str) -> Result<Value, ManufacturingError> {
@@ -281,11 +308,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         Box::pin(async move {
             let reply = self.get("/manufacturing/specifications")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("specifications")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(spec_of).collect())
-                .unwrap_or_default();
+            let items = specs_of(rows_of(data.get("specifications"), "specifications")?)?;
             Ok(SpecPage { items })
         })
     }
@@ -305,11 +328,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         Box::pin(async move {
             let reply = self.get("/planning/workspace")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("scenarios")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(scenario_of).collect())
-                .unwrap_or_default();
+            let items = scenarios_of(rows_of(data.get("scenarios"), "scenarios")?)?;
             Ok(ScenarioPage { items })
         })
     }
