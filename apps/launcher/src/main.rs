@@ -1,6 +1,7 @@
 mod finance;
 mod sales;
 mod assets;
+mod pos;
 
 #[cfg(all(feature = "blitz", target_arch = "wasm32"))]
 fn main() {
@@ -13,6 +14,8 @@ fn main() {
         dioxus::native::launch_cfg(sales::SalesStandalone, vec![], vec![Box::new(config)]);
     } else if assets::selected() {
         dioxus::native::launch_cfg(assets::AssetsStandalone, vec![], vec![Box::new(config)]);
+    } else if pos::selected() {
+        dioxus::native::launch_cfg(pos::PosStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -30,6 +33,8 @@ fn main() {
         dioxus::native::launch_cfg(sales::SalesStandalone, vec![], vec![Box::new(config)]);
     } else if assets::selected() {
         dioxus::native::launch_cfg(assets::AssetsStandalone, vec![], vec![Box::new(config)]);
+    } else if pos::selected() {
+        dioxus::native::launch_cfg(pos::PosStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -43,6 +48,8 @@ fn main() {
         dioxus::launch(sales::SalesStandalone);
     } else if assets::selected() {
         dioxus::launch(assets::AssetsStandalone);
+    } else if pos::selected() {
+        dioxus::launch(pos::PosStandalone);
     } else {
         dioxus::launch(erpx_ui::FoundationScreen);
     }
