@@ -40,10 +40,10 @@ impl CreateCustomerNoteInput {
                 "Choose exactly one order or customer source.",
             ));
         }
-        if let Some(id) = self.order_id.as_deref().or(self.customer_id.as_deref()) {
-            if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
-                return Err(invalid("SOURCE_INVALID", "Choose an available source."));
-            }
+        if let Some(id) = self.order_id.as_deref().or(self.customer_id.as_deref())
+            && (id.is_empty() || id.len() > 200 || id.chars().any(char::is_control))
+        {
+            return Err(invalid("SOURCE_INVALID", "Choose an available source."));
         }
         if self.expected_version < 1 || self.expected_version > 9_007_199_254_740_991 {
             return Err(invalid(

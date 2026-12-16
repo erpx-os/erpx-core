@@ -97,6 +97,15 @@ pub struct PgReleaseAcceptanceWrite<'c> {
     connection: &'c mut PgConnection,
 }
 
+struct Receipt<'a> {
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    raw: &'a Value,
+    result: &'a Value,
+    now: i64,
+}
+
 impl<'c> PgReleaseAcceptanceWrite<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self { connection }
@@ -105,21 +114,21 @@ impl<'c> PgReleaseAcceptanceWrite<'c> {
     async fn receipt(
         &mut self,
         actor: &ReleaseAcceptanceActor,
-        key: &str,
-        operation: &str,
-        record_id: &str,
-        raw: &Value,
-        result: &Value,
-        now: i64,
+        receipt: Receipt<'_>,
     ) -> Result<(), TxError> {
         sqlx::query(RECEIPT_INSERT_SQL)
-            .bind(key)
-            .bind(operation)
+            .bind(receipt.key)
+            .bind(receipt.operation)
             .bind(&actor.user_id)
-            .bind(fingerprint(actor, operation, record_id, raw))
-            .bind(record_id)
-            .bind(result)
-            .bind(now)
+            .bind(fingerprint(
+                actor,
+                receipt.operation,
+                receipt.record_id,
+                receipt.raw,
+            ))
+            .bind(receipt.record_id)
+            .bind(receipt.result)
+            .bind(receipt.now)
             .bind(json!({}))
             .execute(&mut *self.connection)
             .await?;
@@ -333,7 +342,17 @@ impl ReleaseAcceptanceWritePorts for PgReleaseAcceptanceWrite<'_> {
                 .execute(&mut *self.connection).await
                 .map_err(TxError::from).map_err(persistence)?;
             let result = json!({"id": release_id, "version": 1, "state": "pending"});
-            self.receipt(actor, key, OP_SUBMIT, &actor.company_id.clone(), raw, &result, now)
+            self.receipt(
+                actor,
+                Receipt {
+                    key,
+                    operation: OP_SUBMIT,
+                    record_id: &actor.company_id.clone(),
+                    raw,
+                    result: &result,
+                    now,
+                },
+            )
                 .await.map_err(persistence)?;
             Ok(result)
         })
@@ -364,7 +383,17 @@ impl ReleaseAcceptanceWritePorts for PgReleaseAcceptanceWrite<'_> {
                 .execute(&mut *self.connection).await
                 .map_err(TxError::from).map_err(persistence)?;
             let result = json!({"id": release_id, "version": version, "criterionId": input.criterion_id, "state": input.state});
-            self.receipt(actor, key, OP_REVIEW, release_id, raw, &result, now)
+            self.receipt(
+                actor,
+                Receipt {
+                    key,
+                    operation: OP_REVIEW,
+                    record_id: release_id,
+                    raw,
+                    result: &result,
+                    now,
+                },
+            )
                 .await.map_err(persistence)?;
             Ok(result)
         })
@@ -386,7 +415,17 @@ impl ReleaseAcceptanceWritePorts for PgReleaseAcceptanceWrite<'_> {
                 .execute(&mut *self.connection).await
                 .map_err(TxError::from).map_err(persistence)?;
             let result = json!({"id": release_id, "version": version, "state": "pending"});
-            self.receipt(actor, key, OP_REVOKE, release_id, raw, &result, now)
+            self.receipt(
+                actor,
+                Receipt {
+                    key,
+                    operation: OP_REVOKE,
+                    record_id: release_id,
+                    raw,
+                    result: &result,
+                    now,
+                },
+            )
                 .await.map_err(persistence)?;
             Ok(result)
         })
@@ -420,7 +459,17 @@ impl ReleaseAcceptanceWritePorts for PgReleaseAcceptanceWrite<'_> {
                 .execute(&mut *self.connection).await
                 .map_err(TxError::from).map_err(persistence)?;
             let result = json!({"id": release_id, "version": version, "manifest": manifest});
-            self.receipt(actor, key, OP_EVIDENCE, release_id, raw, &result, now)
+            self.receipt(
+                actor,
+                Receipt {
+                    key,
+                    operation: OP_EVIDENCE,
+                    record_id: release_id,
+                    raw,
+                    result: &result,
+                    now,
+                },
+            )
                 .await.map_err(persistence)?;
             Ok(result)
         })

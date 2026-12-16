@@ -391,14 +391,14 @@ fn talent_source_scope_from_values(
     if values.len() != TALENT_SOURCE_SCOPE_BIND_COUNT {
         return None;
     }
-    fn text<'v>(value: &'v Value) -> Option<Option<&'v str>> {
+    fn text(value: &Value) -> Option<Option<&str>> {
         if value.is_null() {
             Some(None)
         } else {
             value.as_str().map(Some)
         }
     }
-    fn required<'v>(values: &'v [Value], index: usize) -> Option<&'v str> {
+    fn required(values: &[Value], index: usize) -> Option<&str> {
         text(&values[index])?.filter(|value| !value.is_empty())
     }
     let actor = TalentRecordScopeActor {
@@ -450,14 +450,14 @@ fn talent_workspace_record_point_from_values(
     {
         return None;
     }
-    fn text<'v>(value: &'v Value) -> Option<Option<&'v str>> {
+    fn text(value: &Value) -> Option<Option<&str>> {
         if value.is_null() {
             Some(None)
         } else {
             value.as_str().map(Some)
         }
     }
-    fn required<'v>(values: &'v [Value], index: usize) -> Option<&'v str> {
+    fn required(values: &[Value], index: usize) -> Option<&str> {
         text(&values[index])?.filter(|value| !value.is_empty())
     }
     let actor = TalentRecordScopeActor {
@@ -511,14 +511,14 @@ fn manufacturing_source_scope_from_values(
         };
         return Some(manufacturing_source_read_scope(&actor, surface, false));
     }
-    fn text<'v>(value: &'v Value) -> Option<Option<&'v str>> {
+    fn text(value: &Value) -> Option<Option<&str>> {
         if value.is_null() {
             Some(None)
         } else {
             value.as_str().map(Some)
         }
     }
-    fn required<'v>(values: &'v [Value], index: usize) -> Option<&'v str> {
+    fn required(values: &[Value], index: usize) -> Option<&str> {
         text(&values[index])?.filter(|value| !value.is_empty())
     }
     if values.len() != MANUFACTURING_SOURCE_SCOPE_BIND_COUNT {
@@ -548,14 +548,12 @@ fn field_service_source_fragment_from_values(
     kind: &str,
     values: &[Value],
 ) -> Option<crate::adapters::field_service_record_scope::FieldServiceSourceReadScope> {
-    use crate::adapters::field_service_record_scope::{
-        field_service_source_read_scope, field_service_source_scope_fragment_kind,
-    };
-    field_service_source_scope_fragment_kind(kind)?;
+    use crate::adapters::field_service_record_scope::field_service_source_scope_fragment;
+    let scope = field_service_source_scope_fragment(kind)?;
     if !values.is_empty() {
         return None;
     }
-    Some(field_service_source_read_scope())
+    Some(scope)
 }
 
 /// Render the Field workspace-record point probe from its planned binds
@@ -566,10 +564,10 @@ fn field_workspace_record_probe_from_values(
     values: &[Value],
 ) -> Option<(&'static str, usize)> {
     use crate::adapters::field_service_record_scope::{
-        FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, RD_FIELD_WORKSPACE_RECORD_PROBE,
-        field_workspace_record_probe_sql,
+        FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, field_workspace_record_probe_sql,
+        is_field_workspace_record_probe_kind,
     };
-    if kind != RD_FIELD_WORKSPACE_RECORD_PROBE {
+    if !is_field_workspace_record_probe_kind(kind) {
         return None;
     }
     if values.len() != FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT

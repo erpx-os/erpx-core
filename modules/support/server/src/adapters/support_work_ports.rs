@@ -51,12 +51,10 @@ use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+type IncidentSourceRow = (String, String, Option<String>, Option<String>, String, i64);
+
 fn unavailable(code: &'static str, message: &'static str) -> Error {
     BusinessError::new(FailureKind::Unavailable, code, message).into()
-}
-
-fn forbidden(code: &'static str, message: &'static str) -> Error {
-    BusinessError::new(FailureKind::Forbidden, code, message).into()
 }
 
 /// Renumber a registered plan's `?` placeholders to `$n` in bind order.
@@ -1136,7 +1134,7 @@ impl<'c> PgIncidentPorts<'c> {
         key: &str,
         plan: &crate::domain::incident::IncidentCreatePlan,
     ) -> Result<(), Error> {
-        let source: Option<(String, String, Option<String>, Option<String>, String, i64)> =
+        let source: Option<IncidentSourceRow> =
             sqlx::query_as(
                 "SELECT id,company_id,branch_id,department_id,source_kind,version FROM support_tickets WHERE id=$1 AND company_id=$2",
             )

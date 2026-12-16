@@ -70,14 +70,6 @@ pub fn invalid() -> BusinessError {
     )
 }
 
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCIAL_OWNER_WRITE_UNAVAILABLE",
-        "The native Commercial service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

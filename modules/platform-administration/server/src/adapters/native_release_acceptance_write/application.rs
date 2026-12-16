@@ -498,7 +498,7 @@ pub async fn release_acceptance_status<P: ReleaseAcceptanceStatusPorts + ?Sized>
     let scope = parse_scope(
         result["inputs"]["scopeVersion"]
             .as_str()
-            .ok_or_else(|| inputs_changed())?,
+            .ok_or_else(inputs_changed)?,
     )?;
     let mut permissions: Vec<&str> = Vec::new();
     for criterion in scope.criterion_details() {

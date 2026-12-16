@@ -677,7 +677,7 @@ mod tests {
     fn merge_field_detail_grafts_source() {
         let merged = merge_field_detail(
             json!({"exceptions":[],"actorId":"u1"}),
-            json!({"row":{"id":"e1"},"source":{"kind":"field_service_order"},"history":[],"canWrite":true,"canReview":false}),
+            &json!({"row":{"id":"e1"},"source":{"kind":"field_service_order"},"history":[],"canWrite":true,"canReview":false}),
         );
         assert_eq!(
             merged,

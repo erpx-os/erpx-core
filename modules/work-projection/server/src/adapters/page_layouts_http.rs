@@ -499,7 +499,7 @@ mod tests {
         }
     }
 
-    fn state() -> (PageLayoutsHttpState, Arc<Fake>) {
+    fn layout_state() -> (PageLayoutsHttpState, Arc<Fake>) {
         let fake = Arc::new(Fake {
             seen: Mutex::new(Vec::new()),
         });
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn get_wraps_exact_snapshot() {
-        let (state, fake) = state();
+        let (state, fake) = layout_state();
         let response = block_on(state.read(
             &headers(Some("https://acme.jesadakorn.com"), None, false),
             "acme",
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn unknown_page_and_query_are_rejected() {
-        let (state, _) = state();
+        let (state, _) = layout_state();
         assert_eq!(
             status_body(block_on(state.read(
                 &headers(None, None, false),
@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn post_validates_command_key_body_and_origin() {
-        let (state, fake) = state();
+        let (state, fake) = layout_state();
         let valid =
             br#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[]}}"#;
         let response = block_on(state.command(
@@ -700,7 +700,7 @@ mod tests {
         let valid =
             br#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[]}}"#;
         let success = json!({"data": {"personal": null, "organization": null, "version": 3, "organizationVersion": 3, "canPublish": true}});
-        let (first, fake) = state();
+        let (first, fake) = layout_state();
         assert_eq!(
             status_body(block_on(first.command(
                 &headers(None, Some("wp-layout:save:1"), false),
@@ -715,7 +715,7 @@ mod tests {
             fake.seen.lock().unwrap().as_slice(),
             ["command:acme.jesadakorn.com:acme:people-directory:wp-layout:save:1:true"]
         );
-        let (second, _) = state();
+        let (second, _) = layout_state();
         assert_eq!(
             status_body(block_on(second.command(
                 &headers(
@@ -734,7 +734,7 @@ mod tests {
 
     #[test]
     fn post_transport_errors_use_exact_retained_bodies() {
-        let (state, _) = state();
+        let (state, _) = layout_state();
         let valid =
             br#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[]}}"#;
         let origin = Some("https://acme.jesadakorn.com");
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn router_builds_and_rejects_duplicate_targets() {
-        let (_, fake) = state();
+        let (_, fake) = layout_state();
         let target = || PageLayoutsHttpTarget {
             host: "acme.jesadakorn.com".into(),
             holding_slug: "acme".into(),

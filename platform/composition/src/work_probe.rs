@@ -1436,20 +1436,15 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
-        branch_id: Option<&'a str>,
-        department_id: Option<&'a str>,
-        owner: &'a str,
-        preparers: &'a [&'a str],
-        step: &'a erpx_workflow_server::public::flow_resolution::RequestRouteStepFact,
-        decisions: &'a [&'a str],
-        now: TimestampMillis,
+        input: &'a erpx_workflow_server::public::flow_resolution::RequestSpendingStepInput<'a>,
     ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
         Box::pin(async move {
             let scope = erpx_people_payroll_server::public::spending_users::SpendingScope {
                 company_id: actor.company_id.clone(),
-                branch_id: branch_id.map(str::to_owned),
-                department_id: department_id.map(str::to_owned),
+                branch_id: input.branch_id.map(str::to_owned),
+                department_id: input.department_id.map(str::to_owned),
             };
+            let step = input.step;
             let snapshot = if step.snapshot_department_policy {
                 let mut object = serde_json::Map::new();
                 object.insert(
@@ -1467,9 +1462,9 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
                 snapshot,
             };
             let preparers: Vec<String> =
-                preparers.iter().map(|value| (*value).to_owned()).collect();
+                input.preparers.iter().map(|value| (*value).to_owned()).collect();
             let decisions: Vec<String> =
-                decisions.iter().map(|value| (*value).to_owned()).collect();
+                input.decisions.iter().map(|value| (*value).to_owned()).collect();
             let mut department =
                 erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
             let mut identities =
@@ -1479,11 +1474,11 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
                 &mut department,
                 &mut identities,
                 &scope,
-                owner,
+                input.owner,
                 &preparers,
                 &saved,
                 &decisions,
-                now,
+                input.now,
             )
             .await
         })
@@ -1797,38 +1792,40 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         Box::pin(async move {
             let routing = erpx_workflow_server::public::flow_resolution::PgEnrichedFlowRouting::new(
                 erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
-                    erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
-                        OtherFlowInventoryGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OtherFlowMarkedAuthority,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
-                        OtherFlowJournalGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
-                        OrderFlowGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OrderFlowFactsAdapter,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
-                        OtherFlowInvoiceGuard,
-                        OtherFlowInvoiceFacts,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
-                        crate::expenses_flow::PgExpenseFlowGuardAdapter,
-                        crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
-                        OtherFlowRequestFacts,
-                    ),
+                    erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolvers {
+                        inventory: erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                            OtherFlowInventoryGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OtherFlowMarkedAuthority,
+                        ),
+                        leave: erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        journal: erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                            OtherFlowJournalGuard,
+                        ),
+                        order: erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                            OrderFlowGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OrderFlowFactsAdapter,
+                        ),
+                        invoice: erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                            OtherFlowInvoiceGuard,
+                            OtherFlowInvoiceFacts,
+                        ),
+                        expense: erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                            crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                            crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                        ),
+                        payroll: erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        request: erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                            OtherFlowRequestFacts,
+                        ),
+                    },
                 ),
             );
             let actor = flow_resolution_actor(current);
@@ -1872,38 +1869,40 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         Box::pin(async move {
             let routing = erpx_workflow_server::public::flow_resolution::PgEnrichedFlowRouting::new(
                 erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
-                    erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
-                        OtherFlowInventoryGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OtherFlowMarkedAuthority,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
-                        OtherFlowJournalGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
-                        OrderFlowGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OrderFlowFactsAdapter,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
-                        OtherFlowInvoiceGuard,
-                        OtherFlowInvoiceFacts,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
-                        crate::expenses_flow::PgExpenseFlowGuardAdapter,
-                        crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
-                        OtherFlowRequestFacts,
-                    ),
+                    erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolvers {
+                        inventory: erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                            OtherFlowInventoryGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OtherFlowMarkedAuthority,
+                        ),
+                        leave: erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        journal: erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                            OtherFlowJournalGuard,
+                        ),
+                        order: erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                            OrderFlowGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OrderFlowFactsAdapter,
+                        ),
+                        invoice: erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                            OtherFlowInvoiceGuard,
+                            OtherFlowInvoiceFacts,
+                        ),
+                        expense: erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                            crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                            crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                        ),
+                        payroll: erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        request: erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                            OtherFlowRequestFacts,
+                        ),
+                    },
                 ),
             );
             let actor = flow_resolution_actor(current);

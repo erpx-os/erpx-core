@@ -669,7 +669,7 @@ mod tests {
         ) -> NativeWorkReportsFuture<'a, ReportFacts> {
             Box::pin(async move {
                 let rows: Vec<Value> = serde_json::from_str(&projection.scoped).unwrap_or_default();
-                ReportFacts {
+                Ok(ReportFacts {
                     counts: Some(WorkReportsCounts {
                         total: 1,
                         open: 1,
@@ -683,7 +683,7 @@ mod tests {
                     stage_counts: vec![json!({"stage": "Review", "count": 1, "oldest": null})],
                     rows: rows.clone(),
                     all_rows: rows,
-                }
+                })
             })
         }
         fn now_millis(&self) -> i64 {

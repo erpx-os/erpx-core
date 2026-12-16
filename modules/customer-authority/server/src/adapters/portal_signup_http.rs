@@ -110,7 +110,7 @@ pub(crate) fn failure_response(failure: PortalSignupFailure) -> Response {
             error_response(status, &code, &message)
         }
         PortalSignupFailure::Business(error) => {
-            error_response(status(error.kind), error.code, error.message.as_ref())
+            error_response(status(error.kind), error.code, error.message)
         }
     }
 }

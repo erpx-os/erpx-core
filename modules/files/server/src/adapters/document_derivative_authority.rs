@@ -37,7 +37,7 @@ use erpx_identity_access_server::public::permission_catalog::{
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use erpx_workflow_server::public::approval_planning::owner_approval_view;
+use erpx_workflow_server::public::approval_planning::{ViewOwnerApproval, owner_approval_view};
 use erpx_workflow_server::public::commands::{CommandActor, CommandField, CommandJson};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -502,13 +502,13 @@ impl ExpenseDerivativeAuthority for PgExpenseDerivativeAuthority {
                     {
                         let view = owner_approval_view(
                             c,
-                            company,
-                            facts.user_id.as_str(),
-                            actor.assignment_id.as_str(),
-                            facts.role.as_str(),
-                            claim.id.as_str(),
-                            now,
-                            "expense",
+                            ViewOwnerApproval {
+                                company_id: company,
+                                user_id: facts.user_id.as_str(),
+                                role: facts.role.as_str(),
+                                record_id: claim.id.as_str(),
+                                kind: "expense",
+                            },
                         )
                         .await?;
                         inputs.can_decide = view.can_decide;

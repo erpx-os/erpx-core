@@ -336,10 +336,10 @@ impl ExecutiveCustomerActivityQuery {
         {
             return Err(source_invalid());
         }
-        if let Some(cursor) = &self.cursor {
-            if cursor.at < 0 || !valid_text(&cursor.id, ID_LIMIT) {
-                return Err(cursor_invalid());
-            }
+        if let Some(cursor) = &self.cursor
+            && (cursor.at < 0 || !valid_text(&cursor.id, ID_LIMIT))
+        {
+            return Err(cursor_invalid());
         }
         Ok(())
     }

@@ -58,7 +58,8 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use erpx_workflow_server::public::flow_resolution::{
     EnrichedFlowItemResolver, ExpenseFlowFactsPort, ExpenseFlowGuard, ExpenseRouteFact,
-    ExpenseRouteStepFact, FlowResolutionActor, PgExpenseFlowResolver, PurchasedAccess,
+    ExpenseRouteInput, ExpenseRouteStepFact, FlowResolutionActor, PgExpenseFlowResolver,
+    PurchasedAccess,
 };
 use erpx_workflow_server::public::flow_work::EnrichedFlowFact;
 use erpx_workflow_server::public::routing_attention::FlowKind;
@@ -247,11 +248,7 @@ impl ExpenseFlowFactsPort for PgExpenseFlowFactsAdapter {
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a FlowResolutionActor,
-        company: &'a str,
-        owner_user_id: &'a str,
-        excluded: &'a [&'a str],
-        payment: bool,
-        now: TimestampMillis,
+        input: &'a ExpenseRouteInput<'a>,
     ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
         Box::pin(async move {
             let actor = facts_actor(actor);
@@ -260,11 +257,11 @@ impl ExpenseFlowFactsPort for PgExpenseFlowFactsAdapter {
                 .expense_route(
                     connection,
                     &actor,
-                    company,
-                    owner_user_id,
-                    excluded,
-                    payment,
-                    now,
+                    input.company,
+                    input.owner_user_id,
+                    input.excluded,
+                    input.payment,
+                    input.now,
                 )
                 .await
             {

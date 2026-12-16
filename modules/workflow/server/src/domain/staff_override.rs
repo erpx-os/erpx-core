@@ -12,6 +12,7 @@
 //!    (`reviewer.level_number < assigned.level_number`);
 //! 2. neither the requester nor the preparer is the reviewer
 //!    (same `person_id` under either user id).
+//!
 //! The reporting-chain membership check stays in
 //! [`super::flow_resolution::reporting_chain`].
 

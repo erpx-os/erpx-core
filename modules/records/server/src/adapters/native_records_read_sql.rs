@@ -5,8 +5,9 @@
 //! port directly. Neither path owns the File or Legal read authorization.
 
 use crate::adapters::field_service_record_scope::{
-    FIELD_SERVICE_SOURCE_FRAGMENT_SQL, FIELD_WORKSPACE_RECORD_PROBE_SQL,
-    FRAG_FIELD_SERVICE_SOURCE_RECORDS, RD_FIELD_WORKSPACE_RECORD_PROBE,
+    FIELD_SERVICE_SOURCE_FRAGMENT_SQL, FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT,
+    FIELD_WORKSPACE_RECORD_PROBE_SQL, FRAG_FIELD_SERVICE_SOURCE_RECORDS,
+    RD_FIELD_WORKSPACE_RECORD_PROBE,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, RecordId};
@@ -28,6 +29,7 @@ pub struct NativeReadStatement {
 /// (`native-records-read.ts`): the exact fragment/point heads and bind
 /// counts the bridge checks on every planned statement. Byte-identical to
 /// the retired TypeScript literals; the bridge imports the same JSON.
+#[cfg(test)]
 pub const RECORDS_READ_GUARD_HEADS_JSON: &str = include_str!("records-read-guard-heads.json");
 
 /// Native successor of the TypeScript `legalRequestAttachmentSourceImage`
@@ -286,7 +288,7 @@ const READ_WORKSPACE_SEARCH_NOCLOCK_DEPARTMENT: NativeReadStatement = NativeRead
 const READ_FIELD_SERVICE_SOURCE_RECORDS: NativeReadStatement = NativeReadStatement {
     kind: FRAG_FIELD_SERVICE_SOURCE_RECORDS,
     sql: FIELD_SERVICE_SOURCE_FRAGMENT_SQL,
-    bind_count: 0,
+    bind_count: FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT,
     scope: "holding",
 };
 /// Field Service workspace-record point probe (`records_rd_field_*`):
@@ -393,8 +395,7 @@ pub fn assembled_search_fragment_read(
     {
         return Some(Err(()));
     }
-    let placeholders = std::iter::repeat("?")
-        .take(module_count)
+    let placeholders = std::iter::repeat_n("?", module_count)
         .collect::<Vec<_>>()
         .join(",");
     Some(Ok(statement

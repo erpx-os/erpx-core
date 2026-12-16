@@ -50,10 +50,10 @@ impl CustomerTimelineActivityQuery {
         if self.from < 0 || self.to <= self.from || self.to - self.from > MAX_RANGE_MS {
             return Err(query_invalid());
         }
-        if let Some(customer_id) = &self.customer_id {
-            if RecordId::new(customer_id.clone()).is_err() {
-                return Err(query_invalid());
-            }
+        if let Some(customer_id) = &self.customer_id
+            && RecordId::new(customer_id.clone()).is_err()
+        {
+            return Err(query_invalid());
         }
         if self
             .query

@@ -467,7 +467,7 @@ mod tests {
         }
     }
 
-    fn state(refuse: bool) -> (NativeWorkSummaryHttpState, Arc<Fake>) {
+    fn test_state(refuse: bool) -> (NativeWorkSummaryHttpState, Arc<Fake>) {
         let fake = Arc::new(Fake {
             seen: Mutex::new(Vec::new()),
             refuse,
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn summary_success_keeps_cache_control_and_passes_query_through() {
-        let (state, fake) = state(false);
+        let (state, fake) = test_state(false);
         let response = block_on(state.read(
             &headers(Some("http://127.0.0.1:3102")),
             "acme",
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn rejects_wrong_origin_unknown_holding_and_backend_refusal() {
-        let (state, _) = state(false);
+        let (state, _) = test_state(false);
         assert_eq!(
             block_on(state.read(&headers(Some("https://evil.test")), "acme", None)).status(),
             StatusCode::FORBIDDEN
@@ -528,7 +528,7 @@ mod tests {
             block_on(state.read(&headers(Some("http://127.0.0.1:3102")), "other", None)).status(),
             StatusCode::NOT_FOUND
         );
-        let (state, _) = state(true);
+        let (state, _) = test_state(true);
         assert_eq!(
             block_on(state.read(&headers(Some("http://127.0.0.1:3102")), "acme", None)).status(),
             StatusCode::FORBIDDEN

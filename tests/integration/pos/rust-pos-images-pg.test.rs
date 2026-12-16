@@ -121,6 +121,21 @@ async fn seed_chain(pool: &DatabasePool, suffix: &str, source_state: &str, bound
     let link = format!("link-{suffix}");
     let object_key = format!("products/{PRODUCT}/image-{suffix}.png");
     sqlx::query(
+        "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,status,created_by,expires_at,created_at,updated_at,company_id) VALUES($1,'product',$2,'product_image',$3,'image/png',2048,2048,$4,$5,$6,'ready','user-1',$7,$8,$8,$9)",
+    )
+    .bind(format!("upload-{suffix}"))
+    .bind(PRODUCT)
+    .bind(format!("image-{suffix}.png"))
+    .bind(format!("sha-{suffix}"))
+    .bind(format!("staging/{suffix}"))
+    .bind(&object_key)
+    .bind(NOW + 10000)
+    .bind(NOW)
+    .bind(COMPANY)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
         "INSERT INTO attachments(id,upload_id,company_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,source_state) VALUES($1,$2,$3,'product',$4,'product_image',$5,1,$6,'image/png',2048,$7,'user-1',$8,$9)",
     )
     .bind(&source)

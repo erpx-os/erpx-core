@@ -200,10 +200,10 @@ fn plan_request(
     {
         return Err(invalid());
     }
-    if let Some(now) = object.get("now") {
-        if !now.as_i64().is_some_and(|value| value >= 0) {
-            return Err(invalid());
-        }
+    if let Some(now) = object.get("now")
+        && !now.as_i64().is_some_and(|value| value >= 0)
+    {
+        return Err(invalid());
     }
     let kind = value
         .get("kind")

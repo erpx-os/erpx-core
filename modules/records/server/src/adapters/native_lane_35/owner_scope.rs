@@ -305,10 +305,8 @@ async fn read_owner_scope(
             .get(&(host, slug))
             .ok_or_else(missing)?
             .clone();
-        if let Some(company) = unique_header(request.headers(), COMPANY)? {
-            if !valid_id(company) {
-                return Err(invalid());
-            }
+        if unique_header(request.headers(), COMPANY)?.is_some_and(|company| !valid_id(company)) {
+            return Err(invalid());
         }
         if request.uri().query().is_some() {
             return Err(invalid());

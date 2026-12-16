@@ -93,13 +93,14 @@ mod tests {
     use super::fixture;
     use super::*;
     use crate::adapters::flow_resolution::{
-        PgExpenseFlowResolver, PgInventoryFlowResolver, PgInvoiceFlowResolver,
-        PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
-        PgRequestFlowResolver,
+        PgCombinedFlowResolvers, PgExpenseFlowResolver, PgInventoryFlowResolver,
+        PgInvoiceFlowResolver, PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver,
+        PgPayrollFlowResolver, PgRequestFlowResolver,
     };
+    use crate::application::flow_resolution::{ExpenseRouteInput, RequestSpendingStepInput};
     use crate::domain::flow_resolution::{
         ExpenseRouteFact, FlowResolutionActor, InvoiceRequestFact, MarkedCountKind, OrderFlowFacts,
-        PurchasedAccess, RequestRouteStepFact,
+        PurchasedAccess,
     };
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PgWorkFuture, load_migrations, migrate_database,
@@ -266,11 +267,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _a: &'a FlowResolutionActor,
-            _company: &'a str,
-            _owner: &'a str,
-            _excluded: &'a [&'a str],
-            _payment: bool,
-            _now: TimestampMillis,
+            _input: &'a ExpenseRouteInput<'a>,
         ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
@@ -344,13 +341,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _a: &'a FlowResolutionActor,
-            _branch_id: Option<&'a str>,
-            _department_id: Option<&'a str>,
-            _owner: &'a str,
-            _preparers: &'a [&'a str],
-            _step: &'a RequestRouteStepFact,
-            _decisions: &'a [&'a str],
-            _now: TimestampMillis,
+            _input: &'a RequestSpendingStepInput<'a>,
         ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Ok(Vec::new()) })
@@ -373,16 +364,16 @@ mod tests {
     fn resolver()
     -> PgCombinedFlowResolver<Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub>
     {
-        PgCombinedFlowResolver::new(
-            PgInventoryFlowResolver::with_authority(Stub, Stub),
-            PgLeaveFlowResolver::new(Stub),
-            PgJournalFlowResolver::new(Stub),
-            PgOrderFlowResolver::new(Stub, Stub),
-            PgInvoiceFlowResolver::new(Stub, Stub),
-            PgExpenseFlowResolver::new(Stub, Stub),
-            PgPayrollFlowResolver::new(Stub),
-            PgRequestFlowResolver::new(Stub),
-        )
+        PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+            inventory: PgInventoryFlowResolver::with_authority(Stub, Stub),
+            leave: PgLeaveFlowResolver::new(Stub),
+            journal: PgJournalFlowResolver::new(Stub),
+            order: PgOrderFlowResolver::new(Stub, Stub),
+            invoice: PgInvoiceFlowResolver::new(Stub, Stub),
+            expense: PgExpenseFlowResolver::new(Stub, Stub),
+            payroll: PgPayrollFlowResolver::new(Stub),
+            request: PgRequestFlowResolver::new(Stub),
+        })
     }
 
     fn actor(company_id: &str) -> FlowResolutionActor {

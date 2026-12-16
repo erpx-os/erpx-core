@@ -205,7 +205,7 @@ async fn read_search(
             return Ok(serde_json::json!({"data": []}));
         }
         let query = SearchQuery::new(&term)?;
-        Ok::<_, BusinessError>(backend.search(&host, &headers, &query).await?.value())
+        Ok::<_, BusinessError>(backend.search(host, &headers, &query).await?.value())
     }
     .await;
     match result {

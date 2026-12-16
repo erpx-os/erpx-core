@@ -110,14 +110,13 @@ fn unique<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Bus
 }
 
 fn content_type_json(headers: &HeaderMap) -> Result<(), BusinessError> {
-    if unique(headers, "content-type")?
+    if !unique(headers, "content-type")?
         .ok_or_else(invalid)?
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase()
-        != "application/json"
+        .eq_ignore_ascii_case("application/json")
     {
         return Err(invalid());
     }

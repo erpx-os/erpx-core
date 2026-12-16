@@ -318,16 +318,20 @@ pub trait ExpenseFlowGuard: Send + Sync {
 /// approval steps are saved), pool-candidate revalidation for saved
 /// steps carrying an approver pool, and strict `spendingUsers`
 /// pools. Composition binds the People Payroll route ports here.
+pub struct ExpenseRouteInput<'a> {
+    pub company: &'a str,
+    pub owner_user_id: &'a str,
+    pub excluded: &'a [&'a str],
+    pub payment: bool,
+    pub now: TimestampMillis,
+}
+
 pub trait ExpenseFlowFactsPort: Send + Sync {
     fn expense_route<'a>(
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         actor: &'a FlowResolutionActor,
-        company: &'a str,
-        owner_user_id: &'a str,
-        excluded: &'a [&'a str],
-        payment: bool,
-        now: TimestampMillis,
+        input: &'a ExpenseRouteInput<'a>,
     ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError>;
 
     fn expense_pool_candidates<'a>(
@@ -356,6 +360,16 @@ pub trait ExpenseFlowFactsPort: Send + Sync {
 /// department-only fallback route, and per-step spending
 /// candidates for undecided saved-route steps. Composition binds
 /// the landed People Payroll route ports here.
+pub struct RequestSpendingStepInput<'a> {
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub owner: &'a str,
+    pub preparers: &'a [&'a str],
+    pub step: &'a RequestRouteStepFact,
+    pub decisions: &'a [&'a str],
+    pub now: TimestampMillis,
+}
+
 pub trait RequestFlowFactsPort: Send + Sync {
     fn request_purchase_route<'a>(
         &'a self,
@@ -381,13 +395,7 @@ pub trait RequestFlowFactsPort: Send + Sync {
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         actor: &'a FlowResolutionActor,
-        branch_id: Option<&'a str>,
-        department_id: Option<&'a str>,
-        owner: &'a str,
-        preparers: &'a [&'a str],
-        step: &'a RequestRouteStepFact,
-        decisions: &'a [&'a str],
-        now: TimestampMillis,
+        input: &'a RequestSpendingStepInput<'a>,
     ) -> PgWorkFuture<'a, Vec<String>, BusinessError>;
 }
 

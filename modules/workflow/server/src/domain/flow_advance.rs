@@ -5,6 +5,7 @@
 //! command, guards, receipt and after-effects stay in one serializable unit.
 //! The state and recipient CASE expressions below are the Rust successors for
 //! the adapter assembly; tests pin their bytes against independent digests.
+#[cfg(test)]
 pub const KINDS: &[&str] = &[
     "expense",
     "leave",
@@ -68,6 +69,7 @@ pub fn flow_advance_sql(kind: &str) -> Option<&'static str> {
 /// are the owning packages' projection bytes, substituted exactly as the
 /// TypeScript adapter splices them; the finance join applies to the order
 /// kind only. Fragment bytes come from the read-fragment contract.
+#[cfg(test)]
 pub fn flow_state_sql(
     kind: &str,
     commerce_from: &str,
@@ -112,6 +114,7 @@ pub fn flow_state_sql(
 /// Mirrors the adapter assembly byte for byte: the request kind reads the
 /// assignee while in progress and falls back to the state-keyed step;
 /// every other kind reads the state-keyed step directly.
+#[cfg(test)]
 pub fn flow_recipient_sql(
     kind: &str,
     commerce_from: &str,

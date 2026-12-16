@@ -654,7 +654,7 @@ const SQL_RD_EXEC_IDENTITY_READ: &str = concat!(
 pub const RD_PORTAL_RELEASE_ALLOWED: &str = "customer_authority_rd_portal_release_allowed";
 
 const SQL_RD_PORTAL_RELEASE_ALLOWED: &str =
-    concat!("SELECT TRUE allowed FROM (SELECT $1::text company_id) portal_release_gate\n",);
+    "SELECT TRUE allowed FROM (SELECT $1::text company_id) portal_release_gate\n";
 
 /// Native successor of the TypeScript `portal-projection-unit.ts` customer
 /// document projection core. The caller binds `[email, userId, supportInstalled]`
@@ -834,7 +834,7 @@ const SQL_GD_PORTAL_FILE_STAFF_AUTHORITY: &str = concat!(
 );
 
 const SQL_GD_PORTAL_FILE_RELEASE: &str =
-    concat!("(SELECT TRUE FROM (SELECT $1::text company_id) portal_release_gate)\n",);
+    "(SELECT TRUE FROM (SELECT $1::text company_id) portal_release_gate)\n";
 
 const SQL_GD_PORTAL_BINDING_VERSION: &str = concat!(
     "EXISTS(SELECT 1 FROM customer_access_bindings WHERE id=$1 AND company_id=$2 AND version=$3 ",

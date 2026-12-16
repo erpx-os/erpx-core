@@ -79,8 +79,9 @@ use erpx_workflow_server::public::commands::{
     CommandJson as WorkflowCommandJson, PgCommandAuthority, WorkAuthority, WorkflowRequest,
 };
 use erpx_workflow_server::public::staff_approval::{
-    OpenStaffApproval, StaffApprovalStep, close_staff_approvals, open_staff_approval,
-    prepare_staff_decision, staff_approval_view,
+    CloseStaffApprovals, OpenStaffApproval, PrepareStaffDecision, StaffApprovalStep,
+    ViewStaffApproval, close_staff_approvals, open_staff_approval, prepare_staff_decision,
+    staff_approval_view,
 };
 use erpx_workflow_server::public::task_reroute::{
     TaskRerouteEligibility, TaskRerouteTaskRow, execute_task_reroute,
@@ -2099,12 +2100,12 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             let view = staff_approval_view(
                 connection,
-                &actor.company_id,
-                &actor.user_id,
-                &actor.assignment_id,
-                "",
-                &task.id,
-                self.now,
+                ViewStaffApproval {
+                    company_id: &actor.company_id,
+                    user_id: &actor.user_id,
+                    role: "",
+                    task_id: &task.id,
+                },
             )
             .await?;
             Ok(ApprovalView {
@@ -2218,16 +2219,17 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             let decision = prepare_staff_decision(
                 connection,
-                &task.company_id,
-                &self.actor_user_id,
-                &self.actor_assignment_id,
-                "",
-                key,
-                &task.id,
-                approve,
-                note,
-                expected_version,
-                self.now,
+                PrepareStaffDecision {
+                    company_id: &task.company_id,
+                    user_id: &self.actor_user_id,
+                    role: "",
+                    key,
+                    task_id: &task.id,
+                    approve,
+                    note,
+                    expected_version,
+                    now: self.now,
+                },
             )
             .await?;
             Ok(DecisionFact {
@@ -2254,13 +2256,15 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             close_staff_approvals(
                 connection,
-                &self.actor_company_id,
-                key,
-                task_id,
-                &self.actor_user_id,
-                reason,
-                expected_version,
-                self.now,
+                CloseStaffApprovals {
+                    company_id: &self.actor_company_id,
+                    key,
+                    task_id,
+                    user_id: &self.actor_user_id,
+                    reason,
+                    expected_version,
+                    now: self.now,
+                },
             )
             .await
         })

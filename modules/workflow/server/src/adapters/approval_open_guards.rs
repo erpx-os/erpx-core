@@ -186,27 +186,27 @@ pub fn plan_open_approval_guards(
             ],
         )?);
         if step.authority == "hr_admin" || step.authority == "holding_owner" {
-            if step.authority == "hr_admin" {
-                if let Some(appointed) = appointed_person(step.snapshot_json.as_deref()) {
-                    let condition = conditions.appointed.as_deref().ok_or_else(|| {
-                        BusinessError::new(
-                            FailureKind::Unavailable,
-                            "APPROVAL_OPEN_GUARD_UNAVAILABLE",
-                            "The appointed-HR guard condition is unavailable.",
-                        )
-                    })?;
-                    statements.push(assertion(
-                        facts.key,
-                        format!("route-role-{ordinal}"),
-                        condition,
-                        vec![
-                            Value::String(facts.company_id.to_owned()),
-                            Value::String(appointed),
-                            Value::String(step.user_id.clone()),
-                        ],
-                    )?);
-                    continue;
-                }
+            if step.authority == "hr_admin"
+                && let Some(appointed) = appointed_person(step.snapshot_json.as_deref())
+            {
+                let condition = conditions.appointed.as_deref().ok_or_else(|| {
+                    BusinessError::new(
+                        FailureKind::Unavailable,
+                        "APPROVAL_OPEN_GUARD_UNAVAILABLE",
+                        "The appointed-HR guard condition is unavailable.",
+                    )
+                })?;
+                statements.push(assertion(
+                    facts.key,
+                    format!("route-role-{ordinal}"),
+                    condition,
+                    vec![
+                        Value::String(facts.company_id.to_owned()),
+                        Value::String(appointed),
+                        Value::String(step.user_id.clone()),
+                    ],
+                )?);
+                continue;
             }
             statements.push(assertion(
                 facts.key,

@@ -92,18 +92,29 @@ pub fn write_portal_purchase_shadow(
         let _ = writer.write_all(b"\n");
     }
 }
+pub struct PortalPurchaseCheck<'a> {
+    pub fence: Option<&'a PortalPurchaseFence>,
+    pub company: &'a CompanyId,
+    pub catalogue: &'a CommercialCatalogue,
+    pub capability: &'a str,
+    pub purpose: CapabilityPurpose,
+    pub mode: PackageEnforcementMode,
+}
 /// Caller supplies owner-derived scope and a fence bound after the complete
 /// pre-snapshot chain. Disabled performs no SQL, witness check, or clock read.
 pub async fn inspect_portal_purchase_pre(
     c: &mut PgConnection,
-    fence: Option<&PortalPurchaseFence>,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    mode: PackageEnforcementMode,
+    check: PortalPurchaseCheck<'_>,
     clock: &(dyn Clock + Sync),
 ) -> Result<Option<PortalPurchasePreDecision>, Error> {
+    let PortalPurchaseCheck {
+        fence,
+        company,
+        catalogue,
+        capability,
+        purpose,
+        mode,
+    } = check;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(None);
     }
@@ -209,14 +220,17 @@ use sqlx::{Postgres, QueryBuilder};
 /// telemetry best-effort. This does not attest those upstream checks.
 pub async fn finish_portal_purchase(
     c: &mut PgConnection,
-    fence: Option<&PortalPurchaseFence>,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    mode: PackageEnforcementMode,
+    check: PortalPurchaseCheck<'_>,
     key: &str,
 ) -> Result<Option<PurchaseShadowCheckedObservation>, Error> {
+    let PortalPurchaseCheck {
+        fence,
+        company,
+        catalogue,
+        capability,
+        purpose,
+        mode,
+    } = check;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(None);
     }
@@ -277,14 +291,17 @@ pub async fn finish_portal_purchase(
 /// This does not establish Company, actor, release, or session authority.
 pub async fn begin_portal_purchase(
     c: &mut PgConnection,
-    fence: Option<&PortalPurchaseFence>,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    mode: PackageEnforcementMode,
+    check: PortalPurchaseCheck<'_>,
     key: &str,
 ) -> Result<(), Error> {
+    let PortalPurchaseCheck {
+        fence,
+        company,
+        catalogue,
+        capability,
+        purpose,
+        mode,
+    } = check;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(());
     }

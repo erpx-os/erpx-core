@@ -343,14 +343,13 @@ fn target<'a, T>(
     Ok((t, host))
 }
 fn ct(h: &HeaderMap) -> Result<(), BusinessError> {
-    if unique(h, "content-type")?
+    if !unique(h, "content-type")?
         .ok_or_else(request_invalid)?
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase()
-        != "application/json"
+        .eq_ignore_ascii_case("application/json")
     {
         return Err(request_invalid());
     }

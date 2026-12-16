@@ -190,8 +190,7 @@ impl<V: SupportTicketSourceVisibilityPort> PgSupportTicketFilesFacts<V> {
                 let link = parse_source_link(raw).ok_or_else(limited)?;
                 self.visibility
                     .source_visible(c, actor, &link)
-                    .await
-                    .map_err(Error::from)?
+                    .await?
             }
         };
         Ok(Some(SupportTicketFilesFacts {

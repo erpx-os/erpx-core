@@ -15,9 +15,9 @@ use crate::adapters::flow_http_postgres::{
     FlowHttpContext, FlowHttpPort, FlowSpecialPort, SpecialFlowResult,
 };
 use crate::adapters::flow_resolution::{
-    PgCombinedFlowResolver, PgExpenseFlowResolver, PgInventoryFlowResolver, PgInvoiceFlowResolver,
-    PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
-    PgRequestFlowResolver,
+    PgCombinedFlowResolver, PgCombinedFlowResolvers, PgExpenseFlowResolver,
+    PgInventoryFlowResolver, PgInvoiceFlowResolver, PgJournalFlowResolver, PgLeaveFlowResolver,
+    PgOrderFlowResolver, PgPayrollFlowResolver, PgRequestFlowResolver,
 };
 use crate::application::flow_resolution::{
     CommerceFlowPurchaseGuard, CommerceOrderFlowFactsPort, ExpenseFlowFactsPort, ExpenseFlowGuard,
@@ -73,16 +73,16 @@ where
     RF: RequestFlowFactsPort,
     A: MarkedCountAuthorityPort,
 {
-    PgCombinedFlowResolver::new(
-        PgInventoryFlowResolver::with_authority(g.inventory, g.authority),
-        PgLeaveFlowResolver::new(g.workforce.clone()),
-        PgJournalFlowResolver::new(g.journal),
-        PgOrderFlowResolver::new(g.order, g.order_facts),
-        PgInvoiceFlowResolver::new(g.invoice, g.invoice_facts),
-        PgExpenseFlowResolver::new(g.expense, g.expense_facts),
-        PgPayrollFlowResolver::new(g.workforce),
-        PgRequestFlowResolver::new(g.request_facts),
-    )
+    PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+        inventory: PgInventoryFlowResolver::with_authority(g.inventory, g.authority),
+        leave: PgLeaveFlowResolver::new(g.workforce.clone()),
+        journal: PgJournalFlowResolver::new(g.journal),
+        order: PgOrderFlowResolver::new(g.order, g.order_facts),
+        invoice: PgInvoiceFlowResolver::new(g.invoice, g.invoice_facts),
+        expense: PgExpenseFlowResolver::new(g.expense, g.expense_facts),
+        payroll: PgPayrollFlowResolver::new(g.workforce),
+        request: PgRequestFlowResolver::new(g.request_facts),
+    })
 }
 
 fn now() -> TimestampMillis {
@@ -233,9 +233,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::flow_resolution::{ExpenseRouteInput, RequestSpendingStepInput};
     use crate::domain::flow_resolution::{
         ExpenseRouteFact, FlowResolutionActor, InvoiceRequestFact, OrderFlowFacts, PurchasedAccess,
-        RequestRouteStepFact,
     };
     #[derive(Clone)]
     struct InvG(&'static str);
@@ -407,11 +407,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _a: &'a FlowResolutionActor,
-            _company: &'a str,
-            _owner: &'a str,
-            _excluded: &'a [&'a str],
-            _payment: bool,
-            _now: TimestampMillis,
+            _input: &'a ExpenseRouteInput<'a>,
         ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
             Box::pin(async { Ok(route()) })
         }
@@ -465,13 +461,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _a: &'a FlowResolutionActor,
-            _branch: Option<&'a str>,
-            _dept: Option<&'a str>,
-            _owner: &'a str,
-            _preparers: &'a [&'a str],
-            _step: &'a RequestRouteStepFact,
-            _decisions: &[&'a str],
-            _now: TimestampMillis,
+            _input: &'a RequestSpendingStepInput<'a>,
         ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
             Box::pin(async { Ok(Vec::new()) })
         }

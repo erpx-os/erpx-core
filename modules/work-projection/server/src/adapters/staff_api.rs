@@ -1059,10 +1059,10 @@ mod tests {
         assert_eq!(status, 404);
 
         // Retained reroute against the WP ports (no task intercept here).
-        let body = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
+        let raw = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
         let (status, body) = http(
             addr,
-            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", body),
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", raw),
         )
         .await;
         assert_eq!(status, 200);
@@ -1070,7 +1070,7 @@ mod tests {
         // Extra segments still hit the retained arm (TS checks p[1] only).
         let (status, _) = http(
             addr,
-            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", body),
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", raw),
         )
         .await;
         assert_eq!(status, 200);
@@ -1080,7 +1080,7 @@ mod tests {
             "/api/v1/holdings/acme/approvals/inst-1",
             "/api/v1/holdings/acme/approvals/inst-1/other",
         ] {
-            let (status, body) = http(addr, &post_raw(path, body)).await;
+            let (status, body) = http(addr, &post_raw(path, raw)).await;
             assert_eq!(status, 404, "{path}");
             assert_eq!(
                 body,

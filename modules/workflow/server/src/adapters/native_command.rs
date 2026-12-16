@@ -138,16 +138,15 @@ pub fn admit(command: &NativeCommand) -> Result<(), BusinessError> {
     for statement in &command.statements {
         admit_statement(&statement.kind, &statement.values)?;
     }
-    if let Some(receipt) = &command.receipt {
-        if receipt.operation.is_empty()
+    if let Some(receipt) = &command.receipt
+        && (receipt.operation.is_empty()
             || receipt.operation.len() > 180
             || receipt.record_id.is_empty()
             || receipt.record_id.len() > 200
             || !receipt.request_hash.chars().all(|c| c.is_ascii_hexdigit())
-            || receipt.request_hash.len() != 64
-        {
-            return Err(invalid());
-        }
+            || receipt.request_hash.len() != 64)
+    {
+        return Err(invalid());
     }
     Ok(())
 }

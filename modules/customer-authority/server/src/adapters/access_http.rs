@@ -263,7 +263,6 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
 /// exact statement in the owner read registry, which the TypeScript caller
 /// prepares and executes on its own open unit. Reads carry no write ledger and
 /// never execute here.
-
 /// Resolve every owner read the mounted command-plan route may plan: the
 /// general customer-access reads and the registered portal support/binding
 /// read plans. Both registries are closed and carry only fixed SELECT text;
@@ -346,6 +345,7 @@ async fn plan_read(
             .await
             .map_err(|_| malformed())?;
         let body: OwnerReadPlanBody = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        let _ = body.now;
         let (sql, bind_count) = resolve_read_plan(&body.kind).ok_or_else(malformed)?;
         if body.values.len() != bind_count {
             return Err(malformed());

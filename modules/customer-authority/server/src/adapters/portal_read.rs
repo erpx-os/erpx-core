@@ -60,7 +60,7 @@ fn scope_requires(scope: ScopeRequirement, field: BindField) -> bool {
     }
 }
 
-fn bind_value<'a>(field: BindField, scope: &'a ReadScope<'_>) -> Option<String> {
+fn bind_value(field: BindField, scope: &ReadScope<'_>) -> Option<String> {
     match field {
         BindField::BindingId => scope.binding_id.map(str::to_owned),
         BindField::RequestId => scope.request_id.map(str::to_owned),

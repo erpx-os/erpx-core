@@ -690,7 +690,7 @@ mod tests {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
             map.insert(
-                HeaderName::from_static(name),
+                name.parse::<HeaderName>().unwrap(),
                 HeaderValue::from_str(value).unwrap(),
             );
         }
@@ -699,7 +699,10 @@ mod tests {
 
     #[test]
     fn holdings_map_rejects_empty_set() {
-        let err = staff_holdings_map(Vec::new()).unwrap_err();
+        let err = match staff_holdings_map(Vec::new()) {
+            Ok(_) => panic!("empty holdings must be rejected"),
+            Err(err) => err,
+        };
         assert_eq!(err.code, "STAFF_API_AUTHORITY_CONFIGURATION_INVALID");
     }
 

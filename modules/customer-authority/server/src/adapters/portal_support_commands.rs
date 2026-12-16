@@ -71,6 +71,16 @@ pub struct PgPortalSupportCommands<'c> {
     mode: PackageEnforcementMode,
     production: bool,
 }
+struct LedgerParams<'a> {
+    key: &'a str,
+    operation: &'a str,
+    hash: &'a str,
+    record: &'a str,
+    receipt: &'a Receipt,
+    purpose: &'a str,
+    now: i64,
+}
+
 impl<'c> PgPortalSupportCommands<'c> {
     pub fn new(
         connection: &'c mut PgConnection,
@@ -227,19 +237,13 @@ impl<'c> PgPortalSupportCommands<'c> {
     async fn ledger(
         &mut self,
         actor: &SupportActor,
-        key: &str,
-        operation: &str,
-        hash: &str,
-        record: &str,
-        receipt: &Receipt,
-        purpose: &str,
-        now: i64,
+        params: LedgerParams<'_>,
     ) -> Result<(), Error> {
-        let result = receipt.wire().to_string();
+        let result = params.receipt.wire().to_string();
         let authority = actor.authority_json();
-        sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(key).bind(operation).bind(&actor.user_id).bind(hash).bind(record).bind(&result).bind(now).bind(&authority).execute(&mut *self.connection).await?;
-        sqlx::query("INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES($1,$2,$3,$4,$5,'customer_portal_request',$6,$7,$8,$9,$10)").bind(format!("audit-portal-support-{key}")).bind(key).bind(&actor.user_id).bind(&actor.assignment_id).bind(operation).bind(record).bind(receipt.version).bind(purpose).bind(now).bind(&authority).execute(&mut *self.connection).await?;
-        sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES($1,$2,$3,'customer_portal_request',$4,$5,$6,$7)").bind(format!("outbox-portal-support-{key}")).bind(key).bind(operation).bind(record).bind(receipt.version).bind(&result).bind(now).execute(&mut *self.connection).await?;
+        sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(params.key).bind(params.operation).bind(&actor.user_id).bind(params.hash).bind(params.record).bind(&result).bind(params.now).bind(&authority).execute(&mut *self.connection).await?;
+        sqlx::query("INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES($1,$2,$3,$4,$5,'customer_portal_request',$6,$7,$8,$9,$10)").bind(format!("audit-portal-support-{}", params.key)).bind(params.key).bind(&actor.user_id).bind(&actor.assignment_id).bind(params.operation).bind(params.record).bind(params.receipt.version).bind(params.purpose).bind(params.now).bind(&authority).execute(&mut *self.connection).await?;
+        sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES($1,$2,$3,'customer_portal_request',$4,$5,$6,$7)").bind(format!("outbox-portal-support-{}", params.key)).bind(params.key).bind(params.operation).bind(params.record).bind(params.receipt.version).bind(&result).bind(params.now).execute(&mut *self.connection).await?;
         Ok(())
     }
     pub async fn publish(
@@ -320,13 +324,15 @@ impl<'c> PgPortalSupportCommands<'c> {
         let before = self.image(request).await?;
         self.ledger(
             actor,
-            key,
-            crate::domain::portal_support_commands::RESPOND,
-            &hash,
-            request,
-            &receipt,
-            &input.reason,
-            now,
+            LedgerParams {
+                key,
+                operation: crate::domain::portal_support_commands::RESPOND,
+                hash: &hash,
+                record: request,
+                receipt: &receipt,
+                purpose: &input.reason,
+                now,
+            },
         )
         .await?;
         self.flush().await?;
@@ -554,13 +560,15 @@ impl<'c> PgPortalSupportCommands<'c> {
         let before = self.image(request).await?;
         self.ledger(
             actor,
-            key,
-            crate::domain::portal_support_commands::CLOSE,
-            &hash,
-            request,
-            &receipt,
-            &input.reason,
-            now,
+            LedgerParams {
+                key,
+                operation: crate::domain::portal_support_commands::CLOSE,
+                hash: &hash,
+                record: request,
+                receipt: &receipt,
+                purpose: &input.reason,
+                now,
+            },
         )
         .await?;
         self.flush().await?;

@@ -9,7 +9,7 @@ use erpx_collaboration_server::public::customer_portal_notification::{
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::portal_purchase::{
-    PortalPurchaseFence, begin_portal_purchase, finish_portal_purchase,
+    PortalPurchaseCheck, PortalPurchaseFence, begin_portal_purchase, finish_portal_purchase,
     inspect_portal_purchase_pre,
 };
 use erpx_commercial_server::public::purchases::{
@@ -263,7 +263,7 @@ impl<'a, C: Clock + Send + Sync> Unit<'a, C> {
         if !release_allowed(&mut *self.connection, auth.company.as_str(), self.prod).await? {
             return Err(release_denied().into());
         }
-        finish_portal_purchase(self.connection, self.fence.as_ref(), &auth.company, &self.catalogue, "sales.portal", auth.purpose, self.mode, &auth.key).await?;
+        finish_portal_purchase(self.connection, PortalPurchaseCheck { fence: self.fence.as_ref(), company: &auth.company, catalogue: &self.catalogue, capability: "sales.portal", purpose: auth.purpose, mode: self.mode }, &auth.key).await?;
         Ok(())
     }
     async fn purchase_allowed_history(&mut self, company: &CompanyId, now: i64) -> Result<bool, UnitError> {
@@ -290,7 +290,7 @@ async fn purchase_scope(
         let Ok(company) = CompanyId::new(raw.clone()) else { continue };
         if !release_allowed(c, &raw, prod).await? { continue; }
         if mode == PackageEnforcementMode::Enforced {
-            let decision = inspect_portal_purchase_pre(c, fence, &company, catalogue, "sales.portal", CapabilityPurpose::History, mode, clock).await?;
+            let decision = inspect_portal_purchase_pre(c, PortalPurchaseCheck { fence, company: &company, catalogue, capability: "sales.portal", purpose: CapabilityPurpose::History, mode }, clock).await?;
             if !decision.is_some_and(|d| d.decision.allowed) { continue; }
         }
         companies.push(raw);
@@ -446,10 +446,10 @@ impl<C: Clock + Send + Sync> CustomerPortalEffects for Unit<'_, C> {
                 PortalCommandPurpose::SettleExisting => CapabilityPurpose::SettleExisting,
                 PortalCommandPurpose::History => CapabilityPurpose::History,
             };
-            let decision = inspect_portal_purchase_pre(&mut *self.connection, self.fence.as_ref(), &company, &self.catalogue, "sales.portal", capability_purpose, self.mode, &*self.clock).await?;
+            let decision = inspect_portal_purchase_pre(&mut *self.connection, PortalPurchaseCheck { fence: self.fence.as_ref(), company: &company, catalogue: &self.catalogue, capability: "sales.portal", purpose: capability_purpose, mode: self.mode }, &*self.clock).await?;
             if let Some(d) = &decision { d.require_allowed()?; }
             let key = format!("customer-portal-purchase:{}", uuid::Uuid::new_v4());
-            begin_portal_purchase(&mut *self.connection, self.fence.as_ref(), &company, &self.catalogue, "sales.portal", capability_purpose, self.mode, &key).await?;
+            begin_portal_purchase(&mut *self.connection, PortalPurchaseCheck { fence: self.fence.as_ref(), company: &company, catalogue: &self.catalogue, capability: "sales.portal", purpose: capability_purpose, mode: self.mode }, &key).await?;
             self.auth = Some(AuthStash { company, binding: binding.clone(), actor: actor.clone(), purpose: capability_purpose, key });
             Ok(())
         })

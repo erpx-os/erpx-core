@@ -383,7 +383,7 @@ impl OwnerWriteRepository for PgOwnerWritePlan {
         Box::pin(async move {
             let sql = kind_sql(write.kind);
             if sql.is_empty() {
-                return Err(invalid().into());
+                return Err(invalid());
             }
             self.statements.push(planned(sql, &write.values));
             Ok(())

@@ -374,15 +374,28 @@ fn merged_saved(
 /// Retained `routeStatements(actor, key, view)` split into the commit's
 /// guard phase (version guard, or defaults-revision guard) and write
 /// phase (route insert staging the fresh saved map at view revision).
-fn route_statements(
-    company_id: &str,
+struct RouteStatements<'a> {
+    company_id: &'a str,
     kind: FlowKind,
-    id: &str,
-    key: &str,
+    id: &'a str,
+    key: &'a str,
     route_version: i64,
     defaults_revision: i64,
-    steps: &[OrderFlowStepFact],
+    steps: &'a [OrderFlowStepFact],
     now: i64,
+}
+
+fn route_statements(
+    RouteStatements {
+        company_id,
+        kind,
+        id,
+        key,
+        route_version,
+        defaults_revision,
+        steps,
+        now,
+    }: RouteStatements<'_>,
 ) -> (Vec<NativeStatement>, Vec<NativeStatement>) {
     if route_version != 0 {
         return (
@@ -507,21 +520,21 @@ pub fn plan_assign(
         .iter()
         .find(|candidate| candidate.user_id == input.user_id)
         .ok_or_else(|| Error::Business(staff_ineligible()))?;
-    if kind == FlowKind::Journal {
-        if let Some(parent) = &facts.parent {
-            let eligible = parent
-                .steps
-                .iter()
-                .find(|parent_step| parent_step.key == "stock_gl")
-                .is_some_and(|parent_step| {
-                    parent_step
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.user_id == input.user_id)
-                });
-            if !eligible {
-                return Err(accountant_ineligible().into());
-            }
+    if kind == FlowKind::Journal
+        && let Some(parent) = &facts.parent
+    {
+        let eligible = parent
+            .steps
+            .iter()
+            .find(|parent_step| parent_step.key == "stock_gl")
+            .is_some_and(|parent_step| {
+                parent_step
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.user_id == input.user_id)
+            });
+        if !eligible {
+            return Err(accountant_ineligible().into());
         }
     }
     if !valid_key(facts.key) {
@@ -529,31 +542,31 @@ pub fn plan_assign(
     }
     let saved = merged_saved(facts, &step.key, &person.user_id, &step.team_name)?;
     let company_id = &facts.actor.company_id;
-    let (mut guards, mut writes) = route_statements(
+    let (mut guards, mut writes) = route_statements(RouteStatements {
         company_id,
         kind,
         id,
-        facts.key,
-        facts.route_version,
-        facts.defaults_revision,
-        facts.steps,
-        facts.now,
-    );
+        key: facts.key,
+        route_version: facts.route_version,
+        defaults_revision: facts.defaults_revision,
+        steps: facts.steps,
+        now: facts.now,
+    });
     let mut staged_guards = facts.feature_guards.clone();
     staged_guards.extend(facts.authority_guards.iter().cloned());
     staged_guards.extend(facts.expense_guards.iter().cloned());
     staged_guards.append(&mut guards);
     if let Some(parent) = &facts.parent {
-        let (parent_guards, mut parent_writes) = route_statements(
+        let (parent_guards, mut parent_writes) = route_statements(RouteStatements {
             company_id,
-            FlowKind::Order,
-            parent.order_id,
-            facts.key,
-            parent.route_version,
-            parent.defaults_revision,
-            parent.steps,
-            facts.now,
-        );
+            kind: FlowKind::Order,
+            id: parent.order_id,
+            key: facts.key,
+            route_version: parent.route_version,
+            defaults_revision: parent.defaults_revision,
+            steps: parent.steps,
+            now: facts.now,
+        });
         staged_guards.extend(parent_guards);
         writes.append(&mut parent_writes);
         writes.push(stmt(
@@ -1172,18 +1185,20 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
     let mut parent_order_id: Option<String> = None;
     let mut parent_steps: Vec<OrderFlowStepFact> = Vec::new();
     let mut parent_facts: Option<FlowViewFacts> = None;
-    if kind == FlowKind::Journal {
-        if let Some(order_id) = ports
+    let parent_order = if kind == FlowKind::Journal {
+        ports
             .parent_order_id(connection, id, &actor.company_id)
             .await?
-        {
-            let (_parent_fact, resolved_steps, resolved_view) = view_port
-                .assign_view(connection, actor, FlowKind::Order, &order_id, now)
-                .await?;
-            parent_steps = resolved_steps;
-            parent_facts = Some(resolved_view);
-            parent_order_id = Some(order_id);
-        }
+    } else {
+        None
+    };
+    if let Some(order_id) = parent_order {
+        let (_parent_fact, resolved_steps, resolved_view) = view_port
+            .assign_view(connection, actor, FlowKind::Order, &order_id, now)
+            .await?;
+        parent_steps = resolved_steps;
+        parent_facts = Some(resolved_view);
+        parent_order_id = Some(order_id);
     }
     let administrator_name = ports
         .administrator_name(connection, &actor.company_id, &actor.user_id)

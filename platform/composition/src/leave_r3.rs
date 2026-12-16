@@ -60,8 +60,9 @@ use erpx_people_payroll_server::public::native_r3_leave_requests::{
     router as leave_requests_router,
 };
 use erpx_workflow_server::public::approval_planning::{
-    DecisionOverride, OpenOwnerApproval, StaffApprovalStep, close_owner_approvals,
-    open_owner_approval, prepare_owner_decision_override, prepare_owner_decision_with_evidence,
+    CloseOwnerApprovals, DecisionOverride, OpenOwnerApproval, PrepareOwnerDecision,
+    StaffApprovalStep, close_owner_approvals, open_owner_approval,
+    prepare_owner_decision_override, prepare_owner_decision_with_evidence,
 };
 use erpx_people_payroll_server::public::native_r3_leave_summary::{
     LeaveSummaryQuery, LeaveSummaryTarget, PgLeaveSummaryRead, leave_summary,
@@ -513,17 +514,18 @@ impl LeaveWorkflowApprovalPort for WorkflowLeaveApprovalPort {
             let decision = if request.override_decision {
                 prepare_owner_decision_override(
                     connection,
-                    &request.company_id,
-                    &request.user_id,
-                    &request.assignment_id,
-                    &request.role,
-                    &request.key,
-                    &request.record_id,
-                    request.approve,
-                    &request.note,
-                    request.expected_version,
-                    request.now,
-                    &request.kind,
+                    PrepareOwnerDecision {
+                        company_id: &request.company_id,
+                        user_id: &request.user_id,
+                        role: &request.role,
+                        key: &request.key,
+                        record_id: &request.record_id,
+                        approve: request.approve,
+                        note: &request.note,
+                        expected_version: request.expected_version,
+                        now: request.now,
+                        kind: &request.kind,
+                    },
                     DecisionOverride {
                         can_override: request.can_override,
                         evidence_json: &request.evidence_json,
@@ -533,17 +535,18 @@ impl LeaveWorkflowApprovalPort for WorkflowLeaveApprovalPort {
             } else {
                 prepare_owner_decision_with_evidence(
                     connection,
-                    &request.company_id,
-                    &request.user_id,
-                    &request.assignment_id,
-                    &request.role,
-                    &request.key,
-                    &request.record_id,
-                    request.approve,
-                    &request.note,
-                    request.expected_version,
-                    request.now,
-                    &request.kind,
+                    PrepareOwnerDecision {
+                        company_id: &request.company_id,
+                        user_id: &request.user_id,
+                        role: &request.role,
+                        key: &request.key,
+                        record_id: &request.record_id,
+                        approve: request.approve,
+                        note: &request.note,
+                        expected_version: request.expected_version,
+                        now: request.now,
+                        kind: &request.kind,
+                    },
                     &request.evidence_json,
                 )
                 .await?
@@ -563,14 +566,16 @@ impl LeaveWorkflowApprovalPort for WorkflowLeaveApprovalPort {
         Box::pin(async move {
             close_owner_approvals(
                 connection,
-                &request.company_id,
-                &request.key,
-                &request.record_id,
-                &request.user_id,
-                &request.reason,
-                request.expected_version,
-                request.now,
-                &request.kind,
+                CloseOwnerApprovals {
+                    company_id: &request.company_id,
+                    key: &request.key,
+                    record_id: &request.record_id,
+                    user_id: &request.user_id,
+                    reason: &request.reason,
+                    expected_version: request.expected_version,
+                    now: request.now,
+                    kind: &request.kind,
+                },
             )
             .await
             .map_err(PgTransactionError::from)

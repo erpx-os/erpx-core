@@ -98,7 +98,7 @@ pub fn valid_origin(origin: &str) -> bool {
     })
 }
 
-fn target_host<'a>(headers: &'a HeaderMap) -> Result<&'a str, BusinessError> {
+fn target_host(headers: &HeaderMap) -> Result<&str, BusinessError> {
     unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)

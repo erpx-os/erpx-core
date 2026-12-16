@@ -80,7 +80,7 @@ fn bounded(value: serde_json::Value) -> Response {
     response
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: erpx_platform_runtime_server::public::http_support::HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: erpx_platform_runtime_server::public::http_support::HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
