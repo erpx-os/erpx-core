@@ -1989,6 +1989,18 @@
     },
     {
       "method": "POST",
+      "path": "finance/fx-revaluations"
+    },
+    {
+      "method": "POST",
+      "path": "finance/fx-revaluations/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/fx-revaluations/{id}/reject"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {

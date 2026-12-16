@@ -1752,7 +1752,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
         ));
     }
     if s0 == "fx-revaluations" && n == 1 {
-        return Ok(classified(Action::FxRevaluationPrepare, DUE));
+        return Ok(classified(Action::FxRevaluationPrepare, PINNED));
     }
     if s0 == "fx-revaluations" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1761,7 +1761,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -3300,6 +3300,36 @@ mod tests {
         );
         assert_eq!(
             post(&["zero-usage-bills", "bill-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+    }
+
+    #[test]
+    fn fx_posts_are_native_pinned() {
+        let c = post(&["fx-revaluations"]).unwrap();
+        assert_eq!(c.action, Action::FxRevaluationPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareFxRevaluation");
+        for action in ["approve", "reject"] {
+            let c = post(&["fx-revaluations", "run-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::FxRevaluationDecide {
+                    id: "run-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideFxRevaluation");
+        }
+        assert_eq!(
+            post(&["fx-revaluations", "run-1"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["fx-revaluations", "run-1", "bogus"]).unwrap_err(),
             not_found()
         );
     }

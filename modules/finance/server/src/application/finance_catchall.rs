@@ -537,6 +537,24 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
+        // T2 fx: the fx-revaluation POSTs flipped TsOnly -> PINNED
+        // (gateway-pinned, served by their PDA-mounted router, so
+        // the TS catch-all reports them unserved like any other
+        // pin). The route-level key gate and actor requirement
+        // are unchanged.
+        for segments in [
+            &["fx-revaluations"][..],
+            &["fx-revaluations", "run-1", "approve"][..],
+            &["fx-revaluations", "run-1", "reject"][..],
+        ] {
+            let pinned_fx = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_fx), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed fx post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         let moved = classify_post(&["expenses"]).unwrap();
         let e = unserved_error(&moved).expect("410");
         assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));
