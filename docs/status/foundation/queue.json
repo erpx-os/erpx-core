@@ -499,7 +499,7 @@
     {
       "id": "P05-PEOPLE-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-people.md",
       "resources": [

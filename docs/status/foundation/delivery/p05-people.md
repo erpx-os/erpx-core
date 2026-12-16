@@ -642,3 +642,195 @@ grep -E "people|benefits|organization" docs/status/foundation/delivery/crates.cs
 bun scripts/testing/ts-execution-kpi.ts
 ```
 
+## 7. Release review submission (P05-PEOPLE-05)
+
+Submission only: this section compiles the evidence that exists at HEAD
+`20a10fff30` for the Dioxus pattern slice swept in `ec5e65ad03`. It is not
+certification, not P04-READY, and not release authorization. Anything below
+labelled unproven was not exercised against a live native server or database.
+
+Crate under review: `products/people/ui-dioxus/` (`erpx-people-product-ui`):
+`src/port.rs` (`PeoplePort`, `HttpPeoplePort`), `src/screens.rs`
+(`PeopleHome`, `PersonList`, `PersonRecord`, `RunList`, `RunRecord`), and
+`tests/screen_tests.rs` (27 tests). The port exposes exactly four read
+methods and no write, filter, cursor, or pagination parameter:
+`list_people` → `GET /api/v1/holdings/{slug}/people-payroll/people-list`,
+`get_person` → `GET .../people/{id}` (`data.person`),
+`list_runs` → `GET .../people/payroll/runs`, and
+`get_run` → `GET .../people/payroll/runs/{id}` (`data.run`).
+
+### 7.1 Journey-to-evidence table
+
+| Journey (§2) | Dioxus evidence | Verdict |
+| --- | --- | --- |
+| J01 entry (sign-in, launch, work-role, holding frame) | No entry flow or holding frame in the crate. `PeopleError::Unauthorized` renders sign-in text only (`error_lines_and_retry_flags`). | Absent |
+| J02 directory (narrow slice only) | `list_people`/`get_person` reads. Found: `http_list_people_parse_array`, `http_get_person_parse_nested`, `http_get_person_parse_trimmed`. Not-found: `http_not_found_detail_is_none` (`PERSON_NOT_FOUND` → `None`). Malformed: `http_list_people_malformed_is_unavailable`, `http_get_person_malformed_is_unavailable`, `http_list_people_null_names_are_not_the_id`. Denied/transport: §7.2. Explorers (branch/company/department/level/position/team/unassigned), current/archived, record-pane and requested-section variants have no port method. | Partial (list/detail reads only) |
+| J03 organization, drafts, moves | No port method, no screen. | Absent |
+| J04 roster | No port method, no screen. | Absent |
+| J05 external / unclassified | No port method, no screen. | Absent |
+| J06 hire handoffs | No port method, no screen. | Absent |
+| J07 clearance | No port method, no screen. | Absent |
+| J08 evaluation | No port method, no screen; compensation omission unproven. | Absent |
+| J09 HR settings | No port method, no screen. | Absent |
+| J10 users-access | No port method, no screen; IAM boundary (G6) untouched. | Absent |
+| J11 payroll (narrow slice only) | `list_runs`/`get_run` reads. Found: `http_list_runs_parse_array`, `http_list_runs_parse_totals_net`, `http_get_run_parse_detail`. Not-found: `http_not_found_detail_is_none` (`PAYROLL_RUN_NOT_FOUND` → `None`). Malformed: `http_list_runs_malformed_is_unavailable`, `http_get_run_malformed_is_unavailable`. Net presence is honest: explicit zero stays `Some(0)` and renders `0.00 THB`, while a draft with `totals_json: "{}"` and null net stays `None` and renders blank (`http_list_runs_net_presence_rules`). Workspace, dashboard, and pay-month record variants have no port method. | Partial (runs list/detail reads only) |
+| J12 payroll settings / posting | No port method, no screen. | Absent |
+| J13 advances / recoveries / history | No port method, no screen. | Absent |
+| J14 payslips | No port method, no screen; retained-bytes download unproven. | Absent |
+| J15 benefits | No port method, no screen in this crate. | Absent |
+| J16 / Shell task surface | No self-service port method and no `tasks/people_payroll` deep link. | Absent |
+
+Screen-level helpers are covered at unit level only
+(`mock_people_list_then_record_selection`, `mock_run_list_then_record_selection`,
+`empty_pages_have_no_rows`, `run_title_falls_back_to_period_range`,
+`money_formats_minor_units`). No mounted Dioxus render, keyboard,
+reduced-motion, offline, or viewport evidence is recorded in this crate.
+
+### 7.2 Allowed and denied summary (from tests)
+
+- Allowed: HTTP 200 with the expected envelope parses into typed rows
+  (list/detail found tests above). An empty list is a valid empty page,
+  not an error.
+- Denied: 401 and 403 map to `PeopleError::Unauthorized` on lists and
+  details, never to `None`
+  (`http_unauthorized_maps_to_error`,
+  `http_detail_denied_is_unauthorized_not_none`, including server code
+  `PERSON_DETAILS_FORBIDDEN`).
+- Not-found is code-aware on details only: 404 with `PERSON_NOT_FOUND`
+  (`get_person`) or `PAYROLL_RUN_NOT_FOUND` (`get_run`) returns `None`;
+  any other 404 code, or a codeless 404, is `PeopleError::NotFound`, and a
+  list 404 is also `NotFound`
+  (`http_not_found_detail_is_none`, `http_detail_generic_404_is_not_none`).
+- Local validation: empty holding slug or empty record id fails as
+  `PeopleError::Invalid` before any transport call
+  (`http_validation_errors_stay_local`).
+- Transport and malformed bodies: transport failure, 5xx, missing envelope,
+  wrong row shape, and id mismatch on detail all map to
+  `PeopleError::Unavailable`
+  (`http_unavailable_on_transport_and_server_errors`,
+  `http_detail_transport_is_unavailable`, malformed tests in §7.1).
+- Unproven: signed-out vs other-holding actors against the live server,
+  purchase fences, compensation omission, own-recipient payslip/benefits
+  axes, and every write command in §3. No test in this crate proves them.
+
+### 7.3 Round-trip statement
+
+Proven: recording-transport round trips only. `Rec` (a fake `Transport`)
+captures the request URL and headers and replays canned JSON, and `Mock`
+proves screen row selection without HTTP. The request-shape test
+(`http_list_people_request_shape`) proves the URL, `host`, `accept`, and
+context headers the client sends.
+
+Owed (unproven): any round trip against the live native owner routes and a
+real database — including holding/company scoping, branch/department
+filtering, cross-holding denial, and persisted payroll data rendering
+unchanged. No live-DB proof, browser proof, or standalone/Shell opening is
+recorded here, so no §3 round trip (payroll prepare→approve→post, payslip,
+recovery installment, roster publish, benefit election) is claimed.
+
+### 7.4 Server gaps the client cannot close alone
+
+- Person detail carries `branch_id`, never `branch_name`: the list route
+  joins `organization_nodes` for `branch_name`, but the detail payload
+  carries only `branch_id`, so `PersonRecord` shows the id where the list
+  shows the name. Showing the name needs an organization lookup route or a
+  detail payload change server-side.
+- Payment-only run net is blank in the client: on the payment-only detail
+  path the server sets the run `totals_json` to `"{}"` and puts the money in
+  the sibling `paymentBatch`, while `run_of` reads only the run row
+  (`net_payable_minor` / `totals_json.net`). A payment-only run therefore
+  renders an empty net cell even when the batch carries a total.
+- Branch header translation is presumed, unverified direct-to-native: the
+  port sends branch/department as `x-erpx-workspace-branch` /
+  `x-erpx-workspace-department` from `Context`, while the native
+  people-list ingress reads `x-erpx-context-branch` /
+  `x-erpx-context-department` (the directory-access ingress reads the
+  workspace names). Direct-to-native branch filtering therefore depends on
+  gateway translation that no test here exercises.
+- Runs over 2000 error server-side with no client cursor: the runs read
+  fetches `LIMIT 2001` and rejects more than `RUN_LIMIT` (2000) rows as
+  source-invalid. A history cursor route exists for payroll history, but
+  the runs list route and the `list_runs` port method have no cursor, so
+  holdings past the limit get an error instead of a next page.
+
+### 7.5 Verbatim crate evidence
+
+Run in the Foundation container (bind-mounted checkout), 2026-12-16:
+
+```bash
+DOCKER_CONTEXT=colima-erpx-foundation docker ps
+DOCKER_CONTEXT=colima-erpx-foundation ERPX_FOUNDATION_KEY=erpx-3595247530-arm64 docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace sh -c 'export PATH=/usr/local/cargo/bin:$PATH RUSTC_WRAPPER=""; cargo test --locked -p erpx-people-product-ui'
+```
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 0.13s
+     Running unittests src/lib.rs (target/debug/deps/erpx_people_product_ui-81f3382ff4dd389b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-e8c30ef2c08434c3)
+
+running 27 tests
+test empty_pages_have_no_rows ... ok
+test error_lines_and_retry_flags ... ok
+test http_detail_denied_is_unauthorized_not_none ... ok
+test http_detail_generic_404_is_not_none ... ok
+test http_detail_transport_is_unavailable ... ok
+test http_get_person_malformed_is_unavailable ... ok
+test http_get_person_parse_nested ... ok
+test http_get_person_parse_trimmed ... ok
+test http_get_run_malformed_is_unavailable ... ok
+test http_get_run_parse_detail ... ok
+test http_list_people_malformed_is_unavailable ... ok
+test http_list_people_null_names_are_not_the_id ... ok
+test http_list_people_parse_array ... ok
+test http_list_people_request_shape ... ok
+test http_list_runs_malformed_is_unavailable ... ok
+test http_list_runs_net_presence_rules ... ok
+test http_list_runs_parse_array ... ok
+test http_list_runs_parse_totals_net ... ok
+test http_not_found_detail_is_none ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test http_validation_errors_stay_local ... ok
+test mock_failure_surfaces_error ... ok
+test mock_people_list_then_record_selection ... ok
+test mock_run_list_then_record_selection ... ok
+test run_title_falls_back_to_period_range ... ok
+test money_formats_minor_units ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests erpx_people_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### 7.6 Recommendation: NO-GO for release
+
+Recommend **no-go** for release of the People family. The crate proves an
+honest read-only pattern slice (people list/detail and payroll runs
+list/detail, with code-aware not-found, denied, malformed, and transport
+handling), but release blockers remain:
+
+1. J01 and J03–J10 plus J12–J16 and the Shell task surface have no port
+   methods or screens; most of §2 is absent, not partially evidenced.
+2. No live round trip: recording-transport tests only; live native-server
+   and database proof, browser render proof, and standalone/Shell opening
+   are all owed (§7.3).
+3. Server gaps in §7.4 (detail `branch_name`, payment-only net blank,
+   branch-header translation, >2000-runs error) are open and cannot be
+   closed client-side alone.
+4. No write journey is implemented or proven (payroll lifecycle, roster,
+   evaluation, benefits commands, clearance, hire handoffs), so the §3
+   `-04` correctness cases beyond read allow/deny remain unproven.
+
+Next executable step: keep P05-PEOPLE-05 as submitted-not-certified; extend
+the port journey-by-journey (J03–J16) and prove each against the live native
+owner before re-submission. Retained-TS retirement deltas (§4) remain zero
+for People until a Dioxus surface passes its live round trip.
+
