@@ -13,13 +13,17 @@ use axum::{
     routing::get,
 };
 use erpx_identity_access_server::public::{
-    AccountPolicy, RequestAudience,
+    AccountPolicy, DeviceProof, RequestAudience,
+    account_control_scope::verify_holding_account_control,
     account_holding_bindings::ConfiguredHoldingRegistry,
     account_inbound_http::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
     account_sessions::{require_platform_destination, verify_session_in_transaction},
     work_context::{HoldingWorkContextInspector, HoldingWorkspaceRequest},
+};
+use erpx_work_projection_server::public::account_workspace_preferences::{
+    lock_account_workspace_preferences, read_account_workspace_preferences,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgUnitOfWork, TransactionOptions};
 use erpx_platform_shared_server::public::{AssignmentId, BusinessError, Clock, CompanyId, FailureKind};
@@ -89,7 +93,7 @@ pub(crate) fn native_work_roles_router_with_selection<C: Clock + Send + Sync + '
         )
         .route(
             "/api/v1/holdings/{holding_slug}/workspace-preference",
-            axum::routing::post(save_browser_workspace::<C>),
+            get(read_section::<C>).post(save_browser_workspace::<C>),
         )
         .route(
             "/api/v1/workspace-preference",
@@ -270,12 +274,24 @@ fn preference_service<C: Clock + Send + Sync + 'static>(
         clock: s.clock.clone(),
     }
 }
+enum Outcome {
+    Value(serde_json::Value),
+    Conflict(Option<String>, u64),
+}
+type OutcomeResult = Result<Outcome, PgTransactionError<BusinessError>>;
+fn outcome_response(result: OutcomeResult) -> Response {
+    match result {
+        Ok(Outcome::Value(data)) => respond(Ok(data)),
+        Ok(Outcome::Conflict(section, revision)) => conflict_response(section, revision),
+        Err(error) => respond::<serde_json::Value>(Err(error)),
+    }
+}
 async fn save_workspace<C: Clock + Send + Sync + 'static>(
     State(s): State<Arc<RoleState<C>>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    respond(remember_workspace(s, Some(slug), request, false).await)
+    outcome_response(remember_workspace(s, Some(slug), request, false).await)
 }
 
 async fn save_browser_workspace<C: Clock + Send + Sync + 'static>(
@@ -283,14 +299,14 @@ async fn save_browser_workspace<C: Clock + Send + Sync + 'static>(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    respond(remember_workspace(s, Some(slug), request, true).await)
+    outcome_response(remember_workspace(s, Some(slug), request, true).await)
 }
 
 async fn save_current_host_workspace<C: Clock + Send + Sync + 'static>(
     State(s): State<Arc<RoleState<C>>>,
     request: Request,
 ) -> Response {
-    respond(remember_workspace(s, None, request, true).await)
+    outcome_response(remember_workspace(s, None, request, true).await)
 }
 
 async fn remember_workspace<C: Clock + Send + Sync + 'static>(
@@ -298,7 +314,7 @@ async fn remember_workspace<C: Clock + Send + Sync + 'static>(
     slug: Option<String>,
     request: Request,
     browser: bool,
-) -> RoleResult<serde_json::Value> {
+) -> OutcomeResult {
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
     let inbound = parse_inbound_account_request(&s.policy, &headers)?;
@@ -319,6 +335,11 @@ async fn remember_workspace<C: Clock + Send + Sync + 'static>(
     }
     let bytes = to_bytes(body, 16384).await.map_err(|_| input())?;
     let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| input())?;
+    if browser && section_shape(&raw) {
+        let (section, expected) = section_body(&raw)?;
+        let control = target.control.clone();
+        return save_section(s, control, host, inbound.into_proof(), section, expected).await;
+    }
     let path = if browser {
         let base = raw
             .get("base")
@@ -344,7 +365,7 @@ async fn remember_workspace<C: Clock + Send + Sync + 'static>(
                         require_platform_destination(connection, &session, now).await?;
                         Ok(serde_json::json!({"saved": true}))
                     })
-                }).await;
+                }).await.map(Outcome::Value);
         }
         format!("{base}/home")
     } else {
@@ -375,10 +396,159 @@ async fn remember_workspace<C: Clock + Send + Sync + 'static>(
         .remember_workspace(host, inbound.into_proof(), path, requested)
         .await?;
     if browser {
-        Ok(serde_json::json!({"saved": true}))
+        Ok(Outcome::Value(serde_json::json!({"saved": true})))
     } else {
-        serde_json::to_value(preferences).map_err(|_| input().into())
+        serde_json::to_value(preferences)
+            .map(Outcome::Value)
+            .map_err(|_| input().into())
     }
+}
+fn section_shape(raw: &serde_json::Value) -> bool {
+    raw.get("sectionId").is_some() || raw.get("expectedRevision").is_some()
+}
+fn section_body(raw: &serde_json::Value) -> Result<(Option<String>, u64), BusinessError> {
+    let section = match raw.get("sectionId") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .ok_or_else(|| {
+                    BusinessError::invalid("INVALID_SECTION", "Choose an available section.")
+                })?
+                .to_owned(),
+        ),
+    };
+    let expected = raw
+        .get("expectedRevision")
+        .and_then(|v| v.as_u64())
+        .filter(|n| *n <= 9_007_199_254_740_991)
+        .ok_or_else(|| {
+            BusinessError::invalid("INVALID_SECTION", "Choose an available section.")
+        })?;
+    Ok((section, expected))
+}
+async fn save_section<C: Clock + Send + Sync + 'static>(
+    s: Arc<RoleState<C>>,
+    control: erpx_platform_runtime_server::public::postgres::DatabasePool,
+    host: String,
+    proof: DeviceProof,
+    section: Option<String>,
+    expected: u64,
+) -> OutcomeResult {
+    let policy = s.policy.clone();
+    let registry = s.registry.clone();
+    let clock = s.clock.clone();
+    PgUnitOfWork::new(control)
+        .run(TransactionOptions::default(), move |c| {
+            let policy = policy.clone();
+            let registry = registry.clone();
+            let proof = proof.clone();
+            let host = host.clone();
+            let clock = clock.clone();
+            let section = section.clone();
+            Box::pin(async move {
+                lock_account_workspace_preferences(c, true).await?;
+                let account = verify_holding_account_control(
+                    c,
+                    &host,
+                    proof,
+                    (*policy).clone(),
+                    registry,
+                    clock.now().get(),
+                )
+                .await?;
+                let prefs =
+                    read_account_workspace_preferences(c, account.user_id(), account.holding_id())
+                        .await?;
+                prefs.require_current(c).await?;
+                account.require_current(c, clock.now().get()).await?;
+                let current = prefs.revision()?;
+                if current != expected {
+                    return Ok(Outcome::Conflict(prefs.section()?, current));
+                }
+                let saved = prefs
+                    .remember_section(c, section.as_deref(), expected, clock.now().get())
+                    .await?;
+                saved.require_current(c).await?;
+                account.require_current(c, clock.now().get()).await?;
+                let saved_section = saved.section()?;
+                let saved_revision = saved.revision()?;
+                Ok(Outcome::Value(serde_json::json!({
+                    "sectionId": saved_section,
+                    "revision": saved_revision,
+                })))
+            })
+        })
+        .await
+}
+async fn read_section<C: Clock + Send + Sync + 'static>(
+    State(s): State<Arc<RoleState<C>>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result: Result<_, PgTransactionError<BusinessError>> = async {
+        let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
+        let target = s.targets.get(&(host.into(), slug)).ok_or_else(missing)?;
+        let inbound = parse_inbound_account_request(&s.policy, &headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(missing().into());
+        }
+        if unique_request_header(&headers, "origin")?
+            .is_some_and(|v| v != inbound.expected_origin())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            )
+            .into());
+        }
+        let proof = inbound.into_proof();
+        let host = host.to_owned();
+        let policy = s.policy.clone();
+        let registry = s.registry.clone();
+        let clock = s.clock.clone();
+        PgUnitOfWork::new(target.control.clone())
+            .run(TransactionOptions::default(), move |c| {
+                let policy = policy.clone();
+                let registry = registry.clone();
+                let proof = proof.clone();
+                let host = host.clone();
+                let clock = clock.clone();
+                Box::pin(async move {
+                    lock_account_workspace_preferences(c, false).await?;
+                    let account = verify_holding_account_control(
+                        c,
+                        &host,
+                        proof,
+                        (*policy).clone(),
+                        registry,
+                        clock.now().get(),
+                    )
+                    .await?;
+                    let prefs = read_account_workspace_preferences(
+                        c,
+                        account.user_id(),
+                        account.holding_id(),
+                    )
+                    .await?;
+                    prefs.require_current(c).await?;
+                    account.require_current(c, clock.now().get()).await?;
+                    if prefs.workspace()?.is_none() {
+                        return Err(missing().into());
+                    }
+                    let section = prefs.section()?;
+                    let revision = prefs.revision()?;
+                    Ok(serde_json::json!({
+                        "sectionId": section,
+                        "revision": revision,
+                    }))
+                })
+            })
+            .await
+    }
+    .await;
+    respond(result)
 }
 async fn read_preferences<C: Clock + Send + Sync + 'static>(
     State(s): State<Arc<RoleState<C>>>,
@@ -816,12 +986,7 @@ async fn run<C: Clock + Send + Sync + 'static>(
         },
     }
 }
-fn respond<T: serde::Serialize>(result: Result<T, PgTransactionError<BusinessError>>) -> Response {
-    let mut response=match result{
-  Ok(data)=>Json(serde_json::json!({"data":data})).into_response(),
-  Err(PgTransactionError::Business(e))=>{let status=match e.kind{FailureKind::InvalidInput=>StatusCode::UNPROCESSABLE_ENTITY,FailureKind::Unauthenticated=>StatusCode::UNAUTHORIZED,FailureKind::Forbidden=>StatusCode::FORBIDDEN,FailureKind::NotFound=>StatusCode::NOT_FOUND,FailureKind::Conflict=>StatusCode::CONFLICT,FailureKind::Unavailable=>StatusCode::SERVICE_UNAVAILABLE};(status,Json(serde_json::json!({"error":{"code":e.code,"message":e.message}}))).into_response()},
-  Err(PgTransactionError::Persistence(_))=>(StatusCode::INTERNAL_SERVER_ERROR,Json(serde_json::json!({"error":{"code":"WORK_ROLE_UNAVAILABLE","message":"The work role selection is unavailable."}}))).into_response()
- };
+fn secured(mut response: Response) -> Response {
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -832,4 +997,55 @@ fn respond<T: serde::Serialize>(result: Result<T, PgTransactionError<BusinessErr
             .insert(name, HeaderValue::from_static(value));
     }
     response
+}
+fn conflict_response(section: Option<String>, revision: u64) -> Response {
+    secured((
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({
+            "data": {"sectionId": section, "revision": revision},
+            "error": {"code": "WORKSPACE_PREFERENCE_CHANGED", "message": "Review your current workspace preference."},
+        })),
+    )
+        .into_response())
+}
+fn respond<T: serde::Serialize>(result: Result<T, PgTransactionError<BusinessError>>) -> Response {
+    secured(match result{
+  Ok(data)=>Json(serde_json::json!({"data":data})).into_response(),
+  Err(PgTransactionError::Business(e))=>{let status=match e.kind{FailureKind::InvalidInput=>StatusCode::UNPROCESSABLE_ENTITY,FailureKind::Unauthenticated=>StatusCode::UNAUTHORIZED,FailureKind::Forbidden=>StatusCode::FORBIDDEN,FailureKind::NotFound=>StatusCode::NOT_FOUND,FailureKind::Conflict=>StatusCode::CONFLICT,FailureKind::Unavailable=>StatusCode::SERVICE_UNAVAILABLE};(status,Json(serde_json::json!({"error":{"code":e.code,"message":e.message}}))).into_response()},
+  Err(PgTransactionError::Persistence(_))=>(StatusCode::INTERNAL_SERVER_ERROR,Json(serde_json::json!({"error":{"code":"WORK_ROLE_UNAVAILABLE","message":"The work role selection is unavailable."}}))).into_response()
+ })
+}
+#[cfg(test)]
+mod tests {
+    use super::{section_body, section_shape};
+    #[test]
+    fn section_body_reads_the_client_cas_shape() {
+        let raw = serde_json::json!({"sectionId": "finance", "expectedRevision": 3});
+        assert_eq!(section_body(&raw).unwrap(), (Some("finance".to_owned()), 3));
+        let raw = serde_json::json!({"sectionId": null, "expectedRevision": 4});
+        assert_eq!(section_body(&raw).unwrap(), (None, 4));
+    }
+    #[test]
+    fn section_body_rejects_bad_shapes() {
+        for raw in [
+            serde_json::json!({"sectionId": "finance"}),
+            serde_json::json!({"sectionId": 3, "expectedRevision": 3}),
+            serde_json::json!({"sectionId": "", "expectedRevision": 3}),
+            serde_json::json!({"sectionId": "finance", "expectedRevision": -1}),
+            serde_json::json!({"sectionId": "finance", "expectedRevision": 1.5}),
+        ] {
+            assert!(section_body(&raw).is_err());
+        }
+    }
+    #[test]
+    fn legacy_bodies_never_take_the_section_branch() {
+        assert!(!section_shape(&serde_json::json!({"base": "/holdings/acme"})));
+        assert!(!section_shape(
+            &serde_json::json!({"base": "/holdings/acme", "companyId": "company"})
+        ));
+        assert!(!section_shape(&serde_json::json!({"path": "/holdings/acme/home"})));
+        assert!(section_shape(
+            &serde_json::json!({"sectionId": "finance", "expectedRevision": 3})
+        ));
+    }
 }
