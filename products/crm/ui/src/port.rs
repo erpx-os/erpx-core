@@ -346,9 +346,29 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if id.is_empty() {
                 return Err(CrmError::Invalid("activity id is required".into()));
             }
-            Err(CrmError::Unavailable(
-                "activity record is not available".into(),
-            ))
+            let suffix = format!("/collaboration-lead?id={}", escape(id));
+            let Some(reply) = self.get_opt(&suffix)? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let lead_id = text_of(&data, &["lead_id", "leadId"]);
+            if lead_id.is_empty() {
+                return Ok(None);
+            }
+            let suffix = format!("/activities?leadId={}", escape(&lead_id));
+            let Some(reply) = self.get_opt(&suffix)? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let found = data
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                })
+                .and_then(activity_of);
+            Ok(found)
         })
     }
 }

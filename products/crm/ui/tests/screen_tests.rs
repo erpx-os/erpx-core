@@ -80,6 +80,71 @@ impl Transport for Rec {
     }
 }
 
+#[derive(Clone)]
+struct RouteRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    collab: Arc<Result<(u16, String), String>>,
+    activities: Arc<Result<(u16, String), String>>,
+}
+
+impl RouteRec {
+    fn new(collab: (u16, &str), activities: (u16, &str)) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            collab: Arc::new(Ok((collab.0, collab.1.to_owned()))),
+            activities: Arc::new(Ok((activities.0, activities.1.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            collab: Arc::new(Err(message.to_owned())),
+            activities: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for RouteRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let reply = if url.contains("collaboration-lead") {
+            &self.collab
+        } else {
+            &self.activities
+        };
+        match reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
 struct Mock {
     leads: Vec<Lead>,
     activities: Vec<Activity>,
@@ -419,16 +484,80 @@ fn http_list_activities_request_shape_and_parse() {
     );
 }
 
+fn http_route(transport: RouteRec) -> HttpCrmPort<RouteRec> {
+    HttpCrmPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
 #[test]
-fn http_get_activity_is_honestly_unavailable() {
-    let rec = Rec::new(200, "{}");
-    let port = http(rec.clone());
+fn http_get_activity_derives_lead_then_record() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act0","lead_id":"lead1","activity_type":"email","subject":"Send quote","details":"Intro","owner_id":"u2","due_date":"2026-12-19","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Mali","owner_eligible":1,"canComplete":true},{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    let got = run(port.get_activity("act1")).expect("activity");
+    let activity = got.expect("some activity");
+    assert_eq!(activity.id, "act1");
+    assert_eq!(activity.subject, "Call Niran");
+    assert_eq!(activity.kind, "call");
+    assert_eq!(activity.lead_title, "Acme expansion");
+    assert_eq!(activity.owner_name, "Somsri");
+    assert_eq!(activity.due_date, "2026-12-20");
+    assert_eq!(activity.state, "open");
+    assert_eq!(activity.outcome, "");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/collaboration-lead?id=act1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities?leadId=lead1"
+    );
+}
+
+#[test]
+fn http_get_activity_missing_lead_is_none() {
+    let rec = RouteRec::new((200, r#"{"data":null,"context":{}}"#), (200, "{}"));
+    let port = http_route(rec.clone());
+    assert_eq!(run(port.get_activity("gone")).expect("read"), None);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_activity_absent_from_lead_list_is_none() {
+    let rec = RouteRec::new(
+        (200, r#"{"data":{"lead_id":"lead1"},"context":{}}"#),
+        (
+            200,
+            r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act0","lead_id":"lead1","activity_type":"email","subject":"Send quote","details":"Intro","owner_id":"u2","due_date":"2026-12-19","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Mali","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+        ),
+    );
+    let port = http_route(rec.clone());
+    assert_eq!(run(port.get_activity("act1")).expect("read"), None);
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_activity_transport_error_propagates() {
+    let rec = RouteRec::down("connection refused");
+    let port = http_route(rec.clone());
     let err = run(port.get_activity("act1")).expect_err("must be unavailable");
     assert_eq!(
         err,
-        CrmError::Unavailable("activity record is not available".to_owned())
+        CrmError::Unavailable("connection refused".to_owned())
     );
-    assert!(rec.calls().is_empty());
+    assert_eq!(rec.calls().len(), 1);
 }
 
 #[test]
