@@ -722,6 +722,11 @@ path = "../../tests/integration/learning/rust-learning-executive-http-postgres.t
 required-features = ["existing-business"]
 
 [[test]]
+name = "talent_detail_browser_postgres"
+path = "../../tests/integration/talent/rust-talent-detail-browser-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "executive_generation_queue_postgres"
 path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
 required-features = ["existing-business"]
