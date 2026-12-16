@@ -103,9 +103,9 @@ async function run(args: string[]) {
   const child = Bun.spawn(args, { cwd: root, env, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
   if (await child.exited !== 0) throw new Error('BOOTSTRAP_STEP_FAILED');
 }
-if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', 'scripts/local/migrate-development.ts']);
+if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
 else {
-  await run(['bun', '--no-env-file', 'scripts/local/migrate-development.ts']);
+  await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
   for (const step of ['local', 'identity', 'commerce', 'staff']) await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', step]);
 }
 await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-finance']);
