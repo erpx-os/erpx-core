@@ -555,6 +555,25 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
+        // T3: the year-closing POSTs flipped TsOnly -> PINNED
+        // (gateway-pinned, served by their PDA-mounted router,
+        // so the TS catch-all reports them unserved like any
+        // other pin). The route-level key gate and actor
+        // requirement are unchanged.
+        for segments in [
+            &["year-closings"][..],
+            &["year-closings", "closing-1", "post"][..],
+            &["year-closings", "closing-1", "reject"][..],
+            &["year-closings", "closing-1", "cancel"][..],
+        ] {
+            let pinned_yc = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_yc), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed T3 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         let moved = classify_post(&["expenses"]).unwrap();
         let e = unserved_error(&moved).expect("410");
         assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));

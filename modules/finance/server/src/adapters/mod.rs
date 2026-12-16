@@ -68,6 +68,9 @@ pub(crate) mod finance_recognition_command;
 pub(crate) mod finance_recognition_command_http;
 pub(crate) mod finance_billing_correction_command;
 pub(crate) mod finance_billing_correction_command_http;
+pub(crate) mod finance_year_closing_command;
+pub(crate) mod finance_year_closing_command_http;
+
 pub(crate) mod finance_fx_revaluation_command;
 pub(crate) mod finance_fx_revaluation_command_http;
 

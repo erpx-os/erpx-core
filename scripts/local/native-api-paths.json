@@ -2001,6 +2001,22 @@
     },
     {
       "method": "POST",
+      "path": "finance/year-closings"
+    },
+    {
+      "method": "POST",
+      "path": "finance/year-closings/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/year-closings/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/year-closings/{id}/cancel"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {

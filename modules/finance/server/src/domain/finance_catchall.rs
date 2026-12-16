@@ -1515,7 +1515,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "year-closings" && n == 1 {
-        return Ok(classified(Action::YearClosingPrepare, DUE));
+        return Ok(classified(Action::YearClosingPrepare, PINNED));
     }
     if s0 == "year-closings" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["post", "reject", "cancel"]) {
@@ -1524,7 +1524,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -3330,6 +3330,36 @@ mod tests {
         );
         assert_eq!(
             post(&["fx-revaluations", "run-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+    }
+
+    #[test]
+    fn year_closing_posts_are_native_pinned() {
+        let c = post(&["year-closings"]).unwrap();
+        assert_eq!(c.action, Action::YearClosingPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareYearClosing");
+        for action in ["post", "reject", "cancel"] {
+            let c = post(&["year-closings", "closing-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::YearClosingDecide {
+                    id: "closing-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideYearClosing");
+        }
+        assert_eq!(
+            post(&["year-closings", "closing-1"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["year-closings", "closing-1", "bogus"]).unwrap_err(),
             not_found()
         );
     }
