@@ -436,7 +436,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-people.md",
       "resources": [
-        "products/people/ui-dioxus"
+        "products/people/ui-dioxus",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
@@ -834,7 +835,7 @@
     {
       "id": "P05-IT-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-it.md",
       "resources": [
