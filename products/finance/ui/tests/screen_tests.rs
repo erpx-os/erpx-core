@@ -80,6 +80,59 @@ impl Transport for Rec {
     }
 }
 
+#[derive(Clone)]
+struct Seq {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<std::collections::VecDeque<Result<(u16, String), String>>>>,
+}
+
+impl Seq {
+    fn new(replies: Vec<(u16, &str)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                replies
+                    .into_iter()
+                    .map(|(status, body)| Ok((status, body.to_owned())))
+                    .collect(),
+            )),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Seq {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.replies.lock().expect("reply lock").pop_front() {
+            Some(Ok((status, body))) => Ok(TransportResponse { status, body }),
+            Some(Err(message)) => Err(message),
+            None => Err("no queued reply".to_owned()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
 struct Mock {
     invoices: Vec<Invoice>,
     journals: Vec<Journal>,
@@ -279,6 +332,16 @@ fn http(transport: Rec) -> HttpFinancePort<Rec> {
     .with_context(ctx())
 }
 
+fn http_seq(transport: Seq) -> HttpFinancePort<Seq> {
+    HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -322,7 +385,7 @@ fn http_list_invoices_request_shape() {
 fn http_list_invoices_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"items":[{"id":"inv1","number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_id":"p1"}],"nextCursor":"cur2","previousCursor":null,"hasMore":true},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme Co"}],"nextCursor":"cur2","previousCursor":null,"hasMore":true},"context":{}}"#,
     );
     let port = http(rec);
     let page = run(port.list_invoices(None)).expect("page");
@@ -331,7 +394,7 @@ fn http_list_invoices_parse_page() {
     let inv = &page.items[0];
     assert_eq!(inv.id, "inv1");
     assert_eq!(inv.number, "INV-1");
-    assert_eq!(inv.counterparty, "p1");
+    assert_eq!(inv.counterparty, "Acme Co");
     assert_eq!(inv.total_minor, 186_400);
     assert_eq!(inv.currency, "THB");
     assert_eq!(inv.state, "paid");
@@ -341,7 +404,7 @@ fn http_list_invoices_parse_page() {
 fn http_list_journals_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"journals":[{"id":"j1","number":"JV-1","memo":"Opening","status":"posted","debit":5000,"currency":"THB"}],"nextCursor":"jc1"},"context":{}}"#,
+        r#"{"data":{"journals":[{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","debit":5000,"currency":"THB"}],"nextCursor":"jc1"},"context":{}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_journals(None)).expect("page");
@@ -360,20 +423,21 @@ fn http_list_journals_parse_page() {
 }
 
 #[test]
-fn http_get_invoice_parse_workspace() {
+fn http_get_invoice_found_in_list() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"inv1","number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","counterparty":"Acme"},"context":{}}"#,
+        r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme"}],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_invoice("inv1")).expect("invoice");
     let inv = got.expect("some invoice");
+    assert_eq!(inv.number, "INV-1");
     assert_eq!(inv.counterparty, "Acme");
     assert_eq!(inv.total_minor, 186_400);
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices/inv1/workspace"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices"
     );
 }
 
@@ -381,11 +445,12 @@ fn http_get_invoice_parse_workspace() {
 fn http_get_journal_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"j1","number":"JV-1","memo":"Opening","status":"posted","debit":12345,"currency":"THB"},"context":{}}"#,
+        r#"{"data":{"journal":{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"},"lines":[{"debit_minor":10000},{"debit_minor":2345}],"history":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_journal("j1")).expect("journal");
     let jou = got.expect("some journal");
+    assert_eq!(jou.number, "JV-1");
     assert_eq!(jou.total_minor, 12_345);
     assert_eq!(jou.memo, "Opening");
     let calls = rec.calls();
@@ -412,22 +477,46 @@ fn http_unauthorized_maps_to_error() {
 }
 
 #[test]
-fn http_not_found_detail_is_none() {
+fn http_get_journal_not_found_code_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Invoice not found"}}"#,
-    ));
-    assert_eq!(run(port.get_invoice("inv9")).expect("read"), None);
-    let port = http(Rec::new(
-        404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Journal not found"}}"#,
+        r#"{"error":{"code":"JOURNAL_NOT_FOUND","message":"Journal not found."}}"#,
     ));
     assert_eq!(run(port.get_journal("j9")).expect("read"), None);
+}
+
+#[test]
+fn http_get_journal_generic_404_is_error() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_journal("j9")).expect_err("generic 404 must fail");
+    assert_eq!(err, FinanceError::NotFound);
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
     ));
     let err = run(port.list_journals(None)).expect_err("list 404 must fail");
+    assert_eq!(err, FinanceError::NotFound);
+}
+
+#[test]
+fn http_get_invoice_absent_page_is_none() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":100,"currency":"THB","party_name":"Acme"}],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{}}"#,
+    ));
+    assert_eq!(run(port.get_invoice("inv9")).expect("read"), None);
+}
+
+#[test]
+fn http_get_invoice_list_404_is_error() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_invoice("inv9")).expect_err("list 404 must fail");
     assert_eq!(err, FinanceError::NotFound);
 }
 
@@ -470,5 +559,179 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         FinanceError::Invalid("journal id is required".to_owned())
+    );
+}
+
+#[test]
+fn http_list_invoices_malformed_bodies_fail_unavailable() {
+    let valid_row = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":100,"currency":"THB","status":"paid"}"#;
+    let bodies = [
+        r#"{"data":{"nextCursor":null},"context":{}}"#.to_owned(),
+        r#"{"data":{"items":{},"nextCursor":null},"context":{}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"items":[{{"id":"inv1","party_name":"Acme","total_minor":100,"currency":"THB","status":"paid"}}],"nextCursor":null}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"items":[{{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":"100","currency":"THB","status":"paid"}}],"nextCursor":null}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"items":[{{"id":"inv1","invoice_number":"INV-1","party_id":"p1","total_minor":100,"currency":"THB","status":"paid"}}],"nextCursor":null}},"context":{{}}}}"#
+        ),
+        format!(r#"{{"data":{{"items":[{valid_row}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"items":[{valid_row}],"nextCursor":7}},"context":{{}}}}"#),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.list_invoices(None)).expect_err("malformed 200 must fail");
+        assert!(
+            matches!(err, FinanceError::Unavailable(_)),
+            "expected unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_list_journals_malformed_bodies_fail_unavailable() {
+    let valid_row = r#"{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","debit":5000,"currency":"THB"}"#;
+    let bodies = [
+        r#"{"data":{"nextCursor":null},"context":{}}"#.to_owned(),
+        r#"{"data":{"journals":{},"nextCursor":null},"context":{}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"journals":[{{"id":"j1","number":"JV-1","memo":"Opening","status":"posted","debit":5000,"currency":"THB"}}],"nextCursor":null}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"journals":[{{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","debit":"5000","currency":"THB"}}],"nextCursor":null}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"journals":[{{"id":"j1","journal_number":"JV-1","status":"posted","debit":5000,"currency":"THB"}}],"nextCursor":null}},"context":{{}}}}"#
+        ),
+        format!(r#"{{"data":{{"journals":[{valid_row}]}},"context":{{}}}}"#),
+        format!(r#"{{"data":{{"journals":[{valid_row}],"nextCursor":true}},"context":{{}}}}"#),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.list_journals(None)).expect_err("malformed 200 must fail");
+        assert!(
+            matches!(err, FinanceError::Unavailable(_)),
+            "expected unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_get_invoice_walks_pages_to_find() {
+    let seq = Seq::new(vec![
+        (
+            200,
+            r#"{"data":{"items":[{"id":"inv0","invoice_number":"INV-0","status":"draft","total_minor":1,"currency":"THB","party_name":"Beta"}],"nextCursor":"cur/1","previousCursor":null,"hasMore":true},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"data":{"items":[{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme"}],"nextCursor":null,"previousCursor":"cur/1","hasMore":false},"context":{}}"#,
+        ),
+    ]);
+    let port = http_seq(seq.clone());
+    let got = run(port.get_invoice("inv1")).expect("invoice");
+    let inv = got.expect("some invoice");
+    assert_eq!(inv.id, "inv1");
+    assert_eq!(inv.number, "INV-1");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices?cursor=cur%2F1"
+    );
+}
+
+#[test]
+fn http_get_invoice_absent_after_all_pages() {
+    let seq = Seq::new(vec![
+        (
+            200,
+            r#"{"data":{"items":[{"id":"inv0","invoice_number":"INV-0","status":"draft","total_minor":1,"currency":"THB","party_name":"Beta"}],"nextCursor":"c1","previousCursor":null,"hasMore":true},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"data":{"items":[{"id":"inv2","invoice_number":"INV-2","status":"paid","total_minor":2,"currency":"THB","party_name":"Gamma"}],"nextCursor":null,"previousCursor":"c1","hasMore":false},"context":{}}"#,
+        ),
+    ]);
+    let port = http_seq(seq.clone());
+    assert_eq!(run(port.get_invoice("inv9")).expect("read"), None);
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_get_invoice_pagination_loop_fails_unavailable() {
+    let page = r#"{"data":{"items":[{"id":"inv0","invoice_number":"INV-0","status":"draft","total_minor":1,"currency":"THB","party_name":"Beta"}],"nextCursor":"c1","previousCursor":null,"hasMore":true},"context":{}}"#;
+    let seq = Seq::new(vec![(200, page), (200, page)]);
+    let port = http_seq(seq);
+    let err = run(port.get_invoice("inv9")).expect_err("loop must fail");
+    assert_eq!(
+        err,
+        FinanceError::Unavailable("invoice list pagination loop".to_owned())
+    );
+}
+
+#[test]
+fn http_get_invoice_denied_and_transport_fail() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_invoice("inv1")).expect_err("denied must fail");
+    assert_eq!(err, FinanceError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_invoice("inv1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        FinanceError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_get_journal_malformed_bodies_fail_unavailable() {
+    let valid_journal = r#"{"id":"j1","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"}"#;
+    let bodies = [
+        r#"{"data":{"lines":[],"history":[]},"context":{}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"journal":{{"id":"j1","journal_number":"JV-1","status":"posted","currency":"THB"}},"lines":[{{"debit_minor":5}}],"history":[]}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"journal":{valid_journal},"history":[]}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"journal":{valid_journal},"lines":[{{"debit_minor":"5"}}],"history":[]}},"context":{{}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"journal":{{"id":"other","journal_number":"JV-1","memo":"Opening","status":"posted","currency":"THB"}},"lines":[{{"debit_minor":5}}],"history":[]}},"context":{{}}}}"#
+        ),
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_journal("j1")).expect_err("malformed 200 must fail");
+        assert!(
+            matches!(err, FinanceError::Unavailable(_)),
+            "expected unavailable, got {err:?} for {body}"
+        );
+    }
+}
+
+#[test]
+fn http_list_journals_denied_and_journal_transport_fail() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.list_journals(None)).expect_err("denied must fail");
+    assert_eq!(err, FinanceError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_journal("j1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        FinanceError::Unavailable("connection refused".to_owned())
     );
 }
