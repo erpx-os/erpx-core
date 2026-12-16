@@ -176,4 +176,117 @@ Behavioral confirmation (signed-in browser, development hosts only; never stagin
 
 Unverified in `-01` (by design — documentation/discovery only, no services started, no Cargo run): live presenter behavior beyond the files read (G10), worker-startup client/server parity beyond head/endpoint evidence, completion-evidence binding (G7), purchase-mode behavior in a running environment (G9), and any LEARN write round trip through the browser. `-02` must close these with executable evidence before claiming standalone use.
 
+## 7. Release review submission (P05-LEARN-05)
+
+Appended for `P05-LEARN-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation` (HEAD `81f63f2437`), against the swept pattern slice in `products/learn/ui-dioxus/` (crate `erpx-learn-product-ui`; sweep `90a90d0f2c`). This section is append-only; §§1–6 above are retained unchanged and are not re-judged here. Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven or absent below must be treated as unproven by the reviewer, and no journey without allowed+denied evidence — and no write without a round-trip witness — is waived.
+
+The pattern slice is read-only. `LearnPort` (`products/learn/ui-dioxus/src/port.rs`) exposes exactly four methods — `list_courses`, `get_course`, `list_assignments`, `get_assignment` — implemented by `HttpLearnPort` over `GET` only (`erpx_client::Transport`; the test transport's `post` fails with "post is not used by reads"). Screens (`products/learn/ui-dioxus/src/screens.rs`) are `LearnHome` (course/assignment count tiles), `CourseList`, `CourseRecord`, `AssignmentList`, `AssignmentRecord`. There is no personal ("mine"), settings/worker-startup, document, certificate or write/command method or screen. Consumers found by search: the Shell panel in `platform/ui/src/foundation.rs` renders `LearnHome` + `CourseList` + `AssignmentList`; `apps/learn` is still Next-only (no Dioxus host entry, G8 stands for the app identity), and `CourseRecord`/`AssignmentRecord` have no consumer outside this crate (list screens fetch the detail inline on selection). Recording-transport evidence is in `products/learn/ui-dioxus/tests/screen_tests.rs` (`Rec` transport and a `Mock` port); the Dioxus components themselves have no rendered-DOM tests, only port-level and pure-helper/row tests (`course_rows`, `assignment_rows`, `pick_course`, `pick_assignment`, `find_course`, `find_assignment`, `error_line`, `retryable`, `dur_text`, `score_text`).
+
+Verbatim crate test result, run in the Foundation container (`erpx-foundation-erpx-3595247530-arm64-workspace-1`, bind-mounted checkout) with `cargo test --locked -p erpx-learn-product-ui`:
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 0.14s
+     Running unittests src/lib.rs (target/debug/deps/erpx_learn_product_ui-c2fbda6b7efbfd8d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-dfa577127a6efa5f)
+
+running 24 tests
+test error_lines_and_retry_flags ... ok
+test empty_pages_have_no_rows ... ok
+test http_assignment_missing_or_aliased_fields_are_unavailable ... ok
+test dur_and_score_text ... ok
+test http_assignment_null_learner_name_is_empty_not_id ... ok
+test http_denied_list_is_unauthorized_not_empty ... ok
+test http_get_assignment_id_mismatch_is_unavailable ... ok
+test http_get_assignment_generic_404_is_error_not_none ... ok
+test http_get_assignment_missing_assignment_is_unavailable_not_none ... ok
+test http_get_assignment_parse_detail ... ok
+test http_get_course_workspace_404_is_error_not_none ... ok
+test http_list_courses_malformed_row_is_unavailable_not_partial ... ok
+test http_get_course_finds_in_workspace ... ok
+test http_list_assignments_parse_page ... ok
+test http_list_courses_missing_key_is_unavailable_not_empty ... ok
+test http_list_courses_parse_page ... ok
+test http_list_courses_request_shape ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test http_not_found_detail_is_none ... ok
+test http_validation_errors_stay_local ... ok
+test mock_course_list_then_record_selection ... ok
+test mock_assignment_list_then_record_selection ... ok
+test mock_failure_surfaces_error ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests erpx_learn_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### Journey-to-evidence table (§2 journeys J1–J11)
+
+Verdicts: **Partial (slice)** means the named read core exists in this crate and the cited recording-transport/mock tests prove found, not-found, malformed, denied and transport behavior at the port/helper level; the journey as inventoried is still mostly absent. **Absent remainder** means no port method or screen exists in this crate for that journey. Component rendering is unproven for every row (no rendered-DOM tests).
+
+| Journey | Verdict | Port method / screen | Evidence (test names) or remainder |
+| --- | --- | --- | --- |
+| J1 sign-in, then app root / product entry | Absent remainder | none; denial text only in `fail_block` | `http_unauthorized_maps_to_error`, `error_lines_and_retry_flags` prove 401/403 → sign-in-required error line; no sign-in form, session flow or return path |
+| J2 launch, account-continue, work-role choice | Absent remainder | none | no launcher/continue/role-picker screen; valid-continuation and invalid/expired/cross-holding rejection unproven |
+| J3 root and holding shells | Absent remainder | none (screens render bare `lrn-root` cards) | no root/holding layout chrome; member-only framing unproven |
+| J4 learning workspace index | Partial (slice: count tiles only) | `list_courses` + `list_assignments` (`GET .../learning/workspace`); `LearnHome` tiles | found `http_list_courses_parse_page`, `http_list_assignments_parse_page`, `mock_course_list_then_record_selection`, `empty_pages_have_no_rows`; malformed `http_list_courses_missing_key_is_unavailable_not_empty`; denied `http_denied_list_is_unauthorized_not_empty`; transport `http_unavailable_on_transport_and_server_errors`. Absent: `DestinationIndex` topic entry to J5–J7 and topic-set parity with `sectionWorkspaceTopics.knowledge` |
+| J5 my learning (`?personal=true`, own rows only) | Absent remainder | none — both lists always call bare `GET .../learning/workspace` | no `personal` parameter anywhere in `HttpLearnPort`; the server capability exists (`personal()` in `modules/learning/server/src/adapters/learning_http.rs`, filtered in `validate_assignments`) but this crate never sends it, so own-only filtering and cross-member exclusion are unproven client-side |
+| J6 courses list and course record (main slot + `@record`) | Partial (slice: list + derived detail cores only) | `list_courses` (`GET .../learning/workspace`); `get_course` derives the record by finding the id in that workspace response (complete-or-error, see Server gaps); `CourseList`, `CourseRecord` | found `http_list_courses_request_shape`, `http_list_courses_parse_page`, `http_get_course_finds_in_workspace` (found `c2`, absent `gone` → `Ok(None)`), `mock_course_list_then_record_selection`; malformed `http_list_courses_missing_key_is_unavailable_not_empty`, `http_list_courses_malformed_row_is_unavailable_not_partial` (aliased `durationMinutes` and a titleless second row both fail the whole list); denied `http_denied_list_is_unauthorized_not_empty`; transport `http_unavailable_on_transport_and_server_errors`, `mock_failure_surfaces_error`; validation `http_validation_errors_stay_local`. Absent: direct course GET (none exists server-side), record sections, record-pane `RecordSupplement` slot — G6 dual-slot parity unproven |
+| J7 assignments list, assignment detail and sections (main slot + `@record`) | Partial (slice: list + detail cores only) | `list_assignments` (`GET .../learning/workspace`, `data.assignments`); `get_assignment` direct `GET .../learning/assignments/{id}`, code-aware: only 404 `LEARNING_ASSIGNMENT_NOT_FOUND` → `Ok(None)`; `AssignmentList`, `AssignmentRecord` | found `http_list_assignments_parse_page`, `http_get_assignment_parse_detail`, `mock_assignment_list_then_record_selection`; not-found `http_not_found_detail_is_none` (code-aware `None`), generic 404 → `NotFound` error `http_get_assignment_generic_404_is_error_not_none`; malformed `http_assignment_missing_or_aliased_fields_are_unavailable`, `http_get_assignment_missing_assignment_is_unavailable_not_none` (missing/null `assignment` → `Unavailable`), `http_get_assignment_id_mismatch_is_unavailable`, `http_assignment_null_learner_name_is_empty_not_id`; denied `http_unauthorized_maps_to_error` (403 on detail), `http_denied_list_is_unauthorized_not_empty`; transport `http_unavailable_on_transport_and_server_errors`, `http_denied_list_is_unauthorized_not_empty` (transport half). Absent: record sections, detail sibling keys `history`/`handoff`/`certificate`/`benefitContinuation` (server sends them; the port drops them — see Server gaps), document panels and certificate controls of the owner presenter, `@record` slot rendering — G6 parity unproven |
+| J8 learning/learner settings (worker-startup entry) | Absent remainder | none | no settings or worker-startup port method/screen; HR-authority gating unproven and the intentionally empty `@record` settings pane (G5) has no Dioxus counterpart to prove |
+| J9 course/assignment/result commands (`LearningConsole`) | Absent remainder | none — `LearnPort` is GET-only | draft/publish/reject/retire course, assign, start, complete-with-evidence, waive/cancel: no method, no `Idempotency-Key`/`expectedVersion`/receipt handling; learner-vs-reviewer and purchase-mode denials unproven client-side |
+| J10 certificate revocation, completion documents, eligibility handoff | Absent remainder | none | no revoke method, no `learning.documents.*` panel, no handoff/Benefits link; certificate revocation history and original-certificate-after-revocation behavior unproven |
+| J11 learner preparation (worker-startup writes) | Absent remainder | none | no people-payroll startup port/screen in this crate; prepare/link/placement preview+submit/cancel and source-guard binding all absent |
+
+All write commands are an **absent remainder** across every journey: course draft/publish/reject/retire, assignment create/start/complete/waive/cancel, certificate revoke, document attach/bind and worker-startup prepare/placement have no method in `LearnPort` (the trait is GET-only). §2 gap G2 therefore stands: a GET-only pass must not be read as command correctness, and no write round-trip witness exists in this crate. G7 (completion-evidence binding ingress) is untouched by this slice for the same reason.
+
+### Allowed and denied roles
+
+Server side (routes the port uses, read for this submission): `GET /api/v1/holdings/{holding_slug}/learning/workspace` and `GET .../learning/assignments/{assignment_id}` (`modules/learning/server/src/adapters/learning_http.rs` `read_workspace`/`read_detail`, composition-bound `LearningActor` with module `learning` plus `records.read` and selected Company/branch/department scope, per §§1–2). The workspace read fuses purchase preflight/projection/redaction in the owner (`learning_workspace`/`project_workspace`); purchase-mode behavior (disabled/shadow/enforced, G9) is server evidence from §§1–3 and is **not exercised** by this crate's tests, whose fixtures carry no `purchases` snapshot.
+
+Reachability today: the `learning` section route needs the `learning` module, which today only the platform first-admin carries — no business role lists it server-side (Shell slice record in [muse-handoff.md](muse-handoff.md) Batch AF/AI: "sections identity_access/learning/talent ungranted to business roles server-side"). The reachable route is the tile route via `learning.documents.read`/`manage` (holding_owner/hr_admin/people_manager per Batch AF), which activates `learn_active` in `platform/ui/src/foundation.rs` (area `learning` plus a tile whose term is `learning`; pinned by `learn_active_requires_the_learning_area_and_an_entitlement` and `learn_active_holds_for_a_learning_permission_tile_without_a_server_section`, while `learn.*` purchase capabilities yield tile term `learn` and never activate). The documents gate itself (`learning.documents.*` purpose/scope policies of the legacy panels) is **not exercised** by the covered slice — it renders no document panel and `LearnHome` tiles are ungated counts — so it is recorded here as an absent remainder, not as covered evidence. An ordinary signed-in user therefore cannot be shown as an allowed case against the live gateway yet; the allowed business role for this family still has to be assigned and proven.
+
+Client side: HTTP 401 and 403 both map to `LearnError::Unauthorized` (`FetchError::into_error` in `port.rs`); screens render the sign-in-required block (`SIGN_IN_TEXT`, retryable) via `fail_block`/`error_line`. Proven at transport level by `http_unauthorized_maps_to_error` (401 on courses list, 403 on assignment detail), `http_denied_list_is_unauthorized_not_empty` (403 `PACKAGE_REQUIRED` on courses list and transport failure on assignment detail — denied lists fail closed as errors, never as empty pages), `error_lines_and_retry_flags` and `mock_failure_surfaces_error`. Code-aware not-found is distinct only for the assignment detail read: a 404 with code `LEARNING_ASSIGNMENT_NOT_FOUND` becomes `Ok(None)` → not-found block (`http_not_found_detail_is_none`), while any other 404 — including the workspace 404 behind `get_course` — stays a `NotFound` error (`http_get_assignment_generic_404_is_error_not_none`, `http_get_course_workspace_404_is_error_not_none`); a course absent from a successfully loaded workspace also becomes `Ok(None)` (`http_get_course_finds_in_workspace`). Local validation (empty slug/id) fails before any transport call (`http_validation_errors_stay_local`, zero recorded calls). One conflation hazard is visible in test evidence: 401 (unauthenticated) and 403 (authenticated but forbidden, including `PACKAGE_REQUIRED`) render the same "your session has expired, sign in again" text, so a denied-but-signed-in user is told to sign in again; recorded as a code issue below, not fixed here.
+
+Unproven: no test exercises a live signed-in authorised user, signed-out visitor, other-holding actor, wrong-branch/department scope, non-learner, non-reviewer or missing-purchase actor against the real gateway, so holding isolation, per-role `records.read` enforcement at the owner boundary, purchase gates (G9) and every J1–J3/J5/J8–J11 denied case remain unproven for this slice.
+
+### Data round-trip statement
+
+Proven by the recording-transport and mock tests (recording-transport proof only): request shape (holding-scoped URLs `/api/v1/holdings/{slug}/learning/workspace` and `/assignments/{id}` with id escaping; context headers `x-erpx-context-company`/`-assignment`/`-revision`/`-assignment-version` plus optional branch/department, stale caller context stripped, `host` and `accept` preserved — `http_list_courses_request_shape`); response parsing with strict malformed-success rejection to `Unavailable` (missing `data` envelope, missing/non-array `courses`/`assignments` — `http_list_courses_missing_key_is_unavailable_not_empty` — rows missing/empty/aliased required fields failing the whole list — `http_list_courses_malformed_row_is_unavailable_not_partial`, `http_assignment_missing_or_aliased_fields_are_unavailable` — missing/null detail `assignment` and detail id mismatch — `http_get_assignment_missing_assignment_is_unavailable_not_none`, `http_get_assignment_id_mismatch_is_unavailable`); found values preserved through parsing for the kept fields, including nullable `required_for`/`learner_name` → empty string and nullable `score_bps` (`http_assignment_null_learner_name_is_empty_not_id`); code-aware not-found (above); transport and 5xx failures mapped to `Unavailable` with the server/transport message (`http_unavailable_on_transport_and_server_errors`); and local empty-slug/id validation making zero transport calls.
+
+Not proven and owing live proof: every read against the real gateway and PostgreSQL. `Rec`/`Mock` are in-process fakes whose fixtures were authored to the port's expected field names, cross-checked against server code by reading for this submission, not by a live call — a valid-session live read (cookie through `live_learn_port` plus stamped context headers, forged/stale context stripped server-side, foreign-company selection refused) is still owed. There are no writes in the slice, so no create/update/command round trip, no idempotency/version/audit behavior, no denial-leaves-nothing-changed proof and no re-read-after-write witness exists: the §3 `-04` persisted-readback round trip remains entirely open for every mutation, and the read-only slice has only the recording-transport half of that proof. Reads-change-no-state is likewise unproven live (no live read was issued).
+
+### Server and port gaps affecting journeys
+
+- **No direct course GET — derivation is honest only via the complete-or-error caps.** The owner router (`learning_http.rs`) mounts `POST .../learning/courses` and `POST .../learning/courses/{course_id}` only; there is no `GET .../courses/{id}`. `get_course` therefore derives the record client-side by finding the id in `GET .../workspace`. That derivation is honest only because the server validates complete-or-error: `validate_courses` refuses more than `MAX_COURSE_ROWS` (500) rows and `validate_assignments` more than `MAX_ASSIGNMENT_ROWS` (1000) with `source_invalid()` (`modules/learning/server/src/domain/learning.rs`, `modules/learning/server/src/application/learning.rs`) — an over-cap holding errors instead of silently truncating, so `Ok(None)` cannot mean "past the cap". No pagination or completeness flag exists; if the caps are ever raised without a direct GET, this derivation must be revisited.
+- **Detail sibling keys unconsumed.** `learning_detail` composes `assignment` plus `history`, `handoff`, `certificate` and `benefitContinuation` (purchase-projected per §1); `get_assignment` reads only `data.assignment` and `Assignment` keeps seven fields, silently dropping the siblings (the detail fixture feeds them and they are discarded). J7/J10 as inventoried (history, handoff, certificate state) are unrepresentable in this slice. The workspace `people` array and `canWrite`/`canReview`/`actorId`/`purchases` fields are likewise dropped.
+- **Personal filter server-capable, client-absent.** `GET .../workspace?personal=true` exists server-side (`personal()` strict query parsing; `validate_assignments` keeps only `learner_id == actor` when personal), but `HttpLearnPort` never sends it (J5 above).
+- **No business role reaches the section today.** See Allowed and denied: the `learning` module is first-admin-only server-side, so the section authorization the owner requires cannot pass for ordinary roles today. Assigning the allowed role is a server/catalogue decision this docs-only submission records but does not make.
+- **All writes absent; command routes unexercised by this crate.** Server command routes exist (exact-root and subpath course/assignment/certificate commands with `Idempotency-Key`, §1 census), but no Dioxus method calls them, so G7's evidence-binding ingress and every receipt/CAS rule remain unproven from the client side.
+
+Code issues found during this review and deliberately not fixed (docs-only task): (1) the 401/403 conflation into one "session expired, sign in again" screen (above); (2) parsed-but-dropped fields — detail `history`/`handoff`/`certificate`/`benefitContinuation`, workspace `people`/`canWrite`/`canReview`/`purchases` are discarded by the port structs, so partial payloads present as complete records; (3) `CourseRecord`/`AssignmentRecord` are exported but unwired (standalone `apps/learn` has no Dioxus host; Shell renders `LearnHome` + lists only), and the components have no rendered tests; (4) `LearnHome` tiles are ungated counts with no `learning.documents.*` gate in the slice, so the legacy documents gate has no Dioxus counterpart yet; (5) server `Unavailable`/`Invalid` messages are shown verbatim in the UI (`error_line`), so internal error text reaches the user unfiltered; (6) duplicate workspace fetches with no caching — `LearnHome` issues two identical workspace GETs and a picked course re-fetches the whole workspace (harmless to correctness, wasteful at the 1000-row cap). No other defects were observed in the slice; strict-row parsing, code-aware not-found, context-header replacement and transport-error mapping behaved as tested.
+
+### Recommendation: go / no-go for release review
+
+**GO for release review of the pattern slice as a pattern; NO-GO for certification of the LEARN family, for release, or for retirement of any TypeScript consumer in §4.**
+
+The slice proves one repeatable read pattern — holding-scoped courses list/detail via complete-or-error workspace derivation and assignments list/detail via direct GET, with code-aware `LEARNING_ASSIGNMENT_NOT_FOUND`, strict malformed-row rejection, denied/transport mapping and local validation at the recording-transport level. That is the whole of the GO, and it is submitted as pattern evidence only. Submission is not certification: by §3 `-05`, every journey without allowed+denied evidence and every write without a round-trip witness stays open here, not waived.
+
+Blockers to family certification (all currently open):
+
+1. J1–J3, J5 and J8 are absent remainders (sign-in, launch/continue/role, shells, personal `?personal=true` list, settings/worker-startup entry with its deliberately empty record pane); J6/J7 are partial read cores only, with sections, detail `history`/`handoff`/`certificate`, document panels and slot parity (G6) absent. G5 (settings-pane intent/product mismatch) and G6 stand.
+2. Every write command is absent (J9–J11: course/assignment/result lifecycle, certificate revocation, document attach/bind, worker-startup placement) — no mutation round-trip witness (screen → owner port → PostgreSQL → independent re-read, with idempotency/version/purchase/audit rules) exists for any of them, and G7's completion-evidence ingress remains undecided. G2 stands.
+3. No live proof: no read has been exercised against the real gateway/PostgreSQL from this crate, no live allowed/denied role has been tested, purchase modes (G9) are unexercised, and the Dioxus components have no rendering/renderer-matrix evidence — recording-transport and mock tests only.
+4. Reachability: no business role lists the `learning` module today (first-admin only), so ordinary roles cannot reach the section the owner authorizes against, even though the `learning.documents.*` tile route is the reachable Shell entry; the allowed-role assignment and its live denied/allowed proof are owed before J5–J7 can close.
+5. Wiring gaps: standalone `apps/learn` remains Next-only (G8 host decision still owed for the app identity); `CourseRecord`/`AssignmentRecord` are unwired in both consumers (Shell renders lists with inline picked records). The §4 TypeScript consumers must keep working until a journey meets all five retirement criteria.
+
 
