@@ -23,7 +23,7 @@ pub struct Run {
     pub pay_date: String,
     pub currency: String,
     pub state: String,
-    pub net_minor: i64,
+    pub net_minor: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,25 +148,42 @@ impl<T: Transport> HttpPeoplePort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, PeopleError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(PeopleError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(PeopleError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, PeopleError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, PeopleError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, PeopleError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(PeopleError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
     }
 
@@ -181,13 +198,30 @@ impl<T: Transport> HttpPeoplePort<T> {
     }
 }
 
-fn map_status(status: u16, body: &str) -> PeopleError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => PeopleError::Unauthorized,
-        404 => PeopleError::NotFound,
-        400 | 422 => PeopleError::Invalid(message),
-        _ => PeopleError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> PeopleError {
+        match self {
+            FetchError::Transport(message) => PeopleError::Unavailable(message),
+            FetchError::Invalid(message) => PeopleError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => PeopleError::Unauthorized,
+                404 => PeopleError::NotFound,
+                400 | 422 => PeopleError::Invalid(message),
+                _ => PeopleError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -197,6 +231,11 @@ fn error_message(body: &str) -> Option<String> {
         .get("message")?
         .as_str()
         .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -212,78 +251,108 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_default()
+fn id_of(row: &Value) -> Option<String> {
+    let id = row.get("id")?.as_str()?;
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_owned())
+    }
 }
 
-fn minor_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn req_str(row: &Value, key: &str) -> Option<String> {
+    row.get(key)?.as_str().map(str::to_owned)
 }
 
-fn net_of(row: &Value) -> i64 {
-    let direct = minor_of(row, &["net_payable_minor", "netMinor", "net_minor"]);
-    if direct != 0 {
-        return direct;
+fn opt_str(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => Some(String::new()),
+        _ => None,
+    }
+}
+
+fn net_of(row: &Value) -> Option<Option<i64>> {
+    if let Some(value) = row.get("net_payable_minor") {
+        match value {
+            Value::Null => {}
+            Value::Number(number) => return number.as_i64().map(Some),
+            _ => return None,
+        }
     }
     match row.get("totals_json") {
-        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|totals| totals.get("net").and_then(Value::as_i64))
-            .unwrap_or(0),
-        Some(Value::Object(_)) => row
-            .get("totals_json")
-            .and_then(|totals| totals.get("net"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-        _ => 0,
+        Some(Value::Null) => {
+            if row.get("net_payable_minor").is_some() {
+                Some(None)
+            } else {
+                None
+            }
+        }
+        Some(Value::String(text)) => {
+            let totals: Value = serde_json::from_str(text).ok()?;
+            if !totals.is_object() {
+                return None;
+            }
+            match totals.get("net") {
+                None => Some(None),
+                Some(Value::Number(number)) => number.as_i64().map(Some),
+                Some(_) => None,
+            }
+        }
+        _ => None,
     }
 }
 
-fn person_of(row: &Value) -> Option<Person> {
-    let id = text_of(row, &["id", "person_id"]);
-    if id.is_empty() {
-        return None;
+fn person_list_of(row: &Value) -> Option<Person> {
+    let legal = opt_str(row, "legal_name")?;
+    let preferred = opt_str(row, "preferred_name")?;
+    Some(Person {
+        id: id_of(row)?,
+        name: if legal.is_empty() { preferred } else { legal },
+        email: opt_str(row, "email")?,
+        job_title: opt_str(row, "job_title")?,
+        branch: opt_str(row, "branch_name")?,
+        state: opt_str(row, "status")?,
+    })
+}
+
+fn person_detail_of(row: &Value) -> Option<Person> {
+    let id = id_of(row)?;
+    if row.get("legal_name").is_none()
+        && row.get("pay_group_id").is_some()
+        && row.get("engagement_version").is_some()
+        && row.get("currency").is_some()
+    {
+        return Some(Person {
+            id,
+            name: String::new(),
+            email: String::new(),
+            job_title: String::new(),
+            branch: String::new(),
+            state: String::new(),
+        });
     }
-    let name = {
-        let found = text_of(row, &["legal_name", "preferred_name", "name"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
-    let job_title = {
-        let found = text_of(row, &["job_title", "jobTitle"]);
-        if found.is_empty() {
-            text_of(row, &["pay_group_id"])
-        } else {
-            found
-        }
-    };
+    let legal = opt_str(row, "legal_name")?;
+    let preferred = opt_str(row, "preferred_name")?;
     Some(Person {
         id,
-        name,
-        email: text_of(row, &["email", "work_email"]),
-        job_title,
-        branch: text_of(row, &["branch_name", "branch_id"]),
-        state: text_of(row, &["status", "engagement_status", "state"]),
+        name: if legal.is_empty() { preferred } else { legal },
+        email: opt_str(row, "email")?,
+        job_title: opt_str(row, "job_title")?,
+        branch: opt_str(row, "branch_id")?,
+        state: opt_str(row, "status")?,
     })
 }
 
 fn run_of(row: &Value) -> Option<Run> {
-    let id = text_of(row, &["id", "run_id"]);
-    if id.is_empty() {
-        return None;
-    }
     Some(Run {
-        id,
-        period_start: text_of(row, &["period_start", "periodStart"]),
-        period_end: text_of(row, &["period_end", "periodEnd"]),
-        pay_date: text_of(row, &["pay_date", "payDate"]),
-        currency: text_of(row, &["currency"]),
-        state: text_of(row, &["status", "state"]),
-        net_minor: net_of(row),
+        id: id_of(row)?,
+        period_start: req_str(row, "period_start")?,
+        period_end: req_str(row, "period_end")?,
+        pay_date: req_str(row, "pay_date")?,
+        currency: req_str(row, "currency")?,
+        state: req_str(row, "status")?,
+        net_minor: net_of(row)?,
     })
 }
 
@@ -295,20 +364,9 @@ fn data_of(body: &str) -> Result<Value, PeopleError> {
         .ok_or_else(|| PeopleError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
-}
-
-fn rows_of<'a>(data: &'a Value, keys: &[&str]) -> Vec<&'a Value> {
-    if let Some(rows) = data.as_array() {
-        return rows.iter().collect();
-    }
-    for key in keys {
-        if let Some(rows) = data.get(*key).and_then(Value::as_array) {
-            return rows.iter().collect();
-        }
-    }
-    Vec::new()
+fn rows_of<'a>(data: &'a Value, label: &str) -> Result<&'a Vec<Value>, PeopleError> {
+    data.as_array()
+        .ok_or_else(|| PeopleError::Unavailable(format!("missing {label} list")))
 }
 
 impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
@@ -316,10 +374,13 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         Box::pin(async move {
             let reply = self.get("/people-payroll/people-list")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, &["items", "people"])
+            let items = rows_of(&data, "people")?
                 .iter()
-                .filter_map(|row| person_of(row))
-                .collect();
+                .map(|row| {
+                    person_list_of(row)
+                        .ok_or_else(|| PeopleError::Unavailable("malformed person row".into()))
+                })
+                .collect::<Result<Vec<Person>, PeopleError>>()?;
             Ok(PersonPage { items })
         })
     }
@@ -328,11 +389,19 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         Box::pin(async move {
             self.check_record(id, "person id is required")?;
             let suffix = format!("/people/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["PERSON_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(person_of(nested(&data, "person")))
+            let raw = data
+                .get("person")
+                .ok_or_else(|| PeopleError::Unavailable("missing person".into()))?;
+            let person = person_detail_of(raw)
+                .ok_or_else(|| PeopleError::Unavailable("malformed person".into()))?;
+            if person.id != id {
+                return Err(PeopleError::Unavailable("person id mismatch".into()));
+            }
+            Ok(Some(person))
         })
     }
 
@@ -340,10 +409,12 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         Box::pin(async move {
             let reply = self.get("/people/payroll/runs")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, &["items", "runs"])
+            let items = rows_of(&data, "runs")?
                 .iter()
-                .filter_map(|row| run_of(row))
-                .collect();
+                .map(|row| {
+                    run_of(row).ok_or_else(|| PeopleError::Unavailable("malformed run row".into()))
+                })
+                .collect::<Result<Vec<Run>, PeopleError>>()?;
             Ok(RunPage { items })
         })
     }
@@ -352,11 +423,19 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         Box::pin(async move {
             self.check_record(id, "payroll run id is required")?;
             let suffix = format!("/people/payroll/runs/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["PAYROLL_RUN_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(run_of(nested(&data, "run")))
+            let raw = data
+                .get("run")
+                .ok_or_else(|| PeopleError::Unavailable("missing run".into()))?;
+            let entry =
+                run_of(raw).ok_or_else(|| PeopleError::Unavailable("malformed run".into()))?;
+            if entry.id != id {
+                return Err(PeopleError::Unavailable("run id mismatch".into()));
+            }
+            Ok(Some(entry))
         })
     }
 }

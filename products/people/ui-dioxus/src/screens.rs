@@ -102,6 +102,12 @@ pub fn run_title(run: &Run) -> String {
     }
 }
 
+pub fn net_text(run: &Run) -> String {
+    run.net_minor
+        .map(|value| money(value, &run.currency))
+        .unwrap_or_default()
+}
+
 pub fn run_row(run: &Run) -> Row {
     let title = run_title(run);
     let range = run_range(run);
@@ -114,7 +120,7 @@ pub fn run_row(run: &Run) -> Row {
         id: run.id.clone(),
         title,
         sub,
-        amount: money(run.net_minor, &run.currency),
+        amount: net_text(run),
     }
 }
 
@@ -226,7 +232,7 @@ fn run_detail(run: &Run) -> Element {
         dl { class: "ppl-fields",
             div { class: "ppl-field", dt { "Period" } dd { "{run_range(run)}" } }
             div { class: "ppl-field", dt { "Pay date" } dd { "{run.pay_date}" } }
-            div { class: "ppl-field", dt { "Net pay" } dd { "{money(run.net_minor, &run.currency)}" } }
+            div { class: "ppl-field", dt { "Net pay" } dd { "{net_text(run)}" } }
             div { class: "ppl-field", dt { "State" } dd { "{run.state}" } }
         }
     }

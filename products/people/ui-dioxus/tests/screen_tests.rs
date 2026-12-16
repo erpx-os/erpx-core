@@ -7,8 +7,8 @@ use erpx_people_product_ui::port::{
     Fut, HttpPeoplePort, PeopleError, PeoplePort, Person, PersonPage, Run, RunPage,
 };
 use erpx_people_product_ui::screens::{
-    Pick, error_line, find_person, find_run, money, person_rows, pick_person, pick_run, retryable,
-    run_range, run_rows, run_title,
+    Pick, error_line, find_person, find_run, money, net_text, person_rows, pick_person, pick_run,
+    retryable, run_range, run_rows, run_title,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -114,7 +114,7 @@ impl Mock {
                 pay_date: "2026-02-10".to_owned(),
                 currency: "THB".to_owned(),
                 state: "posted".to_owned(),
-                net_minor: 428_050_000,
+                net_minor: Some(428_050_000),
             }],
             fail: None,
         }
@@ -353,7 +353,7 @@ fn http_list_runs_parse_array() {
     assert_eq!(entry.pay_date, "2026-02-10");
     assert_eq!(entry.currency, "THB");
     assert_eq!(entry.state, "posted");
-    assert_eq!(entry.net_minor, 428_050_000);
+    assert_eq!(entry.net_minor, Some(428_050_000));
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -365,23 +365,24 @@ fn http_list_runs_parse_array() {
 fn http_list_runs_parse_totals_net() {
     let rec = Rec::new(
         200,
-        r#"{"data":[{"id":"run-2","currency":"THB","status":"preview","totals_json":"{\"net\":12345}"}],"context":{}}"#,
+        r#"{"data":[{"id":"run-2","pay_group_id":"group-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"preview","mode":"standard","revision":1,"version":3,"totals_json":"{\"net\":12345}","payment_batch_id":null,"payment_status":null,"net_payable_minor":null}],"context":{}}"#,
     );
     let port = http(rec);
     let page = run(port.list_runs()).expect("page");
-    assert_eq!(page.items[0].net_minor, 12_345);
+    assert_eq!(page.items[0].net_minor, Some(12_345));
 }
 
 #[test]
 fn http_get_person_parse_nested() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada Lovelace","email":"ada@example.test","job_title":"Engineer","branch_name":"Bangkok","status":"active"},"leave":[],"time":[]},"context":{}}"#,
+        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","job_title":"Engineer","branch_id":"branch-1","status":"active"},"leave":[],"time":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_person("person-1")).expect("person");
     let person = got.expect("some person");
     assert_eq!(person.name, "Ada Lovelace");
+    assert_eq!(person.branch, "branch-1");
     assert_eq!(person.state, "active");
     let calls = rec.calls();
     assert_eq!(
@@ -399,20 +400,23 @@ fn http_get_person_parse_trimmed() {
     let port = http(rec);
     let got = run(port.get_person("person-1")).expect("person");
     let person = got.expect("some person");
-    assert_eq!(person.name, "person-1");
-    assert_eq!(person.job_title, "group-1");
+    assert_eq!(person.name, "");
+    assert_eq!(person.job_title, "");
+    assert_eq!(person.email, "");
+    assert_eq!(person.branch, "");
+    assert_eq!(person.state, "");
 }
 
 #[test]
 fn http_get_run_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","revision":1,"version":3,"net_payable_minor":5000}}"#,
+        r#"{"data":{"run":{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","revision":1,"version":3,"totals_json":"{\"net\":5000}"},"items":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_run("run-1")).expect("run");
     let entry = got.expect("some run");
-    assert_eq!(entry.net_minor, 5_000);
+    assert_eq!(entry.net_minor, Some(5_000));
     assert_eq!(entry.state, "posted");
     let calls = rec.calls();
     assert_eq!(
@@ -498,5 +502,171 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         PeopleError::Invalid("payroll run id is required".to_owned())
+    );
+}
+
+#[test]
+fn http_list_people_malformed_is_unavailable() {
+    for body in [
+        r#"{"data":{}}"#,
+        r#"{"data":{"items":[{"id":"person-1"}]}}"#,
+        r#"{"data":[{"id":"person-1","legal_name":"Ada"}]}"#,
+        r#"{"data":[{"id":null,"legal_name":"Ada","preferred_name":null,"email":null,"status":null,"job_title":null,"branch_name":null}]}"#,
+        r#"{"data":[{"id":"person-1","legal_name":7,"preferred_name":null,"email":null,"status":null,"job_title":null,"branch_name":null}]}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_people()).expect_err("malformed list must fail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_people_null_names_are_not_the_id() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"person-1","legal_name":null,"preferred_name":null,"email":null,"status":null,"job_title":null,"branch_name":null},{"id":"person-2","legal_name":null,"preferred_name":"Bee","email":null,"status":null,"job_title":null,"branch_name":null}]}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_people()).expect("page");
+    assert_eq!(page.items[0].name, "");
+    assert_eq!(page.items[1].name, "Bee");
+}
+
+#[test]
+fn http_list_runs_malformed_is_unavailable() {
+    for body in [
+        r#"{"data":{}}"#,
+        r#"{"data":{"runs":[]}}"#,
+        r#"{"data":[{"id":"run-1","currency":"THB","status":"draft","totals_json":"{}"}]}"#,
+        r#"{"data":[{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"draft","totals_json":{"net":5}}]}"#,
+        r#"{"data":[{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"draft","totals_json":"not json"}]}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_runs()).expect_err("malformed list must fail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_runs_net_presence_rules() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":[{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"draft","totals_json":"{}","net_payable_minor":null},{"id":"run-2","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","totals_json":"{\"net\":999}","net_payable_minor":0},{"id":"run-3","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","totals_json":null,"net_payable_minor":null}]}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_runs()).expect("page");
+    assert_eq!(page.items[0].net_minor, None);
+    assert_eq!(net_text(&page.items[0]), "");
+    assert_eq!(page.items[1].net_minor, Some(0));
+    assert_eq!(page.items[2].net_minor, None);
+    assert_eq!(run_rows(&page)[1].amount, "0.00 THB");
+}
+
+#[test]
+fn http_get_person_malformed_is_unavailable() {
+    for body in [
+        r#"{"data":{}}"#,
+        r#"{"data":{"person":{"id":"person-2","legal_name":"Ada","preferred_name":null,"email":null,"job_title":null,"branch_id":null,"status":null}}}"#,
+        r#"{"data":{"person":{"id":"person-1","legal_name":"Ada","preferred_name":null,"job_title":null,"branch_id":null,"status":null}}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_person("person-1")).expect_err("malformed detail must fail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_run_malformed_is_unavailable() {
+    for body in [
+        r#"{"data":{}}"#,
+        r#"{"data":{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","totals_json":"{\"net\":5}"}}"#,
+        r#"{"data":{"run":{"id":"run-2","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"posted","totals_json":"{\"net\":5}"}}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_run("run-1")).expect_err("malformed detail must fail");
+        assert!(
+            matches!(err, PeopleError::Unavailable(_)),
+            "body {body} gave {err:?}"
+        );
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"run":{"id":"run-1","period_start":"2026-01-01","period_end":"2026-01-31","pay_date":"2026-02-10","currency":"THB","status":"draft","totals_json":"{}"}}}"#,
+    );
+    let port = http(rec);
+    let got = run(port.get_run("run-1")).expect("draft run");
+    assert_eq!(got.expect("some run").net_minor, None);
+}
+
+#[test]
+fn http_detail_generic_404_is_not_none() {
+    for code in ["NOT_FOUND", "SOME_OTHER_CODE"] {
+        let body = format!(r#"{{"error":{{"code":"{code}","message":"gone"}}}}"#);
+        let port = http(Rec::new(404, &body));
+        assert_eq!(
+            run(port.get_person("person-9")).expect_err("generic 404 must fail"),
+            PeopleError::NotFound
+        );
+        let port = http(Rec::new(404, &body));
+        assert_eq!(
+            run(port.get_run("run-9")).expect_err("generic 404 must fail"),
+            PeopleError::NotFound
+        );
+    }
+    let port = http(Rec::new(404, "not json"));
+    assert_eq!(
+        run(port.get_person("person-9")).expect_err("codeless 404 must fail"),
+        PeopleError::NotFound
+    );
+}
+
+#[test]
+fn http_detail_denied_is_unauthorized_not_none() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERSON_DETAILS_FORBIDDEN","message":"Open the Holding directory."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_person("person-1")).expect_err("denied must fail"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_run("run-1")).expect_err("denied must fail"),
+        PeopleError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_people()).expect_err("denied list must fail"),
+        PeopleError::Unauthorized
+    );
+}
+
+#[test]
+fn http_detail_transport_is_unavailable() {
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_person("person-1")).expect_err("transport must fail"),
+        PeopleError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_run("run-1")).expect_err("transport must fail"),
+        PeopleError::Unavailable("connection refused".to_owned())
     );
 }
