@@ -97,6 +97,10 @@ name = "account_auth_postgres"
 path = "../../../tests/integration/identity_access/rust-account-auth-postgres.test.rs"
 
 [[test]]
+name = "user_management_preview_purity"
+path = "../../../tests/integration/identity_access/rust-user-management-preview-purity.test.rs"
+
+[[test]]
 name = "account_recovery"
 path = "../../../tests/unit/identity_access/rust-account-recovery.test.rs"
 

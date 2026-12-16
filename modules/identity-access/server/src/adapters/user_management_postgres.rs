@@ -2145,6 +2145,11 @@ pub async fn management_command(
     if !preview && token != Some(stamp.as_str()) {
         return Err(preview_changed().into());
     }
+    if preview {
+        sqlx::query("SAVEPOINT management_preview")
+            .execute(&mut *connection)
+            .await?;
+    }
     let id = apply_change(connection, actor, &change, now).await?;
     reconcile(connection, &actor.company_id, now).await?;
     let after = command_snapshot(connection, actor, &change, now).await?;
@@ -2158,6 +2163,14 @@ pub async fn management_command(
                 );
             }
         }
+    }
+    if preview {
+        sqlx::query("ROLLBACK TO SAVEPOINT management_preview")
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query("RELEASE SAVEPOINT management_preview")
+            .execute(&mut *connection)
+            .await?;
     }
     let result = json!({"id": id, "previewToken": stamp, "impact": impact});
     if !preview {

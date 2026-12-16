@@ -93,8 +93,6 @@ const nativePaths = [
   ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/final-pay-cancellation'],
   ['POST', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/final-pay-cancellation'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/spending-template'],
-
---- T3 retained-markers remove final-pay-cancellation ---
   ['POST', '/api/v1/holdings/{slug}/people/organization/positions/{positionId}/default-pay'],
   ['GET', '/api/v1/holdings/{slug}/people/{personId}'],
   ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/readiness'],
@@ -123,6 +121,14 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/directory'],
   ['POST', '/api/v1/holdings/{slug}/people/directory/{id}'],
   ['POST', '/api/v1/holdings/{slug}/people/directory/{id}/status'],
+  ['GET', '/api/v1/holdings/{slug}/people/directory-operations'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/refresh'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/configure'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/preview'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/submit'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/apply'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/cancel'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/retry'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes/preview'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes/{id}/cancel'],
@@ -190,8 +196,10 @@ describe('people catch-all retired payroll branches are native transport', () =>
     for (const file of files) expect(existsSync(resolve(root, file)), file).toBe(true);
     const source = read(route);
     // Retained TS-only or ungated branches must stay reachable in the catch-all:
-    // posting prerequisites, directory operations, lifecycle, hybrid
-    // organization workspace merge.
+    // posting prerequisites, directory-operations fields/* (D2b-fields),
+    // lifecycle, hybrid organization workspace merge. D2b-core GET+POST
+    // templates are pinned native (D2b it below); the POST arm stays only
+    // for fields/preview|sync until the fields executor lands.
     for (const marker of [
       'posting-prerequisites',
       'directory-operations',
@@ -333,6 +341,7 @@ describe('people catch-all retired payroll branches are native transport', () =>
     const caller = read('modules/people-payroll/ui/src/components/payroll-schedule-settings.tsx');
     expect(caller).toContain('payroll/groups/${encodeURIComponent(schedule.id)}/schedule');
     expect(caller).not.toContain('pay-groups/${encodeURIComponent(schedule.id)}/schedule');
+  });
   it('serves the Packet D1b final-pay-cancellation GET+POST from exact native axum routes', () => {
     const http = read('modules/people-payroll/server/src/adapters/final_pay_cancellation_http.rs');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{run_id}/final-pay-cancellation"');
@@ -342,5 +351,19 @@ describe('people catch-all retired payroll branches are native transport', () =>
     expect(pda).toContain('final_pay_cancellation_http::people_final_pay_cancellation_router(');
     expect(pda).toContain('people_final_pay_targets');
   });
+  it('serves the D2b-core directory-operations GET+POST from exact native axum alias routes (fields stay TS)', () => {
+    const ops = read('modules/identity-access/server/src/adapters/directory_operation_http.rs');
+    expect(ops).toContain('"/api/v1/holdings/{holding_slug}/people/directory-operations"');
+    expect(ops).toContain('get(read)');
+    for (const sub of ['refresh', 'configure', 'preview', 'submit', 'apply', 'cancel', 'retry']) {
+      expect(ops).toContain(`"/api/v1/holdings/{holding_slug}/people/directory-operations/${sub}"`);
+    }
+    const gate = read(gateway);
+    expect(gate).toContain('people_directory_operations');
+    expect(gate).toContain('"people", "directory-operations"');
+    const source = read(route);
+    // GET arm deleted (pinned native); POST arm retained for fields/* only.
+    expect(source).not.toContain('p.slice(1),undefined,undefined');
+    expect(source).toContain('p.slice(1),input,id');
   });
 });

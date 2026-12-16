@@ -24481,6 +24481,35 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             ] if !slug.is_empty() => state.policy.audience(host).is_some(),
             _ => false,
         };
+    let people_directory_operations = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::POST
+    ) && match request
+        .uri()
+        .path()
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["", "api", "v1", "holdings", slug, "people", "directory-operations"]
+            if !slug.is_empty() && *request.method() == axum::http::Method::GET =>
+        {
+            state.policy.audience(host).is_some()
+        }
+        [
+            "",
+            "api",
+            "v1",
+            "holdings",
+            slug,
+            "people",
+            "directory-operations",
+            "refresh" | "configure" | "preview" | "submit" | "apply" | "cancel" | "retry",
+        ] if !slug.is_empty() && *request.method() == axum::http::Method::POST => {
+            state.policy.audience(host).is_some()
+        }
+        _ => false,
+    };
     let directory_connection = state.directory_connection
         && request.method() == axum::http::Method::POST
         && match request
@@ -25089,6 +25118,7 @@ _ => false,
         || account_self_update
         || directory_source
         || technology_directory
+        || people_directory_operations
         || directory_connection)
         || !(test_password_hash
             || bootstrap

@@ -2852,6 +2852,38 @@
       "path": "people/directory/{id}/status"
     },
     {
+      "method": "GET",
+      "path": "people/directory-operations"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/refresh"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/configure"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/apply"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/retry"
+    },
+    {
       "method": "POST",
       "path": "people/payroll/groups/{id}/schedule"
     },
