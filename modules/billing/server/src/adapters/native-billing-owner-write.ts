@@ -3,6 +3,8 @@ import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
 import { executeNativeQuery, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
+import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
+import type { QueryResult } from "pg";
 
 /**
  * Native Billing owner-write transport. Every remaining owner SQL literal is
@@ -150,13 +152,13 @@ export async function nativeBillingOwnerStatement(
 
 /** pg PoolClient-style caller: fetch the owner SQL, execute in the caller's unit. */
 export async function nativeBillingOwnerQuery(
-  client: { query: (sql: string, values: readonly unknown[]) => Promise<unknown> },
+  client: { query: (sql: string, values: readonly unknown[]) => Promise<QueryResult> },
   kind: string,
   values: readonly unknown[],
   now: number = Date.now(),
-): Promise<any> {
+): Promise<QueryResult> {
   const statement = await nativeBillingOwnerStatement(kind, values, now);
-  return executeNativeQuery(client, statement);
+  return executeNativeQuery<QueryResult>(client, statement);
 }
 
 /** SqlDatabase-style caller: fetch the owner SQL and bind it to a statement. */
@@ -165,7 +167,7 @@ export async function nativeBillingOwnerBind(
   kind: string,
   values: readonly unknown[],
   now: number = Date.now(),
-): Promise<any> {
+): Promise<SqlStatement> {
   const statement = await nativeBillingOwnerStatement(kind, values, now);
   return nativeStatement(db, statement);
 }
