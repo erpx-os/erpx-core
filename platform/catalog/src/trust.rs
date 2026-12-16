@@ -1,0 +1,146 @@
+use ring::digest::{SHA256, digest};
+use ring::signature::{ED25519, UnparsedPublicKey};
+
+use crate::error::TrustError;
+use crate::manifest::{Manifest, ProductId};
+use crate::registry::TrustPort;
+
+pub const SIGNING_DOMAIN: &str = "erpx-catalog-manifest-v1";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrustedEntry {
+    pub publisher: String,
+    pub owner: String,
+    pub product_id: ProductId,
+    pub public_key: [u8; 32],
+    pub revoked: bool,
+    pub expires_at: Option<u64>,
+}
+
+impl TrustedEntry {
+    pub fn new(
+        publisher: impl Into<String>,
+        owner: impl Into<String>,
+        product_id: ProductId,
+        public_key_hex: &str,
+    ) -> Result<Self, TrustError> {
+        let publisher = publisher.into();
+        let bytes = hex::decode(public_key_hex)
+            .map_err(|_| TrustError::UnknownSigner(publisher.clone()))?;
+        let public_key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| TrustError::UnknownSigner(publisher.clone()))?;
+        Ok(Self {
+            publisher,
+            owner: owner.into(),
+            product_id,
+            public_key,
+            revoked: false,
+            expires_at: None,
+        })
+    }
+
+    pub fn revoked(mut self) -> Self {
+        self.revoked = true;
+        self
+    }
+
+    pub fn expires_at(mut self, expires_at: u64) -> Self {
+        self.expires_at = Some(expires_at);
+        self
+    }
+}
+
+pub struct Ed25519Trust {
+    entries: Vec<TrustedEntry>,
+    now_unix: u64,
+}
+
+impl Ed25519Trust {
+    pub fn new(entries: Vec<TrustedEntry>, now_unix: u64) -> Self {
+        Self { entries, now_unix }
+    }
+
+    pub fn package(&self, bytes: &[u8]) -> PackageTrust<'_> {
+        PackageTrust {
+            authority: self,
+            digest: hex::encode(digest(&SHA256, bytes)),
+        }
+    }
+}
+
+pub struct PackageTrust<'a> {
+    authority: &'a Ed25519Trust,
+    digest: String,
+}
+
+impl TrustPort for PackageTrust<'_> {
+    fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+        if self.digest != manifest.digest {
+            return Err(TrustError::DigestMismatch);
+        }
+        self.authority.verify(manifest)
+    }
+}
+
+impl Ed25519Trust {
+    pub fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+        let signature = manifest.signature.as_deref().ok_or(TrustError::Unsigned)?;
+        let publisher = manifest.publisher.clone();
+        let unknown = || TrustError::UnknownSigner(publisher.clone());
+        let payload = signing_payload(manifest).map_err(|_| unknown())?;
+        let signature_bytes = hex::decode(signature).map_err(|_| unknown())?;
+        if signature_bytes.len() != 64 {
+            return Err(unknown());
+        }
+        let pinned: Vec<&TrustedEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.publisher == manifest.publisher
+                    && entry.owner == manifest.owner
+                    && entry.product_id == manifest.product_id
+            })
+            .collect();
+        if pinned.is_empty() {
+            return Err(unknown());
+        }
+        let live: Vec<&&TrustedEntry> = pinned
+            .iter()
+            .filter(|entry| !entry.revoked && !expired(entry, self.now_unix))
+            .collect();
+        if live.is_empty() {
+            return Err(if pinned.iter().any(|entry| entry.revoked) {
+                TrustError::Revoked
+            } else {
+                TrustError::Expired
+            });
+        }
+        for entry in &live {
+            let key = UnparsedPublicKey::new(&ED25519, entry.public_key);
+            if key.verify(&payload, &signature_bytes).is_ok() {
+                return Ok(publisher);
+            }
+        }
+        Err(unknown())
+    }
+}
+
+pub fn signing_payload(manifest: &Manifest) -> Result<Vec<u8>, TrustError> {
+    let invalid = || TrustError::UnknownSigner(manifest.publisher.clone());
+    manifest.validate().map_err(|_| invalid())?;
+    let mut cleared = manifest.clone();
+    cleared.signature = None;
+    let json = serde_json::to_string(&cleared).map_err(|_| invalid())?;
+    let mut payload = Vec::with_capacity(SIGNING_DOMAIN.len() + 1 + json.len());
+    payload.extend_from_slice(SIGNING_DOMAIN.as_bytes());
+    payload.push(0);
+    payload.extend_from_slice(json.as_bytes());
+    Ok(payload)
+}
+
+fn expired(entry: &TrustedEntry, now_unix: u64) -> bool {
+    entry
+        .expires_at
+        .is_some_and(|expires_at| now_unix >= expires_at)
+}

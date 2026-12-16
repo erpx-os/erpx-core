@@ -212,14 +212,22 @@ fn failed_upgrade_keeps_previous_version_and_rollback_restores_it() {
     assert_eq!(upgraded.version, Version::new(1, 5, 0));
     assert_eq!(upgraded.route, "/kitchen/orders");
 
-    let rolled_back = registry.rollback(&product_id()).unwrap();
+    assert_eq!(
+        registry.rollback(&FakeTrust::revoking("example-kitchen-ci"), &product_id()),
+        Err(Error::Trust(TrustError::Revoked))
+    );
+    assert_eq!(
+        registry.active_version(&product_id()),
+        Some(Version::new(1, 5, 0))
+    );
+    let rolled_back = registry.rollback(&trust, &product_id()).unwrap();
     assert_eq!(rolled_back.version, Version::new(1, 4, 0));
     assert_eq!(
         registry.active_version(&product_id()),
         Some(Version::new(1, 4, 0))
     );
     assert_eq!(
-        registry.rollback(&product_id()),
+        registry.rollback(&trust, &product_id()),
         Err(Error::NothingToRollBack(product_id()))
     );
 }
@@ -304,6 +312,12 @@ fn duplicate_installs_and_command_replay_cannot_change_state_twice() {
 
     let replay = registry.install(&trust, "cmd-1", sample()).unwrap();
     assert_eq!(replay, receipt);
+    let mut changed = sample();
+    changed.companies.push("another-company".into());
+    assert_eq!(
+        registry.install(&trust, "cmd-1", changed),
+        Err(Error::CommandConflict("cmd-1".into()))
+    );
     assert_eq!(
         registry.staged_version(&product_id()),
         Some(Version::new(1, 4, 0))

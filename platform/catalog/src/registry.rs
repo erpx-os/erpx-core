@@ -41,7 +41,7 @@ pub struct Registry {
     modules: BTreeMap<String, Version>,
     permissions: BTreeSet<String>,
     products: BTreeMap<ProductId, Record>,
-    commands: BTreeMap<String, Receipt>,
+    commands: BTreeMap<String, (Manifest, Receipt)>,
 }
 
 pub fn supported(host_api_major: u32, major: u32) -> bool {
@@ -91,11 +91,8 @@ impl Registry {
         manifest: Manifest,
     ) -> Result<Receipt, Error> {
         check_command_id(command_id)?;
-        if let Some(receipt) = self.commands.get(command_id) {
-            if receipt.product_id == manifest.product_id
-                && receipt.version == manifest.version
-                && receipt.digest == manifest.digest
-            {
+        if let Some((original, receipt)) = self.commands.get(command_id) {
+            if original == &manifest {
                 return Ok(receipt.clone());
             }
             return Err(Error::CommandConflict(command_id.to_string()));
@@ -110,7 +107,7 @@ impl Registry {
             digest: manifest.digest.clone(),
         };
         self.commands
-            .insert(command_id.to_string(), receipt.clone());
+            .insert(command_id.to_string(), (manifest.clone(), receipt.clone()));
         match self.products.get_mut(&manifest.product_id) {
             Some(record) => {
                 record.staged = manifest;
@@ -164,15 +161,25 @@ impl Registry {
         Ok(())
     }
 
-    pub fn rollback(&mut self, product_id: &ProductId) -> Result<Manifest, Error> {
+    pub fn rollback(
+        &mut self,
+        trust: &dyn TrustPort,
+        product_id: &ProductId,
+    ) -> Result<Manifest, Error> {
+        let previous = self
+            .products
+            .get(product_id)
+            .ok_or_else(|| Error::NotFound(product_id.clone()))?
+            .history
+            .last()
+            .ok_or_else(|| Error::NothingToRollBack(product_id.clone()))?
+            .clone();
+        self.check(trust, &previous)?;
         let record = self
             .products
             .get_mut(product_id)
             .ok_or_else(|| Error::NotFound(product_id.clone()))?;
-        let previous = record
-            .history
-            .pop()
-            .ok_or_else(|| Error::NothingToRollBack(product_id.clone()))?;
+        record.history.pop();
         record.staged = previous.clone();
         record.active = Some(previous.clone());
         Ok(previous)
@@ -188,7 +195,7 @@ impl Registry {
             .remove(product_id)
             .ok_or_else(|| Error::NotFound(product_id.clone()))?;
         self.commands
-            .retain(|_, receipt| receipt.product_id != *product_id);
+            .retain(|_, (_, receipt)| receipt.product_id != *product_id);
         Ok(UninstallReceipt {
             product_id: product_id.clone(),
             version: record.staged.version,
@@ -293,7 +300,7 @@ impl Registry {
         known.push(&record.staged);
         for existing in known {
             if existing.version == manifest.version {
-                if existing.digest == manifest.digest && existing.owner == manifest.owner {
+                if existing == manifest {
                     return Err(Error::DuplicateInstall {
                         product: manifest.product_id.clone(),
                         version: manifest.version,

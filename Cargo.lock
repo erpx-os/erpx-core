@@ -2334,6 +2334,8 @@ dependencies = [
 name = "erpx-catalog"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "ring",
  "serde",
  "serde_json",
 ]
