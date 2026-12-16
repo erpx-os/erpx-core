@@ -862,8 +862,16 @@ pub fn fingerprint_json<T: Serialize>(
     Ok(format!("{operation}\n{record_id}\n{input}"))
 }
 
-pub fn task_record_id(_input: &SaveTaskCommand, key: &str, id: Option<&str>) -> String {
-    id.map(Into::into).unwrap_or_else(|| format!("task-{key}"))
+pub fn task_record_id(input: &SaveTaskCommand, key: &str, id: Option<&str>) -> String {
+    // TS `saveTask` derivation (`staff-tasks.ts`): an explicit id wins,
+    // then the sourced post (`task-post-{postId}`), then `task-{key}`.
+    if let Some(id) = id {
+        return id.to_owned();
+    }
+    match input.source.as_ref() {
+        Some(source) => format!("task-post-{}", source.post_id),
+        None => format!("task-{key}"),
+    }
 }
 pub fn delegation_record_id(key: &str) -> String {
     format!("task-delegation-{key}")
@@ -1099,6 +1107,25 @@ mod tests {
             shown.current_approver_name.as_deref(),
             Some("Olga Approver")
         );
+    }
+
+    #[test]
+    fn task_record_id_prefers_explicit_then_source_post_then_key() {
+        let mut command: SaveTaskCommand = serde_json::from_value(serde_json::json!({
+            "title": "Follow up",
+            "assigneeUserId": "u1"
+        }))
+        .unwrap();
+        assert_eq!(task_record_id(&command, "k1", Some("given")), "given");
+        assert_eq!(task_record_id(&command, "k1", None), "task-k1");
+        command.source = Some(TaskSourceWitness {
+            post_id: "p1".to_owned(),
+            source_version: 3,
+            source_hash: "a".repeat(64),
+            comment_ids: Vec::new(),
+            ai_draft_id: None,
+        });
+        assert_eq!(task_record_id(&command, "k1", None), "task-post-p1");
     }
 
     #[test]

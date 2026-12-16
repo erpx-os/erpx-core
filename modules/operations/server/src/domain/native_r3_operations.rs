@@ -315,6 +315,177 @@ pub fn browser_envelope(data: Value) -> Value {
     serde_json::json!({ "data": data })
 }
 
+fn safe_int(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_i64)
+        .is_some_and(|number| (1..=9_007_199_254_740_991).contains(&number))
+}
+
+fn row_values(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.values().all(|item| {
+            item.is_null()
+                || item.is_string()
+                || item
+                    .as_i64()
+                    .is_some_and(|n| (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&n))
+        })
+    })
+}
+
+fn field_exception_ok(row: &Value, source: &Value, company: &str) -> bool {
+    let Some(e) = row.as_object() else {
+        return false;
+    };
+    let text = |key: &str| e.get(key).and_then(Value::as_str).is_some();
+    let nullable = |key: &str| {
+        e.get(key)
+            .is_some_and(|value| value.is_null() || value.is_string())
+    };
+    if e.get("company_id").and_then(Value::as_str) != Some(company)
+        || e.get("source_kind").and_then(Value::as_str) != Some(FIELD_SERVICE_ORDER)
+        || !safe_int(e.get("version"))
+        || !safe_int(e.get("source_version"))
+        || !source.is_object()
+        || ![
+            "id",
+            "area",
+            "source_id",
+            "source_reference_json",
+            "policy_id",
+            "policy_snapshot_json",
+            "title",
+            "issue",
+            "priority",
+            "status",
+            "owner_id",
+            "created_by",
+        ]
+        .iter()
+        .all(|key| text(key))
+        || ![
+            "branch_id",
+            "department_id",
+            "escalation_owner_id",
+            "resolution",
+            "resolved_by",
+            "reviewed_by",
+        ]
+        .iter()
+        .all(|key| nullable(key))
+        || !safe_int(e.get("updated_at"))
+        || !safe_int(e.get("due_at"))
+    {
+        return false;
+    }
+    let Some(s) = source.as_object() else {
+        return false;
+    };
+    s.get("kind").and_then(Value::as_str) == Some(FIELD_SERVICE_ORDER)
+        && s.get("companyId").and_then(Value::as_str) == Some(company)
+        && s.get("id") == e.get("source_id")
+        && safe_int(s.get("version"))
+        && ["title", "status", "href"]
+            .iter()
+            .all(|key| s.get(*key).and_then(Value::as_str).is_some())
+        && ["branchId", "departmentId"].iter().all(|key| {
+            s.get(*key)
+                .is_some_and(|value| value.is_null() || value.is_string())
+        })
+}
+
+/// Mirror of `validFieldOperationsWorkspace` (operations-work-model): the
+/// field workspace reply shape a binding must prove before merging.
+pub fn valid_field_workspace(value: &Value, company: &str) -> bool {
+    let Some(v) = value.as_object() else {
+        return false;
+    };
+    let (Some(exceptions), Some(policies), Some(people)) = (
+        v.get("exceptions").and_then(Value::as_array),
+        v.get("policies").and_then(Value::as_array),
+        v.get("people").and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    if v.get("actorId").and_then(Value::as_str).is_none()
+        || !v.get("canWrite").is_some_and(Value::is_boolean)
+        || !v.get("canReview").is_some_and(Value::is_boolean)
+    {
+        return false;
+    }
+    let Some(summary) = v.get("summary").and_then(Value::as_object) else {
+        return false;
+    };
+    if !["active", "awaitingReview", "escalated", "overdue"]
+        .iter()
+        .all(|key| {
+            summary
+                .get(*key)
+                .and_then(Value::as_i64)
+                .is_some_and(|n| (0..=9_007_199_254_740_991).contains(&n))
+        })
+        || !summary
+            .get("byArea")
+            .and_then(Value::as_object)
+            .is_some_and(|areas| {
+                areas.values().all(|count| {
+                    count
+                        .as_i64()
+                        .is_some_and(|n| (0..=9_007_199_254_740_991).contains(&n))
+                })
+            })
+    {
+        return false;
+    }
+    let policies_ok = policies.iter().all(|policy| {
+        row_values(policy)
+            && policy.get("company_id").and_then(Value::as_str) == Some(company)
+            && safe_int(policy.get("version"))
+            && policy
+                .get("source_kinds_json")
+                .and_then(Value::as_str)
+                .is_some()
+    });
+    let people_ok = people.iter().all(|person| {
+        row_values(person)
+            && person.get("id").and_then(Value::as_str).is_some()
+            && person.get("name").and_then(Value::as_str).is_some()
+    });
+    policies_ok
+        && people_ok
+        && exceptions
+            .iter()
+            .all(|row| field_exception_ok(row, row.get("source").unwrap_or(&Value::Null), company))
+}
+
+/// Mirror of `validFieldOperationsDetailRead`: detail reply shape for `id`.
+pub fn valid_field_detail_read(value: &Value, company: &str, id: &str) -> bool {
+    let Some(v) = value.as_object() else {
+        return false;
+    };
+    let Some(row) = v.get("row") else {
+        return false;
+    };
+    if row.get("id").and_then(Value::as_str) != Some(id)
+        || !field_exception_ok(row, v.get("source").unwrap_or(&Value::Null), company)
+        || !v.get("canWrite").is_some_and(Value::is_boolean)
+        || !v.get("canReview").is_some_and(Value::is_boolean)
+    {
+        return false;
+    }
+    let Some(history) = v.get("history").and_then(Value::as_array) else {
+        return false;
+    };
+    history.iter().all(|event| {
+        row_values(event)
+            && event.get("exception_id").and_then(Value::as_str) == Some(id)
+            && event.get("id").and_then(Value::as_str).is_some()
+            && safe_int(event.get("version"))
+            && event.get("action").and_then(Value::as_str).is_some()
+            && event.get("reason").and_then(Value::as_str).is_some()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,5 +694,46 @@ mod tests {
     #[test]
     fn browser_envelope_strips_context() {
         assert_eq!(browser_envelope(json!({"a":1})), json!({"data":{"a":1}}));
+    }
+
+    fn field_row() -> Value {
+        json!({
+            "id":"e1","company_id":"company-1","branch_id":null,"department_id":null,
+            "area":"field","source_kind":"field_service_order","source_id":"o1","source_version":1,
+            "source_reference_json":"{}","policy_id":"p1","policy_snapshot_json":"{}",
+            "title":"Late visit","issue":"It is late","priority":"normal","status":"open",
+            "owner_id":"u1","escalation_owner_id":null,"resolution":null,"resolved_by":null,
+            "reviewed_by":null,"version":1,"created_by":"u1","created_at":1,"updated_at":2,"due_at":3,
+            "source":{"kind":"field_service_order","id":"o1","version":1,"title":"Visit","href":"/x","label":"Visit","companyId":"company-1","branchId":null,"departmentId":null,"status":"open"}
+        })
+    }
+
+    #[test]
+    fn field_validators_mirror_work_model() {
+        let workspace = json!({
+            "exceptions":[field_row()],
+            "policies":[{"id":"p1","company_id":"company-1","version":1,"source_kinds_json":"[\"field_service_order\"]"}],
+            "people":[{"id":"u1","name":"Ann"}],
+            "actorId":"u1","canWrite":true,"canReview":false,
+            "summary":{"active":1,"awaitingReview":0,"escalated":0,"overdue":0,"byArea":{"field":1}}
+        });
+        assert!(valid_field_workspace(&workspace, "company-1"));
+        assert!(!valid_field_workspace(&workspace, "company-2"));
+        let mut ops_row = field_row();
+        ops_row["source_kind"] = json!("staff_task");
+        let ops_workspace = json!({
+            "exceptions":[ops_row],"policies":[],"people":[],"actorId":"u1",
+            "canWrite":true,"canReview":false,
+            "summary":{"active":0,"awaitingReview":0,"escalated":0,"overdue":0,"byArea":{}}
+        });
+        assert!(!valid_field_workspace(&ops_workspace, "company-1"));
+        let detail = json!({
+            "row": field_row(), "source": field_row()["source"],
+            "history": [{"id":"ev1","exception_id":"e1","version":1,"action":"open","reason":"opened"}],
+            "canWrite": true, "canReview": false
+        });
+        assert!(valid_field_detail_read(&detail, "company-1", "e1"));
+        assert!(!valid_field_detail_read(&detail, "company-1", "e2"));
+        assert!(!valid_field_detail_read(&detail, "company-2", "e1"));
     }
 }

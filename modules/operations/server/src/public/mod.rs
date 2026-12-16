@@ -1,4 +1,3 @@
-pub mod self_service_staff;
 pub mod field_exceptions;
 pub mod native_r3_operations;
 
@@ -42,3 +41,5 @@ pub mod native_routines_read;
 pub mod native_staff_settings;
 pub mod native_task_projection_source;
 pub mod native_people_core_ports;
+pub mod native_hr_settings_ports;
+pub mod self_service_staff;

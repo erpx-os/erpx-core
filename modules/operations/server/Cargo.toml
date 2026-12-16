@@ -20,6 +20,7 @@ erpx-assets-server.workspace = true
 erpx-commerce-server.workspace = true
 erpx-field-service-server.workspace = true
 erpx-identity-access-server.workspace = true
+erpx-people-payroll-server.workspace = true
 erpx-maintenance-server.workspace = true
 erpx-pms-server.workspace = true
 erpx-pos-server.workspace = true
@@ -120,4 +121,8 @@ path = "../../../tests/integration/operations/rust-native-staff-settings-postgre
 [[test]]
 name = "guided_intake_postgres"
 path = "../../../tests/integration/operations/rust-guided-intake-postgres.test.rs"
+
+[[test]]
+name = "field_operations_routing"
+path = "../../../tests/unit/operations/rust-field-operations-routing.test.rs"
 

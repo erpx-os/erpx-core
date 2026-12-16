@@ -15,6 +15,7 @@ pub use crate::application::queue_read::{
 pub use crate::domain::queue_read::{
     ExceptionView, MAX_EXCEPTIONS, MAX_HISTORY, MAX_PEOPLE, MAX_POLICIES, OperationsDetail,
     OperationsEventRow, OperationsReadActor, OperationsWorkspace, PersonOption, QueueException,
-    QueuePolicyRow, SourceView, WorkspaceData, not_found, read_limit, summarize_queue, summary,
-    validate_source,
+    QueuePolicyRow, SourceView, WorkspaceData, merge_field_operations_detail, not_found,
+    read_limit, summarize_queue, summary, valid_field_operations_detail_read,
+    valid_field_operations_workspace, validate_source,
 };

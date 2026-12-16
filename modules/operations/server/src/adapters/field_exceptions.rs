@@ -98,6 +98,36 @@ pub async fn read_operations_exception(
 ) -> Result<Option<CurrentFieldException>, Error> {
     read_exception(c, company, id, branch, department, None).await
 }
+/// Routing fact for exception updates: true when the stored exception
+/// belongs to the native Field branch (`source_kind` is
+/// `field_service_order`). Executes the allow-listed
+/// `operations_rd_field_exception` statement on the caller's unit —
+/// the owner-side successor of the TS `nativeFieldException` probe,
+/// which planned this statement and executed it on the TS DB. No
+/// scope filtering beyond company: authorization stays with the
+/// caller's command unit.
+pub async fn field_exception_is_native(
+    c: &mut PgConnection,
+    company: &CompanyId,
+    id: &str,
+) -> Result<bool, Error> {
+    let mut read = crate::adapters::native_operations_read_exec::PgOperationsRead::new(c);
+    let row = read
+        .run_first(
+            crate::adapters::native_operations_read_sql::RD_FIELD_EXCEPTION,
+            &[serde_json::json!(id), serde_json::json!(company.as_str())],
+            None,
+            None,
+            None,
+        )
+        .await?;
+    Ok(row
+        .as_ref()
+        .and_then(|row| row.get("source_kind"))
+        .and_then(serde_json::Value::as_str)
+        == Some("field_service_order"))
+}
+
 pub async fn read_field_exception(
     c: &mut PgConnection,
     company: &CompanyId,

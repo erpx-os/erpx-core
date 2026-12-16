@@ -74,8 +74,7 @@ pub fn validate_identity(value: &str, field: &'static str) -> Result<(), Busines
         || value.len() > MAX_ID_BYTES
         || RecordId::new(value).is_err()
         || !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'-' | b'_' | b'.' | b':' | b'@')
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'@')
         })
     {
         return Err(invalid(field));

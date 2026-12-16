@@ -93,6 +93,38 @@ pub async fn read_policy(
         Some(area) => Ok(Some(read_policy_area(c, company, &area).await?)),
     }
 }
+/// Routing fact for policy updates: true when the stored policy is
+/// field-only (every saved source kind is `field_service_order`).
+/// Executes the allow-listed `operations_rd_field_policy` statement on
+/// the caller's unit — the owner-side successor of the TS
+/// `nativeFieldPolicy` probe. A missing policy routes generic; an
+/// unparseable stored kinds document fails closed like the TS parse.
+pub async fn field_policy_is_native(
+    c: &mut PgConnection,
+    company: &CompanyId,
+    id: &str,
+) -> Result<bool, Error> {
+    let mut read = crate::adapters::native_operations_read_exec::PgOperationsRead::new(c);
+    let row = read
+        .run_first(
+            crate::adapters::native_operations_read_sql::RD_FIELD_POLICY,
+            &[serde_json::json!(id), serde_json::json!(company.as_str())],
+            None,
+            None,
+            None,
+        )
+        .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let kinds = row
+        .get("source_kinds_json")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(changed)?;
+    let kinds: Value = serde_json::from_str(kinds).map_err(|_| changed())?;
+    Ok(crate::domain::field_policy::field_only_policy(&kinds))
+}
+
 fn field_only(rows: &[QueuePolicy]) -> Result<(), Error> {
     for row in rows {
         let kinds: Vec<String> =

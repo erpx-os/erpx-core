@@ -66,6 +66,28 @@ pub fn field_only_policy(kinds: &serde_json::Value) -> bool {
             .iter()
             .all(|kind| kind.as_str() == Some("field_service_order"))
 }
+
+/// Create-path routing decision of the retained TS operations route:
+/// a policy draft whose `sourceKinds` include `field_service_order`,
+/// or an exception opening whose source kind is `field_service_order`,
+/// belongs to the native Field branch. Updates route by stored record
+/// instead (see the `field_*_is_native` owner reads). Unknown entities
+/// and absent/misshaped inputs are generic.
+pub fn field_create_is_native(
+    entity: &str,
+    source_kinds: Option<&serde_json::Value>,
+    source_kind: Option<&str>,
+) -> bool {
+    match entity {
+        "policy" => source_kinds.is_some_and(|kinds| {
+            kinds
+                .as_array()
+                .is_some_and(|items| items.iter().any(|kind| kind.as_str() == Some("field_service_order")))
+        }),
+        "exception" => source_kind == Some("field_service_order"),
+        _ => false,
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueuePolicy {
     pub id: String,

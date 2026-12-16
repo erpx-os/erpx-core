@@ -199,3 +199,222 @@ pub fn not_found() -> BusinessError {
 pub fn read_limit(message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Unavailable, "OPERATIONS_READ_LIMIT", message)
 }
+
+// Field-branch read validation and merge: Rust successors of the TS
+// `validFieldOperationsWorkspace` / `validFieldOperationsDetailRead`
+// (`operations-work-model.ts`) and the operations route GET fallback
+// merge. Composition serves the field detail through these so the TS
+// route no longer merges or validates read models.
+
+const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
+
+fn object(value: &serde_json::Value) -> bool {
+    value.is_object()
+}
+
+/// JS `Number.isSafeInteger`.
+fn is_safe_int(value: &serde_json::Value) -> bool {
+    let Some(number) = value.as_number() else {
+        return false;
+    };
+    if let Some(int) = number.as_i64() {
+        return int.unsigned_abs() <= MAX_SAFE_INT;
+    }
+    if let Some(uint) = number.as_u64() {
+        return uint <= MAX_SAFE_INT;
+    }
+    number
+        .as_f64()
+        .is_some_and(|float| float.is_finite() && float.fract() == 0.0 && float.abs() <= MAX_SAFE_INT as f64)
+}
+
+/// JS `safe`: safe integer and greater than zero.
+fn safe_positive(value: &serde_json::Value) -> bool {
+    is_safe_int(value)
+        && (value.as_i64().is_some_and(|int| int > 0) || value.as_u64().is_some_and(|uint| uint > 0))
+}
+
+/// JS row predicate: every value is null, a string, or a safe integer.
+fn plain_row(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|row| {
+        row.values()
+            .all(|field| field.is_null() || field.is_string() || is_safe_int(field))
+    })
+}
+
+fn string_field<'a>(value: &'a serde_json::Value, key: &str) -> bool {
+    value.get(key).is_some_and(|field| field.is_string())
+}
+
+fn nullable_string_field(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(key)
+        .is_some_and(|field| field.is_null() || field.is_string())
+}
+
+fn valid_field_exception(value: &serde_json::Value, company_id: &str) -> bool {
+    if !object(value)
+        || value.get("company_id").and_then(serde_json::Value::as_str) != Some(company_id)
+        || value.get("source_kind").and_then(serde_json::Value::as_str)
+            != Some("field_service_order")
+        || !value.get("version").is_some_and(safe_positive)
+        || !value.get("source_version").is_some_and(safe_positive)
+        || !value.get("source").is_some_and(object)
+    {
+        return false;
+    }
+    if !["id", "area", "source_id", "source_reference_json", "policy_id", "policy_snapshot_json", "title", "issue", "priority", "status", "owner_id", "created_by"]
+        .iter()
+        .all(|key| string_field(value, key))
+        || !["branch_id", "department_id", "escalation_owner_id", "resolution", "resolved_by", "reviewed_by"]
+            .iter()
+            .all(|key| nullable_string_field(value, key))
+        || !value.get("updated_at").is_some_and(is_safe_int)
+        || !value.get("due_at").is_some_and(is_safe_int)
+    {
+        return false;
+    }
+    let source = value.get("source").expect("checked object above");
+    source.get("kind").and_then(serde_json::Value::as_str) == Some("field_service_order")
+        && source.get("companyId").and_then(serde_json::Value::as_str) == Some(company_id)
+        && source.get("id").and_then(serde_json::Value::as_str)
+            == value.get("source_id").and_then(serde_json::Value::as_str)
+        && source.get("version").is_some_and(safe_positive)
+        && ["title", "status", "href"].iter().all(|key| string_field(source, key))
+        && [source.get("branchId"), source.get("departmentId")]
+            .iter()
+            .all(|field| field.is_some_and(|field| field.is_null() || field.is_string()))
+}
+
+/// TS `validFieldOperationsWorkspace` verbatim.
+pub fn valid_field_operations_workspace(value: &serde_json::Value, company_id: &str) -> bool {
+    if !object(value)
+        || !value.get("exceptions").is_some_and(|field| field.is_array())
+        || !value.get("policies").is_some_and(|field| field.is_array())
+        || !value.get("people").is_some_and(|field| field.is_array())
+        || !string_field(value, "actorId")
+        || !value.get("canWrite").is_some_and(|field| field.is_boolean())
+        || !value.get("canReview").is_some_and(|field| field.is_boolean())
+        || !value.get("summary").is_some_and(object)
+    {
+        return false;
+    }
+    let summary = value.get("summary").expect("checked object above");
+    if !["active", "awaitingReview", "escalated", "overdue"]
+        .iter()
+        .all(|key| summary.get(key).is_some_and(|field| {
+            is_safe_int(field)
+                && field.as_f64().is_some_and(|number| number >= 0.0)
+        }))
+        || !summary.get("byArea").is_some_and(object)
+        || !summary
+            .get("byArea")
+            .and_then(|field| field.as_object())
+            .is_some_and(|by_area| {
+                by_area.values().all(|field| {
+                    is_safe_int(field) && field.as_f64().is_some_and(|number| number >= 0.0)
+                })
+            })
+    {
+        return false;
+    }
+    let policies = value.get("policies").and_then(|field| field.as_array()).expect("checked array above");
+    if !policies.iter().all(|policy| {
+        plain_row(policy)
+            && policy.get("company_id").and_then(serde_json::Value::as_str) == Some(company_id)
+            && policy.get("version").is_some_and(safe_positive)
+            && string_field(policy, "source_kinds_json")
+    }) {
+        return false;
+    }
+    let people = value.get("people").and_then(|field| field.as_array()).expect("checked array above");
+    if !people
+        .iter()
+        .all(|person| plain_row(person) && string_field(person, "id") && string_field(person, "name"))
+    {
+        return false;
+    }
+    value
+        .get("exceptions")
+        .and_then(|field| field.as_array())
+        .is_some_and(|exceptions| {
+            exceptions.iter().all(|exception| valid_field_exception(exception, company_id))
+        })
+}
+
+/// TS `validFieldOperationsDetailRead` verbatim.
+pub fn valid_field_operations_detail_read(
+    value: &serde_json::Value,
+    company_id: &str,
+    id: &str,
+) -> bool {
+    if !object(value)
+        || !value.get("row").is_some_and(object)
+        || value
+            .get("row")
+            .and_then(|row| row.get("id"))
+            .and_then(serde_json::Value::as_str)
+            != Some(id)
+        || !value.get("canWrite").is_some_and(|field| field.is_boolean())
+        || !value.get("canReview").is_some_and(|field| field.is_boolean())
+        || !value.get("history").is_some_and(|field| field.is_array())
+    {
+        return false;
+    }
+    let mut merged = value
+        .get("row")
+        .expect("checked object above")
+        .as_object()
+        .expect("checked object above")
+        .clone();
+    merged.insert(
+        "source".to_owned(),
+        value.get("source").cloned().unwrap_or(serde_json::Value::Null),
+    );
+    if !valid_field_exception(&serde_json::Value::Object(merged), company_id) {
+        return false;
+    }
+    value
+        .get("history")
+        .and_then(|field| field.as_array())
+        .is_some_and(|history| {
+            history.iter().all(|row| {
+                object(row)
+                    && row.get("exception_id").and_then(serde_json::Value::as_str) == Some(id)
+                    && string_field(row, "id")
+                    && row.get("version").is_some_and(safe_positive)
+                    && string_field(row, "action")
+                    && string_field(row, "reason")
+                    && plain_row(row)
+            })
+        })
+}
+
+/// TS route GET fallback merge: `{...workspace, row: {...record.row,
+/// source: record.source}, history, canWrite, canReview}` with both
+/// read models validated. `None` is the route's
+/// `503 NATIVE_FIELD_OPERATIONS_RESPONSE_INVALID` case.
+pub fn merge_field_operations_detail(
+    workspace: &serde_json::Value,
+    record: &serde_json::Value,
+    company_id: &str,
+    id: &str,
+) -> Option<serde_json::Value> {
+    if !valid_field_operations_workspace(workspace, company_id)
+        || !valid_field_operations_detail_read(record, company_id, id)
+    {
+        return None;
+    }
+    let mut merged = workspace.as_object()?.clone();
+    let mut row = record.get("row")?.as_object()?.clone();
+    row.insert(
+        "source".to_owned(),
+        record.get("source")?.clone(),
+    );
+    merged.insert("row".to_owned(), serde_json::Value::Object(row));
+    merged.insert("history".to_owned(), record.get("history")?.clone());
+    merged.insert("canWrite".to_owned(), record.get("canWrite")?.clone());
+    merged.insert("canReview".to_owned(), record.get("canReview")?.clone());
+    Some(serde_json::Value::Object(merged))
+}
+

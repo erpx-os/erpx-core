@@ -1,5 +1,3 @@
-pub mod self_service_staff;
-pub mod beta_task_creator;
 pub(crate) mod field_exceptions;
 
 pub(crate) mod field_policy;
@@ -20,6 +18,8 @@ pub(crate) mod staff_task_sources;
 pub(crate) mod workflow_projection_source;
 
 pub(crate) mod staff_tasks;
+
+pub(crate) mod beta_task_creator;
 
 pub(crate) mod staff_work_http;
 
@@ -47,3 +47,5 @@ pub mod native_staff_settings_http;
 pub mod native_staff_settings_pg;
 pub mod native_task_projection_source;
 pub mod native_people_core_ports;
+pub mod native_hr_settings_ports;
+pub mod self_service_staff;

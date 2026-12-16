@@ -10,7 +10,11 @@ use crate::domain::operations_commands::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, post}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -43,6 +47,37 @@ pub enum OperationsHttpCommand {
     ChangeException(ChangeExceptionCommand),
     DraftPolicy(DraftPolicyCommand),
     ReviewPolicy(ReviewPolicyCommand),
+}
+
+impl OperationsHttpCommand {
+    /// Stored-record id for update commands; `None` for creates.
+    pub fn record_id(&self) -> Option<&str> {
+        match self {
+            OperationsHttpCommand::OpenException(_) | OperationsHttpCommand::DraftPolicy(_) => None,
+            OperationsHttpCommand::ChangeException(input) => Some(&input.id),
+            OperationsHttpCommand::ReviewPolicy(input) => Some(&input.id),
+        }
+    }
+
+    /// Create-path Field-branch candidate, mirroring the retained TS
+    /// route: an exception opening on a `field_service_order` source,
+    /// or a policy draft whose source kinds include it. Update
+    /// commands route by stored record through the owner
+    /// `field_*_is_native` reads instead.
+    pub fn field_create_candidate(&self) -> bool {
+        use erpx_platform_shared_server::public::record_source_contract::SourceKind;
+        match self {
+            OperationsHttpCommand::OpenException(input) => {
+                input.source.kind == SourceKind::FieldServiceOrder
+            }
+            OperationsHttpCommand::DraftPolicy(input) => input
+                .source_kinds
+                .iter()
+                .any(|kind| *kind == SourceKind::FieldServiceOrder),
+            OperationsHttpCommand::ChangeException(_)
+            | OperationsHttpCommand::ReviewPolicy(_) => false,
+        }
+    }
 }
 
 pub struct OperationsHttpCommandRequest<'a> {
@@ -404,7 +439,10 @@ async fn command_operations(
 /// Plan an owner-owned caller-unit read. No SQL is accepted from the wire: the
 /// allow-listed read `kind` resolves to the exact statement in the native read
 /// registry, which the TypeScript caller prepares and executes on its own open
-/// unit. Reads carry no write ledger and never execute here.
+/// unit. Reads carry no write ledger and never execute here. Resolution is
+/// shared with the executing successor in
+/// [`crate::adapters::native_operations_read_exec`], so planned and executed
+/// statements cannot drift.
 async fn plan_read(
     State(state): State<Arc<OperationsHttpState>>,
     Path(slug): Path<String>,
@@ -416,14 +454,12 @@ async fn plan_read(
             return Err(malformed());
         }
         let headers = request.headers().clone();
-        if !unique_header(&headers, header::CONTENT_TYPE)?
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
-            })
-        {
+        if !unique_header(&headers, header::CONTENT_TYPE)?.is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        }) {
             return Err(malformed());
         }
         let bytes = to_bytes(request.into_body(), PLAN_READ_BODY_LIMIT)
@@ -452,47 +488,14 @@ async fn plan_read(
             None => None,
             Some(value) => Some(value.as_str().ok_or_else(malformed)?),
         };
-        let statement = crate::adapters::native_operations_read_sql::read_statement(kind)
-            .ok_or_else(malformed)?;
-        let (sql, bind_count) = match (runtime_predicate, runtime_prefix, runtime_scheduled) {
-            (Some(fragment), Some(prefix), Some(scheduled)) => {
-                let assembled =
-                    crate::adapters::native_operations_read_sql::assembled_fragment2_read(
-                        kind, fragment, prefix, scheduled,
-                    )
-                    .and_then(|result| result.ok())
-                    .ok_or_else(malformed)?;
-                (
-                    assembled,
-                    statement.bind_count
-                        + fragment.matches('?').count()
-                        + prefix.matches('?').count()
-                        + scheduled.matches('?').count(),
-                )
-            }
-            (Some(fragment), None, None) => {
-                let assembled =
-                    crate::adapters::native_operations_read_sql::assembled_fragment_read(
-                        kind, fragment,
-                    )
-                    .and_then(|result| result.ok())
-                    .ok_or_else(malformed)?;
-                (
-                    assembled,
-                    statement.bind_count + fragment.matches('?').count(),
-                )
-            }
-            (None, None, None) => {
-                if crate::adapters::native_operations_read_sql::is_fragment_read(kind) {
-                    return Err(malformed());
-                }
-                (statement.sql.to_string(), statement.bind_count)
-            }
-            _ => return Err(malformed()),
-        };
-        if values.len() != bind_count {
-            return Err(malformed());
-        }
+        let (sql, values) = crate::adapters::native_operations_read_exec::resolve_read(
+            kind,
+            &values,
+            runtime_predicate,
+            runtime_prefix,
+            runtime_scheduled,
+        )
+        .ok_or_else(malformed)?;
         Ok(serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
         }))
