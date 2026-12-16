@@ -1,15 +1,15 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
-  "generatedAt": "2026-12-16T04:16:33Z",
+  "sourceSha": "a53aceb128637ba3cc576d0d5476e51f1c283410",
+  "generatedAt": "2026-12-16T05:25:47Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 240,
-    "remaining": 8,
-    "deleteReady": 86,
-    "catchAlls": 9,
+    "retired": 241,
+    "remaining": 7,
+    "deleteReady": 87,
+    "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
     "R5-provider": 0,
@@ -8948,7 +8948,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/pos/commands/{operation}",
@@ -8997,15 +8997,54 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/connection/oauth",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/connect/callback",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/day/report",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/images/upload",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/images/{image_id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/pos/src/app/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all mixes native HTTP paths (cash/day/commands/room-charge/customer-search) with retained TS fallback posCommand/posDayReport that still executes TS and Rust-planned SQL",
-        "R5 paths remain: images/upload content stream, connect/oauth Stripe callback, day/report",
-        "No gateway entry and no retirement test; only individual gateway paths can cut over, not the file"
+        "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover for former TS branches (Stripe OAuth begin/finish incl. 303 settings handoff, product image upload/complete/bind + receipt fencing, day/report, initial-stock flow). Route-gone witnesses green (pos.catchall-stock-route-gone + pos.stripe-webhook-route-gone, 11/11).",
+        "WAIVER W-ARCHIVE: HEAD archive-compile still red from pre-existing uncommitted-lane drift (manufacturing_production_subtrees RD_MFG re-exports, PDA legal_queue_administration, commerce_reads finance_enforcement_mode privacy, files-scan probe) \u2014 none introduced by pos bind a53aceb128 + repairs bf7ec3049/c80317eb3a/6f298e323f; WT composition check (production features) green."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos",
@@ -9019,15 +9058,16 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/cash/create",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/commands/{}",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/day/{}",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/stripe/webhook"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/stripe/webhook",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/connection/oauth",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/connect/callback",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/day/report"
       ],
       "deletionPlan": [
-        "Port remaining posCommand/posDayReport subpaths to Rust with real SQL and full payload parity",
-        "Move images/upload and Stripe connect callback to dedicated native/provider routes",
-        "Cut over browser clients, then delete catch-all handler and both app re-exports"
+        "done: OAuth pair (pos_stripe_oauth.rs), product images (pos_images.rs, HEAD r74f draft adapted), initial-stock backend mounted in PDA behind pos gate arms; 3 pins added (POST pos/connection/oauth, GET pos/connect/callback, GET pos/day/report); TS catch-alls deleted (pos-ui handler, product-admin handler, apps/pos + apps/admin re-exports) + package exports + 2 globals.css @source lines removed in bind a53aceb128637ba3cc576d0d5476e51f1c283410."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",
