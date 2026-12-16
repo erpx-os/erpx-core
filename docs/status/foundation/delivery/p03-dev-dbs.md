@@ -156,3 +156,44 @@ Precondition: the lead records the slot-4 decision (section 3, option A recommen
 Residual risks for the lead: the section-3 provision/validator inconsistency blocks a clean fresh run until fixed; `erpx_test_admin` creation lives outside Compose (imperative step 4, or an init script that only runs on an empty data directory — the sequence above mirrors the proven `services_up` path); read-purpose databases stay empty until jobs/projection rebuild (a native start, step 8); seed coverage is not uniform (internal slot has no `local` seed — binding plus bootstrap-admin path; six contributor demos and `verify` are disabled by default); and fresh-start cutover discards manual development records beyond synthetic seeds, concentrated in control-write and slot-1-write on the host by size — acceptable only under the recorded empty-allowlist decision, with the source retained until then.
 
 
+
+### 6. Outcome (2026-12-17, v2.3 lead): destination validated, zero dumps
+
+The exact sequence in section 5 ran against a fresh destination (project
+`erpx-devdest-erpx-3595247530-arm64-dest`, key suffix `-dest`, slot 4 deferred
+per option A). Result: `BOOTSTRAP_COMPLETE` twice — first on the fresh path,
+then idempotently on the leased state.
+
+Proven artifacts (sanitized, no credential values):
+
+- `bootstrap-phase.json`: `phase: complete` for the destination key.
+- `native-leases.json`: 8 entries — `CONTROL_DB`, `CONTROL_READ_DB`,
+  `H001_DB`, `H001_READ_DB`, `H002_DB`, `H002_READ_DB`, `H003_DB`,
+  `H003_READ_DB`, each renamed to its `erpx_dev_rust_<token>` database.
+- Per-holding read separation by direct row counts on `projection_receipts`:
+  h001-read holds 144 rows, all `seed-event-h001-*` (0 h002, 0 h003);
+  h002-read holds 72 rows, all `seed-event-h002-*`; h003-read holds 0 rows
+  (`seed-local` covers h001/h002 only). No cross-holding rows.
+- Temp PDA loopback port 44817 free after bootstrap; host cluster, host
+  checkout, staging and production untouched throughout.
+
+Bootstrap defects found and fixed on this path (all `[skip ci]`, lead commits):
+`--conditions=react-server` for seed/migrate children; control-plane config
+allowlisted into the child env; synthesized legal runtime config plus
+`legal-document-worker` dispatch build; lean build profile (`-j1`, no debuginfo,
+no incremental) after OOM at 5 GiB and 10 GiB; temporary pre-lease PDA for seed
+owner-writes with per-holding `ERPX_SEED_HOLDING` (`seed-local` filter);
+`financeJournalReads`/`operationsCompanies` in the temp PDA config; portless
+PDA authorities (the contributor `:3443` profile conflicts with origin
+validation in finance/review-count mounts); commercial owner-read, organization
+owner-write and commercial wave2 transports pointed at the temp PDA; migrate
+step retry (host control-plane planner stalls intermittently under load);
+leased-mode `projectionDatabase` omitted (lease tokens must be globally
+distinct; the field is optional and the leased re-run path does not re-seed
+`local`). The destination workspace is a named-volume source copy: bootstrap
+file changes must be synced into the volume before a re-run takes effect.
+
+Not proven: native app startup inside the destination (section 5 step 8,
+optional scanner/native-start validation). Development traffic cutover is not
+performed; the destination remains validated data with the host source retained
+as the rollback path.
