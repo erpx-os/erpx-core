@@ -151,9 +151,10 @@
       "id": "P03-CUT",
       "title": "Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO",
       "status": "in_progress",
-      "worker": "w-sso",
+      "worker": "w-sso2",
       "resources": [
-        "platform/workplace/src/routes/sso"
+        "scripts/local",
+        "platform/composition/src/private_development_api.rs"
       ]
     },
     {
@@ -189,18 +190,18 @@
     {
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
-      "status": "in_progress",
-      "worker": "w-tiles",
-      "resources": [
-        "platform/client",
-        "platform/ui/src/foundation.rs"
-      ]
+      "status": "review",
+      "evidence": "delivery/p04-shell.md"
     },
     {
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
-      "status": "review",
-      "evidence": "delivery/p04-local.md"
+      "status": "in_progress",
+      "worker": "w-g2probe",
+      "resources": [
+        "platform/client",
+        "platform/ui/src/foundation.rs"
+      ]
     },
     {
       "id": "P04-READY",

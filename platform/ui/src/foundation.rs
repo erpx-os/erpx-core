@@ -82,6 +82,58 @@ fn is_expiry_message(message: &str) -> bool {
     message.contains("SESSION_EXPIRED") || message.contains("http 401")
 }
 
+fn is_origin_error(message: &str) -> bool {
+    message.contains("ORIGIN_FORBIDDEN") || message.contains("http 403")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AreaTile {
+    label: String,
+    permissions: Vec<String>,
+}
+
+impl AreaTile {
+    fn caption(&self) -> String {
+        self.permissions.join(" · ")
+    }
+}
+
+fn area_label(permission: &str) -> String {
+    let prefix = permission
+        .split('.')
+        .next()
+        .unwrap_or(permission)
+        .replace('_', " ");
+    let mut chars = prefix.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => prefix,
+    }
+}
+
+fn area_tiles(work: Option<&erpx_client::WorkContext>) -> Vec<AreaTile> {
+    let Some(work) = work.filter(|work| work.valid()) else {
+        return Vec::new();
+    };
+    let mut tiles: Vec<AreaTile> = Vec::new();
+    for permission in work.permissions() {
+        let label = area_label(permission);
+        if let Some(tile) = tiles.iter_mut().find(|tile| tile.label == label) {
+            tile.permissions.push(permission.clone());
+        } else {
+            tiles.push(AreaTile {
+                label,
+                permissions: vec![permission.clone()],
+            });
+        }
+    }
+    tiles
+}
+
+fn needs_recovery(work: Option<&erpx_client::WorkContext>) -> bool {
+    work.is_some_and(|work| !work.valid())
+}
+
 fn last_checked_line(checked: Option<i64>) -> Option<String> {
     checked.map(|ms| format!("Last checked {} UTC", format_ms(ms)))
 }
@@ -365,7 +417,11 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
 ) {
-    let result = { state.write().0.refresh() };
+    let result = {
+        let mut inbox = state.write();
+        let _ = inbox.0.fetch_work_context();
+        inbox.0.refresh()
+    };
     match result {
         Ok(()) => {
             state.write().1 = None;
@@ -649,6 +705,7 @@ fn live_inbox() -> (
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
+    let _ = http.fetch_work_context();
     let error = http.refresh().err().map(|error| error.to_string());
     (erpx_client::Inbox::new(http), error, slug)
 }
@@ -685,11 +742,25 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let checked_line = last_checked_line(state.read().0.last_checked());
     let expired = state.read().0.session_expired()
         || load_error.as_deref().is_some_and(is_expiry_message)
+        || state
+            .read()
+            .0
+            .work_error()
+            .is_some_and(is_expiry_message)
         || error
             .read()
             .clone()
             .as_deref()
             .is_some_and(is_expiry_message);
+    let work = state.read().0.work_context().cloned();
+    let tiles = area_tiles(work.as_ref());
+    let recovery = needs_recovery(work.as_ref());
+    let origin_error = state
+        .read()
+        .0
+        .work_error()
+        .filter(|message| is_origin_error(message))
+        .map(str::to_owned);
     let slug = state.read().2.clone();
     let user = if slug.is_empty() {
         "ERPX Shell".to_owned()
@@ -798,6 +869,37 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     span { class: "fx-tile-value", "—" }
                     span { class: "fx-tile-caption", "Not available yet" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-inert", style: "width: 0%;" } }
+                }
+            }
+            if recovery {
+                div { class: "fx-signin", role: "alert",
+                    p { class: "fx-signin-title", "Choose a workspace" }
+                    p { class: "fx-muted", "Your saved workspace is no longer valid. Choose a workspace to continue." }
+                }
+            }
+            if work.as_ref().is_some_and(|work| work.valid()) {
+                section { class: "fx-tiles", aria_label: "Work areas",
+                    for tile in tiles.clone() {
+                        div {
+                            key: "{tile.label}",
+                            class: "fx-tile",
+                            style: "cursor: default;",
+                            span { class: "fx-tile-label", "{tile.label}" }
+                            span { class: "fx-tile-value", "{tile.permissions.len()}" }
+                            span { class: "fx-tile-caption", "{tile.caption()}" }
+                            span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
+                        }
+                    }
+                }
+            }
+            if let Some(message) = origin_error.clone() {
+                div { class: "fx-load-error",
+                    p { class: "fx-error", role: "alert", "{message}" }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        onclick: move |_| refresh_task(state, selected, error, notice),
+                        "Try again"
+                    }
                 }
             }
             if let Some(message) = notice.read().clone() {
@@ -1156,6 +1258,96 @@ mod tests {
 
     fn sample_rows() -> Vec<Row> {
         snapshot(erpx_client::Inbox::sample().items())
+    }
+
+    fn work_context(valid: bool, permissions: &[&str]) -> erpx_client::WorkContext {
+        erpx_client::WorkContext::new(
+            valid,
+            permissions.iter().map(|permission| permission.to_string()).collect(),
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("bangkok".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000),
+        )
+    }
+
+    #[test]
+    fn area_tiles_group_effective_permissions_and_hide_denied_areas() {
+        let work = work_context(
+            true,
+            &["finance.read", "finance.write", "inventory.read"],
+        );
+
+        let tiles = area_tiles(Some(&work));
+
+        assert_eq!(
+            tiles
+                .iter()
+                .map(|tile| tile.label.clone())
+                .collect::<Vec<_>>(),
+            vec!["Finance".to_owned(), "Inventory".to_owned()]
+        );
+        assert_eq!(
+            tiles[0].permissions,
+            vec!["finance.read".to_owned(), "finance.write".to_owned()]
+        );
+        assert_eq!(tiles[0].caption(), "finance.read · finance.write");
+        assert_eq!(tiles[1].permissions, vec!["inventory.read".to_owned()]);
+        assert!(tiles.iter().all(|tile| tile.label != "Payroll"));
+    }
+
+    #[test]
+    fn area_tiles_are_empty_for_a_valid_actor_with_zero_permitted_areas() {
+        let work = work_context(true, &[]);
+
+        assert!(area_tiles(Some(&work)).is_empty());
+        assert!(!needs_recovery(Some(&work)));
+    }
+
+    #[test]
+    fn invalid_selection_needs_recovery_and_never_shows_cached_tiles() {
+        let work = work_context(false, &["finance.read"]);
+
+        assert!(needs_recovery(Some(&work)));
+        assert!(area_tiles(Some(&work)).is_empty());
+    }
+
+    #[test]
+    fn absent_or_valid_work_context_needs_no_recovery() {
+        let work = work_context(true, &["finance.read"]);
+
+        assert!(!needs_recovery(None));
+        assert!(!needs_recovery(Some(&work)));
+        assert!(area_tiles(None).is_empty());
+    }
+
+    #[test]
+    fn work_context_401_message_is_the_sign_in_state() {
+        assert!(is_expiry_message(
+            "http 401 UNAUTHENTICATED: Sign in to continue."
+        ));
+        assert!(!is_origin_error(
+            "http 401 UNAUTHENTICATED: Sign in to continue."
+        ));
+    }
+
+    #[test]
+    fn work_context_403_message_is_the_origin_surface() {
+        assert!(is_origin_error(
+            "http 403 ORIGIN_FORBIDDEN: Use the application origin."
+        ));
+        assert!(!is_expiry_message(
+            "http 403 ORIGIN_FORBIDDEN: Use the application origin."
+        ));
+        assert!(!is_origin_error("transport: connection refused"));
+    }
+
+    #[test]
+    fn area_label_humanizes_the_permission_prefix() {
+        assert_eq!(area_label("finance.read"), "Finance");
+        assert_eq!(area_label("people_payroll.read"), "People payroll");
+        assert_eq!(area_label("records"), "Records");
     }
 
     #[test]

@@ -3492,6 +3492,8 @@
 @source "../../../../platform/workplace/src/routes/login/page.tsx";
 @source "../../../../platform/workplace/src/routes/manifest.ts";
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
+@source "../../../../platform/workplace/src/routes/sso/start/handler.ts";
+@source "../../../../platform/workplace/src/routes/sso/start/route.ts";
 @source "../../../../products/apps/ui/src/components/inbox-preview.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/insights/executive/records/executive_source/[id]/[recordSection]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/insights/executive/records/executive_source/[id]/page.tsx";

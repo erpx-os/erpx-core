@@ -239,3 +239,10 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | --- | --- |
 | Context sender (P1+P2 interim) | Pass: all-or-nothing `x-erpx-context-*` stamping from one `Context` value (partial sets rejected by construction), native env interim keys, completion inherits headers with typed 409 and no headerless retry. Client 45 tests, UI 86 tests, clippy clean, wasm check passes. |
 | Health `client` object (G2 lane 1) | Pass: additive `{apiMin,apiMax,schemaVersion,schemaMin,schemaMax,writesAllowed}` on 200 and degraded-503 bodies; schemaVersion is the sum of applied migrations across the four tracks (currently 468 max); writesAllowed follows schema+migration+probe readiness. Runtime http tests 18/18. Pre-existing clippy failures in untouched `executive_mcp.rs` remain outside this lane. |
+
+### Batch L addendum — 2026-12-16 (v2.2 lead session, wave eight integration)
+
+| Gate | Result |
+| --- | --- |
+| Shell tiles fetch + G4 minimal | Pass: work-context fetch (`/context` with `/current` 404-fallback only), valid presentation stamps the P1 context set, `valid:false` renders recovery (never cached tiles), zero-permission valid renders an empty tiles section over a working inbox, 401 sign-in state, 403 origin surface. Client 54 tests, UI 93 tests, clippy clean, wasm check passes. |
+| SSO-start handler (P03-CUT) | Delivered and lead-wired: workplace handler + route (31 vitest), package export, launcher re-export, compiled into the running launcher app (`route.js` present in `.next/dev`). Live probes fail closed: gateway intercepts `/sso/*` to native when configured, and the Next handler's native call has no reachable native SSO service in the current dev profile, so responses stay generic 404 with no redirects or cookies leaked. Remaining unblock is running the native account SSO service under the dev profile (mounts already exist at `account_sso_http.rs`). |

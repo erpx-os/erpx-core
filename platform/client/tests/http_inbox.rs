@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use erpx_client::{
-    Context, Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse,
+    Context, Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse, WorkContext,
 };
 
 struct Call {
@@ -989,4 +989,200 @@ fn slugless_context_strips_stale_workspace_headers_from_the_base_list() {
 
     let calls = inbox.transport().calls.borrow();
     assert_eq!(context_headers(&calls[0]), stamped()[..4].to_vec());
+}
+
+const VALID_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000}}}"#;
+
+const INVALID_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":false,"branchSlug":"bangkok","departmentSlug":"payroll","expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":null}}"#;
+
+const ABSENT_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","valid":false,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[],"selection":null}}"#;
+
+const ZERO_PERMITTED_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":[],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":[],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":[],"beta":false,"expiresAt":1893456000}}}"#;
+
+const CURRENT_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":null}}"#;
+
+#[test]
+fn fetch_valid_context_parses_presentation_and_stamps_following_reads() {
+    let mut inbox = inbox(Mock::new(vec![ok(VALID_CONTEXT), ok(PAGE)], vec![]));
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert_eq!(
+        work,
+        WorkContext::new(
+            true,
+            vec!["payroll.read".to_owned(), "records.read".to_owned()],
+            vec!["people_payroll".to_owned(), "collaboration".to_owned()],
+            Some("payroll_approver".to_owned()),
+            Some("bangkok".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000),
+        )
+    );
+    assert_eq!(inbox.work_context(), Some(&work));
+    assert_eq!(inbox.work_error(), None);
+    assert_eq!(inbox.context(), Some(&context()));
+    {
+        let calls = inbox.transport().calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://acme.example.test/api/v1/holdings/acme/field-service/work-roles/context"
+        );
+        assert!(context_headers(&calls[0]).is_empty());
+    }
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1].url,
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+    );
+    assert_eq!(context_headers(&calls[1]), stamped());
+}
+
+#[test]
+fn fetch_invalid_context_holds_no_presentation_and_clears_stamped_context() {
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(INVALID_CONTEXT)], vec![]));
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(!work.valid());
+    assert!(work.permissions().is_empty());
+    assert_eq!(work.role(), Some("payroll_approver"));
+    assert_eq!(work.modules(), ["people_payroll", "collaboration"]);
+    assert_eq!(work.branch_slug(), Some("bangkok"));
+    assert_eq!(work.department_slug(), Some("payroll"));
+    assert_eq!(work.expires_at(), Some(1893456000));
+    assert_eq!(inbox.work_context(), Some(&work));
+    assert_eq!(inbox.context(), None);
+    assert_eq!(inbox.work_error(), None);
+    assert_eq!(inbox.transport().calls.borrow().len(), 1);
+}
+
+#[test]
+fn fetch_absent_presentation_parses_as_invalid() {
+    let mut inbox = inbox(Mock::new(vec![ok(ABSENT_CONTEXT)], vec![]));
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(!work.valid());
+    assert!(work.permissions().is_empty());
+    assert!(work.modules().is_empty());
+    assert_eq!(work.role(), None);
+    assert_eq!(work.branch_slug(), None);
+    assert_eq!(work.department_slug(), None);
+    assert_eq!(work.expires_at(), Some(1893456000));
+    assert_eq!(inbox.context(), None);
+}
+
+#[test]
+fn fetch_valid_zero_permitted_context_still_stamps_context() {
+    let mut inbox = inbox(Mock::new(vec![ok(ZERO_PERMITTED_CONTEXT)], vec![]));
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(work.valid());
+    assert!(work.permissions().is_empty());
+    assert!(work.modules().is_empty());
+    assert_eq!(inbox.context(), Some(&context()));
+}
+
+#[test]
+fn fetch_context_404_falls_back_to_current() {
+    let mut inbox = inbox(Mock::new(
+        vec![status(404, "NOT_FOUND", "Not found."), ok(CURRENT_CONTEXT)],
+        vec![],
+    ));
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(work.valid());
+    assert!(work.permissions().is_empty());
+    assert_eq!(work.modules(), ["people_payroll"]);
+    assert_eq!(work.role(), Some("payroll_approver"));
+    assert_eq!(work.branch_slug(), Some("bangkok"));
+    assert_eq!(work.department_slug(), Some("payroll"));
+    assert_eq!(inbox.context(), Some(&context()));
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/v1/holdings/acme/field-service/work-roles/context"
+    );
+    assert_eq!(
+        calls[1].url,
+        "https://acme.example.test/api/v1/holdings/acme/field-service/work-roles/current"
+    );
+}
+
+#[test]
+fn fetch_context_401_is_session_expired_without_fallback() {
+    let mut inbox = inbox(Mock::new(
+        vec![status(401, "UNAUTHENTICATED", "Sign in to continue.")],
+        vec![],
+    ));
+
+    let error = inbox.fetch_work_context().unwrap_err();
+
+    assert_eq!(
+        error,
+        HttpError::SessionExpired {
+            status: 401,
+            code: "UNAUTHENTICATED".into(),
+            message: "Sign in to continue.".into(),
+        }
+    );
+    assert!(error.is_session_expired());
+    assert!(inbox.session_expired());
+    assert_eq!(
+        inbox.work_error(),
+        Some("http 401 UNAUTHENTICATED: Sign in to continue.")
+    );
+    assert_eq!(inbox.work_context(), None);
+    assert_eq!(inbox.transport().calls.borrow().len(), 1);
+}
+
+#[test]
+fn fetch_context_403_origin_forbidden_surfaces_without_fallback() {
+    let mut inbox = inbox(Mock::new(
+        vec![status(403, "ORIGIN_FORBIDDEN", "Use the application origin.")],
+        vec![],
+    ));
+
+    let error = inbox.fetch_work_context().unwrap_err();
+
+    assert_eq!(
+        error,
+        HttpError::Status {
+            status: 403,
+            code: "ORIGIN_FORBIDDEN".into(),
+            message: "Use the application origin.".into(),
+        }
+    );
+    assert!(!inbox.session_expired());
+    assert_eq!(
+        inbox.work_error(),
+        Some("http 403 ORIGIN_FORBIDDEN: Use the application origin.")
+    );
+    assert_eq!(inbox.work_context(), None);
+    assert_eq!(inbox.transport().calls.borrow().len(), 1);
+}
+
+#[test]
+fn fetch_context_missing_envelope_is_malformed_without_fallback() {
+    let mut inbox = inbox(Mock::new(vec![ok(r#"{"valid":true}"#)], vec![]));
+
+    let error = inbox.fetch_work_context().unwrap_err();
+
+    assert_eq!(error, HttpError::Malformed("missing data envelope".into()));
+    assert_eq!(
+        inbox.work_error(),
+        Some("malformed response: missing data envelope")
+    );
+    assert_eq!(inbox.work_context(), None);
+    assert_eq!(inbox.transport().calls.borrow().len(), 1);
 }

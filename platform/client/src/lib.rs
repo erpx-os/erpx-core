@@ -148,6 +148,67 @@ impl Context {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkContext {
+    valid: bool,
+    permissions: Vec<String>,
+    modules: Vec<String>,
+    role: Option<String>,
+    branch_slug: Option<String>,
+    department_slug: Option<String>,
+    expires_at: Option<i64>,
+}
+
+impl WorkContext {
+    pub fn new(
+        valid: bool,
+        permissions: Vec<String>,
+        modules: Vec<String>,
+        role: Option<String>,
+        branch_slug: Option<String>,
+        department_slug: Option<String>,
+        expires_at: Option<i64>,
+    ) -> Self {
+        Self {
+            valid,
+            permissions,
+            modules,
+            role,
+            branch_slug,
+            department_slug,
+            expires_at,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.valid
+    }
+
+    pub fn permissions(&self) -> &[String] {
+        &self.permissions
+    }
+
+    pub fn modules(&self) -> &[String] {
+        &self.modules
+    }
+
+    pub fn role(&self) -> Option<&str> {
+        self.role.as_deref()
+    }
+
+    pub fn branch_slug(&self) -> Option<&str> {
+        self.branch_slug.as_deref()
+    }
+
+    pub fn department_slug(&self) -> Option<&str> {
+        self.department_slug.as_deref()
+    }
+
+    pub fn expires_at(&self) -> Option<i64> {
+        self.expires_at
+    }
+}
+
 pub trait InboxPort {
     fn items(&self) -> &[Item];
     fn complete(&mut self, id: u64) -> Result<(), String>;
@@ -174,6 +235,18 @@ pub trait InboxPort {
 
     fn session_expired(&self) -> bool {
         false
+    }
+
+    fn work_context(&self) -> Option<&WorkContext> {
+        None
+    }
+
+    fn work_error(&self) -> Option<&str> {
+        None
+    }
+
+    fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+        Ok(None)
     }
 
     fn has_more(&self) -> bool {
@@ -334,11 +407,23 @@ impl<P: InboxPort> Inbox<P> {
     pub fn counts(&self) -> Counts {
         self.inner.counts()
     }
+
+    pub fn work_context(&self) -> Option<&WorkContext> {
+        self.inner.work_context()
+    }
+
+    pub fn work_error(&self) -> Option<&str> {
+        self.inner.work_error()
+    }
+
+    pub fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+        self.inner.fetch_work_context()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Context, Inbox, InboxPort, MemoryInbox};
+    use super::{Context, Inbox, InboxPort, MemoryInbox, WorkContext};
 
     #[test]
     fn sample_has_five_pending_items() {
@@ -477,6 +562,27 @@ mod tests {
             Context::new("x".repeat(257), "as-7", 42, 3, None, None),
             None
         );
+    }
+
+    #[test]
+    fn work_context_new_holds_every_parsed_field() {
+        let work = WorkContext::new(
+            true,
+            vec!["payroll.read".to_owned(), "records.read".to_owned()],
+            vec!["people_payroll".to_owned(), "collaboration".to_owned()],
+            Some("payroll_approver".to_owned()),
+            Some("bangkok".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000),
+        );
+
+        assert!(work.valid());
+        assert_eq!(work.permissions(), ["payroll.read", "records.read"]);
+        assert_eq!(work.modules(), ["people_payroll", "collaboration"]);
+        assert_eq!(work.role(), Some("payroll_approver"));
+        assert_eq!(work.branch_slug(), Some("bangkok"));
+        assert_eq!(work.department_slug(), Some("payroll"));
+        assert_eq!(work.expires_at(), Some(1893456000));
     }
 
     #[test]

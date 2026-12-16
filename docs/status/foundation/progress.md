@@ -62,8 +62,8 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 ## P04
 
 - [x] P04-LOGIN · [done](delivery/p04-login.md) · Set up the first machine administrator and test branch and organization accounts
-- [ ] P04-SHELL · in_progress · Open Tiles + Inbox as the role-based start page with direct links
-- [ ] P04-LOCAL · [review](delivery/p04-local.md) · Test macOS Local, Server, and free LAN sharing modes
+- [ ] P04-SHELL · [review](delivery/p04-shell.md) · Open Tiles + Inbox as the role-based start page with direct links
+- [ ] P04-LOCAL · in_progress · Test macOS Local, Server, and free LAN sharing modes
 - [ ] P04-READY · [review](delivery/p04-shell-convergence.md) · Certify the shared base for per-app teams
 
 ## P05

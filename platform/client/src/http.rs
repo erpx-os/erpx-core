@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{Context, Counts, HEADER_NAMES, InboxPort, Item};
+use crate::{Context, Counts, HEADER_NAMES, InboxPort, Item, WorkContext};
 
 pub struct TransportResponse {
     pub status: u16,
@@ -131,6 +131,8 @@ pub struct HttpInbox<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    work_context: Option<WorkContext>,
+    work_error: Option<String>,
     transport: T,
     items: Vec<Item>,
     wire_ids: Vec<String>,
@@ -154,6 +156,8 @@ impl<T: Transport> HttpInbox<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            work_context: None,
+            work_error: None,
             transport,
             items: Vec::new(),
             wire_ids: Vec::new(),
@@ -177,6 +181,76 @@ impl<T: Transport> HttpInbox<T> {
 
     pub fn context(&self) -> Option<&Context> {
         self.context.as_ref()
+    }
+
+    pub fn work_context(&self) -> Option<&WorkContext> {
+        self.work_context.as_ref()
+    }
+
+    pub fn work_error(&self) -> Option<&str> {
+        self.work_error.as_deref()
+    }
+
+    fn fail(&mut self, error: HttpError) -> HttpError {
+        self.note(&error);
+        self.work_error = Some(error.to_string());
+        error
+    }
+
+    fn role_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/field-service/work-roles{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn hold_work_context(&mut self, body: &str) -> Result<WorkContext, HttpError> {
+        let (work, context) = match parse_work_context(body) {
+            Ok(parsed) => parsed,
+            Err(error) => return Err(self.fail(error)),
+        };
+        self.work_error = None;
+        self.work_context = Some(work.clone());
+        if work.valid() {
+            if let Some(context) = context {
+                self.context = Some(context);
+            }
+        } else {
+            self.context = None;
+        }
+        Ok(work)
+    }
+
+    pub fn fetch_work_context(&mut self) -> Result<WorkContext, HttpError> {
+        if self.slug.is_empty() {
+            return Err(HttpError::Invalid("holding slug is required".into()));
+        }
+        let response = match self
+            .transport
+            .get(&self.role_url("/context"), &self.send_headers(&[]))
+        {
+            Ok(response) => response,
+            Err(message) => return Err(self.fail(HttpError::Transport(message))),
+        };
+        match ensure_ok(&response) {
+            Ok(()) => self.hold_work_context(&response.body),
+            Err(HttpError::Status { status: 404, .. }) => {
+                let fallback = match self
+                    .transport
+                    .get(&self.role_url("/current"), &self.send_headers(&[]))
+                {
+                    Ok(response) => response,
+                    Err(message) => return Err(self.fail(HttpError::Transport(message))),
+                };
+                match ensure_ok(&fallback) {
+                    Ok(()) => self.hold_work_context(&fallback.body),
+                    Err(error) => Err(self.fail(error)),
+                }
+            }
+            Err(error) => Err(self.fail(error)),
+        }
     }
 
     pub fn transport(&self) -> &T {
@@ -468,6 +542,20 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         HttpInbox::session_expired(self)
     }
 
+    fn work_context(&self) -> Option<&WorkContext> {
+        HttpInbox::work_context(self)
+    }
+
+    fn work_error(&self) -> Option<&str> {
+        HttpInbox::work_error(self)
+    }
+
+    fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+        HttpInbox::fetch_work_context(self)
+            .map(Some)
+            .map_err(|error| error.to_string())
+    }
+
     fn complete(&mut self, id: u64) -> Result<(), String> {
         let index = self
             .items
@@ -585,6 +673,126 @@ struct WirePage {
     items: Vec<WireItem>,
     next_cursor: Option<String>,
     has_more: bool,
+}
+
+fn str_list(value: &Json) -> Vec<String> {
+    value
+        .as_arr()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), HttpError> {
+    let root = parse_json(body)?;
+    let data = root
+        .get("data")
+        .ok_or_else(|| HttpError::Malformed("missing data envelope".into()))?;
+    let valid = data
+        .get("valid")
+        .and_then(Json::as_bool)
+        .ok_or_else(|| HttpError::Malformed("missing valid flag".into()))?;
+    let selection = data.get("selection");
+    let assignment_id = selection
+        .and_then(|value| value.get("assignmentId"))
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    let selected = data
+        .get("options")
+        .and_then(Json::as_arr)
+        .and_then(|options| {
+            assignment_id.as_deref().and_then(|id| {
+                options
+                    .iter()
+                    .find(|option| option.get("id").and_then(Json::as_str) == Some(id))
+            })
+        });
+    let presentation = data.get("context");
+    let permissions = presentation
+        .and_then(|value| value.get("iam"))
+        .and_then(|value| value.get("permissions"))
+        .map(str_list)
+        .unwrap_or_default();
+    let modules = presentation
+        .and_then(|value| value.get("modules"))
+        .map(str_list)
+        .or_else(|| {
+            selected
+                .and_then(|option| option.get("modules"))
+                .map(str_list)
+        })
+        .unwrap_or_default();
+    let role = selected
+        .and_then(|option| option.get("role"))
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    let branch_slug = selected
+        .and_then(|option| option.get("branchSlug"))
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            data.get("branchSlug")
+                .and_then(Json::as_str)
+                .map(str::to_owned)
+        });
+    let department_slug = selected
+        .and_then(|option| option.get("departmentSlug"))
+        .and_then(Json::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            data.get("departmentSlug")
+                .and_then(Json::as_str)
+                .map(str::to_owned)
+        });
+    let expires_at = presentation
+        .and_then(|value| value.get("expiresAt"))
+        .and_then(Json::as_i64)
+        .or_else(|| {
+            selection
+                .and_then(|value| value.get("expiresAt"))
+                .and_then(Json::as_i64)
+        })
+        .or_else(|| data.get("expiresAt").and_then(Json::as_i64));
+    let revision = selection
+        .and_then(|value| value.get("revision"))
+        .and_then(Json::as_i64);
+    let version = selection
+        .and_then(|value| value.get("assignmentVersion"))
+        .and_then(Json::as_i64);
+    let company = data
+        .get("companyId")
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    let context = match (company, assignment_id, revision, version) {
+        (Some(company), Some(assignment), Some(revision), Some(version))
+            if revision >= 0 && version > 0 =>
+        {
+            Context::new(
+                company,
+                assignment,
+                revision as u64,
+                version as u64,
+                branch_slug.clone(),
+                department_slug.clone(),
+            )
+        }
+        _ => None,
+    };
+    let work = WorkContext::new(
+        valid,
+        permissions,
+        modules,
+        role,
+        branch_slug,
+        department_slug,
+        expires_at,
+    );
+    Ok((work, context))
 }
 
 fn parse_page(body: &str) -> Result<WirePage, HttpError> {
