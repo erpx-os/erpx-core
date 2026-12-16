@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::Error;
 use crate::manifest::{Manifest, ProductId, Surface, Version, check_name};
 
@@ -7,7 +9,7 @@ pub trait TrustPort {
     fn verify(&self, manifest: &Manifest) -> Result<String, crate::error::TrustError>;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Receipt {
     pub command_id: String,
     pub product_id: ProductId,
@@ -30,12 +32,14 @@ pub struct UninstallReceipt {
     pub keep_data: bool,
 }
 
+#[derive(Deserialize, Serialize)]
 struct Record {
     staged: Manifest,
     active: Option<Manifest>,
     history: Vec<Manifest>,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct Registry {
     host_api_major: u32,
     modules: BTreeMap<String, Version>,
@@ -68,6 +72,41 @@ impl Registry {
 
     pub fn host_api_major(&self) -> u32 {
         self.host_api_major
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        for module in self.modules.keys() {
+            check_name(module, "dependency module")?;
+        }
+        for permission in &self.permissions {
+            check_name(permission, "permission")?;
+        }
+        for (product, record) in &self.products {
+            record.staged.validate()?;
+            check_product(product, &record.staged)?;
+            if let Some(active) = &record.active {
+                active.validate()?;
+                check_product(product, active)?;
+            }
+            for previous in &record.history {
+                previous.validate()?;
+                check_product(product, previous)?;
+            }
+        }
+        for (command_id, (manifest, receipt)) in &self.commands {
+            check_command_id(command_id)?;
+            manifest.validate()?;
+            if receipt.command_id != *command_id
+                || receipt.product_id != manifest.product_id
+                || receipt.version != manifest.version
+                || receipt.digest != manifest.digest
+            {
+                return Err(Error::InvalidManifest(format!(
+                    "snapshot receipt does not match command {command_id}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn add_module(&mut self, module: impl Into<String>, version: Version) -> Result<(), Error> {
@@ -346,6 +385,16 @@ impl Registry {
         trust.verify(manifest).map_err(Error::Trust)?;
         Ok(())
     }
+}
+
+fn check_product(product: &ProductId, manifest: &Manifest) -> Result<(), Error> {
+    if manifest.product_id != *product {
+        return Err(Error::InvalidManifest(format!(
+            "snapshot product {product} does not match manifest {}",
+            manifest.product_id
+        )));
+    }
+    Ok(())
 }
 
 fn check_command_id(command_id: &str) -> Result<(), Error> {
