@@ -276,3 +276,22 @@ Next command for the lead: reconcile G7 (8 queue `-01` states), then dispatch §
 
 
 
+
+## 6. Retained-journey ledger for the TypeScript holding home (lead decision 2026-12-16, convergence Option C)
+
+The TypeScript holding home stays the gated entry through P04-READY. Its journeys retire one by one under this exit sequence, never wholesale:
+
+| Journey | Lives in TypeScript today | Dioxus replacement owner | Retirement rule |
+| --- | --- | --- | --- |
+| Context/company/branch/role selection | Workplace presenters + native-edge stamping | P04-SHELL P1/P2 sender (in flight) | Retire presenter stamping only after the Dioxus sender stamps the identical headers in standalone and Shell |
+| Role Tiles + urgent-work Inbox | Holding home sections | P04-SHELL G4/P5 (Dioxus) | Retire the TS sections only after role-keyed tiles validate against the work-roles context read |
+| Outbound deep links from inbox | Workplace presenters | P04-SHELL G3 (landed) | Retire TS link building after Dioxus anchors prove on both renderers |
+| Inbound deep links (`?task=`, `?filter=`, `?q=`) | n/a (TS vocabulary differs) | P04-SHELL G6 (landed for filter/q) | Recorded vocabulary split until the TS home links into Dioxus; no pasted-link promises across surfaces |
+| User-choice start page | TS home preference | P04-SHELL G4 via `POST .../workspace-preference` | Retire TS-only choice after the shared preference round-trips |
+| Feed / social stream | Oasis/home presenters | Collaboration family (P05) later | Retire only after a proven Dioxus replacement in that family's `-04` |
+| Compose / handover | Home presenters | Collaboration family (P05) later | Same rule as feed |
+| Calendar / milestones in home | Home presenters | Collaboration/Calendar owner later | Same rule |
+| Plugin landing | Home shell branch | Decided per plugin family | Same rule |
+| Ezze/Oasis demo views | Demo-gated branches | None | Delete the branch when its demo gate is switched off or its demo holding retired; no replacement required |
+
+`P05-EXIT-NEXT-RUNTIME` precondition, precisely: the runtime deletes only when every row above shows retired and the family `-02..-05` proofs exist for the ported rows.

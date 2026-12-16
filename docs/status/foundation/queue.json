@@ -205,11 +205,8 @@
     {
       "id": "P04-READY",
       "title": "Certify the shared base for per-app teams",
-      "status": "in_progress",
-      "worker": "w-g8",
-      "resources": [
-        "docs/status/foundation/delivery/p04-shell-convergence.md"
-      ]
+      "status": "review",
+      "evidence": "delivery/p04-shell-convergence.md"
     },
     {
       "id": "P06-LINK",

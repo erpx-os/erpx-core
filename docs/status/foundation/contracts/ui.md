@@ -64,3 +64,7 @@ The reviewer compares the overall result against the chosen Horizon + Pulse prot
 - File-size, load-time, and beauty-score numbers remain unset until measured and observed from a working prototype. Window sizes 360, 768, and 1,440 CSS px are starting review sizes, not permanent pass criteria; adjust them after measuring a real prototype
 - Fallback Web DOM must pass the same scenarios and criteria as Blitz, including prohibition D3 and the visual/motion matrix above, per [architecture.md](../architecture.md) and ADR-059. Do not choose the Web renderer before fallback review completes. P02 has no runtime evidence; real evidence starts at P03-RENDER
 - Enterprise work in the private repository is out of scope and must be called only through the Community public contract
+
+## Start-surface convergence (lead decision 2026-12-16)
+
+The TypeScript holding home remains the gated entry; the Dioxus screen owns holding context, role Tiles, Inbox, deep links and start-page choice. All other home journeys stay in TypeScript and retire journey-by-journey under P05-EXIT-NEXT (see the retained-journey ledger in [p05-exit-next.md](../delivery/p05-exit-next.md) §6 and [p04-shell-convergence.md](../delivery/p04-shell-convergence.md) §5). During transition both surfaces must show the same company/branch label once the Dioxus context sender lands; until then the holding slug is the recorded temporary inconsistency.
