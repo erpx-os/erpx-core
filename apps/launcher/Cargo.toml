@@ -27,6 +27,7 @@ erpx-customer-product-ui = { path = "../../products/customer/ui" }
 erpx-legal-product-ui = { path = "../../products/legal/ui" }
 erpx-it-product-ui = { path = "../../products/it/ui" }
 erpx-people-product-ui = { path = "../../products/people/ui-dioxus" }
+erpx-supply-product-ui = { path = "../../products/supply/ui-dioxus" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
