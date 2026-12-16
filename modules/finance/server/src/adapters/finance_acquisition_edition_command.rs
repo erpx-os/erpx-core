@@ -378,6 +378,14 @@ fn idempotency_conflict() -> Error {
     )
 }
 
+
+async fn new_uuid(c: &mut PgConnection) -> Result<String, Error> {
+    sqlx::query_scalar::<_, String>("SELECT gen_random_uuid()::text")
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|_| unavailable())
+}
+
 async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FINANCE_OWNER_TRANSACTION_REQUIRED").into());
@@ -1405,7 +1413,7 @@ pub async fn prepare_acquisition_edition(
     sqlx::query(
         "INSERT INTO finance_calculation_events VALUES($1,$2,1,'prepare',$3,$4,$5,$6)",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(new_uuid(&mut *c).await?)
     .bind(&calc_id)
     .bind(&actor.user_id)
     .bind(&prepared.reason)
@@ -1638,7 +1646,7 @@ pub async fn decide_acquisition_edition(
     sqlx::query(
         "INSERT INTO finance_calculation_events VALUES($1,$2,2,$3,$4,$5,$6,$7)",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(new_uuid(&mut *c).await?)
     .bind(&calc_id)
     .bind(action)
     .bind(&actor.user_id)

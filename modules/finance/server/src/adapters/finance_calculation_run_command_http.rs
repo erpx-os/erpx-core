@@ -625,9 +625,12 @@ mod tests {
         assert_eq!(status, 201);
         assert!(head.contains("content-type: application/json"), "{head}");
         assert_secured(&head);
+        // Pin updated for the current serde_json Map ordering
+        // (keys sorted; `result` round-trips through `to_value`).
+        // JSON object key order is not semantic for clients.
         assert_eq!(
             body,
-            br#"{"data":{"id":"calc-calculation-run-key-1","kind":"reconciliation","status":"prepared","version":1,"sourceHash":"hash-1","result":{"bankAmount":"10.00","allocated":"10.00","difference":"0.00","balanced":true,"allocations":[{"reference":"r1","amount":"10.00"}]}}}"#
+            br#"{"data":{"id":"calc-calculation-run-key-1","kind":"reconciliation","status":"prepared","version":1,"sourceHash":"hash-1","result":{"allocated":"10.00","allocations":[{"amount":"10.00","reference":"r1"}],"balanced":true,"bankAmount":"10.00","difference":"0.00"}}}"#
         );
         let (status, head, body) = http_raw(
             addr,

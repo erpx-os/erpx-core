@@ -113,26 +113,94 @@ pub enum CalculationRunKindInput {
 
 /// Create wire input (`calculationRunSchema`): the shared base
 /// fields plus the discriminated kind/input pair.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+///
+/// Hand-written `Deserialize`: `#[serde(flatten)]` over the
+/// adjacently tagged `CalculationRunKindInput` no longer
+/// dispatches on `kind` under the current serde (it falls back
+/// to variant trial and surfaces the last variant's missing
+/// field, e.g. `abnormalScrapCost`). The outer helper keeps
+/// `deny_unknown_fields` and the safe-integer readers; the
+/// `kind` tag then selects the inner body explicitly. Inner
+/// unknown fields stay stripped, exactly as before.
+#[derive(Clone, Debug)]
 pub struct CalculationRunCreateInput {
-    #[serde(default)]
     pub period_id: Option<String>,
     pub currency: String,
-    #[serde(
-        default,
-        deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_optional_safe_i64"
-    )]
     pub currency_scale: Option<i64>,
-    #[serde(default)]
     pub policy_id: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_optional_safe_i64"
-    )]
     pub policy_version: Option<i64>,
-    #[serde(flatten)]
     pub calculation: CalculationRunKindInput,
+}
+
+impl<'de> Deserialize<'de> for CalculationRunCreateInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Outer {
+            #[serde(default)]
+            period_id: Option<String>,
+            currency: String,
+            #[serde(
+                default,
+                deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_optional_safe_i64"
+            )]
+            currency_scale: Option<i64>,
+            #[serde(default)]
+            policy_id: Option<String>,
+            #[serde(
+                default,
+                deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_optional_safe_i64"
+            )]
+            policy_version: Option<i64>,
+            kind: String,
+            input: serde_json::Value,
+        }
+        let outer = Outer::deserialize(deserializer)?;
+        let calculation = match outer.kind.as_str() {
+            "allocation" => CalculationRunKindInput::Allocation(
+                serde_json::from_value(outer.input).map_err(serde::de::Error::custom)?,
+            ),
+            "cash_flow" => CalculationRunKindInput::CashFlow(
+                serde_json::from_value(outer.input).map_err(serde::de::Error::custom)?,
+            ),
+            "consolidation" => CalculationRunKindInput::Consolidation(
+                serde_json::from_value(outer.input).map_err(serde::de::Error::custom)?,
+            ),
+            "thai_statutory" => CalculationRunKindInput::ThaiStatutory(
+                serde_json::from_value(outer.input).map_err(serde::de::Error::custom)?,
+            ),
+            "manufacturing_cost" => CalculationRunKindInput::ManufacturingCost(
+                serde_json::from_value(outer.input).map_err(serde::de::Error::custom)?,
+            ),
+            "reconciliation" => CalculationRunKindInput::Reconciliation(
+                serde_json::from_value(outer.input).map_err(serde::de::Error::custom)?,
+            ),
+            other => {
+                return Err(serde::de::Error::unknown_variant(
+                    other,
+                    &[
+                        "allocation",
+                        "cash_flow",
+                        "consolidation",
+                        "thai_statutory",
+                        "manufacturing_cost",
+                        "reconciliation",
+                    ],
+                ));
+            }
+        };
+        Ok(Self {
+            period_id: outer.period_id,
+            currency: outer.currency,
+            currency_scale: outer.currency_scale,
+            policy_id: outer.policy_id,
+            policy_version: outer.policy_version,
+            calculation,
+        })
+    }
 }
 
 /// Decide wire input (`calculationDecisionSchema`).
@@ -1353,6 +1421,8 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
+
+
     #[test]
     fn validators_mirror_schemas() {
         let valid = create(
@@ -1379,7 +1449,7 @@ mod tests {
         );
         assert!(validate_calculation_input(&bad_weight).is_err());
         let bad_quantity = create(
-            r#"{"currency":"THB","kind":"manufacturing_cost","input":{"openingQuantityMilli":"1.5","openingValue":"0","labor":"0","overhead":"0","outputQuantityMilli":"1"}}"#,
+            r#"{"currency":"THB","kind":"manufacturing_cost","input":{"openingQuantityMilli":"1.5","openingValue":"0","labor":"0","overhead":"0","abnormalScrapCost":"0","outputQuantityMilli":"1"}}"#,
         );
         assert!(validate_calculation_input(&bad_quantity).is_err());
         let decision = CalculationDecisionInput {

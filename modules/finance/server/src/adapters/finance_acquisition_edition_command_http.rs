@@ -126,7 +126,7 @@ fn invalid_json() -> BusinessError {
 fn invalid_prepare() -> BusinessError {
     BusinessError::invalid(
         "VALIDATION_FAILED",
-        "Review the ownership edition details.",
+        "Review the acquisition edition details.",
     )
 }
 
