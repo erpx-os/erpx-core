@@ -254,3 +254,10 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | G2 probe gate (lane 2) | Pass: typed `ClientProbe` from `GET /api/health`, zero-POST write blocking on incompatible/unavailable probes, strict client-file config. Client 66 tests, UI 107 tests, clippy clean, wasm check passes. Lane 1's `client` object verified live in the gateway health payload (`schemaVersion 468`, `writesAllowed true`, HTTP 200 after environment repair). |
 | Native SSO in dev profile | Pass: dev-native-api spawner derives an `accountBootstrap:true` config (0600, operator file untouched) when a read target exists; public `/sso/start` probe returns validated 303 to Account authorize with `code` stripped and SSO cookie set; wrong-audience authorize stays generic 404. One pending control migration (`0045`) was applied to the dev cluster by the lane with receipt. P03-CUT moves to review pending the browser cookie matrix. |
 | Environment repair | ClamAV definitions refreshed (were >24h stale), `erpx-render-preview` rebuilt and `.env.local` repointed from the deleted `/tmp` target, dev jobs restarted. Gateway health back to 200 `ok` with scanner/preview/jobs ready. |
+
+### Batch N addendum — 2026-12-16 (v2.2 lead session, signed-in attempt)
+
+| Gate | Result |
+| --- | --- |
+| Browser SSO to Account login | Pass: holding root → validated authorize redirect → Account login form with transaction/state/challenge; device initialize 200. |
+| Email sign-in endpoint | Fail (upstream wiring): `POST /api/auth/sign-in/email` → 404 in the dev profile; form shows \"Sign in failed / Could not connect to Account\"; no session/product cookie issued. Cookie replay and logout through the edge remain unproven. Unblock lane dispatched for sign-in endpoint reachability. |
