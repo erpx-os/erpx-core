@@ -3032,6 +3032,8 @@ struct LocalConfigurationDocument {
     lan_tls_cert: Option<String>,
     #[serde(default)]
     lan_tls_key: Option<String>,
+    #[serde(default)]
+    lan_expires_at: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3043,6 +3045,18 @@ pub struct LocalLanConfiguration {
     listen: SocketAddr,
     tls_cert: std::path::PathBuf,
     tls_key: std::path::PathBuf,
+    expires_at: Option<u64>,
+}
+
+fn lan_request_allowed(expires_at: Option<u64>, now_unix: u64) -> bool {
+    expires_at.is_none_or(|expiry| now_unix < expiry)
+}
+
+fn local_unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 pub struct LocalApiConfiguration {
@@ -3152,10 +3166,12 @@ impl LocalApiConfiguration {
                 listen,
                 tls_cert,
                 tls_key,
+                expires_at: doc.lan_expires_at,
             })
         } else if doc.lan_listen.is_some()
             || doc.lan_tls_cert.is_some()
             || doc.lan_tls_key.is_some()
+            || doc.lan_expires_at.is_some()
         {
             return Err("LOCAL_LAN_CONFIGURATION_INVALID");
         } else {
@@ -3531,16 +3547,39 @@ pub async fn run_local_api_file(
         .with_graceful_shutdown(async move {
             let _ = shutdown_rx_loopback.wait_for(|value| *value).await;
         });
+    let lan_expired = lan
+        .as_ref()
+        .is_some_and(|lan| !lan_request_allowed(lan.expires_at, local_unix_now()));
+    if lan_expired {
+        eprintln!("Local API LAN sharing expired; LAN listener not started.");
+    }
     let lan_serve = match &lan {
-        Some(lan) => match local_lan_listener(lan).await {
+        Some(lan) if !lan_expired => match local_lan_listener(lan).await {
             Ok((lan_listener, fingerprint)) => {
                 eprintln!(
                     "Local API LAN listening on {} with certificate fingerprint {fingerprint}.",
                     lan.listen
                 );
                 let mut shutdown_rx_lan = shutdown_rx.clone();
+                let expires_at = lan.expires_at;
+                let lan_router = runtime.router().layer(axum::middleware::from_fn(
+                    move |request: axum::extract::Request, next: axum::middleware::Next| {
+                        let expires_at = expires_at;
+                        async move {
+                            if lan_request_allowed(expires_at, local_unix_now()) {
+                                next.run(request).await
+                            } else {
+                                (
+                                    axum::http::StatusCode::NOT_FOUND,
+                                    "Not Found",
+                                )
+                                    .into_response()
+                            }
+                        }
+                    },
+                ));
                 Some(Box::pin(std::future::IntoFuture::into_future(
-                    axum::serve(lan_listener, runtime.router())
+                    axum::serve(lan_listener, lan_router)
                         .with_graceful_shutdown(async move {
                             let _ = shutdown_rx_lan.wait_for(|value| *value).await;
                         }),
@@ -3551,7 +3590,7 @@ pub async fn run_local_api_file(
                 return Err(code);
             }
         },
-        None => None,
+        _ => None,
     };
     let result = match lan_serve {
         Some(mut lan_serve) => {
@@ -28181,12 +28220,25 @@ mod local_configuration_tests {
             );
         }
 
+        let mut with_expiry = base.clone();
+        with_expiry["lanExpiresAt"] = 4102444800u64.into();
+        let parsed = LocalApiConfiguration::parse(&with_expiry.to_string()).expect("valid LAN");
+        assert_eq!(parsed.lan.expect("LAN configured").expires_at, Some(4102444800));
+
         let mut doc = base.clone();
         doc["lanSharing"] = false.into();
         assert_eq!(
             LocalApiConfiguration::parse(&doc.to_string()).err(),
             Some("LOCAL_LAN_CONFIGURATION_INVALID")
         );
+    }
+
+    #[test]
+    fn lan_expiry_gate_denies_at_and_after_the_deadline() {
+        assert!(lan_request_allowed(None, u64::MAX));
+        assert!(lan_request_allowed(Some(2000), 1999));
+        assert!(!lan_request_allowed(Some(2000), 2000));
+        assert!(!lan_request_allowed(Some(2000), 2001));
     }
 
     #[test]
