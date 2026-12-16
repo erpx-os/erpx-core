@@ -368,9 +368,9 @@ fn commit_composed(query: &str, pending: Option<&str>) -> String {
 
 fn meta_line(open: usize, done: usize, loaded: usize, partial: bool) -> String {
     if partial {
-        format!("{open} open · {done} completed · {loaded} loaded, more available")
+        format!("{open} open · {done} read · {loaded} loaded, more available")
     } else {
-        format!("{open} open · {done} completed")
+        format!("{open} open · {done} read")
     }
 }
 
@@ -378,15 +378,15 @@ fn partial_caption(pct: usize, partial: bool) -> String {
     if partial {
         format!("{pct}% of loaded")
     } else {
-        format!("{pct}% complete")
+        format!("{pct}% read")
     }
 }
 
 fn progress_line(done: usize, total: usize, pct: usize, partial: bool) -> String {
     if partial {
-        format!("{done} of {total} loaded complete ({pct}%).")
+        format!("{done} of {total} loaded read ({pct}%).")
     } else {
-        format!("{done} of {total} tasks complete ({pct}%).")
+        format!("{done} of {total} tasks read ({pct}%).")
     }
 }
 
@@ -536,7 +536,7 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
                 focus_id(REVIEW_ID);
             }
             error.set(None);
-            notice.set(Some(format!("Task completed · {title}")));
+            notice.set(Some(format!("Task read · {title}")));
         }
         Err(message) => {
             error.set(Some(message));
@@ -1470,9 +1470,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     class: if *filter.read() == Filter::Done { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Done { "true" } else { "false" },
                     onclick: move |_| filter.set(Filter::Done),
-                    span { class: "fx-tile-label", "Completed" }
+                    span { class: "fx-tile-label", "Read" }
                     span { class: "fx-tile-value", "{done_count}" }
-                    span { class: "fx-tile-caption", "Finished so far" }
+                    span { class: "fx-tile-caption", "Read so far" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-done", style: format!("width: {}%;", pct) } }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
@@ -1721,7 +1721,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     }
                                     span {
                                         class: if row.done { "fx-chip fx-chip-done" } else { "fx-chip fx-chip-open" },
-                                        if row.done { "Done" } else if row.pending { "Pending" } else { "Open" }
+                                        if row.done { "Read" } else if row.pending { "Pending" } else { "Open" }
                                     }
                                 }
                                 if let Some(url) = row.href.clone() {
@@ -1759,7 +1759,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         p { class: "fx-detail-context", "{active_context}" }
                         p {
                             class: if active_done { "fx-chip fx-chip-done" } else { "fx-chip fx-chip-open" },
-                            if active_done { "Completed" } else if active_pending { "Pending" } else { "Open" }
+                            if active_done { "Read" } else if active_pending { "Pending" } else { "Open" }
                         }
                         div { class: "fx-progress", aria_hidden: "true",
                             span { class: "fx-progress-fill", style: format!("width: {}%;", pct) }
@@ -1790,13 +1790,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         complete_task(state, id, false, selected, drawer_open, error, notice);
                                     }
                                 },
-                                if active_done { "Completed" } else { "Complete task" }
+                                if active_done { "Read" } else { "Mark read" }
                             }
                             if let Some(id) = retry_target {
                                 button {
                                     id: retry_id(id),
                                     class: "fx-btn fx-btn-ghost",
-                                    aria_label: "Retry completion: {active_title}",
+                                    aria_label: "Retry mark read: {active_title}",
                                     onclick: move |_| {
                                         complete_task(state, id, true, selected, drawer_open, error, notice);
                                     },
@@ -1869,7 +1869,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     div { class: "fx-drawer-body",
                         p {
                             class: if active_done { "fx-chip fx-chip-done" } else { "fx-chip fx-chip-open" },
-                            if active_done { "Completed" } else if active_pending { "Pending" } else { "Open" }
+                            if active_done { "Read" } else if active_pending { "Pending" } else { "Open" }
                         }
                         div { class: "fx-field",
                             span { class: "fx-label", "Context" }
@@ -1896,7 +1896,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             button {
                                 class: "fx-btn fx-btn-ghost",
                                 id: DRAWER_RETRY_ID,
-                                aria_label: "Retry completion: {active_title}",
+                                aria_label: "Retry mark read: {active_title}",
                                 onfocus: move |_| drawer_focus.set(2),
                                 onclick: move |_| {
                                     complete_task(state, id, true, selected, drawer_open, error, notice);
@@ -1914,7 +1914,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     complete_task(state, id, false, selected, drawer_open, error, notice);
                                 }
                             },
-                            if active_done { "Completed" } else { "Complete task" }
+                            if active_done { "Read" } else { "Mark read" }
                         }
                     }
                 }
@@ -3018,20 +3018,35 @@ mod tests {
     fn meta_line_labels_loaded_counts_while_more_pages_exist() {
         assert_eq!(
             meta_line(3, 1, 4, true),
-            "3 open · 1 completed · 4 loaded, more available"
+            "3 open · 1 read · 4 loaded, more available"
         );
-        assert_eq!(meta_line(3, 1, 4, false), "3 open · 1 completed");
+        assert_eq!(meta_line(3, 1, 4, false), "3 open · 1 read");
     }
 
     #[test]
     fn partial_caption_and_progress_line_do_not_claim_totals() {
         assert_eq!(partial_caption(25, true), "25% of loaded");
-        assert_eq!(partial_caption(25, false), "25% complete");
-        assert_eq!(progress_line(1, 4, 25, true), "1 of 4 loaded complete (25%).");
+        assert_eq!(partial_caption(25, false), "25% read");
+        assert_eq!(progress_line(1, 4, 25, true), "1 of 4 loaded read (25%).");
         assert_eq!(
             progress_line(1, 4, 25, false),
-            "1 of 4 tasks complete (25%)."
+            "1 of 4 tasks read (25%)."
         );
+    }
+
+    #[test]
+    fn read_state_labels_do_not_claim_completion() {
+        for line in [
+            meta_line(3, 1, 4, true),
+            meta_line(3, 1, 4, false),
+            partial_caption(25, true),
+            partial_caption(25, false),
+            progress_line(1, 4, 25, true),
+            progress_line(1, 4, 25, false),
+        ] {
+            assert!(!line.contains("complete"), "{line}");
+            assert!(!line.contains("completed"), "{line}");
+        }
     }
 
     #[test]
