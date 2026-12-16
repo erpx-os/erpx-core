@@ -1,24 +1,3 @@
-//! Native execution for the allow-listed Commerce owner reads
-//! (`retire.commerce.read-tail-followup`).
-//!
-//! The command-plan route only *plans*: it returns the Rust-owned SQL and
-//! TypeScript prepares/binds/executes it on the caller's unit, so the read
-//! tail never closed. This module is the executing successor: it resolves a
-//! kind through the same allow-listed planners (`plan_commerce_built`,
-//! `plan_commerce_eng`, `plan_commerce_dynamic`, `read_statement` incl. the
-//! validated fragment channel), renumbers `?` binds to `$n` outside string
-//! literals, binds JSON values separately and runs the statement with sqlx.
-//! No caller SQL is ever accepted; an unknown kind, a bind-count mismatch or
-//! a write-registry kind fails closed.
-//!
-//! Two execution surfaces share the one resolver:
-//! - `PgCommerceRead` on a caller-owned `&mut PgConnection` (composition
-//!   units that already hold a transaction), and
-//! - `router`/`router_for_holdings`, a pool-backed
-//!   `POST /api/v1/holdings/{holding_slug}/commerce/read-execute` route
-//!   returning `{data:{results:[...]}}` for the TypeScript bridge
-//!   (`nativeCommerceReadFirst`/`nativeCommerceReadAll`).
-//! The lead owns the composition mount line for the router.
 
 use crate::adapters::native_commerce_read_sql::{
     RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT, RD_POSTING_SETUP_PRODUCT_ENTRY_ENG,
@@ -331,10 +310,7 @@ fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {

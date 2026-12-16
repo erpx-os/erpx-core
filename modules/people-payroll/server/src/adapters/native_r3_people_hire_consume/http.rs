@@ -136,9 +136,10 @@ struct ConsumeResponse {
     data: ConsumeResult,
 }
 
-fn configure(
-    entries: impl IntoIterator<Item = (HireConsumeTarget, Arc<HirePorts>)>,
-) -> Result<BTreeMap<(String, String), (HireConsumeTarget, Arc<HirePorts>)>, BusinessError> {
+type HireEntry = (HireConsumeTarget, Arc<HirePorts>);
+type HireTargets = BTreeMap<(String, String), (HireConsumeTarget, Arc<HirePorts>)>;
+
+fn configure(entries: impl IntoIterator<Item = HireEntry>) -> Result<HireTargets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -161,7 +162,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (HireConsumeTarget, Arc<HirePorts>)>) -> Router {
+fn finish(configured: HireTargets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/hire-handoffs",

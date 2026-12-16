@@ -102,10 +102,10 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -140,7 +140,7 @@ fn parse<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, BusinessErr
     serde_json::from_value(input.clone()).map_err(|_| request_invalid())
 }
 
-fn required<'a>(value: Option<&'a str>) -> Result<&'a str, BusinessError> {
+fn required(value: Option<&str>) -> Result<&str, BusinessError> {
     value
         .filter(|item| !item.is_empty())
         .ok_or_else(request_invalid)

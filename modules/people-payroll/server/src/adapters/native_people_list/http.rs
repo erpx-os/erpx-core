@@ -5,7 +5,7 @@
 //! for this operation.
 
 use super::application::{ListPeopleQuery, PeopleListRead, list_people};
-use super::domain::{PersonListRow, filter, invalid, missing, unavailable, valid_id};
+use super::domain::{PersonListRow, filter, invalid, missing, valid_id};
 use super::postgres::PgPeopleListRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -27,8 +27,10 @@ pub struct PeopleListTarget {
     pub holding_slug: String,
 }
 
+type PeopleListTargets = BTreeMap<(String, String), Arc<dyn PeopleListRead>>;
+
 struct ListState {
-    targets: BTreeMap<(String, String), Arc<dyn PeopleListRead>>,
+    targets: PeopleListTargets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -106,10 +108,8 @@ fn query_value(query: Option<&str>, key: &str) -> Result<Option<String>, Busines
         .filter(|part| !part.is_empty())
     {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if name == key {
-            if found.replace(value.to_owned()).is_some() {
-                return Err(invalid());
-            }
+        if name == key && found.replace(value.to_owned()).is_some() {
+            return Err(invalid());
         }
     }
     filter(found.as_deref())
@@ -117,7 +117,7 @@ fn query_value(query: Option<&str>, key: &str) -> Result<Option<String>, Busines
 
 fn configure(
     entries: impl IntoIterator<Item = (PeopleListTarget, Arc<dyn PeopleListRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PeopleListRead>>, BusinessError> {
+) -> Result<PeopleListTargets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()

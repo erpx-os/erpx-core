@@ -18,8 +18,9 @@
 //! composition-bound behind `EvaluationExternalPorts` (fail closed).
 
 use crate::application::native_r3_people_evaluation::{
-    Effect, EvaluationCommandPort, EvaluationExternalPorts, EvaluationRepository,
-    EvaluationService, Fut, GuardKind, LockKind, StatementKind,
+    ApproveWorkflowRequest, CommitRequest, Effect, EvaluationCommandPort,
+    EvaluationExternalPorts, EvaluationRepository, EvaluationService, Fut, GuardKind,
+    LockKind, StatementKind,
 };
 use crate::domain::native_r3_people_evaluation::{
     command_not_found, configuration_invalid, endpoint_not_found, err, invalid, origin_forbidden,
@@ -728,17 +729,17 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
         })
     }
 
-    fn commit<'a>(
-        &'a self,
-        actor: &'a EvaluationActor,
-        key: &'a str,
-        operation: &'a str,
-        record_id: &'a str,
-        _version: i64,
-        result: Value,
-        request_hash: &'a str,
-        effects: Vec<Effect>,
-    ) -> Fut<'a, Value> {
+    fn commit<'a>(&'a self, request: CommitRequest<'a>) -> Fut<'a, Value> {
+        let CommitRequest {
+            actor,
+            key,
+            operation,
+            record_id,
+            version: _,
+            result,
+            request_hash,
+            effects,
+        } = request;
         let pool = self.pool.clone();
         let (key, operation, record_id, hash) = (
             key.to_owned(),
@@ -868,17 +869,30 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
 
 /// The workflow approve effect as a staged raw statement, mirroring the
 /// TS `stageApproveEvaluationCompensationEffect6` bind order exactly.
-fn workflow_approve_effect(
-    evidence_id: &str,
-    key: &str,
-    draft_id: &str,
-    operation: &str,
-    user_id: &str,
-    assignment_id: &str,
+struct Approve<'a> {
+    evidence_id: &'a str,
+    key: &'a str,
+    draft_id: &'a str,
+    operation: &'a str,
+    user_id: &'a str,
+    assignment_id: &'a str,
     expected_version: i64,
-    input_json: &str,
+    input_json: &'a str,
     now: i64,
-) -> Effect {
+}
+
+fn workflow_approve_effect(effect: Approve<'_>) -> Effect {
+    let Approve {
+        evidence_id,
+        key,
+        draft_id,
+        operation,
+        user_id,
+        assignment_id,
+        expected_version,
+        input_json,
+        now,
+    } = effect;
     Effect::Raw {
         sql: SQL_WORKFLOW_APPROVE_EFFECT,
         binds: vec![
@@ -1152,17 +1166,9 @@ impl EvaluationExternalPorts for PgEvaluationExternalPorts {
 
     fn approve_workflow_effect<'a>(
         &'a self,
-        evidence_id: &'a str,
-        key: &'a str,
-        draft_id: &'a str,
-        operation: &'a str,
-        user_id: &'a str,
-        assignment_id: &'a str,
-        expected_version: i64,
-        input_json: &'a str,
-        now: i64,
+        request: ApproveWorkflowRequest<'a>,
     ) -> Fut<'a, Effect> {
-        let effect = workflow_approve_effect(
+        let ApproveWorkflowRequest {
             evidence_id,
             key,
             draft_id,
@@ -1172,7 +1178,18 @@ impl EvaluationExternalPorts for PgEvaluationExternalPorts {
             expected_version,
             input_json,
             now,
-        );
+        } = request;
+        let effect = workflow_approve_effect(Approve {
+            evidence_id,
+            key,
+            draft_id,
+            operation,
+            user_id,
+            assignment_id,
+            expected_version,
+            input_json,
+            now,
+        });
         Box::pin(async move { Ok(effect) })
     }
 
@@ -1300,9 +1317,11 @@ fn actor(headers: &HeaderMap) -> Result<EvaluationActor, BusinessError> {
     })
 }
 
+type Configured = BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>;
+
 fn configure(
     entries: impl IntoIterator<Item = (EvaluationTarget, Arc<EvaluationPorts>)>,
-) -> Result<BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>, BusinessError> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -1731,17 +1750,8 @@ mod tests {
         ) -> Fut<'a, Option<Value>> {
             Box::pin(async move { Ok(None) })
         }
-        fn commit<'a>(
-            &'a self,
-            _: &'a EvaluationActor,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: i64,
-            result: Value,
-            _: &'a str,
-            _: Vec<Effect>,
-        ) -> Fut<'a, Value> {
+        fn commit<'a>(&'a self, request: CommitRequest<'a>) -> Fut<'a, Value> {
+            let result = request.result;
             Box::pin(async move { Ok(result) })
         }
     }
@@ -1794,15 +1804,7 @@ mod tests {
         }
         fn approve_workflow_effect<'a>(
             &'a self,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: i64,
-            _: &'a str,
-            _: i64,
+            _: ApproveWorkflowRequest<'a>,
         ) -> Fut<'a, Effect> {
             Box::pin(async move {
                 Ok(Effect::Raw {
@@ -1972,17 +1974,17 @@ mod tests {
 
     #[test]
     fn workflow_approve_effect_matches_ts_binds() {
-        let Effect::Raw { sql, binds } = workflow_approve_effect(
-            "evidence-1",
-            "key-1",
-            "draft-1",
-            "people.evaluation.compensation.approve",
-            "user-1",
-            "assign-1",
-            3,
-            "{\"expectedVersion\":3}",
-            42,
-        ) else {
+        let Effect::Raw { sql, binds } = workflow_approve_effect(Approve {
+            evidence_id: "evidence-1",
+            key: "key-1",
+            draft_id: "draft-1",
+            operation: "people.evaluation.compensation.approve",
+            user_id: "user-1",
+            assignment_id: "assign-1",
+            expected_version: 3,
+            input_json: "{\"expectedVersion\":3}",
+            now: 42,
+        }) else {
             panic!("expected raw effect");
         };
         assert_eq!(sql, SQL_WORKFLOW_APPROVE_EFFECT);

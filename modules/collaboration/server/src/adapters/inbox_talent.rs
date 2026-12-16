@@ -68,7 +68,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 
 /// Source types this delegate can prove against Talent, Marketing and
 /// Manufacturing rows.
@@ -257,7 +257,7 @@ fn storage() -> BusinessError {
 fn pivot(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
-        PgTransactionError::Persistence(error) => {
+        PgTransactionError::Persistence(_error) => {
 
             storage()
         }

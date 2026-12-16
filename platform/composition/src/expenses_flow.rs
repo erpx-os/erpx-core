@@ -44,7 +44,7 @@
 
 use erpx_people_payroll_server::public::expense_approval::ExpenseFlowPort;
 use erpx_people_payroll_server::public::expense_flow_facts::{
-    ExpenseFlowFactsActor, ExpenseFlowRouteFact, PgExpenseFlowFacts,
+    ExpenseFlowFactsActor, ExpenseFlowRouteFact, ExpenseFlowRouteRequest, PgExpenseFlowFacts,
 };
 use erpx_people_payroll_server::public::expense_route::{
     ExpensePurchaseAuthorityActor, ExpensePurchasedAccess, require_expense_purchased_history,
@@ -256,12 +256,14 @@ impl ExpenseFlowFactsPort for PgExpenseFlowFactsAdapter {
                 .facts
                 .expense_route(
                     connection,
-                    &actor,
-                    input.company,
-                    input.owner_user_id,
-                    input.excluded,
-                    input.payment,
-                    input.now,
+                    ExpenseFlowRouteRequest {
+                        actor: &actor,
+                        company: input.company,
+                        owner_user_id: input.owner_user_id,
+                        excluded: input.excluded,
+                        payment: input.payment,
+                        now: input.now,
+                    },
                 )
                 .await
             {

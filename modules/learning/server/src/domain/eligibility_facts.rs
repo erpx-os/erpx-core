@@ -740,16 +740,26 @@ pub fn benefit_consume_identity(
 /// Navigation-only continuation for the Learning detail presenter. The
 /// Benefits page and election command recheck person/window/certificate; this
 /// does not read Benefits business rows or consume a certificate.
-pub fn learning_benefit_continuation(
-    user_id: &str,
-    company_id: &str,
-    modules: &[String],
-    permissions: &[String],
-    certificate_history: Option<bool>,
-    assignment: &AssignmentRow,
-    handoff: Option<&HandoffRow>,
-    certificate: Option<&CertificateRow>,
-) -> Option<Value> {
+pub struct BenefitContinuation<'a> {
+    pub user_id: &'a str,
+    pub company_id: &'a str,
+    pub modules: &'a [String],
+    pub permissions: &'a [String],
+    pub certificate_history: Option<bool>,
+    pub assignment: &'a AssignmentRow,
+    pub handoff: Option<&'a HandoffRow>,
+    pub certificate: Option<&'a CertificateRow>,
+}
+
+pub fn learning_benefit_continuation(continuation: &BenefitContinuation<'_>) -> Option<Value> {
+    let user_id = continuation.user_id;
+    let company_id = continuation.company_id;
+    let modules = continuation.modules;
+    let permissions = continuation.permissions;
+    let certificate_history = continuation.certificate_history;
+    let assignment = continuation.assignment;
+    let handoff = continuation.handoff;
+    let certificate = continuation.certificate;
     if !modules.iter().any(|value| value == "benefits")
         || !permissions.iter().any(|value| value == "records.read")
         || certificate_history == Some(false)

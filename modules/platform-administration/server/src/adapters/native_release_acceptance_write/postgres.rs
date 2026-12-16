@@ -19,7 +19,8 @@ use crate::adapters::native_release_acceptance_read::{
     setup_sql,
 };
 use crate::adapters::native_release_acceptance_write::application::{
-    ReleaseAcceptanceWriteFuture, ReleaseAcceptanceWritePorts, authorize, bind_release_evidence,
+    CommitEvidence, ReleaseAcceptanceWriteFuture, ReleaseAcceptanceWritePorts, authorize,
+    bind_release_evidence,
     fingerprint, review_release_acceptance, revoke_release_acceptance, submit_release_acceptance,
     OP_EVIDENCE, OP_REVIEW, OP_REVOKE, OP_SUBMIT,
 };
@@ -445,14 +446,17 @@ impl ReleaseAcceptanceWritePorts for PgReleaseAcceptanceWrite<'_> {
 
     fn commit_evidence<'a>(
         &'a mut self,
-        actor: &'a ReleaseAcceptanceActor,
-        key: &'a str,
-        release_id: &'a str,
-        raw: &'a Value,
-        version: i64,
-        manifest: Value,
-        now: i64,
+        request: CommitEvidence<'a>,
     ) -> ReleaseAcceptanceWriteFuture<'a, Value> {
+        let CommitEvidence {
+            actor,
+            key,
+            release_id,
+            raw,
+            version,
+            manifest,
+            now,
+        } = request;
         Box::pin(async move {
             sqlx::query(STEP_RELEASE_VERSION_SQL)
                 .bind(version).bind(now).bind(&actor.company_id).bind(release_id)

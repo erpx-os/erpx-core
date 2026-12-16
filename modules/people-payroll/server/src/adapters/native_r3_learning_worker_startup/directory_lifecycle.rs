@@ -605,7 +605,7 @@ impl PgOwnerCommandEffects for StagedEffects {
                     .await
             }
         };
-        let (steps, output) = prepared.map_err(|error| TxErr::Business(error))?;
+        let (steps, output) = prepared.map_err(TxErr::Business)?;
         self.steps = steps;
         Ok(output)
     }
@@ -637,12 +637,12 @@ impl PgOwnerCommandEffects for StagedEffects {
                 Step::Command { kind, binds } => {
                     exec_command(connection, kind, binds)
                         .await
-                        .map_err(|error| TxErr::Business(error))?;
+                        .map_err(TxErr::Business)?;
                 }
                 Step::Sql { sql, binds } => {
                     exec_sql(connection, sql, binds)
                         .await
-                        .map_err(|error| TxErr::Business(error))?;
+                        .map_err(TxErr::Business)?;
                 }
             }
         }
@@ -780,13 +780,12 @@ fn reporting_issues(
     if position.is_none() {
         issues.push("Assign an active position.");
     }
-    if let Some(position) = position {
-        if position.company_id != person.company_id
+    if let Some(position) = position
+        && (position.company_id != person.company_id
             || (position.branch_id.is_some() && position.branch_id != person.branch_id)
-            || (position.department_id.is_some() && position.department_id != person.department_id)
-        {
-            issues.push("Position does not match staff placement.");
-        }
+            || (position.department_id.is_some() && position.department_id != person.department_id))
+    {
+        issues.push("Position does not match staff placement.");
     }
     if position.is_some_and(|row| row.is_ceo) && level_number != Some(1) {
         issues.push("The CEO must have Level 1.");
@@ -1146,7 +1145,6 @@ struct PreviewFacts {
     blockers: Vec<String>,
     legacy: Option<LegacyCase>,
     engagement: Value,
-    position: Option<Value>,
 }
 
 async fn preview_facts(
@@ -1253,7 +1251,6 @@ async fn preview_facts(
         blockers,
         legacy,
         engagement,
-        position,
         token,
     })
 }
@@ -1480,13 +1477,13 @@ async fn prepare_directory(
         // The control-DB account email read stays with the engine
         // subject check (module doc); the holding-side mismatch
         // check and both guards run here in TS order.
-        if let Some(current_user) = current.as_ref().and_then(|row| text_field(row, "user_id")) {
-            if current_user != *linked {
-                return Err(invalid(
-                    "MEMBER_LINK_INVALID",
-                    "Choose the existing company member and their verified account email.",
-                ));
-            }
+        if let Some(current_user) = current.as_ref().and_then(|row| text_field(row, "user_id"))
+            && current_user != *linked
+        {
+            return Err(invalid(
+                "MEMBER_LINK_INVALID",
+                "Choose the existing company member and their verified account email.",
+            ));
         }
         steps.push(guard_step(
             SQL_COMPANY_AUTHORITY_GUARD,
@@ -1742,22 +1739,22 @@ async fn prepare_directory(
             Bind::Int(now),
         ],
     });
-    if let Some(previous_position) = &current_position {
-        if Some(previous_position) != position_id.as_ref() {
-            let previous = roster_required(connection, identity, previous_position).await?;
-            let next = match &position_id {
-                Some(next_position) => {
-                    Some(roster_required(connection, identity, next_position).await?)
-                }
-                None => None,
-            };
-            if previous == Some(1_i64) && next.flatten() != Some(1_i64) {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "NATIVE_PEOPLE_WORKFORCE_REQUIRED",
-                    "A roster-required position exit must use the native People directory command.",
-                ));
+    if let Some(previous_position) = &current_position
+        && Some(previous_position) != position_id.as_ref()
+    {
+        let previous = roster_required(connection, identity, previous_position).await?;
+        let next = match &position_id {
+            Some(next_position) => {
+                Some(roster_required(connection, identity, next_position).await?)
             }
+            None => None,
+        };
+        if previous == Some(1_i64) && next.flatten() != Some(1_i64) {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "NATIVE_PEOPLE_WORKFORCE_REQUIRED",
+                "A roster-required position exit must use the native People directory command.",
+            ));
         }
     }
     let operation = if person_id.is_some() {

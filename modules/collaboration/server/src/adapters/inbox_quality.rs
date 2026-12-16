@@ -164,6 +164,7 @@ fn hold_workspace_not_found() -> BusinessError {
     )
 }
 
+#[cfg(test)]
 fn hold_source_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,

@@ -572,10 +572,10 @@ impl LeaveAdminCommandPort for PgLeaveAdminCommand {
                         return Ok(result);
                     }
                     date_range_check(&input)?;
-                    if let Some(timezone) = input.timezone() {
-                        if !exists_one(&mut *connection, SQL_LEAVE_ADMIN_TIMEZONE, timezone).await? {
-                            return Err(invalid("LEAVE_TIMEZONE", "Choose a valid timezone.").into());
-                        }
+                    if let Some(timezone) = input.timezone()
+                        && !exists_one(&mut *connection, SQL_LEAVE_ADMIN_TIMEZONE, timezone).await?
+                    {
+                        return Err(invalid("LEAVE_TIMEZONE", "Choose a valid timezone.").into());
                     }
                     duplicate_rule_check(&input)?;
                     let mut overlaps: Vec<(String, String, String)> = Vec::new();

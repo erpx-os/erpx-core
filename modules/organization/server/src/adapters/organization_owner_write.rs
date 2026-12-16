@@ -2187,9 +2187,7 @@ fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String>
     if version != format!("release-{fingerprint}") || version != artifact {
         return None;
     }
-    let Some(rest) = fragment.strip_prefix('(') else {
-        return None;
-    };
+    let rest = fragment.strip_prefix('(')?;
     const ENG_MARKER: &str =
         " AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ";
     let eng_idx = fragment.find(ENG_MARKER)?;
@@ -2250,7 +2248,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
         if values.is_empty() || values.len() > 64 || values.iter().any(|value| value.as_str().is_none()) {
             return None;
         }
-        let placeholders = std::iter::repeat("?").take(values.len()).collect::<Vec<_>>().join(",");
+        let placeholders = std::iter::repeat_n("?", values.len()).collect::<Vec<_>>().join(",");
         return Some(match kind {
             FRONT_ACTIVE_COMPANIES => format!(
                 "SELECT id,slug FROM organization_nodes WHERE kind='company' AND status='active' AND id IN ({placeholders})"
@@ -2636,7 +2634,7 @@ async fn ledger_caller(
 /// Only `values` are caller supplied; the SQL is always selected here.
 pub async fn execute_owner_write(
     connection: &mut PgConnection,
-    company: &CompanyId,
+    _company: &CompanyId,
     actor: &OwnerWriteActor,
     kind: &str,
     values: &[Value],

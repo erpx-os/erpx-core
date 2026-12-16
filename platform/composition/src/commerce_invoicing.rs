@@ -50,9 +50,9 @@
 //! named 409 conflicts.
 use erpx_collaboration_server::public::notification_statement::supplier_bill_notification_statement;
 use erpx_commerce_server::public::commerce_invoicing::{
-    InvoiceFromDeliveryInput, SettlementInput, invoice_fulfillment as owner_invoice_fulfillment,
-    parse_invoice_from_delivery, parse_settlement, settle_invoice as owner_settle_invoice,
-    settleable,
+    InvoiceFromDeliveryInput, SettleInvoice, SettlementInput,
+    invoice_fulfillment as owner_invoice_fulfillment, parse_invoice_from_delivery,
+    parse_settlement, settle_invoice as owner_settle_invoice, settleable,
 };
 use erpx_commerce_server::public::commerce_invoicing_http::{
     CommerceInvoicingHttpBackend, CommerceInvoicingHttpFuture, CommerceInvoicingHttpRequest,
@@ -2370,13 +2370,15 @@ async fn settle_unit(
     }
     let result = owner_settle_invoice(
         connection,
-        &company_id,
-        &user_id,
-        &invoice_id,
-        &raw,
-        &key,
-        now,
-        &payment_id,
+        SettleInvoice {
+            company_id: &company_id,
+            actor_id: &user_id,
+            invoice_id: &invoice_id,
+            raw: &raw,
+            key: &key,
+            now,
+            payment_id: &payment_id,
+        },
     )
     .await?;
     if let Some(expense) = &expense {

@@ -155,17 +155,16 @@ impl DraftReadResult {
         if self.recent.len() > MAX_RECENT || self.requests.len() > MAX_REQUESTS {
             return Err(invalid());
         }
-        if let Some(draft) = &self.draft {
-            if draft.id.is_empty()
+        if let Some(draft) = &self.draft
+            && (draft.id.is_empty()
                 || draft.company_id.is_empty()
                 || draft.owner_id.is_empty()
                 || !matches!(draft.state.as_str(), "draft" | "submitted" | "discarded")
                 || !draft.definition.is_object()
                 || !draft.base_snapshot.is_object()
-                || draft.version < 1
-            {
-                return Err(invalid());
-            }
+                || draft.version < 1)
+        {
+            return Err(invalid());
         }
         for request in &self.requests {
             request.validate()?;

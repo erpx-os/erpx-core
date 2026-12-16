@@ -183,10 +183,7 @@ pub async fn cancel_case(
     require_people_manage(actor)?;
     let input_json = format!(
         "{{\"id\":{},\"expectedVersion\":{}}}",
-        {
-            let quoted = serde_json::to_string(case_id).unwrap_or_else(|_| "\"\"".to_owned());
-            quoted
-        },
+        serde_json::to_string(case_id).unwrap_or_else(|_| "\"\"".to_owned()),
         expected_version
     );
     let hash = request_hash(actor, super::domain::OP_CANCEL, case_id, &input_json);

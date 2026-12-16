@@ -34,11 +34,13 @@ pub struct DocumentTarget {
 }
 
 /// Deterministic reader used by unit tests. Production uses the Pg reader.
+#[cfg(test)]
 pub struct ProbeDocumentRead<L, P> {
     load: L,
     postings: P,
 }
 
+#[cfg(test)]
 impl<L, P> ProbeDocumentRead<L, P>
 where
     L: Fn(&str, &DocumentQuery) -> DocumentFuture<'static, Option<DocumentRow>> + Send + Sync,
@@ -51,6 +53,7 @@ where
     }
 }
 
+#[cfg(test)]
 impl<L, P> DocumentRead for ProbeDocumentRead<L, P>
 where
     L: Fn(&str, &DocumentQuery) -> DocumentFuture<'static, Option<DocumentRow>> + Send + Sync,

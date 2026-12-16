@@ -205,13 +205,13 @@ async fn read(
             .to_owned();
         let ReadRequest { kind, values } = decode(request).await?;
         let envelope = handle(reader.as_ref(), FactsQuery { company, kind, values }).await?;
-        Ok::<_, BusinessError>(serde_json::to_value(envelope).map_err(|_| {
+        serde_json::to_value(envelope).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,
                 "ORGANIZATION_LANE24_READ_UNAVAILABLE",
                 "The native Organization evaluation read is unavailable.",
             )
-        })?)
+        })
     }
     .await;
     match result {

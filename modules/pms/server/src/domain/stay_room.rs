@@ -229,7 +229,6 @@ struct StayFacts {
     room_id: String,
     arrival: String,
     departure: String,
-    reservation_id: String,
     segments: Vec<Segment>,
 }
 
@@ -254,12 +253,6 @@ fn boolean(data: &serde_json::Value, key: &'static str) -> Result<bool, Business
         .ok_or_else(record_invalid)
 }
 
-fn integer(data: &serde_json::Value, key: &'static str) -> Result<i64, BusinessError> {
-    data.get(key)
-        .and_then(serde_json::Value::as_i64)
-        .ok_or_else(record_invalid)
-}
-
 fn object(
     data: &serde_json::Value,
 ) -> Result<&serde_json::Map<String, serde_json::Value>, BusinessError> {
@@ -273,7 +266,7 @@ fn stay_facts(record: &PmsRecord) -> Result<StayFacts, BusinessError> {
     let room_id = text(&record.data, "roomId")?;
     let arrival = text(&record.data, "arrival")?;
     let departure = text(&record.data, "departure")?;
-    let reservation_id = text(&record.data, "reservationId")?;
+    text(&record.data, "reservationId")?;
     if !matches!(
         state.as_str(),
         "reserved" | "in_house" | "checked_out" | "cancelled" | "no_show"
@@ -327,7 +320,6 @@ fn stay_facts(record: &PmsRecord) -> Result<StayFacts, BusinessError> {
         room_id,
         arrival,
         departure,
-        reservation_id,
         segments,
     })
 }

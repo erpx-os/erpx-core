@@ -94,6 +94,7 @@ where
         return Err(record_not_found().into());
     }
     let plan = plan_stay_room(actor, &facts, &normalized, now)?;
+    assert_stay_record(&facts.stay)?;
     repository
         .commit(actor, key, &request_hash, plan, now)
         .await

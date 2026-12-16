@@ -52,6 +52,7 @@ pub struct DirectoryConnectionConfig {
 /// Reviewed Directory connection configuration edit. Strict like the retained
 /// B0 Zod schema: unknown fields and out-of-range values are rejected before
 /// any owner transaction is opened.
+#[cfg(feature = "directory-ldaps")]
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DirectoryConnectionInput {
@@ -61,12 +62,15 @@ pub struct DirectoryConnectionInput {
     pub provider: DirectoryProvider,
     pub config: DirectoryConnectionConfig,
 }
+#[cfg(feature = "directory-ldaps")]
 pub fn connection_invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
+#[cfg(feature = "directory-ldaps")]
 pub fn connection_changed(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
+#[cfg(feature = "directory-ldaps")]
 impl DirectoryConnectionInput {
     pub fn validate(mut self) -> Result<Self, BusinessError> {
         self.name = self.name.trim().to_owned();

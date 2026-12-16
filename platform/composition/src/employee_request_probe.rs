@@ -18,7 +18,8 @@ use erpx_people_payroll_server::public::expense_ports::{
     PgExpenseDepartmentPort, PgExpenseIdentityPort,
 };
 use erpx_people_payroll_server::public::expense_route::{
-    SavedStepFact, resource_request_route, spending_step_candidates,
+    SavedStepFact, SpendingStepCandidatesRequest, resource_request_route,
+    spending_step_candidates,
 };
 use erpx_people_payroll_server::public::spending_users::SpendingScope;
 use erpx_people_payroll_server::public::staff_facts::staff_people;
@@ -306,12 +307,14 @@ impl<'c> EmployeeRequestAccessPorts for EmployeeRequestPortsImpl<'c> {
                 &mut *self.connection,
                 &mut PgExpenseDepartmentPort,
                 &mut PgExpenseIdentityPort,
-                &scope,
-                requester,
-                preparers,
-                &step_fact,
-                decision_user_ids,
-                erpx_platform_shared_server::public::TimestampMillis::new(self.now),
+                SpendingStepCandidatesRequest {
+                    scope: &scope,
+                    requester,
+                    preparers,
+                    step: &step_fact,
+                    decisions: decision_user_ids,
+                    now: erpx_platform_shared_server::public::TimestampMillis::new(self.now),
+                },
             )
             .await
         })

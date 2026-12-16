@@ -1090,23 +1090,23 @@ async fn apply_plan(
             .await
             .map_err(|_| biz(unavailable()))?;
     }
-    if plan.operation == OP_SUBMIT {
-        if let (Some(binding), Some(position_id)) = (&plan.binding, &plan.position_id) {
-            let args = {
-                let mut a = sqlx::postgres::PgArguments::default();
-                a.add(company.as_str()).map_err(|_| biz(unavailable()))?;
-                a.add(position_id.as_str())
-                    .map_err(|_| biz(unavailable()))?;
-                a.add(binding.package_id.as_str())
-                    .map_err(|_| biz(unavailable()))?;
-                a.add(binding.revision).map_err(|_| biz(unavailable()))?;
-                a
-            };
-            if !guard_scalar(connection, GUARD_PREPARED_PACKAGE, args).await? {
-                return Err(biz(changed(
-                    "IT has not prepared this position's access package.",
-                )));
-            }
+    if plan.operation == OP_SUBMIT
+        && let (Some(binding), Some(position_id)) = (&plan.binding, &plan.position_id)
+    {
+        let args = {
+            let mut a = sqlx::postgres::PgArguments::default();
+            a.add(company.as_str()).map_err(|_| biz(unavailable()))?;
+            a.add(position_id.as_str())
+                .map_err(|_| biz(unavailable()))?;
+            a.add(binding.package_id.as_str())
+                .map_err(|_| biz(unavailable()))?;
+            a.add(binding.revision).map_err(|_| biz(unavailable()))?;
+            a
+        };
+        if !guard_scalar(connection, GUARD_PREPARED_PACKAGE, args).await? {
+            return Err(biz(changed(
+                "IT has not prepared this position's access package.",
+            )));
         }
     }
     sqlx::query(sqlx::AssertSqlSafe(STMT6_DEPARTURE))

@@ -1,20 +1,3 @@
-//! sqlx execution for the native R3 expenses reads. This is the only layer
-//! in this slice that touches PostgreSQL. Every statement is the exact
-//! People-owned registry literal (`native_read_sql`) the retired TypeScript
-//! adapters planned, renumbered from `?` to `$n` and bound in the retired
-//! order; cross-owner facts (approval views, payers, staff, purchase) arrive
-//! through `ExpenseCrossPorts`.
-//!
-//! Census of the retired `GET /expenses/{...path}` handler:
-//! - `[]` → `listExpenses` + `expenseOptions` (implemented below);
-//! - `[{id}]` → `expenseDetail` bundle (implemented below);
-//! - `[{id}, "ai"]` → `readExpenseAiStatus` (implemented below);
-//! - anything else → 404 `NOT_FOUND` "Expense route not found." (domain).
-//! `POST /expenses/preview` → `previewExpense` (native in application.rs;
-//! its `staff` / `route` ports are the Pg ports below). Legacy draft
-//! decoration's department blocker is the Pg department port below.
-//! Every `POST /expenses/{...path}` branch is a write and stays with the
-//! retired TypeScript handlers behind `ExpenseCommandPort` / AI request.
 
 use super::application::{
     AiStatusFacts, ExpenseAiPort, ExpenseCrossPorts, ExpenseDepartmentPort, ExpenseOptionsPort,
@@ -30,8 +13,8 @@ use super::domain::{
 #[allow(unused_imports)]
 use crate::adapters::expense_ports::PgExpenseDepartmentPort;
 use crate::adapters::expense_route::{
-    ExpenseDepartmentPort as RouteExpenseDepartmentPort, ExpensePurchasedAccess, RouteStepFact,
-    SpendingKind, expense_purchased_access, expense_route,
+    ExpenseDepartmentPort as RouteExpenseDepartmentPort, ExpensePurchasedAccess, ExpenseRouteRequest,
+    RouteStepFact, SpendingKind, expense_purchased_access, expense_route,
 };
 use crate::adapters::native_read_sql as rd;
 use crate::adapters::staff_facts::{StaffPersonFact, staff_people};
@@ -311,8 +294,7 @@ async fn can_read(
         vstr(row, "created_by"),
         vstr(row, "approved_by"),
     ]
-    .iter()
-    .any(|value| *value == Some(user))
+    .contains(&Some(user))
     {
         return Ok(true);
     }
@@ -1018,12 +1000,14 @@ impl ExpensePreviewRoutePort for PgExpensePreviewRoute {
                         let route = expense_route(
                             connection,
                             &mut department,
-                            &actor.company_id,
-                            &claimant,
-                            &preparers,
-                            false,
-                            kind,
-                            TimestampMillis::new(now_ms()),
+                            ExpenseRouteRequest {
+                                company_id: &actor.company_id,
+                                user_id: &claimant,
+                                excluded: &preparers,
+                                department_only: false,
+                                kind,
+                                now: TimestampMillis::new(now_ms()),
+                            },
                         )
                         .await?;
                         let ids: Vec<String> = route

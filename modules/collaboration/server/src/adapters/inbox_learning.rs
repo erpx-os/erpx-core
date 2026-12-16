@@ -53,7 +53,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 
 /// Source types this delegate can prove against Learning and Benefits rows.
 pub fn is_learning_inbox_target(source_type: &str) -> bool {

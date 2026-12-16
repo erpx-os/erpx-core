@@ -11,7 +11,7 @@ use crate::application::followups::{
 };
 use crate::domain::followups::{
     FollowupAction, FollowupActor, FollowupOrder, FollowupReceiptSnapshot, FollowupSource,
-    access_changed, not_found, owner_changed, readback_invalid, source_changed, source_not_found,
+    access_changed, owner_changed, readback_invalid, source_changed, source_not_found,
     version_conflict,
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;

@@ -432,8 +432,7 @@ pub async fn revoke_expense_payment_slip<P: ExpensePaymentSavePorts>(
     }
     ports
         .apply_slip_removal_effects(connection, actor, attachment_id, link.as_ref(), now)
-        .await
-        .map_err(PgTransactionError::from)?;
+        .await?;
 
     let stmt = statement("pp_expense_payments_stmt_2")
         .expect("expense payments stmt 2 must be registered");
@@ -458,7 +457,8 @@ mod tests {
     use super::fixture;
     use super::*;
     use crate::adapters::expense_payment::{
-        ExpensePaymentPorts, PreparedExpensePaymentEvidence, PreparedExpensePaymentSettlement,
+        ExpenseInvoiceSettlementRequest, ExpensePaymentPorts, PreparedExpensePaymentEvidence,
+        PreparedExpensePaymentSettlement,
     };
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, load_migrations, migrate_database,
@@ -607,12 +607,7 @@ mod tests {
         fn prepare_invoice_settlement<'a>(
             &'a self,
             _c: &'a mut PgConnection,
-            _actor: &'a ExpensePurchaseAuthorityActor,
-            _invoice_id: &'a str,
-            _invoice_version: i64,
-            _expense: &'a ExpenseRow,
-            _input: &'a crate::adapters::expense_payment::ExpensePaymentConfirmInput,
-            _key: &'a str,
+            _request: ExpenseInvoiceSettlementRequest<'a>,
         ) -> PgWorkFuture<'a, PreparedExpensePaymentSettlement, BusinessError> {
             Box::pin(async move { Err(port_unavailable().into()) })
         }

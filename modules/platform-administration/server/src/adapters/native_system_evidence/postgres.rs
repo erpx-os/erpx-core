@@ -10,12 +10,12 @@
 //! owner version without a prepared binding.
 
 use crate::adapters::native_system_evidence::application::{
-    SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa, authorize_permission,
-    bind_system_evidence, fingerprint,
+    EvidencePrepare, SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa,
+    authorize_permission, bind_system_evidence, fingerprint,
 };
 use crate::adapters::native_system_evidence::domain::{
-    RECEIPT_INSERT_SQL, RECEIPT_SELECT_SQL, SystemEvidenceActor, SystemEvidenceInput,
-    SystemEvidenceTarget, idempotency_conflict,
+    RECEIPT_INSERT_SQL, RECEIPT_SELECT_SQL, SystemEvidenceActor, SystemEvidenceTarget,
+    idempotency_conflict,
 };
 use crate::adapters::native_system_evidence::files::{
     FilesPrepareRequest, SystemEvidenceFilesPrepare, UnavailableFilesPrepare,
@@ -138,15 +138,17 @@ impl SystemEvidencePorts for PgSystemEvidenceBind<'_> {
 
     fn prepare<'a>(
         &'a mut self,
-        actor: &'a SystemEvidenceActor,
-        target: SystemEvidenceTarget,
-        id: &'a str,
-        input: &'a SystemEvidenceInput,
-        version: i64,
-        _purpose: &'a str,
-        _binding_id: &'a str,
-        key: &'a str,
+        request: EvidencePrepare<'a>,
     ) -> SystemEvidenceFuture<'a, Value> {
+        let EvidencePrepare {
+            actor,
+            target,
+            id,
+            input,
+            version,
+            key,
+            ..
+        } = request;
         let request = FilesPrepareRequest::new(actor, target, id, input, version, key);
         let port = self.prepare_port.clone();
         Box::pin(async move { port.prepare(&mut *self.connection, &request).await })
@@ -228,7 +230,7 @@ pub async fn bind_system_evidence_on_pool(
     key: &str,
     now: i64,
 ) -> Result<Value, BusinessError> {
-    bind_system_evidence_on_pool_with_prepare(
+    bind_system_evidence_on_pool_with_prepare(SystemEvidenceBindOnPool {
         pool,
         actor,
         target,
@@ -236,23 +238,37 @@ pub async fn bind_system_evidence_on_pool(
         raw,
         key,
         now,
-        Arc::new(UnavailableFilesPrepare),
-    )
+        prepare_port: Arc::new(UnavailableFilesPrepare),
+    })
     .await
+}
+
+pub struct SystemEvidenceBindOnPool<'a> {
+    pub pool: DatabasePool,
+    pub actor: SystemEvidenceActor,
+    pub target: SystemEvidenceTarget,
+    pub id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub now: i64,
+    pub prepare_port: Arc<dyn SystemEvidenceFilesPrepare>,
 }
 
 /// Run one bind with the composition files-prepare port wired on the
 /// transaction connection.
 pub async fn bind_system_evidence_on_pool_with_prepare(
-    pool: DatabasePool,
-    actor: SystemEvidenceActor,
-    target: SystemEvidenceTarget,
-    id: &str,
-    raw: &Value,
-    key: &str,
-    now: i64,
-    prepare_port: Arc<dyn SystemEvidenceFilesPrepare>,
+    args: SystemEvidenceBindOnPool<'_>,
 ) -> Result<Value, BusinessError> {
+    let SystemEvidenceBindOnPool {
+        pool,
+        actor,
+        target,
+        id,
+        raw,
+        key,
+        now,
+        prepare_port,
+    } = args;
     let unit = PgUnitOfWork::new(pool);
     let id = id.to_owned();
     let raw = raw.clone();

@@ -676,7 +676,7 @@ async fn policy_rule<R: LeaveCommandRepository>(
     let (Some(policy), Some(leave_type)) = (policy_version_id, leave_type_id) else {
         return Ok(None);
     };
-    Ok(repository.evidence_policy_rule(policy, leave_type).await?)
+    repository.evidence_policy_rule(policy, leave_type).await
 }
 
 fn snapshot_json(policy: &LeaveEvidencePolicy) -> Result<Option<String>, BusinessError> {
@@ -685,31 +685,47 @@ fn snapshot_json(policy: &LeaveEvidencePolicy) -> Result<Option<String>, Busines
         .map_err(|_| request_invalid())
 }
 
-pub async fn create_leave<R, S, A, E>(
-    actor: &WorkforceCommandActor,
-    raw: &Value,
-    key: &CommandKey,
-    repository: &mut R,
-    staff: &mut S,
-    route: &mut impl LeaveRoutePort,
-    approval: &mut A,
-    evidence: &mut E,
-    now: TimestampMillis,
+pub struct CreateLeave<'a, R, S, P, A, E> {
+    pub actor: &'a WorkforceCommandActor,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub repository: &'a mut R,
+    pub staff: &'a mut S,
+    pub route: &'a mut P,
+    pub approval: &'a mut A,
+    pub evidence: &'a mut E,
+    pub now: TimestampMillis,
+}
+
+pub async fn create_leave<R, S, P, A, E>(
+    input: CreateLeave<'_, R, S, P, A, E>,
 ) -> Result<LeaveWriteResult, R::Error>
 where
     R: LeaveCommandRepository,
     S: LeaveStaffPort,
+    P: LeaveRoutePort,
     A: LeaveApprovalPort,
     E: LeaveEvidencePort,
     R::Error: From<BusinessError>,
 {
+    let CreateLeave {
+        actor,
+        raw,
+        key,
+        repository,
+        staff,
+        route,
+        approval,
+        evidence,
+        now,
+    } = input;
     require_self_service(actor, now)?;
     let input = LeaveCreateInput::parse(raw)?;
     let id = format!("leave-{}", key.as_str());
     let operation = LEAVE_CREATE_OPERATION;
     let (request_hash, prior) = prepared(actor, repository, key, operation, &id, raw).await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let staff_facts = staff
         .active_staff(
@@ -863,25 +879,42 @@ where
     Ok(result)
 }
 
-pub async fn save_or_submit_leave<R, S, A, E>(
-    actor: &WorkforceCommandActor,
-    id: &str,
-    raw: &Value,
-    key: &CommandKey,
-    repository: &mut R,
-    staff: &mut S,
-    route: &mut impl LeaveRoutePort,
-    approval: &mut A,
-    evidence: &mut E,
-    now: TimestampMillis,
+pub struct SaveLeave<'a, R, S, P, A, E> {
+    pub actor: &'a WorkforceCommandActor,
+    pub id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub repository: &'a mut R,
+    pub staff: &'a mut S,
+    pub route: &'a mut P,
+    pub approval: &'a mut A,
+    pub evidence: &'a mut E,
+    pub now: TimestampMillis,
+}
+
+pub async fn save_or_submit_leave<R, S, P, A, E>(
+    input: SaveLeave<'_, R, S, P, A, E>,
 ) -> Result<LeaveWriteResult, R::Error>
 where
     R: LeaveCommandRepository,
     S: LeaveStaffPort,
+    P: LeaveRoutePort,
     A: LeaveApprovalPort,
     E: LeaveEvidencePort,
     R::Error: From<BusinessError>,
 {
+    let SaveLeave {
+        actor,
+        id,
+        raw,
+        key,
+        repository,
+        staff,
+        route,
+        approval,
+        evidence,
+        now,
+    } = input;
     require_self_service(actor, now)?;
     let input = LeaveDraftInput::parse(raw)?;
     let operation = if input.save_only {
@@ -891,7 +924,7 @@ where
     };
     let (request_hash, prior) = prepared(actor, repository, key, operation, id, raw).await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let row = repository
         .leave_row(
@@ -1044,16 +1077,20 @@ where
     Ok(result)
 }
 
+pub struct DecideLeave<'a, R, A, E> {
+    pub actor: &'a WorkforceCommandActor,
+    pub id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub approve: bool,
+    pub repository: &'a mut R,
+    pub approval: &'a mut A,
+    pub evidence: &'a mut E,
+    pub now: TimestampMillis,
+}
+
 pub async fn decide_leave<R, A, E>(
-    actor: &WorkforceCommandActor,
-    id: &str,
-    raw: &Value,
-    key: &CommandKey,
-    approve: bool,
-    repository: &mut R,
-    approval: &mut A,
-    evidence: &mut E,
-    now: TimestampMillis,
+    input: DecideLeave<'_, R, A, E>,
 ) -> Result<LeaveWriteResult, R::Error>
 where
     R: LeaveCommandRepository,
@@ -1061,6 +1098,17 @@ where
     E: LeaveEvidencePort,
     R::Error: From<BusinessError>,
 {
+    let DecideLeave {
+        actor,
+        id,
+        raw,
+        key,
+        approve,
+        repository,
+        approval,
+        evidence,
+        now,
+    } = input;
     require_decision(actor, now)?;
     let input = LeaveDecisionInput::parse(raw)?;
     let operation = if approve {
@@ -1070,7 +1118,7 @@ where
     };
     let (request_hash, prior) = prepared(actor, repository, key, operation, id, raw).await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let row = repository
         .leave_row_for_update(&actor.company_id, id)
@@ -1216,35 +1264,59 @@ where
     Ok(result)
 }
 
-pub async fn transition_leave<R, A, E>(
-    actor: &WorkforceCommandActor,
-    id: &str,
-    raw: &Value,
-    key: &CommandKey,
-    repository: &mut R,
-    route: &mut impl LeaveRoutePort,
-    approval: &mut A,
-    evidence: &mut E,
-    now: TimestampMillis,
+pub struct TransitionLeave<'a, R, P, A, E> {
+    pub actor: &'a WorkforceCommandActor,
+    pub id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub repository: &'a mut R,
+    pub route: &'a mut P,
+    pub approval: &'a mut A,
+    pub evidence: &'a mut E,
+    pub now: TimestampMillis,
+}
+
+pub async fn transition_leave<R, P, A, E>(
+    input: TransitionLeave<'_, R, P, A, E>,
 ) -> Result<LeaveWriteResult, R::Error>
 where
     R: LeaveCommandRepository,
+    P: LeaveRoutePort,
     A: LeaveApprovalPort,
     E: LeaveEvidencePort,
     R::Error: From<BusinessError>,
 {
+    let TransitionLeave {
+        actor,
+        id,
+        raw,
+        key,
+        repository,
+        route,
+        approval,
+        evidence,
+        now,
+    } = input;
     let input = LeaveLifecycleInput::parse(raw)?;
     if input.action == LeaveLifecycleAction::Reject {
-        return decide_leave(
-            actor, id, raw, key, false, repository, approval, evidence, now,
-        )
+        return decide_leave(DecideLeave {
+            actor,
+            id,
+            raw,
+            key,
+            approve: false,
+            repository,
+            approval,
+            evidence,
+            now,
+        })
         .await;
     }
     require_self_service(actor, now)?;
     let operation = LEAVE_CANCELLATION_OPERATION;
     let (request_hash, prior) = prepared(actor, repository, key, operation, id, raw).await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let row = repository
         .leave_row(
@@ -1374,21 +1446,35 @@ where
     Ok(result)
 }
 
+pub struct DecideCancellation<'a, R, A> {
+    pub actor: &'a WorkforceCommandActor,
+    pub id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub approve: bool,
+    pub repository: &'a mut R,
+    pub approval: &'a mut A,
+    pub now: TimestampMillis,
+}
+
 pub async fn decide_leave_cancellation<R, A>(
-    actor: &WorkforceCommandActor,
-    id: &str,
-    raw: &Value,
-    key: &CommandKey,
-    approve: bool,
-    repository: &mut R,
-    approval: &mut A,
-    now: TimestampMillis,
+    input: DecideCancellation<'_, R, A>,
 ) -> Result<LeaveWriteResult, R::Error>
 where
     R: LeaveCommandRepository,
     A: LeaveApprovalPort,
     R::Error: From<BusinessError>,
 {
+    let DecideCancellation {
+        actor,
+        id,
+        raw,
+        key,
+        approve,
+        repository,
+        approval,
+        now,
+    } = input;
     require_decision(actor, now)?;
     let input = LeaveDecisionInput::parse(raw)?;
     let operation = if approve {
@@ -1398,7 +1484,7 @@ where
     };
     let (request_hash, prior) = prepared(actor, repository, key, operation, id, raw).await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let row = repository
         .leave_row_for_cancellation(&actor.company_id, id)

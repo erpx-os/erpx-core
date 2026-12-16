@@ -148,8 +148,10 @@ impl HirePayGroupsPorts {
     }
 }
 
+type Targets = BTreeMap<(String, String), (Target, Arc<HirePayGroupsPorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (Target, Arc<HirePayGroupsPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -190,7 +192,7 @@ fn respond(code: StatusCode, data: Value) -> Response {
     response
 }
 
-fn unique<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -244,7 +246,7 @@ fn actor(headers: &HeaderMap) -> Result<Actor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (Target, Arc<HirePayGroupsPorts>)>,
-) -> Result<BTreeMap<(String, String), (Target, Arc<HirePayGroupsPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -295,10 +297,8 @@ fn ports_for<'a>(
 }
 
 fn check_origin(headers: &HeaderMap, expected: &str) -> Result<(), BusinessError> {
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != expected {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)? && origin != expected {
+        return Err(origin_forbidden());
     }
     Ok(())
 }
@@ -354,7 +354,7 @@ async fn get_workspace(
         if !valid_id(&id) {
             return Err(invalid("VALIDATION_FAILED", "Invalid hire handoff."));
         }
-        Ok::<_, BusinessError>(ports.workspace.workspace(&who, &id).await?)
+        ports.workspace.workspace(&who, &id).await
     }
     .await;
     match result {

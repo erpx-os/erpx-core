@@ -209,6 +209,7 @@ pub fn official_law_url(value: &str) -> Result<String, BusinessError> {
 
 /// Gregorian civil-from-days (Hinnant's algorithm), returning
 /// `(year, month, day)` for a count of days since 1970-01-01.
+#[cfg(test)]
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -224,6 +225,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 /// Retained `bangkokSourceCheckDate`: the Bangkok (UTC+7) calendar date of
 /// `now` in epoch milliseconds, or `None` before 06:00 Bangkok time.
+#[cfg(test)]
 pub fn bangkok_source_check_date(now_ms: i64) -> Option<String> {
     let local_ms = now_ms.checked_add(7 * 3_600_000)?;
     let days = local_ms.div_euclid(86_400_000);

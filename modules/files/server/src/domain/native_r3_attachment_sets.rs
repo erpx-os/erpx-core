@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::BusinessError;
 
 use crate::domain::attachment_command::valid_command_key;
 use crate::domain::attachment_read::{
@@ -49,42 +49,12 @@ pub const MAX_EXPECTED_VERSION: i64 = 9_007_199_254_740_991;
 // errors: exact retained codes and messages
 // ---------------------------------------------------------------------------
 
-pub(crate) fn missing() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
-}
-
 pub(crate) fn malformed() -> BusinessError {
     BusinessError::invalid("ATTACHMENT_REQUEST_INVALID", "Review the file request.")
 }
 
-pub(crate) fn configuration_invalid() -> BusinessError {
-    BusinessError::invalid(
-        "FILES_ATTACHMENT_SETS_ROUTE_CONFIG_INVALID",
-        "Use exact distinct registered Holding targets.",
-    )
-}
-
 pub(crate) fn validation_failed() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Invalid file set.")
-}
-
-pub(crate) fn command_key_required() -> BusinessError {
-    BusinessError::invalid(
-        "COMMAND_KEY_REQUIRED",
-        "A valid Idempotency-Key is required.",
-    )
-}
-
-pub(crate) fn origin_forbidden() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Forbidden,
-        "ORIGIN_FORBIDDEN",
-        "Use the application origin.",
-    )
-}
-
-pub(crate) fn json_body_limit() -> BusinessError {
-    BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
 }
 
 fn target_required() -> BusinessError {
@@ -415,10 +385,5 @@ mod tests {
         assert!(valid_key("command-key-1"));
         assert!(!valid_key("short"));
         assert!(!valid_key("bad key!"));
-        assert_eq!(
-            command_key_required().message,
-            "A valid Idempotency-Key is required."
-        );
-        assert_eq!(origin_forbidden().message, "Use the application origin.");
     }
 }

@@ -92,15 +92,15 @@ impl SystemEvidencePorts for FakePorts {
     }
     fn prepare<'a>(
         &'a mut self,
-        _actor: &'a SystemEvidenceActor,
-        _target: SystemEvidenceTarget,
-        _id: &'a str,
-        _input: &'a SystemEvidenceInput,
-        version: i64,
-        purpose: &'a str,
-        binding_id: &'a str,
-        key: &'a str,
+        request: EvidencePrepare<'a>,
     ) -> SystemEvidenceFuture<'a, Value> {
+        let EvidencePrepare {
+            version,
+            purpose,
+            binding_id,
+            key,
+            ..
+        } = request;
         self.calls.lock().unwrap().push("prepare".into());
         self.prepared.lock().unwrap().push((
             purpose.to_owned(),

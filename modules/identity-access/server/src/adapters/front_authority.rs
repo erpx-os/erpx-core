@@ -24,7 +24,7 @@ use crate::adapters::account_work_roles::{
     RetainedAccountWorkSelection,
 };
 use crate::adapters::authorized_work::HoldingWorkSourcePreparation;
-use crate::adapters::holding_work_context::{HoldingAccountWorkScope, HoldingWorkContextInspector};
+use crate::adapters::holding_work_context::HoldingAccountWorkScope;
 use crate::adapters::native_r3_account_quick_access_postgres::{
     preference_audience, PgQuickAccessAccess, PgQuickAccessSession, QuickAccessHoldingEntry,
     QuickAccessVerifiedSession, QuickAccessWorkSources, QUICK_ACCESS_COMPANY_IDS_SQL,
@@ -93,14 +93,6 @@ fn changed() -> BusinessError {
         FailureKind::Conflict,
         "WORK_CONTEXT_CHANGED",
         "Your access or work role changed. Review and choose again.",
-    )
-}
-
-fn session_revoked() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unauthenticated,
-        "SESSION_REVOKED",
-        "Sign in again to edit your account.",
     )
 }
 

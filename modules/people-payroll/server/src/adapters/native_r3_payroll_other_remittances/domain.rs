@@ -1382,11 +1382,11 @@ pub fn references_unchanged(
         let mut accounts = refs.accounts.clone();
         if let Some(bank) = bank {
             for row in accounts.iter_mut() {
-                if text_field(row, "id") == bank {
-                    if let Value::Object(map) = row {
-                        for field in ["control_kind", "is_control", "version", "updated_at"] {
-                            map.remove(field);
-                        }
+                if text_field(row, "id") == bank
+                    && let Value::Object(map) = row
+                {
+                    for field in ["control_kind", "is_control", "version", "updated_at"] {
+                        map.remove(field);
                     }
                 }
             }

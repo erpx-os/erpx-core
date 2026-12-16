@@ -113,18 +113,30 @@ async fn receipt(
     }
 }
 
-async fn write_receipt(
-    c: &mut PgConnection,
-    key: &str,
-    actor_id: &str,
-    company_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    record_id: &str,
-    request_hash: &str,
-    result: &Value,
+struct ReceiptWrite<'a> {
+    key: &'a str,
+    actor_id: &'a str,
+    company_id: &'a str,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a Value,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn write_receipt(c: &mut PgConnection, w: ReceiptWrite<'_>) -> Result<(), Error> {
+    let ReceiptWrite {
+        key,
+        actor_id,
+        company_id,
+        branch_id,
+        department_id,
+        record_id,
+        request_hash,
+        result,
+        now,
+    } = w;
     let authority = json!({"companyId": company_id, "branchId": branch_id, "departmentId": department_id});
     let rows = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) \
@@ -384,15 +396,17 @@ pub async fn change_order_reservation(
     let result = json!({"id": order_id, "version": input.expected_version + 1});
     write_receipt(
         c,
-        key,
-        actor_id,
-        company_id,
-        order_branch.as_deref(),
-        order_department.as_deref(),
-        order_id,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            actor_id,
+            company_id,
+            branch_id: order_branch.as_deref(),
+            department_id: order_department.as_deref(),
+            record_id: order_id,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)

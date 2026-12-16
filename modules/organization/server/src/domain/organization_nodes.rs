@@ -1029,13 +1029,15 @@ pub fn channel_visible(
 /// Model of the retained relocation evidence digest. The adapter serialises
 /// the same ordered object; this helper keeps the expected input shape near
 /// the rules.
+pub type RelocationHead = (i64, Option<String>, Option<String>, Option<i64>);
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RelocationSnapshot {
     pub engagements: Vec<(String, i64, String)>,
     pub positions: Vec<(String, i64)>,
     pub assignments: Vec<(String, i64)>,
     pub rules: Vec<(String, i64)>,
-    pub head: Option<(i64, Option<String>, Option<String>, Option<i64>)>,
+    pub head: Option<RelocationHead>,
     pub legacy_head: Option<(i64, String)>,
     pub flow: Option<(String, i64, Option<String>)>,
 }

@@ -34,7 +34,8 @@ mod postgres;
 
 pub use application::{
     LearningWorkerStartupEnginePort, LearningWorkerStartupFuture, LearningWorkerStartupStorePort,
-    WsAccess, WsAccount, WsBackend, WsConsumer, WsEngagement, WsManager, WsNode, WsPerson,
+    WsAccess, WsAccount, WsBackend, WsConsumer, WsDirectoryRequest, WsEngagement, WsManager,
+    WsNode, WsPerson,
     WsPlacement, WsPolicy, WsPosition, WsPurpose, WsSource, WsState, ws_policy,
 };
 pub use domain::{

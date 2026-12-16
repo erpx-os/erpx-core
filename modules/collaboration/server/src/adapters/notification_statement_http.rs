@@ -1,6 +1,6 @@
 //! Native notification statement HTTP ingress for caller-owned transactions.
 use crate::adapters::notification_statement::{
-    NotificationStatement, NotificationStatementInput, notification_statement,
+    NotificationStatement, NotificationStatementInput,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,

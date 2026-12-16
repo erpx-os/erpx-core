@@ -190,7 +190,7 @@ async fn verify_audience_session(
 
 async fn verify_direct_session(
     connection: &mut PgConnection,
-    request: &PortalSessionReadRequest<'_>,
+    _request: &PortalSessionReadRequest<'_>,
     stored: &str,
     now: i64,
 ) -> Result<Option<PortalSessionProof>, PgTransactionError<BusinessError>> {

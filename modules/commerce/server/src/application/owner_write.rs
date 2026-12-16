@@ -1,7 +1,7 @@
 //! Native Commerce owner-write executor use case.
 //! The caller owns one serializable Holding transaction; the owner adapter
 //! holds all SQL. Receipt/audit/outbox are written in the same unit.
-use crate::domain::owner_write::{OWNER_WRITE_OPERATION, OwnerWrite, invalid, parse_owner_write};
+use crate::domain::owner_write::{OWNER_WRITE_OPERATION, OwnerWrite, parse_owner_write};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
 use serde_json::Value;
 use sqlx::PgConnection;

@@ -268,13 +268,6 @@ impl leave_gate::InnerPort for LeaveInner {
     }
 }
 
-/// Gated leave administration: retained purchase legs (`PgPurchase`,
-/// legs 1-2) + operations company authority (leg 3, composition port)
-/// + ungated inner read (leg 4), in TS order via
-/// [`leave_gate::gated_administration`]. Composition passes this as
-/// `CrossPorts::leave_administration` with its authority port
-/// (`require_leave_policy` at `leave.policy.manage`); until then the
-/// `leave`/`calendars` topics fail closed 503.
 pub struct PgGatedLeaveAdministration {
     purchase: Option<PgPurchase>,
     authority: Arc<dyn leave_gate::AuthorityPort>,
@@ -370,7 +363,7 @@ fn holding_required() -> BusinessError {
     )
 }
 
-fn template_holding<'a>(actor: &'a dom::HrSettingsActor) -> Result<&'a str, BusinessError> {
+fn template_holding(actor: &dom::HrSettingsActor) -> Result<&str, BusinessError> {
     actor.holding_id.as_deref().ok_or_else(holding_required)
 }
 

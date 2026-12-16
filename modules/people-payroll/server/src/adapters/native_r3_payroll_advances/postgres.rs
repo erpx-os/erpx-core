@@ -6,12 +6,13 @@
 //! statements), each closing with the workflow ledger.
 
 use super::application::{
-    AdvanceFuture, AdvanceReads, AdvanceUnit, decision_evidence, key_invalid, request_evidence,
+    AdvanceFuture, AdvanceReads, AdvanceUnit, DecisionCommit, RequestCommit, decision_evidence,
+    key_invalid, request_evidence,
 };
 use super::domain::{
-    AdvanceActor, AdvanceRow, Bind, DecisionInput, DecisionResult, EngagementRow, OP_REQUEST,
-    Repayment, RequestInput, RequestResult, Stmt, decide_operation, decision_input_json,
-    request_hash, request_input_json, unavailable, valid_id,
+    AdvanceActor, AdvanceRow, Bind, DecisionResult, EngagementRow, OP_REQUEST, RequestResult,
+    Stmt, decide_operation, decision_input_json, request_hash, request_input_json, unavailable,
+    valid_id,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -285,19 +286,15 @@ impl AdvanceUnit for PgAdvances {
 
     fn commit_request<'a>(
         &'a self,
-        actor: &'a AdvanceActor,
-        engagement: &'a EngagementRow,
-        input: &'a RequestInput,
-        amount_minor: i64,
-        notice: &'a [Stmt],
-        key: &'a str,
-        now_ms: i64,
+        commit: &'a RequestCommit<'a>,
     ) -> AdvanceFuture<'a, RequestResult> {
-        let actor = actor.clone();
-        let engagement = engagement.clone();
-        let input = input.clone();
-        let notice = notice.to_vec();
-        let key = key.to_owned();
+        let actor = commit.actor.clone();
+        let engagement = commit.engagement.clone();
+        let input = commit.input.clone();
+        let amount_minor = commit.amount_minor;
+        let notice = commit.notice.to_vec();
+        let key = commit.key.to_owned();
+        let now_ms = commit.now_ms;
         let unit = self.unit();
         Box::pin(async move {
             key_gate(&key)?;
@@ -383,17 +380,19 @@ impl AdvanceUnit for PgAdvances {
                     }
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_REQUEST,
-                        "hr_payroll_advances",
-                        "people-payroll-advance",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "pending",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_REQUEST,
+                            record_type: "hr_payroll_advances",
+                            audit_stem: "people-payroll-advance",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "pending",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -406,21 +405,15 @@ impl AdvanceUnit for PgAdvances {
 
     fn commit_decide<'a>(
         &'a self,
-        actor: &'a AdvanceActor,
-        advance_id: &'a str,
-        input: &'a DecisionInput,
-        _row: &'a AdvanceRow,
-        repayments: &'a [Repayment],
-        notice: &'a [Stmt],
-        key: &'a str,
-        now_ms: i64,
+        commit: &'a DecisionCommit<'a>,
     ) -> AdvanceFuture<'a, DecisionResult> {
-        let actor = actor.clone();
-        let advance_id = advance_id.to_owned();
-        let input = input.clone();
-        let repayments = repayments.to_vec();
-        let notice = notice.to_vec();
-        let key = key.to_owned();
+        let actor = commit.actor.clone();
+        let advance_id = commit.advance_id.to_owned();
+        let input = commit.input.clone();
+        let repayments = commit.repayments.to_vec();
+        let notice = commit.notice.to_vec();
+        let key = commit.key.to_owned();
+        let now_ms = commit.now_ms;
         let unit = self.unit();
         Box::pin(async move {
             key_gate(&key)?;
@@ -523,17 +516,19 @@ impl AdvanceUnit for PgAdvances {
                     }
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        &operation,
-                        "hr_payroll_advances",
-                        "people-payroll-advance",
-                        &result.id,
-                        result.version,
-                        &result,
-                        &result.status.clone(),
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            actor: &actor,
+                            key: &key,
+                            operation: &operation,
+                            record_type: "hr_payroll_advances",
+                            audit_stem: "people-payroll-advance",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: &result.status.clone(),
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -545,20 +540,37 @@ impl AdvanceUnit for PgAdvances {
     }
 }
 
+struct Ledger<'a, T: serde::Serialize> {
+    actor: &'a AdvanceActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
-    actor: &AdvanceActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    ledger: Ledger<'_, T>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        actor,
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = ledger;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,

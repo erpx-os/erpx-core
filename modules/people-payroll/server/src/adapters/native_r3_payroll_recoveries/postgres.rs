@@ -9,11 +9,14 @@
 //! lifecycle-writes slice. Guard failures roll the unit back and
 //! surface the mapped domain error (see lane report).
 
-use super::application::{RecognizePlan, RecoveryFuture, RecoveryReads, RecoveryUnit, RequestPlan};
+use super::application::{
+    ConsentCommit, RecognizeCommit, RecoveryFuture, RecoveryReads, RecoveryUnit, RequestPlan,
+    ReviewCommit,
+};
 use super::domain::{
-    Bind, ConsentInput, ConsentResult, EmployeeRow, MappingRow, OP_CONSENT, OP_RECOGNIZE,
-    OP_REQUEST, OP_REVIEW, OriginRow, POLICY_JSON, PaidRow, RecognizeInput, RecognizeResult,
-    RecoveryActor, RecoveryRow, RequestInput, RequestResult, ReviewInput, ReviewResult, SlipRow,
+    Bind, ConsentResult, EmployeeRow, MappingRow, OP_CONSENT, OP_RECOGNIZE, OP_REQUEST, OP_REVIEW,
+    OriginRow, POLICY_JSON, PaidRow, RecognizeResult, RecoveryActor, RecoveryRow, RequestInput,
+    RequestResult, ReviewResult, SlipRow,
     Stmt, consent_input_json, grant_revoked, invalid, period_offset, recognize_input_json,
     recovery_changed, request_event_json, request_hash, review_input_json, sha256_hex, unavailable,
     valid_commit_key, valid_id,
@@ -571,16 +574,28 @@ async fn advisory_lock(connection: &mut sqlx::PgConnection, name: &str) -> Resul
     Ok(())
 }
 
+struct EventStmt<'a> {
+    key: &'a str,
+    recovery_id: &'a str,
+    version: i64,
+    action: &'a str,
+    evidence_json: &'a str,
+    now_ms: i64,
+}
+
 async fn event_stmt(
     connection: &mut sqlx::PgConnection,
     actor: &RecoveryActor,
-    key: &str,
-    recovery_id: &str,
-    version: i64,
-    action: &str,
-    evidence_json: &str,
-    now_ms: i64,
+    event: &EventStmt<'_>,
 ) -> Result<(), TxError> {
+    let &EventStmt {
+        key,
+        recovery_id,
+        version,
+        action,
+        evidence_json,
+        now_ms,
+    } = event;
     sqlx::query(sqlx::AssertSqlSafe(SQL_EVENT))
         .bind(format!("payroll-recovery-event-{key}"))
         .bind(recovery_id)
@@ -801,27 +816,31 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        1,
-                        "requested",
-                        &request_event_json(&input),
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: 1,
+                            action: "requested",
+                            evidence_json: &request_event_json(&input),
+                            now_ms,
+                        },
                     )
                     .await?;
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_REQUEST,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "consent_pending",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_REQUEST,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "consent_pending",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -834,14 +853,17 @@ impl RecoveryUnit for PgRecoveries {
 
     fn commit_consent<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a ConsentInput,
-        html: Option<&'a str>,
-        checksum: Option<&'a str>,
-        key: &'a str,
-        now_ms: i64,
+        commit: &ConsentCommit<'a>,
     ) -> RecoveryFuture<'a, ConsentResult> {
+        let &ConsentCommit {
+            actor,
+            id,
+            input,
+            html,
+            checksum,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let id = id.to_owned();
         let input = input.clone();
@@ -920,27 +942,31 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        result.version,
-                        &input.action.clone(),
-                        &evidence,
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: result.version,
+                            action: &input.action.clone(),
+                            evidence_json: &evidence,
+                            now_ms,
+                        },
                     )
                     .await?;
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_CONSENT,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        status,
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_CONSENT,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: status,
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -953,15 +979,18 @@ impl RecoveryUnit for PgRecoveries {
 
     fn commit_review<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a ReviewInput,
-        permission: &'a str,
-        row_status: &'a str,
-        policy_digest: &'a str,
-        key: &'a str,
-        now_ms: i64,
+        commit: &ReviewCommit<'a>,
     ) -> RecoveryFuture<'a, ReviewResult> {
+        let &ReviewCommit {
+            actor,
+            id,
+            input,
+            permission,
+            row_status,
+            policy_digest,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let id = id.to_owned();
         let input = input.clone();
@@ -1038,27 +1067,31 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        result.version,
-                        &input.action.clone(),
-                        &evidence,
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: result.version,
+                            action: &input.action.clone(),
+                            evidence_json: &evidence,
+                            now_ms,
+                        },
                     )
                     .await?;
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_REVIEW,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        status,
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_REVIEW,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: status,
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1071,14 +1104,17 @@ impl RecoveryUnit for PgRecoveries {
 
     fn commit_recognize<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a RecognizeInput,
-        row: &'a RecoveryRow,
-        plan: &'a RecognizePlan,
-        key: &'a str,
-        now_ms: i64,
+        commit: &RecognizeCommit<'a>,
     ) -> RecoveryFuture<'a, RecognizeResult> {
+        let &RecognizeCommit {
+            actor,
+            id,
+            input,
+            row,
+            plan,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let id = id.to_owned();
         let input = input.clone();
@@ -1219,12 +1255,14 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        result.version,
-                        "recognized",
-                        &evidence,
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: result.version,
+                            action: "recognized",
+                            evidence_json: &evidence,
+                            now_ms,
+                        },
                     )
                     .await?;
                     let count = row.installment_count;
@@ -1248,16 +1286,18 @@ impl RecoveryUnit for PgRecoveries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_RECOGNIZE,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "recognized",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_RECOGNIZE,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "recognized",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1269,20 +1309,36 @@ impl RecoveryUnit for PgRecoveries {
     }
 }
 
+struct LedgerInsert<'a, T: serde::Serialize> {
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
     actor: &RecoveryActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    insert: &LedgerInsert<'_, T>,
 ) -> Result<(), TxError> {
+    let &LedgerInsert {
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = insert;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,

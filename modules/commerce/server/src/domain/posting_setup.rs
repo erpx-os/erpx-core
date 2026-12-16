@@ -12,10 +12,6 @@ pub const SALES_GOODS_OPERATION: &str = "commerce.sales-goods-posting-setup.init
 /// TS-issued receipt replays as source-changed (D3, commerce OC39 precedent;
 /// Rust-issued receipts round-trip internally).
 pub const MANUFACTURING_OPERATION: &str = "commerce.manufacturing-posting-setup.initialize";
-/// Deleted-TS POS operation (`commerce.pos-posting-setup.initialize`),
-/// named by the read assembler's census; the write pin lands with it.
-pub const POS_POSTING_OPERATION: &str = "commerce.pos-posting-setup.initialize";
-
 /// The 11 mapping fields, in TS `columns` order.
 pub const MAPPING_FIELDS: [&str; 11] = [
     "chartId",

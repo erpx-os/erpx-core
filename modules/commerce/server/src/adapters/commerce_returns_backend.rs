@@ -44,7 +44,9 @@
 //! - pool: the Holding write pool; [`PgCommerceReturnsTx`] runs the
 //!   retained `request_return` / `decide_return` / `complete_return`
 //!   services on one serializable unit per operation.
-use crate::adapters::commerce_returns::{complete_return, decide_return, request_return};
+use crate::adapters::commerce_returns::{
+    CompleteReturn, DecideReturn, complete_return, decide_return, request_return,
+};
 use crate::adapters::commerce_returns_http::{
     CommerceReturnsHttpBackend, CommerceReturnsHttpFuture, CommerceReturnsHttpRequest,
 };
@@ -467,14 +469,14 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                         CommerceReturnsApprovedJournals::default()
                     } else {
                         let requested = requested_by(&mut *connection, &actor, &return_id).await?;
-                        if let Some(requested_by) = &requested {
-                            if !actor.approve || actor.same_person(requested_by) {
-                                return Err(forbidden(
-                                    "INDEPENDENT_APPROVER_REQUIRED",
-                                    "A different commerce manager must review the return.",
-                                )
-                                .into());
-                            }
+                        if let Some(requested_by) = &requested
+                            && (!actor.approve || actor.same_person(requested_by))
+                        {
+                            return Err(forbidden(
+                                "INDEPENDENT_APPROVER_REQUIRED",
+                                "A different commerce manager must review the return.",
+                            )
+                            .into());
                         }
                         if approve && requested.is_some() {
                             let prepared = journals
@@ -493,17 +495,19 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     };
                     decide_return(
                         &mut *connection,
-                        &actor.company_id,
-                        &actor.user_id,
-                        &return_id,
-                        approve,
-                        &body,
-                        &key,
-                        now,
-                        prepared_journals.stock_journal_id.as_deref(),
-                        prepared_journals.credit_journal_id.as_deref(),
-                        prepared_journals.base_credit_minor,
-                        prepared_journals.goods_fx_journal_id.as_deref(),
+                        DecideReturn {
+                            company_id: &actor.company_id,
+                            actor_id: &actor.user_id,
+                            return_id: &return_id,
+                            approve,
+                            raw: &body,
+                            key: &key,
+                            now,
+                            stock_journal_id: prepared_journals.stock_journal_id.as_deref(),
+                            credit_journal_id: prepared_journals.credit_journal_id.as_deref(),
+                            base_credit_minor: prepared_journals.base_credit_minor,
+                            goods_fx_journal_id: prepared_journals.goods_fx_journal_id.as_deref(),
+                        },
                     )
                     .await
                 })
@@ -550,14 +554,14 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     } else {
                         let requested =
                             requested_by(&mut *connection, &actor, &return_id).await?;
-                        if let Some(requested_by) = &requested {
-                            if !actor.finance_approve || actor.same_person(requested_by) {
-                                return Err(forbidden(
-                                    "INDEPENDENT_FINANCE_REVIEW_REQUIRED",
-                                    "A different finance approver must complete the credit or debit note.",
-                                )
-                                .into());
-                            }
+                        if let Some(requested_by) = &requested
+                            && (!actor.finance_approve || actor.same_person(requested_by))
+                        {
+                            return Err(forbidden(
+                                "INDEPENDENT_FINANCE_REVIEW_REQUIRED",
+                                "A different finance approver must complete the credit or debit note.",
+                            )
+                            .into());
                         }
                         if requested.is_some() {
                             let facts = invoice
@@ -587,15 +591,17 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     };
                     complete_return(
                         &mut *connection,
-                        &actor.company_id,
-                        &actor.user_id,
-                        &return_id,
-                        &body,
-                        &key,
-                        now,
-                        carried,
-                        outstanding,
-                        base_outstanding,
+                        CompleteReturn {
+                            company_id: &actor.company_id,
+                            actor_id: &actor.user_id,
+                            return_id: &return_id,
+                            raw: &body,
+                            key: &key,
+                            now,
+                            carried_base_credit_minor: carried,
+                            invoice_outstanding_minor: outstanding,
+                            invoice_base_outstanding_minor: base_outstanding,
+                        },
                     )
                     .await
                 })

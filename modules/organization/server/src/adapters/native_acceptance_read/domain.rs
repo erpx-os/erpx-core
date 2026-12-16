@@ -134,14 +134,13 @@ impl AcceptanceFacts {
         {
             return Err(invalid());
         }
-        if let Some(current) = &self.current {
-            if !matches!(
+        if let Some(current) = &self.current
+            && (!matches!(
                 current.status.as_str(),
                 "draft" | "submitted" | "rejected" | "accepted" | "revoked"
-            ) || current.version < 1
-            {
-                return Err(invalid());
-            }
+            ) || current.version < 1)
+        {
+            return Err(invalid());
         }
         for event in &self.events {
             if !matches!(

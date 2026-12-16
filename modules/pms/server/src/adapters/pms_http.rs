@@ -2111,7 +2111,7 @@ pub fn parse_workspace_command(
         .and_then(serde_json::Value::as_str)
         .filter(|operation| !operation.is_empty() && cp_len(operation) <= 120)
         .ok_or_else(workspace_command_malformed)?;
-    let key = idempotency_key
+    let _key = idempotency_key
         .filter(|key| !key.is_empty() && key.len() <= 200)
         .ok_or_else(workspace_command_malformed)?;
     Ok((operation.to_owned(), value))

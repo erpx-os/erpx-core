@@ -156,14 +156,6 @@ pub fn changed() -> BusinessError {
     )
 }
 
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "TIME_PREFERENCE_UNAVAILABLE",
-        "The native time preference service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -463,7 +463,7 @@ async fn policy_for(
             .try_get::<Value, _>("workweek_json")
             .unwrap_or_else(|_| {
                 row.try_get::<String, _>("workweek_json")
-                    .map(|text| Value::String(text))
+                    .map(Value::String)
                     .unwrap_or(Value::Null)
             });
         matches.push(PolicyMatch {
@@ -674,18 +674,38 @@ pub async fn preview_leave(
         date = add_days(&date, 1);
     }
     let _ = policy.policy_name.clone();
-    preview_tail(connection, actor, &input, &policy, &type_row, staff).await
+    preview_tail(
+        connection,
+        PreviewTail {
+            actor,
+            input: &input,
+            policy: &policy,
+            type_row: &type_row,
+            staff,
+        },
+    )
+    .await
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PreviewTail<'a> {
+    actor: &'a WorkforceCommandActor,
+    input: &'a PreviewInput,
+    policy: &'a PolicyMatch,
+    type_row: &'a sqlx::postgres::PgRow,
+    staff: &'a crate::adapters::staff_facts::StaffPersonFact,
+}
+
 async fn preview_tail(
     connection: &mut PgConnection,
-    actor: &WorkforceCommandActor,
-    input: &PreviewInput,
-    policy: &PolicyMatch,
-    type_row: &sqlx::postgres::PgRow,
-    staff: &crate::adapters::staff_facts::StaffPersonFact,
+    tail: PreviewTail<'_>,
 ) -> Result<Value, BusinessError> {
+    let PreviewTail {
+        actor,
+        input,
+        policy,
+        type_row,
+        staff,
+    } = tail;
     let company = actor.company_id.as_str();
     let holidays: BTreeSet<String> = match &policy.holiday_calendar_id {
         Some(calendar) => {

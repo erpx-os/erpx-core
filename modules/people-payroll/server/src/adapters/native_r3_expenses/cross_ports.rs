@@ -1085,14 +1085,14 @@ async fn ai_request_on(
             vstr(row, "state").unwrap_or_default().to_owned(),
         )
     });
-    if let Some((existing_id, existing_state)) = &existing {
-        if !input.retry || !["failed", "stale", "ready"].contains(&existing_state.as_str()) {
-            return Ok(json!({
-                "id": id,
-                "proposalId": existing_id,
-                "state": existing_state,
-            }));
-        }
+    if let Some((existing_id, existing_state)) = &existing
+        && (!input.retry || !["failed", "stale", "ready"].contains(&existing_state.as_str()))
+    {
+        return Ok(json!({
+            "id": id,
+            "proposalId": existing_id,
+            "state": existing_state,
+        }));
     }
     let mut page_count: i64 = 0;
     for doc in ai_documents(&evidence, input.payment.as_deref()) {

@@ -2086,16 +2086,16 @@ pub fn save_identity(actor: &CommerceOrderActor, command: &SaveOrderCommand) -> 
     // link-less saves (every save before the handoff contract) are
     // unchanged and stored receipts still replay. A linked save hashes
     // like the TS replay input, which includes the four link fields.
-    if command.input.has_purchase_link() {
-        if let Some(input) = identity.get_mut("input").and_then(Value::as_object_mut) {
-            input.insert("requestId".into(), json!(command.input.request_id));
-            input.insert(
-                "requestVersion".into(),
-                json!(command.input.request_version),
-            );
-            input.insert("rfqId".into(), json!(command.input.rfq_id));
-            input.insert("rfqVersion".into(), json!(command.input.rfq_version));
-        }
+    if command.input.has_purchase_link()
+        && let Some(input) = identity.get_mut("input").and_then(Value::as_object_mut)
+    {
+        input.insert("requestId".into(), json!(command.input.request_id));
+        input.insert(
+            "requestVersion".into(),
+            json!(command.input.request_version),
+        );
+        input.insert("rfqId".into(), json!(command.input.rfq_id));
+        input.insert("rfqVersion".into(), json!(command.input.rfq_version));
     }
     identity.to_string()
 }

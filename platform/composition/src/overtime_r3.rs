@@ -31,8 +31,8 @@ use erpx_collaboration_server::public::notification_statement::{
 };
 use erpx_people_payroll_server::public::native_r3_overtime_commands::{
     OvertimeActor as CommandActor, OvertimeAttachmentBindingPort, OvertimeBindingRequest, OvertimeBindingStep,
-    OvertimeCommandPort, OvertimeCommandPorts, OvertimeNotificationPort, OvertimePreparedBinding,
-    OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview,
+    OvertimeCommandPort, OvertimeCommandPorts, OvertimeNotificationPort, OvertimeNotifyRequest,
+    OvertimePreparedBinding, OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview,
     router as commands_router,
 };
 use erpx_people_payroll_server::public::overtime_flow_facts::{
@@ -307,31 +307,24 @@ fn renumber(sql: &str) -> String {
 struct CollaborationOvertimeNotify;
 
 impl OvertimeNotificationPort for CollaborationOvertimeNotify {
-    #[allow(clippy::too_many_arguments)]
     fn notify<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        company_id: &'a str,
-        user_id: &'a str,
-        record_type: &'a str,
-        record_id: &'a str,
-        record_version: i64,
-        message: &'a str,
-        now: i64,
+        request: &'a OvertimeNotifyRequest<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
-            let company = CompanyId::new(company_id.to_owned())?;
+            let company = CompanyId::new(request.company_id.to_owned())?;
             let planned = plan_notification_statement(
                 &company,
                 &NotificationStatementInput {
-                    company_id: company_id.to_owned(),
-                    user_id: user_id.to_owned(),
-                    record_type: record_type.to_owned(),
-                    record_id: record_id.to_owned(),
-                    record_version,
-                    message: message.to_owned(),
-                    now,
-                    idempotency_key: format!("overtime-{record_id}-{record_version}"),
+                    company_id: request.company_id.to_owned(),
+                    user_id: request.user_id.to_owned(),
+                    record_type: request.record_type.to_owned(),
+                    record_id: request.record_id.to_owned(),
+                    record_version: request.record_version,
+                    message: request.message.to_owned(),
+                    now: request.now,
+                    idempotency_key: format!("overtime-{}-{}", request.record_id, request.record_version),
                     ..Default::default()
                 },
             )?;

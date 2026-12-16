@@ -489,6 +489,7 @@ fn feature_guard(kind: &str, values: &[Value]) -> Option<PlannedRead> {
 }
 
 /// Whether a kind is an allow-listed dynamic owner read.
+#[cfg(test)]
 pub fn is_dynamic_read(kind: &str) -> bool {
     matches!(
         kind,

@@ -9,7 +9,8 @@ pub use crate::application::eligibility_facts::{
 pub use crate::domain::eligibility_facts::{
     BENEFIT_CONSUMPTION_PURPOSE, BENEFIT_CONSUME_OPERATION, BenefitConsumptionActor,
     BenefitConsumptionCommand, BenefitConsumptionPlan, BenefitConsumptionReceipt,
-    BenefitConsumptionRequest, EligibilityCertificateRow, EligibilityConsumptionRow,
+    BenefitConsumptionRequest, BenefitContinuation, EligibilityCertificateRow,
+    EligibilityConsumptionRow,
     EligibilityQuery, EligibilityScope, MAX_ELIGIBILITY_CERTIFICATES, MAX_ELIGIBILITY_CONSUMPTIONS,
     PreparedBenefitConsumption, benefit_consume_identity, benefit_consumption_plan,
     benefit_certificate_expired, benefit_eligibility_required, certificate_source_json,

@@ -25,7 +25,8 @@
 
 use super::application::{
     LearningWorkerStartupEnginePort, LearningWorkerStartupFuture, LearningWorkerStartupStorePort,
-    WsBackend, WsConsumer, WsEngagement, WsPerson, WsPurpose, WsState, ws_policy,
+    WsBackend, WsConsumer, WsDirectoryRequest, WsEngagement, WsPerson, WsPurpose, WsState,
+    ws_policy,
 };
 use super::domain::{
     LearningWorkerStartupActor, LearningWorkerStartupSelection, invalid, valid_prepare,
@@ -539,7 +540,7 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
             Ok(view)
         };
         match work.await {
-            Err(error) if is_purchase_code(&error.code) => {
+            Err(error) if is_purchase_code(error.code) => {
                 Ok(empty_view(&actor.company_id, "purchase-required"))
             }
             other => other,
@@ -782,15 +783,15 @@ impl<B: WsBackend + ?Sized> WorkerStartupEngine<B> {
         };
         let result = self
             .backend
-            .directory(
+            .directory(&WsDirectoryRequest {
                 actor,
-                self.consumer,
+                consumer: self.consumer,
                 key,
                 operation,
-                &input,
-                &proof,
-                person_arg,
-            )
+                input: &input,
+                proof: &proof,
+                person_id: person_arg,
+            })
             .await?;
         let inserted = self
             .writes
@@ -1332,16 +1333,10 @@ mod tests {
 
         fn directory<'a>(
             &'a self,
-            _: &'a LearningWorkerStartupActor,
-            _: WsConsumer,
-            _: &'a str,
-            _: &'a str,
-            input: &'a Value,
-            _: &'a Value,
-            _: Option<&'a str>,
+            request: &'a WsDirectoryRequest<'a>,
         ) -> LearningWorkerStartupFuture<'a, Value> {
             note(&self.calls, "directory");
-            self.dir_inputs.lock().unwrap().push(input.clone());
+            self.dir_inputs.lock().unwrap().push(request.input.clone());
             let result = self.directory_result.clone();
             Box::pin(async move { Ok(result) })
         }

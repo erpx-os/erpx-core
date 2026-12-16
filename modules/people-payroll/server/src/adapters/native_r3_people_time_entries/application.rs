@@ -12,7 +12,7 @@ use super::domain::{
     AttachmentBinding, CreateInput, EngagementRow, EntryRow, OP_CREATE, OP_UPDATE, ReviewInput,
     TimeActor, TimeResult, UpdateInput, can_manage_people, create_input_json, evaluate_hours,
     evaluate_window, invalid, request_hash, require_time_manage, review_input_json, sha256_hex,
-    unavailable, update_input_json,
+    update_input_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{future::Future, pin::Pin, sync::Arc};

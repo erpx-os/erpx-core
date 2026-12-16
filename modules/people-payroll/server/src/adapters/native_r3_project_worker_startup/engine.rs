@@ -139,7 +139,7 @@ mod tests {
     use super::super::postgres::SQL_WORKER_STARTER_INSERT;
     use super::*;
     use crate::adapters::native_r3_learning_worker_startup::{
-        WsAccess, WsAccount, WsConsumer, WsPurpose, WsState,
+        WsAccess, WsAccount, WsConsumer, WsDirectoryRequest, WsPurpose, WsState,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -290,13 +290,7 @@ mod tests {
 
         fn directory<'a>(
             &'a self,
-            _: &'a LearningWorkerStartupActor,
-            _: WsConsumer,
-            _: &'a str,
-            _: &'a str,
-            _: &'a Value,
-            _: &'a Value,
-            _: Option<&'a str>,
+            _: &'a WsDirectoryRequest<'a>,
         ) -> crate::adapters::native_r3_learning_worker_startup::LearningWorkerStartupFuture<
             'a,
             Value,

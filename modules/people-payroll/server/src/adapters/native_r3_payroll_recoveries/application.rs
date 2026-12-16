@@ -71,20 +71,37 @@ pub trait RecoveryReads: Send + Sync {
     ) -> RecoveryFuture<'a, bool>;
 }
 
+pub struct MoneySnapshot<'a> {
+    pub actor: &'a RecoveryActor,
+    pub source_type: &'a str,
+    pub source_id: &'a str,
+    pub amount_kind: &'a str,
+    pub transaction_date: &'a str,
+    pub currency: &'a str,
+    pub currency_scale: i64,
+    pub amount_units: &'a str,
+}
+
 /// Finance money-snapshot port (`snapshotMoney` plan computation;
 /// the snapshot INSERT is owner-staged in `postgres`).
 pub trait MoneyPort: Send + Sync {
     fn snapshot<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        source_type: &'a str,
-        source_id: &'a str,
-        amount_kind: &'a str,
-        transaction_date: &'a str,
-        currency: &'a str,
-        currency_scale: i64,
-        amount_units: &'a str,
+        snapshot: &MoneySnapshot<'a>,
     ) -> RecoveryFuture<'a, MoneyPlan>;
+}
+
+pub struct JournalPrepare<'a> {
+    pub actor: &'a RecoveryActor,
+    pub chart_id: &'a str,
+    pub period_id: &'a str,
+    pub entry_date: &'a str,
+    pub currency: &'a str,
+    pub memo: &'a str,
+    pub source_type: &'a str,
+    pub source_id: &'a str,
+    pub lines: &'a [JournalLine],
+    pub key: &'a str,
 }
 
 /// Finance journal port (`prepareJournal` planning; steps execute
@@ -92,16 +109,7 @@ pub trait MoneyPort: Send + Sync {
 pub trait JournalPort: Send + Sync {
     fn prepare<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        chart_id: &'a str,
-        period_id: &'a str,
-        entry_date: &'a str,
-        currency: &'a str,
-        memo: &'a str,
-        source_type: &'a str,
-        source_id: &'a str,
-        lines: &'a [JournalLine],
-        key: &'a str,
+        prepare: &JournalPrepare<'a>,
     ) -> RecoveryFuture<'a, JournalPlan>;
 }
 
@@ -133,14 +141,7 @@ pub struct FailClosedMoney;
 impl MoneyPort for FailClosedMoney {
     fn snapshot<'a>(
         &'a self,
-        _a: &'a RecoveryActor,
-        _t: &'a str,
-        _s: &'a str,
-        _k: &'a str,
-        _d: &'a str,
-        _c: &'a str,
-        _sc: i64,
-        _u: &'a str,
+        _snapshot: &MoneySnapshot<'a>,
     ) -> RecoveryFuture<'a, MoneyPlan> {
         Box::pin(async move { Err(port_unavailable("money")) })
     }
@@ -151,16 +152,7 @@ pub struct FailClosedJournal;
 impl JournalPort for FailClosedJournal {
     fn prepare<'a>(
         &'a self,
-        _a: &'a RecoveryActor,
-        _ch: &'a str,
-        _p: &'a str,
-        _e: &'a str,
-        _c: &'a str,
-        _m: &'a str,
-        _t: &'a str,
-        _s: &'a str,
-        _l: &'a [JournalLine],
-        _k: &'a str,
+        _prepare: &JournalPrepare<'a>,
     ) -> RecoveryFuture<'a, JournalPlan> {
         Box::pin(async move { Err(port_unavailable("journal")) })
     }
@@ -200,6 +192,37 @@ pub struct RecognizePlan {
     pub advance_id: String,
 }
 
+pub struct ConsentCommit<'a> {
+    pub actor: &'a RecoveryActor,
+    pub id: &'a str,
+    pub input: &'a ConsentInput,
+    pub html: Option<&'a str>,
+    pub checksum: Option<&'a str>,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct ReviewCommit<'a> {
+    pub actor: &'a RecoveryActor,
+    pub id: &'a str,
+    pub input: &'a ReviewInput,
+    pub permission: &'a str,
+    pub row_status: &'a str,
+    pub policy_digest: &'a str,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct RecognizeCommit<'a> {
+    pub actor: &'a RecoveryActor,
+    pub id: &'a str,
+    pub input: &'a RecognizeInput,
+    pub row: &'a RecoveryRow,
+    pub plan: &'a RecognizePlan,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
 /// Replay reads + one-transaction staged commits. Implemented by
 /// `postgres::PgRecoveries`.
 pub trait RecoveryUnit: Send + Sync {
@@ -234,34 +257,15 @@ pub trait RecoveryUnit: Send + Sync {
     ) -> RecoveryFuture<'a, RequestResult>;
     fn commit_consent<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a ConsentInput,
-        html: Option<&'a str>,
-        checksum: Option<&'a str>,
-        key: &'a str,
-        now_ms: i64,
+        commit: &ConsentCommit<'a>,
     ) -> RecoveryFuture<'a, ConsentResult>;
     fn commit_review<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a ReviewInput,
-        permission: &'a str,
-        row_status: &'a str,
-        policy_digest: &'a str,
-        key: &'a str,
-        now_ms: i64,
+        commit: &ReviewCommit<'a>,
     ) -> RecoveryFuture<'a, ReviewResult>;
     fn commit_recognize<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a RecognizeInput,
-        row: &'a RecoveryRow,
-        plan: &'a RecognizePlan,
-        key: &'a str,
-        now_ms: i64,
+        commit: &RecognizeCommit<'a>,
     ) -> RecoveryFuture<'a, RecognizeResult>;
 }
 
@@ -399,16 +403,16 @@ pub async fn request_recovery(
     let source_json = source_snapshot_json(&origin, &paid);
     let money = ports
         .money
-        .snapshot(
+        .snapshot(&MoneySnapshot {
             actor,
-            "payroll_recovery",
-            &id,
-            "requested_net_recovery",
-            &date_of_ms(now_ms),
-            "THB",
-            2,
-            &input.amount_minor.to_string(),
-        )
+            source_type: "payroll_recovery",
+            source_id: &id,
+            amount_kind: "requested_net_recovery",
+            transaction_date: &date_of_ms(now_ms),
+            currency: "THB",
+            currency_scale: 2,
+            amount_units: &input.amount_minor.to_string(),
+        })
         .await?;
     let feature_steps = ports.module.feature_guards(actor, key).await?;
     let plan = RequestPlan {
@@ -481,15 +485,15 @@ pub async fn consent_recovery(
     };
     ports
         .unit
-        .commit_consent(
+        .commit_consent(&ConsentCommit {
             actor,
             id,
             input,
-            html.as_deref(),
-            checksum.as_deref(),
+            html: html.as_deref(),
+            checksum: checksum.as_deref(),
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -552,16 +556,16 @@ pub async fn review_recovery(
     }
     ports
         .unit
-        .commit_review(
+        .commit_review(&ReviewCommit {
             actor,
             id,
             input,
             permission,
-            &row.status.clone(),
-            &row.policy_digest.clone(),
+            row_status: &row.status.clone(),
+            policy_digest: &row.policy_digest.clone(),
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -712,18 +716,18 @@ pub async fn recognize_recovery(
     let journal_key = format!("{key}-journal");
     let journal = ports
         .journal
-        .prepare(
+        .prepare(&JournalPrepare {
             actor,
-            &mapping.chart_id,
-            &input.period_id,
-            &input.entry_date,
-            "THB",
-            &memo,
-            "payroll_recovery",
-            id,
-            &lines,
-            &journal_key,
-        )
+            chart_id: &mapping.chart_id,
+            period_id: &input.period_id,
+            entry_date: &input.entry_date,
+            currency: "THB",
+            memo: &memo,
+            source_type: "payroll_recovery",
+            source_id: id,
+            lines: &lines,
+            key: &journal_key,
+        })
         .await?;
     let base = row.amount_minor.div_euclid(row.installment_count.max(1));
     if base <= 0 {
@@ -741,6 +745,14 @@ pub async fn recognize_recovery(
     };
     ports
         .unit
-        .commit_recognize(actor, id, input, &row, &plan, key, now_ms)
+        .commit_recognize(&RecognizeCommit {
+            actor,
+            id,
+            input,
+            row: &row,
+            plan: &plan,
+            key,
+            now_ms,
+        })
         .await
 }

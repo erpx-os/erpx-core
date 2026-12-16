@@ -196,6 +196,17 @@ pub async fn require_roster_authority_lock(
 pub type RosterPortFuture<'a, T> =
     std::pin::Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
+pub struct RosterCommitRequest<'a> {
+    pub actor: &'a RosterActor,
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub input: &'a Value,
+    pub record_id: &'a str,
+    pub version: i64,
+    pub result: &'a Value,
+    pub scope: &'a RosterReceiptScope,
+}
+
 /// Workflow receipt replay/commit (`replayCommand` + `nativePpCommit`
 /// parity), composition-supplied. Runs on the caller's transaction
 /// connection; the fingerprint/authority envelope is composition's
@@ -214,14 +225,7 @@ pub trait RosterReceiptPort: Send + Sync {
     fn commit<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        actor: &'a RosterActor,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        record_id: &'a str,
-        version: i64,
-        result: &'a Value,
-        scope: &'a RosterReceiptScope,
+        request: RosterCommitRequest<'a>,
     ) -> RosterPortFuture<'a, ()>;
 }
 
@@ -983,16 +987,19 @@ impl RosterReceiptPort for PgRosterReceiptPort {
     fn commit<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        actor: &'a RosterActor,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        record_id: &'a str,
-        version: i64,
-        result: &'a Value,
-        scope: &'a RosterReceiptScope,
+        request: RosterCommitRequest<'a>,
     ) -> RosterPortFuture<'a, ()> {
         Box::pin(async move {
+            let RosterCommitRequest {
+                actor,
+                key,
+                operation,
+                input,
+                record_id,
+                version,
+                result,
+                scope,
+            } = request;
             if !valid_roster_commit_key(key) {
                 return Err(BusinessError::new(
                     FailureKind::InvalidInput,
@@ -1316,14 +1323,16 @@ impl RosterCommandPort for PgRosterCommandPort {
                             receipts
                                 .commit(
                                     &mut *connection,
-                                    &actor,
-                                    &key,
-                                    &operation,
-                                    &body,
-                                    &outcome.record_id,
-                                    version,
-                                    &outcome.result,
-                                    &scope,
+                                    RosterCommitRequest {
+                                        actor: &actor,
+                                        key: &key,
+                                        operation: &operation,
+                                        input: &body,
+                                        record_id: &outcome.record_id,
+                                        version,
+                                        result: &outcome.result,
+                                        scope: &scope,
+                                    },
                                 )
                                 .await
                                 .map_err(PgTransactionError::Business)?;
@@ -1641,14 +1650,16 @@ mod tests {
                         receipts
                             .commit(
                                 &mut *connection,
-                                &actor,
-                                key,
-                                "roster.week.publish",
-                                &input,
-                                "week-1",
-                                3,
-                                &result,
-                                &scope,
+                                RosterCommitRequest {
+                                    actor: &actor,
+                                    key,
+                                    operation: "roster.week.publish",
+                                    input: &input,
+                                    record_id: "week-1",
+                                    version: 3,
+                                    result: &result,
+                                    scope: &scope,
+                                },
                             )
                             .await
                             .map_err(PgTransactionError::Business)

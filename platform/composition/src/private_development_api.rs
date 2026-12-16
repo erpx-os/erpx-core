@@ -172,7 +172,7 @@ use erpx_organization_server::public::authority_flow_preview::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_organization_server::public::native_r3_authority::{
-    CatchAllResponse, DepartmentOverrideInput, DepartmentOverridePorts, OverrideBranchExecutor,
+    CatchAllRequest, CatchAllResponse, DepartmentOverrideInput, DepartmentOverridePorts, OverrideBranchExecutor,
     OverrideFuture, PgAuthorityCatchAll, PgDepartmentOverridePorts, handle_catch_all,
     idempotency_key_required, origin_forbidden,
 };
@@ -3534,13 +3534,15 @@ async fn authority_catch_all_inner(
                         segments_owned.iter().map(String::as_str).collect();
                     handle_catch_all(
                         &ports,
-                        &method_owned,
-                        &segments,
-                        origin_owned.as_deref(),
-                        Some(&expected_origin),
-                        key_owned.as_deref(),
-                        cookie_owned.as_deref(),
-                        &raw,
+                        &CatchAllRequest {
+                            method: &method_owned,
+                            segments: &segments,
+                            origin: origin_owned.as_deref(),
+                            expected_origin: Some(&expected_origin),
+                            idempotency_key: key_owned.as_deref(),
+                            cookie: cookie_owned.as_deref(),
+                            raw: &raw,
+                        },
                     )
                     .await
                     }.await;

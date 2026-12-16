@@ -226,10 +226,8 @@ impl ExpensePreviewPort for NativeExpensePreview {
                 Some(id) => Some(self.owner.detail(actor, id, &self.cross).await?),
                 None => None,
             };
-            if let Some(row) = &current {
-                if !may_edit_value(&actor.user_id, row) {
-                    return Err(expense_locked());
-                }
+            if let Some(row) = &current && !may_edit_value(&actor.user_id, row) {
+                return Err(expense_locked());
             }
             let person = match &input.person_id {
                 Some(person_id) => people

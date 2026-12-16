@@ -620,50 +620,51 @@ async fn guard_plan(
         // write-envelope MAX_VALUES cap (65 binds), so this branch parses
         // the envelope directly under the same kind/value bounds and the
         // exact registered arity check; the bounded body caps total size.
-        if let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str) {
-            if let Some(guard) = crate::adapters::native_read_sql::flow_source_guard_statement(kind) {
-                let step = value
-                    .get("operation")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|step| !step.is_empty() && step.len() <= 180)
-                    .ok_or_else(invalid)?;
-                if let Some(now) = value.get("now") {
-                    match now {
-                        serde_json::Value::Null => {}
-                        serde_json::Value::Number(number) => {
-                            if !number.as_i64().is_some_and(|now| now >= 0) {
-                                return Err(invalid());
-                            }
+        if let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str)
+            && let Some(guard) =
+                crate::adapters::native_read_sql::flow_source_guard_statement(kind)
+        {
+            let step = value
+                .get("operation")
+                .and_then(serde_json::Value::as_str)
+                .filter(|step| !step.is_empty() && step.len() <= 180)
+                .ok_or_else(invalid)?;
+            if let Some(now) = value.get("now") {
+                match now {
+                    serde_json::Value::Null => {}
+                    serde_json::Value::Number(number) => {
+                        if !number.as_i64().is_some_and(|now| now >= 0) {
+                            return Err(invalid());
                         }
-                        _ => return Err(invalid()),
                     }
+                    _ => return Err(invalid()),
                 }
-                let values = value
-                    .get("values")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-                    .ok_or_else(invalid)?;
-                if values.len() != guard.bind_count
-                    || values.iter().any(|item| item.to_string().len() > 16 * 1024)
-                {
-                    return Err(invalid());
-                }
-                let company = headers
-                    .get("x-erpx-context-company")
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let sql = format!(
-                    "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
-                    guard.sql
-                );
-                let mut planned = vec![serde_json::json!(key.as_str()), serde_json::json!(step)];
-                planned.extend(values);
-                return Ok(serde_json::json!({
-                    "data": { "sql": sql, "values": planned },
-                    "context": { "companyId": company },
-                }));
             }
+            let values = value
+                .get("values")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .ok_or_else(invalid)?;
+            if values.len() != guard.bind_count
+                || values.iter().any(|item| item.to_string().len() > 16 * 1024)
+            {
+                return Err(invalid());
+            }
+            let company = headers
+                .get("x-erpx-context-company")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let sql = format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
+                guard.sql
+            );
+            let mut planned = vec![serde_json::json!(key.as_str()), serde_json::json!(step)];
+            planned.extend(values);
+            return Ok(serde_json::json!({
+                "data": { "sql": sql, "values": planned },
+                "context": { "companyId": company },
+            }));
         }
         let kind = value
             .get("kind")

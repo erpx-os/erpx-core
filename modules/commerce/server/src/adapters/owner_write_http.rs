@@ -181,10 +181,7 @@ async fn write(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
-                    })
+                    .map(|rest| rest.rsplit_once(':').map_or(rest, |(host, _)| host))
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
             .ok_or_else(missing)?;

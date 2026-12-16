@@ -73,6 +73,7 @@ fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+#[cfg(test)]
 pub(crate) fn map_err(error: TxError) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -270,16 +271,29 @@ fn result_json(id: &str, version: i64) -> String {
     format!("{{\"id\":{},\"version\":{}}}", quoted(id), version)
 }
 
-async fn insert_eligibility_ledger(
-    connection: &mut PgConnection,
-    actor: &OvertimeActor,
-    key: &str,
-    id: &str,
-    request_hash: &str,
-    result: &Value,
+struct Ledger<'a> {
+    actor: &'a OvertimeActor,
+    key: &'a str,
+    id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
     version: i64,
     now: TimestampMillis,
+}
+
+async fn insert_eligibility_ledger(
+    connection: &mut PgConnection,
+    ledger: Ledger<'_>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        actor,
+        key,
+        id,
+        hash: request_hash,
+        result,
+        version,
+        now,
+    } = ledger;
     let authority = serde_json::json!({
         "role": "",
         "assignmentId": actor.assignment_id,
@@ -473,13 +487,15 @@ pub(crate) async fn run_eligibility(
         .map_err(|_| biz(unavailable()))?;
     insert_eligibility_ledger(
         &mut *connection,
-        actor,
-        key,
-        &input.engagement_id,
-        &hash,
-        &result,
-        version,
-        now,
+        Ledger {
+            actor,
+            key,
+            id: &input.engagement_id,
+            hash: &hash,
+            result: &result,
+            version,
+            now,
+        },
     )
     .await?;
     Ok(result)

@@ -34,6 +34,7 @@ pub const EVIDENCE_V2_DRAFT_READ_SQL: &str = r#"SELECT erpx_json_array_agg(jsonb
          WHERE l.attachment_id=a.id AND l.state IN ('draft','bound')
            AND s.company_id=? AND s.target_type=a.owner_type AND s.target_id=a.owner_id
        ) ORDER BY id) a"#;
+#[cfg(test)]
 pub const PAYMENT_EXPENSE_ID_SQL: &str =
     r#"SELECT expense_id FROM expense_payment_drafts WHERE id=? AND company_id=?"#;
 pub const CLAIM_GUARD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND workflow_stage=? AND version=? AND cancelled_at IS NULL)"#;

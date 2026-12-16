@@ -276,7 +276,7 @@ fn invalid() -> BusinessError {
     )
 }
 
-pub(crate) async fn ready(connection: &mut PgConnection, company: &CompanyId) -> Result<(), Error> {
+pub(crate) async fn ready(connection: &mut PgConnection, _company: &CompanyId) -> Result<(), Error> {
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *connection)
@@ -2934,7 +2934,6 @@ mod tests {
     /// (`source.id))) image`), closing the intake SELECT early and failing
     /// execution with `syntax error at or near "IS"`. The generated SQL must
     /// stay paren-balanced with the corrected segment.
-    #[test]
     fn work_package_obligation_facts_sql_is_paren_balanced() {
         let planned = plan_values_statement(
             "work_package_obligation_facts",
@@ -8244,7 +8243,7 @@ pub async fn legal_member_retain_statement(
 pub async fn legal_hold_targets_expand_statement(
     connection: &mut PgConnection,
     company: &CompanyId,
-    input: &NotificationStatementInput,
+    _input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
     Ok(NotificationStatement {

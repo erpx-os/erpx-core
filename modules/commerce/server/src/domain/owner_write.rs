@@ -138,14 +138,6 @@ pub fn invalid() -> BusinessError {
         "Review the Commerce owner write.",
     )
 }
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCE_OWNER_WRITE_UNAVAILABLE",
-        "The native Commerce service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

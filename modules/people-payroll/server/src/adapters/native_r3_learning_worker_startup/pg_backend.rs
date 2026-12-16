@@ -48,8 +48,9 @@
 //! verbatim within one transaction.
 
 use super::application::{
-    LearningWorkerStartupFuture, WsAccess, WsAccount, WsBackend, WsConsumer, WsEngagement,
-    WsManager, WsNode, WsPerson, WsPlacement, WsPosition, WsPurpose, WsSource, WsState, ws_policy,
+    LearningWorkerStartupFuture, WsAccess, WsAccount, WsBackend, WsConsumer, WsDirectoryRequest,
+    WsEngagement, WsManager, WsNode, WsPerson, WsPlacement, WsPosition, WsPurpose, WsSource,
+    WsState, ws_policy,
 };
 use super::directory_lifecycle::{
     FixedClock, OnAuthority, UuidIds, cancel_lifecycle_on, command_actor, preview_lifecycle_on,
@@ -292,26 +293,16 @@ fn optional_text(value: &Option<String>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn authority_image(
-    holding_id: &str,
-    company_id: &str,
-    branch_id: &Option<String>,
-    department_id: &Option<String>,
-    user_id: &str,
-    assignment_id: &str,
-    role: &Value,
-    authority: &Value,
-    iam: &Value,
-) -> String {
+fn authority_image(identity: &WsUnitIdentity, iam: &Value) -> String {
     let fields = vec![
-        json!(holding_id),
-        json!(company_id),
-        optional_text(branch_id),
-        optional_text(department_id),
-        json!(user_id),
-        json!(assignment_id),
-        role.clone(),
-        authority.clone(),
+        json!(identity.holding_id),
+        json!(identity.company_id),
+        optional_text(&identity.branch_id),
+        optional_text(&identity.department_id),
+        json!(identity.user_id),
+        json!(identity.assignment_id),
+        identity.role.clone(),
+        identity.authority.clone(),
         iam.clone(),
     ];
     serde_json::to_string(&Value::Array(fields)).unwrap_or_default()
@@ -320,17 +311,7 @@ fn authority_image(
 impl WsUnitIdentity {
     /// TS `identity(actor)` / `projectWorkerAuthorityImage` string.
     pub fn image(&self) -> String {
-        authority_image(
-            &self.holding_id,
-            &self.company_id,
-            &self.branch_id,
-            &self.department_id,
-            &self.user_id,
-            &self.assignment_id,
-            &self.role,
-            &self.authority,
-            &self.iam,
-        )
+        authority_image(self, &self.iam)
     }
 
     /// Expected image when only `iam.personId` becomes
@@ -344,17 +325,7 @@ impl WsUnitIdentity {
         if let Value::Object(map) = &mut iam {
             map.insert("personId".to_owned(), json!(person_id));
         }
-        authority_image(
-            &self.holding_id,
-            &self.company_id,
-            &self.branch_id,
-            &self.department_id,
-            &self.user_id,
-            &self.assignment_id,
-            &self.role,
-            &self.authority,
-            &iam,
-        )
+        authority_image(self, &iam)
     }
 
     /// True only when iam is an object whose `personId` is
@@ -1036,18 +1007,18 @@ impl PgWsBackend {
             Vec::new()
         };
         let people: Vec<WsPerson> = people_rows.iter().map(person_of).collect();
-        if person_id.is_none() {
-            if let Some(account) = account {
-                let linked: Vec<&WsPerson> = people
-                    .iter()
-                    .filter(|row| {
-                        row.user_id.as_deref() == Some(account.id.as_str())
-                            || account.person_ids.iter().any(|id| id == &row.id)
-                    })
-                    .collect();
-                if linked.len() == 1 {
-                    person_id = Some(linked[0].id.clone());
-                }
+        if person_id.is_none()
+            && let Some(account) = account
+        {
+            let linked: Vec<&WsPerson> = people
+                .iter()
+                .filter(|row| {
+                    row.user_id.as_deref() == Some(account.id.as_str())
+                        || account.person_ids.iter().any(|id| id == &row.id)
+                })
+                .collect();
+            if linked.len() == 1 {
+                person_id = Some(linked[0].id.clone());
             }
         }
         let person = person_id
@@ -1316,7 +1287,7 @@ impl PgWsBackend {
             .await
             .map_err(purchase_error)?;
         let flag = |capability: &str, pick: fn(&PurchasedAccess) -> bool| {
-            accesses.get(capability).is_some_and(|access| pick(access))
+            accesses.get(capability).is_some_and(pick)
         };
         let active = capabilities
             .iter()
@@ -2320,14 +2291,15 @@ impl WsBackend for PgWsPoolBackend {
 
     fn directory<'a>(
         &'a self,
-        actor: &'a LearningWorkerStartupActor,
-        consumer: WsConsumer,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        proof: &'a Value,
-        person_id: Option<&'a str>,
+        request: &'a WsDirectoryRequest<'a>,
     ) -> LearningWorkerStartupFuture<'a, Value> {
+        let actor = request.actor;
+        let consumer = request.consumer;
+        let key = request.key;
+        let operation = request.operation;
+        let input = request.input;
+        let proof = request.proof;
+        let person_id = request.person_id;
         let identity = self.identity(actor);
         let mut registry = match self.registry(&identity, consumer) {
             Ok(registry) => registry,

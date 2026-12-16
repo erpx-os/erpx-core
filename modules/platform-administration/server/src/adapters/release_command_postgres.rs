@@ -101,7 +101,7 @@ struct Ledger<'a> {
 /// Write the workflow-compatible receipt, audit and outbox rows on the same
 /// serializable unit as the owner statements. The stored fingerprint is
 /// compared so a key can never be replayed for a different request.
-pub(crate) async fn write_ledger(
+async fn write_ledger(
     connection: &mut PgConnection,
     ledger: Ledger<'_>,
 ) -> Result<Value, Error> {

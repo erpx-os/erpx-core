@@ -57,9 +57,11 @@ impl LearningWorkerStartupPorts {
     }
 }
 
+type Targets =
+    BTreeMap<(String, String), (LearningWorkerStartupTarget, Arc<LearningWorkerStartupPorts>)>;
+
 struct AppState {
-    targets:
-        BTreeMap<(String, String), (LearningWorkerStartupTarget, Arc<LearningWorkerStartupPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -122,10 +124,7 @@ fn actor(headers: &HeaderMap) -> Result<LearningWorkerStartupActor, BusinessErro
 
 fn configure(
     entries: impl IntoIterator<Item = (LearningWorkerStartupTarget, Arc<LearningWorkerStartupPorts>)>,
-) -> Result<
-    BTreeMap<(String, String), (LearningWorkerStartupTarget, Arc<LearningWorkerStartupPorts>)>,
-    BusinessError,
-> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -148,12 +147,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(
-    targets: BTreeMap<
-        (String, String),
-        (LearningWorkerStartupTarget, Arc<LearningWorkerStartupPorts>),
-    >,
-) -> Router {
+fn finish(targets: Targets) -> Router {
     let base = "/api/v1/holdings/{holding_slug}/people/learning-worker-startup";
     Router::new()
         .route(base, get(workspace_get))
@@ -219,10 +213,8 @@ fn respond(code: StatusCode, data: Value) -> Response {
 }
 
 fn check_origin(headers: &HeaderMap, expected: &str) -> Result<(), BusinessError> {
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != expected {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)? && origin != expected {
+        return Err(origin_forbidden());
     }
     Ok(())
 }

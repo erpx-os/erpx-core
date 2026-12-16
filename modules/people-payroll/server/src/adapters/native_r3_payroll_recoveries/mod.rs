@@ -17,8 +17,9 @@ mod http;
 mod postgres;
 
 pub use application::{
-    FailClosedJournal, FailClosedModule, FailClosedMoney, JournalPort, ModulePort, MoneyPort,
-    RecognizePlan, RecoveryFuture, RecoveryPorts, RecoveryReads, RecoveryUnit, RequestPlan,
+    ConsentCommit, FailClosedJournal, FailClosedModule, FailClosedMoney, JournalPort,
+    JournalPrepare, ModulePort, MoneyPort, MoneySnapshot, RecognizeCommit, RecognizePlan,
+    RecoveryFuture, RecoveryPorts, RecoveryReads, RecoveryUnit, RequestPlan, ReviewCommit,
     consent_recovery, recognize_recovery, request_recovery, review_recovery,
 };
 pub use domain::{

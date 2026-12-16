@@ -132,9 +132,11 @@ fn actor(headers: &HeaderMap) -> Result<OrgActor, BusinessError> {
     })
 }
 
+type Configured = BTreeMap<(String, String), (OrgTarget, Arc<OrgPorts>)>;
+
 fn configure(
     entries: impl IntoIterator<Item = (OrgTarget, Arc<OrgPorts>)>,
-) -> Result<BTreeMap<(String, String), (OrgTarget, Arc<OrgPorts>)>, BusinessError> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -341,9 +343,9 @@ async fn revoke_h(
 
 #[cfg(test)]
 mod tests {
-    use super::super::application::{OrgFuture, OrgReads, OrgUnit};
+    use super::super::application::{LeaveCommit, OrgFuture, OrgReads, OrgUnit, ReviewCommit};
     use super::super::domain::{
-        AcceptanceChecks, AcceptanceRow, DecisionInput, LeaveInput, RevokeInput, SubmitInput,
+        AcceptanceChecks, AcceptanceRow, RevokeInput, SubmitInput,
     };
     use super::*;
     use serde_json::json;
@@ -416,18 +418,8 @@ mod tests {
         ) -> OrgFuture<'a, Option<serde_json::Value>> {
             Box::pin(async move { Ok(None) })
         }
-        fn commit_leave<'a>(
-            &'a self,
-            _actor: &'a OrgActor,
-            _level_id: &'a str,
-            input: &'a LeaveInput,
-            _level_number: i64,
-            _types: &'a [(String, String)],
-            _today: &'a str,
-            _key: &'a str,
-            _now_ms: i64,
-        ) -> OrgFuture<'a, serde_json::Value> {
-            let version = input.expected_version + 1;
+        fn commit_leave<'a>(&'a self, commit: LeaveCommit<'a>) -> OrgFuture<'a, serde_json::Value> {
+            let version = commit.input.expected_version + 1;
             Box::pin(async move {
                 Ok(
                     json!({"id": "level-leave-k", "version": version, "policyVersionId": "policy-k"}),
@@ -450,13 +442,7 @@ mod tests {
         }
         fn commit_review<'a>(
             &'a self,
-            _actor: &'a OrgActor,
-            _input: &'a DecisionInput,
-            _requested_by: &'a str,
-            _version: i64,
-            _status: &'a str,
-            _key: &'a str,
-            _now_ms: i64,
+            _commit: ReviewCommit<'a>,
         ) -> OrgFuture<'a, serde_json::Value> {
             Box::pin(async move { Ok(json!({})) })
         }

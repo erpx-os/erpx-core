@@ -906,19 +906,31 @@ async fn spending_user_ids(
 // Modern expenseRoute
 // ---------------------------------------------------------------------------
 
+pub struct ExpenseRouteRequest<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub excluded: &'a [String],
+    pub department_only: bool,
+    pub kind: SpendingKind,
+    pub now: TimestampMillis,
+}
+
 /// Exact port of `createExpenseRoute` (modern spending-policy route).
 /// `department_only` delegates straight to the department port,
 /// mirroring the retained early return.
 pub async fn expense_route<D: ExpenseDepartmentPort>(
     connection: &mut PgConnection,
     department: &mut D,
-    company_id: &str,
-    user_id: &str,
-    excluded: &[String],
-    department_only: bool,
-    kind: SpendingKind,
-    now: TimestampMillis,
+    request: ExpenseRouteRequest<'_>,
 ) -> TxResult<ExpenseRouteFact> {
+    let ExpenseRouteRequest {
+        company_id,
+        user_id,
+        excluded,
+        department_only,
+        kind,
+        now,
+    } = request;
     if department_only {
         let route = department
             .department_route(connection, company_id, user_id, excluded)
@@ -954,7 +966,7 @@ pub async fn expense_route<D: ExpenseDepartmentPort>(
     let remaining: Vec<&str> = issues
         .iter()
         .filter(|issue| exception.is_none() || **issue != "Assign a reporting manager.")
-        .map(|issue| *issue)
+        .copied()
         .collect();
     if !remaining.is_empty() {
         return Ok(ExpenseRouteFact::blocked(scope, remaining.join(" ")));
@@ -1221,18 +1233,30 @@ pub async fn resource_request_route<D: ExpenseDepartmentPort>(
 // Step / pool candidates
 // ---------------------------------------------------------------------------
 
+pub struct SpendingStepCandidatesRequest<'a> {
+    pub scope: &'a SpendingScope,
+    pub requester: &'a str,
+    pub preparers: &'a [String],
+    pub step: &'a SavedStepFact,
+    pub decisions: &'a [String],
+    pub now: TimestampMillis,
+}
+
 /// Exact port of `createSpendingStepCandidates`.
 pub async fn spending_step_candidates<D: ExpenseDepartmentPort, I: ExpenseIdentityPort>(
     connection: &mut PgConnection,
     department: &mut D,
     identities: &mut I,
-    scope: &SpendingScope,
-    requester: &str,
-    preparers: &[String],
-    step: &SavedStepFact,
-    decisions: &[String],
-    now: TimestampMillis,
+    request: SpendingStepCandidatesRequest<'_>,
 ) -> TxResult<Vec<String>> {
+    let SpendingStepCandidatesRequest {
+        scope,
+        requester,
+        preparers,
+        step,
+        decisions,
+        now,
+    } = request;
     if step.stage.as_deref() == Some("department_approval")
         && step
             .snapshot
@@ -1381,12 +1405,14 @@ pub async fn expense_pool_candidates<D: ExpenseDepartmentPort, I: ExpenseIdentit
             connection,
             department,
             identities,
-            &scope,
-            &claim.claimant_user_id,
-            &[claim.prepared_by.clone()],
-            &saved,
-            &decisions,
-            now,
+            SpendingStepCandidatesRequest {
+                scope: &scope,
+                requester: &claim.claimant_user_id,
+                preparers: std::slice::from_ref(&claim.prepared_by),
+                step: &saved,
+                decisions: &decisions,
+                now,
+            },
         )
         .await;
     }
@@ -1415,7 +1441,7 @@ pub async fn expense_pool_candidates<D: ExpenseDepartmentPort, I: ExpenseIdentit
             department,
             &instance.company_id,
             &claim.claimant_user_id,
-            &[claim.prepared_by.clone()],
+            std::slice::from_ref(&claim.prepared_by),
             false,
             now,
         )
@@ -2246,12 +2272,14 @@ mod tests {
             let route = expense_route(
                 &mut transaction,
                 &mut department,
-                "company",
-                "claimant-user",
-                &[],
-                false,
-                SpendingKind::Expense,
-                now(),
+                ExpenseRouteRequest {
+                    company_id: "company",
+                    user_id: "claimant-user",
+                    excluded: &[],
+                    department_only: false,
+                    kind: SpendingKind::Expense,
+                    now: now(),
+                },
             )
             .await
             .unwrap();
@@ -2295,12 +2323,14 @@ mod tests {
             let blocked = expense_route(
                 &mut transaction,
                 &mut department,
-                "company",
-                "claimant2-user",
-                &[],
-                false,
-                SpendingKind::Expense,
-                now(),
+                ExpenseRouteRequest {
+                    company_id: "company",
+                    user_id: "claimant2-user",
+                    excluded: &[],
+                    department_only: false,
+                    kind: SpendingKind::Expense,
+                    now: now(),
+                },
             )
             .await
             .unwrap();
@@ -2311,12 +2341,14 @@ mod tests {
             let waived = expense_route(
                 &mut transaction,
                 &mut department,
-                "company",
-                "claimant2-user",
-                &[],
-                false,
-                SpendingKind::Purchase,
-                now(),
+                ExpenseRouteRequest {
+                    company_id: "company",
+                    user_id: "claimant2-user",
+                    excluded: &[],
+                    department_only: false,
+                    kind: SpendingKind::Purchase,
+                    now: now(),
+                },
             )
             .await
             .unwrap();
@@ -2353,17 +2385,19 @@ mod tests {
                 &mut transaction,
                 &mut department,
                 &mut identities,
-                &scope,
-                "claimant-user",
-                &["preparer-user".to_owned()],
-                &SavedStepFact {
-                    stage: Some("accounts_review".into()),
-                    required_role: Some("finance_preparer".into()),
-                    candidate_user_ids: vec!["preparer-user".into(), "preparer2-user".into()],
-                    snapshot: Some(json!({"spendingPolicy": 1})),
+                SpendingStepCandidatesRequest {
+                    scope: &scope,
+                    requester: "claimant-user",
+                    preparers: &["preparer-user".to_owned()],
+                    step: &SavedStepFact {
+                        stage: Some("accounts_review".into()),
+                        required_role: Some("finance_preparer".into()),
+                        candidate_user_ids: vec!["preparer-user".into(), "preparer2-user".into()],
+                        snapshot: Some(json!({"spendingPolicy": 1})),
+                    },
+                    decisions: &[],
+                    now: now(),
                 },
-                &[],
-                now(),
             )
             .await
             .unwrap();
@@ -2374,17 +2408,19 @@ mod tests {
                 &mut transaction,
                 &mut department,
                 &mut identities,
-                &scope,
-                "claimant-user",
-                &[],
-                &SavedStepFact {
-                    stage: Some("department_approval".into()),
-                    required_role: None,
-                    candidate_user_ids: vec!["boss-user".into()],
-                    snapshot: Some(json!({"departmentPolicyVersion": 2})),
+                SpendingStepCandidatesRequest {
+                    scope: &scope,
+                    requester: "claimant-user",
+                    preparers: &[],
+                    step: &SavedStepFact {
+                        stage: Some("department_approval".into()),
+                        required_role: None,
+                        candidate_user_ids: vec!["boss-user".into()],
+                        snapshot: Some(json!({"departmentPolicyVersion": 2})),
+                    },
+                    decisions: &[],
+                    now: now(),
                 },
-                &[],
-                now(),
             )
             .await
             .unwrap();

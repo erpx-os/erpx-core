@@ -1680,7 +1680,7 @@ async fn shift_cancel(
         .execute(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
-    invalidate(connection, actor, &[id.clone()], &assignment_ids, "").await?;
+    invalidate(connection, actor, std::slice::from_ref(&id), &assignment_ids, "").await?;
     let bumped = rows_json(
         sqlx::query(SQL_ROSTER_WEEK_BUMP_RETURNING)
             .bind(now_ms())

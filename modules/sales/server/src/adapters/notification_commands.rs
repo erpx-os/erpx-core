@@ -12,7 +12,7 @@ use crate::application::notification_commands::{
 };
 use crate::domain::notifications::{
     DeliveryFacts, NoticeSource, NotificationActor, NotificationReceiptSnapshot, SettingsAdapter,
-    access_changed, feature_unavailable, readback_invalid, source_changed, version_conflict,
+    access_changed, readback_invalid, source_changed, version_conflict,
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{

@@ -51,7 +51,7 @@ pub enum CommerceOrderHttpCommand {
     Save {
         order_id: Option<String>,
         idempotency_key: String,
-        input: SaveOrderInput,
+        input: Box<SaveOrderInput>,
     },
     Fulfill {
         order_id: String,
@@ -684,7 +684,7 @@ impl CommerceOrderHttpState {
                 command: CommerceOrderHttpCommand::Save {
                     order_id,
                     idempotency_key: key.as_str().to_owned(),
-                    input,
+                    input: Box::new(input),
                 },
             })
             .await?;

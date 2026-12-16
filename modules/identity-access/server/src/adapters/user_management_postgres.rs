@@ -368,7 +368,7 @@ async fn snapshot(
         .collect();
     let group_ids: BTreeSet<String> = groups.iter().map(id_of).collect();
 
-    let mut attachments: Vec<Value> = sqlx::query(
+    let attachments: Vec<Value> = sqlx::query(
         "SELECT id,version,definition FROM um_attachments WHERE company_id=$1 ORDER BY id",
     )
     .bind(company)

@@ -43,8 +43,10 @@ pub struct MoneyReadsTarget {
     pub holding_slug: String,
 }
 
+type MoneyReaders = BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>;
+
 struct MoneyState {
-    targets: BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>,
+    targets: MoneyReaders,
 }
 
 fn missing() -> BusinessError {
@@ -120,7 +122,7 @@ fn actor(headers: &HeaderMap) -> Result<MoneyActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (MoneyReadsTarget, Arc<dyn PayrollMoneyRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>, BusinessError> {
+) -> Result<MoneyReaders, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -139,7 +141,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>) -> Router {
+fn finish(configured: MoneyReaders) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/payslips",
@@ -240,7 +242,7 @@ async fn payslips(
         let rows: Vec<PayslipListItem> = reader
             .payslips(&who.company_id, &who.user_id, None, broad)
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(rows).map_err(|_| invalid())?)
+        serde_json::to_value(rows).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -262,7 +264,7 @@ async fn run_payslips(
         let rows: Vec<PayslipListItem> = reader
             .payslips(&who.company_id, &who.user_id, Some(&run_id), broad)
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(rows).map_err(|_| invalid())?)
+        serde_json::to_value(rows).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -285,7 +287,7 @@ async fn payslip_detail(
             .payslip(&who.company_id, &who.user_id, &id, broad)
             .await?
             .ok_or_else(payslip_not_found)?;
-        Ok::<_, BusinessError>(serde_json::to_value(detail).map_err(|_| invalid())?)
+        serde_json::to_value(detail).map_err(|_| invalid())
     }
     .await;
     match result {

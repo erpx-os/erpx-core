@@ -2191,7 +2191,6 @@ const READ_RD_EXEC_POSTED_COST_SEARCH_ENFORCED_QUERY_CURSOR: NativeReadStatement
 /// Binds keep the retired order exactly: company/branch/department, the
 /// current-assignment scope args, owner/member user ids, then the role bind
 /// (enforced only), then the project id (site 2 only).
-
 pub const RD_SOCIAL_AUDIENCE_OPTIONS_OPEN: &str = "projects_rd_social_audience_options_open";
 const SQL_RD_SOCIAL_AUDIENCE_OPTIONS_OPEN: &str = r#"WITH project_audience_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)
       SELECT p.id,p.title FROM staff_projects p CROSS JOIN project_audience_clock
@@ -2508,7 +2507,6 @@ const READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR: NativeReadStatement = N
 /// retired order exactly: purchase-source args first (none open, 3 enforced),
 /// then cohort/scope values. The native planned statement also feeds the
 /// readMetricSources source closure, preserving its contract.
-
 pub const RD_EXEC_METRIC_PROJECTS_OPEN: &str = "projects_rd_exec_metric_projects_open";
 const SQL_RD_EXEC_METRIC_PROJECTS_OPEN: &str = r#"SELECT to_char(to_timestamp(p.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (SELECT * FROM staff_projects) p WHERE p.company_id=? AND (?::text IS NULL OR p.branch_id=?) AND (?::text IS NULL OR p.department_id=?) AND (p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?)) AND p.created_at>=? AND p.created_at<? GROUP BY 1 ORDER BY 1"#;
 const READ_RD_EXEC_METRIC_PROJECTS_OPEN: NativeReadStatement = NativeReadStatement { kind: RD_EXEC_METRIC_PROJECTS_OPEN, sql: SQL_RD_EXEC_METRIC_PROJECTS_OPEN, bind_count: 9 };
@@ -2798,7 +2796,6 @@ const READ_RD_EXEC_METRIC_ACTUAL_HOURS_ENFORCED_PROJECT: NativeReadStatement = N
 /// `native_read_plan.rs`; no TypeScript fallback remains. Binds keep
 /// the retired order exactly: purchase-source args first, then scope,
 /// currency and range values.
-
 pub const RD_EXEC_METRIC_POSTED_COST_OPEN_DEFAULT: &str = "projects_rd_exec_metric_posted_cost_open_default";
 const SQL_RD_EXEC_METRIC_POSTED_COST_OPEN_DEFAULT: &str = r#"SELECT min('Posted project cost') label,sum(a.amount_minor::numeric)::text value,count(*)::text count_value
       FROM staff_project_cost_allocations a JOIN (SELECT * FROM staff_projects) p ON p.id=a.project_id AND p.company_id=a.company_id
@@ -2925,7 +2922,6 @@ const READ_RD_EXEC_METRIC_POSTED_COST_ENFORCED_PROJECT: NativeReadStatement = Na
 /// exact gate; production `FALSE` selects the `_PROD` age-band kind below
 /// and the engineering shape its ENG template in `native_read_plan.rs`;
 /// no literal fallback remains.
-
 pub const RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_AGE_BAND: &str = "projects_rd_exec_metric_overdue_milestones_open_age_band";
 const SQL_RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_AGE_BAND: &str = r#"SELECT min(CASE WHEN ?-m.due_at<604800000 THEN '0-7 days' WHEN ?-m.due_at<2592000000 THEN '8-30 days' ELSE 'Over 30 days' END) label,count(*)::text value FROM staff_project_milestones m
       JOIN (SELECT * FROM staff_projects) p ON p.id=m.project_id AND p.company_id=m.company_id
@@ -2974,7 +2970,6 @@ const READ_RD_EXEC_METRIC_OVERDUE_MILESTONES_ENFORCED_AGE_BAND: NativeReadStatem
 /// (8 enforced variants) follows below with its own `_PROD` block:
 /// 14 + 8 here, plus those 8, = 30 `_PROD` kinds mirroring the 30 ENG
 /// templates; its fixed `FALSE` forms are censused in the same pass.
-
 pub const RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD: &str = "projects_rd_exec_metric_projects_enforced_prod";
 const SQL_RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD: &str = r#"SELECT to_char(to_timestamp(p.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (WITH project_metric_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT project_metric_owned.* FROM staff_projects project_metric_owned CROSS JOIN project_metric_clock WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=project_metric_owned.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
@@ -3380,7 +3375,6 @@ const READ_RD_SOCIAL_AUDIENCE_OPTIONS_ENF_NOPERM_AUTH_HR_PROD: NativeReadStateme
 /// served by the validated ENG templates in `native_read_plan.rs`
 /// (the same statement with the scheduled slot replaced by the strictly
 /// validated trailing wire value); no TypeScript fallback remains.
-
 pub const RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD: &str = "projects_rd_social_audience_source_enf_prod";
 const SQL_RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD: &str = r#"WITH project_audience_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)
       SELECT jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text image
@@ -3515,7 +3509,6 @@ const READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD: NativeReadStatemen
 /// scheduled predicate texts inside the audience predicate stay interpolated
 /// by their owning TypeScript helpers at the caller. No binds: every alias
 /// and user slot is a closed column expression in the registered text.
-
 pub const RD_FRAGMENT_TASK_OWNER_HT: &str = "projects_rd_fragment_task_owner_ht";
 const SQL_RD_FRAGMENT_TASK_OWNER_HT: &str = r#"EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id
       AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))"#;
@@ -3585,11 +3578,11 @@ const READ_RD_FRAGMENT_AUDIENCE_TAIL: NativeReadStatement = NativeReadStatement 
 /// bridge. The purchased-capability predicate inside the task scope stays
 /// interpolated by its owning commercial TypeScript helper at the caller.
 /// No binds: every alias and id slot is a closed column expression.
-
 pub const RD_FRAGMENT_TASK_PURCHASE_HEAD: &str = "projects_rd_fragment_task_purchase_head";
 const SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD: &str = r#"WITH project_task_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM staff_projects project_task CROSS JOIN project_task_clock WHERE "#;
 const READ_RD_FRAGMENT_TASK_PURCHASE_HEAD: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_TASK_PURCHASE_HEAD, sql: SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD, bind_count: 0 };
 
+#[cfg(test)]
 const SQL_RD_FRAGMENT_RECORD_SOURCES: &str = concat!(
     "SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n",
     " UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n",

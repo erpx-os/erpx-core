@@ -5,14 +5,14 @@
 //! before the set/link bind and the version step after it, through the injected
 //! caller-connection port. A replayed command reuses the one bound set image.
 use crate::application::finance_attachment_command::{
-    FINANCE_BINDING_TYPE, FinanceAttachmentActor, FinanceAttachmentCommand,
+    FINANCE_BINDING_TYPE, FinanceAttachmentCommand,
     FinanceAttachmentResult, FinanceAttachmentVersionPort, FinanceVersionStep, accept_step,
     validate,
 };
 use crate::domain::files_wave1b::sql;
 use crate::domain::finance_attachment_lock;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 

@@ -53,8 +53,11 @@ impl WorkerStartupPorts {
     }
 }
 
+type TargetEntry = (WorkerStartupTarget, Arc<WorkerStartupPorts>);
+type Targets = BTreeMap<(String, String), TargetEntry>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -117,8 +120,7 @@ fn actor(headers: &HeaderMap) -> Result<WorkerStartupActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
-) -> Result<BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>, BusinessError>
-{
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -141,9 +143,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(
-    targets: BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
-) -> Router {
+fn finish(targets: Targets) -> Router {
     let base = "/api/v1/holdings/{holding_slug}/people/project-worker-startup";
     Router::new()
         .route(base, get(workspace_get))
@@ -184,7 +184,7 @@ fn ports_for<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
     slug: &str,
-) -> Result<&'a (WorkerStartupTarget, Arc<WorkerStartupPorts>), BusinessError> {
+) -> Result<&'a TargetEntry, BusinessError> {
     let host = unique(headers, header::HOST)?
         .filter(|host| !host.is_empty() && host.len() <= 253)
         .ok_or_else(not_found)?;
@@ -209,10 +209,9 @@ fn respond(code: StatusCode, data: Value) -> Response {
 }
 
 fn check_origin(headers: &HeaderMap, expected: &str) -> Result<(), BusinessError> {
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != expected {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)?
+        && origin != expected {
+        return Err(origin_forbidden());
     }
     Ok(())
 }

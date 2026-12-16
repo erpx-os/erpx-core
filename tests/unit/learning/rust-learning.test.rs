@@ -3,7 +3,8 @@
 //! revocation. No database or HTTP effect is reachable here.
 use erpx_learning_server::public::eligibility_facts::{
     BenefitConsumptionActor, BenefitConsumptionPlan, BenefitConsumptionRequest,
-    EligibilityCertificateRow, EligibilityConsumptionRow, EligibilityQuery, EligibilityScope,
+    BenefitContinuation, EligibilityCertificateRow, EligibilityConsumptionRow, EligibilityQuery,
+    EligibilityScope,
     MAX_ELIGIBILITY_CERTIFICATES, MAX_ELIGIBILITY_CONSUMPTIONS, PreparedBenefitConsumption,
     benefit_consume_identity, benefit_consumption_plan, certificate_source_json,
     eligibility_facts_json, learning_benefit_continuation, require_certificate_current,
@@ -1466,113 +1467,113 @@ fn benefit_continuation_requires_benefits_navigation_authority_and_exact_source(
     let modules = vec!["benefits".to_owned()];
     let permissions = vec!["records.read".to_owned()];
     let continuation = || {
-        learning_benefit_continuation(
-            "learner",
-            "company",
-            &modules,
-            &permissions,
-            None,
-            &assignment,
-            Some(&row.handoff),
-            Some(&row.certificate),
-        )
+        learning_benefit_continuation(&BenefitContinuation {
+            user_id: "learner",
+            company_id: "company",
+            modules: &modules,
+            permissions: &permissions,
+            certificate_history: None,
+            assignment: &assignment,
+            handoff: Some(&row.handoff),
+            certificate: Some(&row.certificate),
+        })
     };
     assert_eq!(
         continuation().unwrap()["eligibilityCode"],
         "equipment_operator"
     );
     assert_eq!(
-        learning_benefit_continuation(
-            "learner",
-            "company",
-            &modules,
-            &permissions,
-            Some(true),
-            &assignment,
-            Some(&row.handoff),
-            Some(&row.certificate),
-        )
+        learning_benefit_continuation(&BenefitContinuation {
+            user_id: "learner",
+            company_id: "company",
+            modules: &modules,
+            permissions: &permissions,
+            certificate_history: Some(true),
+            assignment: &assignment,
+            handoff: Some(&row.handoff),
+            certificate: Some(&row.certificate),
+        })
         .unwrap()["eligibilityCode"],
         "equipment_operator"
     );
-    assert!(learning_benefit_continuation(
-        "learner",
-        "company",
-        &modules,
-        &permissions,
-        Some(false),
-        &assignment,
-        Some(&row.handoff),
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "learner",
+        company_id: "company",
+        modules: &modules,
+        permissions: &permissions,
+        certificate_history: Some(false),
+        assignment: &assignment,
+        handoff: Some(&row.handoff),
+        certificate: Some(&row.certificate),
+    })
     .is_none());
-    assert!(learning_benefit_continuation(
-        "learner",
-        "company",
-        &[],
-        &permissions,
-        None,
-        &assignment,
-        Some(&row.handoff),
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "learner",
+        company_id: "company",
+        modules: &[],
+        permissions: &permissions,
+        certificate_history: None,
+        assignment: &assignment,
+        handoff: Some(&row.handoff),
+        certificate: Some(&row.certificate),
+    })
     .is_none());
-    assert!(learning_benefit_continuation(
-        "learner",
-        "company",
-        &modules,
-        &[],
-        None,
-        &assignment,
-        Some(&row.handoff),
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "learner",
+        company_id: "company",
+        modules: &modules,
+        permissions: &[],
+        certificate_history: None,
+        assignment: &assignment,
+        handoff: Some(&row.handoff),
+        certificate: Some(&row.certificate),
+    })
     .is_none());
-    assert!(learning_benefit_continuation(
-        "peer",
-        "company",
-        &modules,
-        &permissions,
-        None,
-        &assignment,
-        Some(&row.handoff),
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "peer",
+        company_id: "company",
+        modules: &modules,
+        permissions: &permissions,
+        certificate_history: None,
+        assignment: &assignment,
+        handoff: Some(&row.handoff),
+        certificate: Some(&row.certificate),
+    })
     .is_none());
-    assert!(learning_benefit_continuation(
-        "learner",
-        "foreign",
-        &modules,
-        &permissions,
-        None,
-        &assignment,
-        Some(&row.handoff),
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "learner",
+        company_id: "foreign",
+        modules: &modules,
+        permissions: &permissions,
+        certificate_history: None,
+        assignment: &assignment,
+        handoff: Some(&row.handoff),
+        certificate: Some(&row.certificate),
+    })
     .is_none());
     let mut stale = assignment.clone();
     stale.version = 4;
-    assert!(learning_benefit_continuation(
-        "learner",
-        "company",
-        &modules,
-        &permissions,
-        None,
-        &stale,
-        Some(&row.handoff),
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "learner",
+        company_id: "company",
+        modules: &modules,
+        permissions: &permissions,
+        certificate_history: None,
+        assignment: &stale,
+        handoff: Some(&row.handoff),
+        certificate: Some(&row.certificate),
+    })
     .is_none());
-    assert!(learning_benefit_continuation(
-        "learner",
-        "company",
-        &modules,
-        &permissions,
-        None,
-        &assignment,
-        None,
-        Some(&row.certificate),
-    )
+    assert!(learning_benefit_continuation(&BenefitContinuation {
+        user_id: "learner",
+        company_id: "company",
+        modules: &modules,
+        permissions: &permissions,
+        certificate_history: None,
+        assignment: &assignment,
+        handoff: None,
+        certificate: Some(&row.certificate),
+    })
     .is_none());
 }
 

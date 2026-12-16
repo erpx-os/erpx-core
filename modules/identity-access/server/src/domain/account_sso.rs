@@ -1,4 +1,4 @@
-use super::account_auth::{AccountPolicy, AccountSession, HoldingOrigin, SESSION_LIFETIME_MS};
+use super::account_auth::{AccountPolicy, AccountSession, SESSION_LIFETIME_MS};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use url::Url;
 

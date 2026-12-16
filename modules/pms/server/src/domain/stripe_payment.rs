@@ -355,9 +355,6 @@ pub fn require_intent_matches(
     Ok(())
 }
 
-pub fn meta<'a>(facts: &'a CounterIntentFacts, key: &str) -> Option<&'a str> {
-    facts.metadata.get(key).map(String::as_str)
-}
 pub fn refund_meta<'a>(facts: &'a CounterRefundFacts, key: &str) -> Option<&'a str> {
     facts.metadata.get(key).map(String::as_str)
 }

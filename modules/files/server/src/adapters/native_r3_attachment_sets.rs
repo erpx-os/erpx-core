@@ -71,11 +71,11 @@ pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessErro
                 .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
         {
-            return Err(sets::configuration_invalid());
+            return Err(configuration_invalid());
         }
     }
     if configured.is_empty() {
-        return Err(sets::configuration_invalid());
+        return Err(configuration_invalid());
     }
     Ok(Router::new()
         .route(sets::PATH, get(list_sets).post(create_set))
@@ -135,6 +135,36 @@ fn created(body: serde_json::Value) -> Response {
     response
 }
 
+fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "FILES_ATTACHMENT_SETS_ROUTE_CONFIG_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn command_key_required() -> BusinessError {
+    BusinessError::invalid(
+        "COMMAND_KEY_REQUIRED",
+        "A valid Idempotency-Key is required.",
+    )
+}
+
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin.",
+    )
+}
+
+fn json_body_limit() -> BusinessError {
+    BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
+}
+
 fn unique_header(
     headers: &HeaderMap,
     name: HeaderName,
@@ -156,11 +186,11 @@ fn target<'a>(
 ) -> Result<&'a AttachmentSetsTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
-        .ok_or_else(sets::missing)?;
+        .ok_or_else(missing)?;
     state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(sets::missing)
+        .ok_or_else(missing)
 }
 
 fn json_content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -188,9 +218,9 @@ fn declared_body_too_large(headers: &HeaderMap, limit: usize) -> Result<bool, Bu
 
 fn command_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, HeaderName::from_static("idempotency-key"))?
-        .ok_or_else(sets::command_key_required)?;
+        .ok_or_else(command_key_required)?;
     if !sets::valid_key(key) {
-        return Err(sets::command_key_required());
+        return Err(command_key_required());
     }
     Ok(key.to_owned())
 }
@@ -258,13 +288,13 @@ async fn create_set(
         // owns the current WorkContext resolution).
         let origin = unique_header(&headers, header::ORIGIN)?;
         if origin.is_some_and(|origin| origin != target.origin) {
-            return Err(sets::origin_forbidden());
+            return Err(origin_forbidden());
         }
         json_content_type(&headers)?;
         // Retained route: `boundedJsonBody` rejects over-limit bodies with
         // 413 JSON_BODY_LIMIT before parsing.
         if declared_body_too_large(&headers, sets::MAX_BODY_BYTES)? {
-            return Err(sets::json_body_limit());
+            return Err(json_body_limit());
         }
         let bytes = to_bytes(request.into_body(), sets::MAX_BODY_BYTES)
             .await
@@ -349,14 +379,14 @@ mod tests {
             &'a self,
             _: AttachmentReadHttpStatusRequest<'a>,
         ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            Box::pin(async { Err(sets::missing()) })
+            Box::pin(async { Err(missing()) })
         }
 
         fn withdraw<'a>(
             &'a self,
             _: AttachmentCommandHttpWithdrawRequest<'a>,
         ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            Box::pin(async { Err(sets::missing()) })
+            Box::pin(async { Err(missing()) })
         }
 
         fn create_set<'a>(

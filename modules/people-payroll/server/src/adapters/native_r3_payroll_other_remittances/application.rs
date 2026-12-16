@@ -92,36 +92,38 @@ pub struct StatBankTxRow {
     pub bank_account: String,
 }
 
+pub struct JournalReq<'a> {
+    pub actor: &'a RemitActor,
+    pub chart_id: &'a str,
+    pub period_id: &'a str,
+    pub entry_date: &'a str,
+    pub currency: &'a str,
+    pub memo: &'a str,
+    pub source_type: &'a str,
+    pub source_id: &'a str,
+    pub lines: &'a [JournalLine],
+    pub key: &'a str,
+}
+
 /// Finance journal port (`prepareJournal` planning).
 pub trait JournalPort: Send + Sync {
-    fn prepare<'a>(
-        &'a self,
-        actor: &'a RemitActor,
-        chart_id: &'a str,
-        period_id: &'a str,
-        entry_date: &'a str,
-        currency: &'a str,
-        memo: &'a str,
-        source_type: &'a str,
-        source_id: &'a str,
-        lines: &'a [JournalLine],
-        key: &'a str,
-    ) -> RemitFuture<'a, JournalPlan>;
+    fn prepare<'a>(&'a self, req: &'a JournalReq<'a>) -> RemitFuture<'a, JournalPlan>;
+}
+
+pub struct MoneyReq<'a> {
+    pub actor: &'a RemitActor,
+    pub source_type: &'a str,
+    pub source_id: &'a str,
+    pub amount_kind: &'a str,
+    pub transaction_date: &'a str,
+    pub currency: &'a str,
+    pub currency_scale: i64,
+    pub amount_units: &'a str,
 }
 
 /// Money snapshot port (`snapshotMoney` planning).
 pub trait MoneyPort: Send + Sync {
-    fn snapshot<'a>(
-        &'a self,
-        actor: &'a RemitActor,
-        source_type: &'a str,
-        source_id: &'a str,
-        amount_kind: &'a str,
-        transaction_date: &'a str,
-        currency: &'a str,
-        currency_scale: i64,
-        amount_units: &'a str,
-    ) -> RemitFuture<'a, MoneyPlan>;
+    fn snapshot<'a>(&'a self, req: &'a MoneyReq<'a>) -> RemitFuture<'a, MoneyPlan>;
 }
 
 /// Finance bank-import port (statement/movement facts + steps
@@ -162,36 +164,14 @@ fn port_unavailable(what: &str) -> BusinessError {
 
 pub struct FailClosedJournal;
 impl JournalPort for FailClosedJournal {
-    fn prepare<'a>(
-        &'a self,
-        _a: &'a RemitActor,
-        _ch: &'a str,
-        _p: &'a str,
-        _e: &'a str,
-        _c: &'a str,
-        _m: &'a str,
-        _t: &'a str,
-        _s: &'a str,
-        _l: &'a [JournalLine],
-        _k: &'a str,
-    ) -> RemitFuture<'a, JournalPlan> {
+    fn prepare<'a>(&'a self, _req: &'a JournalReq<'a>) -> RemitFuture<'a, JournalPlan> {
         Box::pin(async move { Err(port_unavailable("journal")) })
     }
 }
 
 pub struct FailClosedMoney;
 impl MoneyPort for FailClosedMoney {
-    fn snapshot<'a>(
-        &'a self,
-        _a: &'a RemitActor,
-        _t: &'a str,
-        _s: &'a str,
-        _k: &'a str,
-        _d: &'a str,
-        _c: &'a str,
-        _sc: i64,
-        _u: &'a str,
-    ) -> RemitFuture<'a, MoneyPlan> {
+    fn snapshot<'a>(&'a self, _req: &'a MoneyReq<'a>) -> RemitFuture<'a, MoneyPlan> {
         Box::pin(async move { Err(port_unavailable("money")) })
     }
 }
@@ -223,6 +203,51 @@ impl ModulePort for FailClosedModule {
     }
 }
 
+pub struct CommitOther<'a> {
+    pub actor: &'a RemitActor,
+    pub input: &'a RemitOtherInput,
+    pub source: &'a SourceImage,
+    pub before: &'a FinanceState,
+    pub journal: &'a JournalPlan,
+    pub money: &'a MoneyPlan,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct CommitImport<'a> {
+    pub actor: &'a RemitActor,
+    pub input: &'a BankImportInput,
+    pub source: &'a SourceImage,
+    pub before: &'a FinanceState,
+    pub plan: &'a BankImportPlan,
+    pub stored_result: &'a Value,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct CommitIgnore<'a> {
+    pub actor: &'a RemitActor,
+    pub input: &'a BankIgnoreInput,
+    pub source: &'a SourceImage,
+    pub before: &'a FinanceState,
+    pub import_key: &'a str,
+    pub stored_result_json: &'a str,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct CommitStatutory<'a> {
+    pub actor: &'a RemitActor,
+    pub input: &'a RemitStatutoryInput,
+    pub run: &'a PostedRunRow,
+    pub due_account_id: &'a str,
+    pub remittance_id: &'a str,
+    pub journal: &'a JournalPlan,
+    pub remaining_minor: i64,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
 /// Replay reads + one-transaction staged commits. Implemented by
 /// `postgres::PgOtherRemittances`.
 pub trait RemitUnit: Send + Sync {
@@ -242,48 +267,19 @@ pub trait RemitUnit: Send + Sync {
     ) -> RemitFuture<'a, Option<RemitStatutoryResult>>;
     fn commit_remit_other<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a RemitOtherInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        journal: &'a JournalPlan,
-        money: &'a MoneyPlan,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitOther<'a>,
     ) -> RemitFuture<'a, RemitOtherResult>;
     fn commit_bank_import<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a BankImportInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        plan: &'a BankImportPlan,
-        stored_result: &'a Value,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitImport<'a>,
     ) -> RemitFuture<'a, BankImportPublic>;
     fn commit_bank_ignore<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a BankIgnoreInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        import_key: &'a str,
-        stored_result_json: &'a str,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitIgnore<'a>,
     ) -> RemitFuture<'a, BankIgnoreResult>;
     fn commit_remit_statutory<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a RemitStatutoryInput,
-        run: &'a PostedRunRow,
-        due_account_id: &'a str,
-        remittance_id: &'a str,
-        journal: &'a JournalPlan,
-        remaining_minor: i64,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitStatutory<'a>,
     ) -> RemitFuture<'a, RemitStatutoryResult>;
 }
 
@@ -517,35 +513,44 @@ pub async fn remit_other(
     let journal_key = format!("{key}-journal");
     let journal = ports
         .journal
-        .prepare(
+        .prepare(&JournalReq {
             actor,
-            &chart_id,
-            &period_id,
-            &date,
-            &source.run_currency(),
-            &input.reason,
-            "payroll_remittance",
-            &remittance_id,
-            &lines,
-            &journal_key,
-        )
+            chart_id: &chart_id,
+            period_id: &period_id,
+            entry_date: &date,
+            currency: &source.run_currency(),
+            memo: &input.reason,
+            source_type: "payroll_remittance",
+            source_id: &remittance_id,
+            lines: &lines,
+            key: &journal_key,
+        })
         .await?;
     let money = ports
         .money
-        .snapshot(
+        .snapshot(&MoneyReq {
             actor,
-            "payroll_other_remittance",
-            &remittance_id,
-            "paid",
-            &date,
-            &source.run_currency(),
-            2,
-            &input.amount_minor.to_string(),
-        )
+            source_type: "payroll_other_remittance",
+            source_id: &remittance_id,
+            amount_kind: "paid",
+            transaction_date: &date,
+            currency: &source.run_currency(),
+            currency_scale: 2,
+            amount_units: &input.amount_minor.to_string(),
+        })
         .await?;
     ports
         .unit
-        .commit_remit_other(actor, input, &source, &state, &journal, &money, key, now_ms)
+        .commit_remit_other(&CommitOther {
+            actor,
+            input,
+            source: &source,
+            before: &state,
+            journal: &journal,
+            money: &money,
+            key,
+            now_ms,
+        })
         .await
 }
 
@@ -710,7 +715,16 @@ pub async fn import_bank_evidence(
     let stored = bank_stored_result(actor, input, &plan, run_id, &source, key, now_ms);
     ports
         .unit
-        .commit_bank_import(actor, input, &source, &before, &plan, &stored, key, now_ms)
+        .commit_bank_import(&CommitImport {
+            actor,
+            input,
+            source: &source,
+            before: &before,
+            plan: &plan,
+            stored_result: &stored,
+            key,
+            now_ms,
+        })
         .await
 }
 
@@ -795,16 +809,16 @@ pub async fn ignore_bank_evidence(
     })?;
     ports
         .unit
-        .commit_bank_ignore(
+        .commit_bank_ignore(&CommitIgnore {
             actor,
             input,
-            &source,
-            &before,
-            &import_key,
-            &stored_json,
+            source: &source,
+            before: &before,
+            import_key: &import_key,
+            stored_result_json: &stored_json,
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -951,31 +965,31 @@ pub async fn remit_statutory(
     let journal_key = format!("{key}-journal");
     let journal = ports
         .journal
-        .prepare(
+        .prepare(&JournalReq {
             actor,
-            &run.chart_id,
-            &periods[0],
-            &transaction.transaction_date,
-            &run.currency,
-            &memo,
-            "payroll_remittance",
-            &remittance_id,
-            &lines,
-            &journal_key,
-        )
+            chart_id: &run.chart_id,
+            period_id: &periods[0],
+            entry_date: &transaction.transaction_date,
+            currency: &run.currency,
+            memo: &memo,
+            source_type: "payroll_remittance",
+            source_id: &remittance_id,
+            lines: &lines,
+            key: &journal_key,
+        })
         .await?;
     ports
         .unit
-        .commit_remit_statutory(
+        .commit_remit_statutory(&CommitStatutory {
             actor,
             input,
-            &run,
-            &due_account_id,
-            &remittance_id,
-            &journal,
-            outstanding - input.amount_minor,
+            run: &run,
+            due_account_id: &due_account_id,
+            remittance_id: &remittance_id,
+            journal: &journal,
+            remaining_minor: outstanding - input.amount_minor,
             key,
             now_ms,
-        )
+        })
         .await
 }

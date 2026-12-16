@@ -2,7 +2,7 @@
 
 use crate::adapters::native_default_pay::domain::{
     DefaultPayEnvelope, DefaultPayInput, DefaultPayQuery, DefaultPayResult, invalid,
-    pay_access_required, permission_required, valid_id,
+    permission_required, valid_id,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::future::Future;
@@ -102,7 +102,7 @@ pub async fn handle<S: DefaultPayStore + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_default_pay::domain::invalid;
+    use crate::adapters::native_default_pay::domain::{invalid, pay_access_required};
 
     struct Stub {
         outcome: Result<SaveOutcome, BusinessError>,

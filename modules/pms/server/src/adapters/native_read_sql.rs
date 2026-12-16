@@ -1408,11 +1408,17 @@ pub const PMS_LOCK_PROVIDER_ASSIGNMENT: &str = "pms_lock_provider_assignment";
 pub const PMS_LOCK_SCHEDULED_FEATURE_SOURCES: &str = "pms_lock_scheduled_feature_sources";
 pub const PMS_LOCK_PACKAGE_OBLIGATION_SOURCES: &str = "pms_lock_package_obligation_sources";
 pub const PMS_LOCK_FEATURE_ROLLOUT: &str = "pms_lock_feature_rollout";
+#[cfg(test)]
 pub const PMS_LOCK_ATTACHMENT_READ_SOURCES: &str = "pms_lock_attachment_read_sources";
+#[cfg(test)]
 pub const PMS_LOCK_CRM_HOTEL_SOURCES: &str = "pms_lock_crm_hotel_sources";
+#[cfg(test)]
 pub const PMS_LOCK_SOCIAL_SOURCES: &str = "pms_lock_social_sources";
+#[cfg(test)]
 pub const PMS_LOCK_SOCIAL_ATTACHMENT_SOURCES: &str = "pms_lock_social_attachment_sources";
+#[cfg(test)]
 pub const PMS_LOCK_FINANCE_RECORD_SOURCES: &str = "pms_lock_finance_record_sources";
+#[cfg(test)]
 pub const PMS_LOCK_CRM_ATTACHMENT_SOURCES: &str = "pms_lock_crm_attachment_sources";
 
 const SQL_LOCK_STRIPE_PAYMENT_BY_ID: &str =
@@ -1560,6 +1566,7 @@ fn contract_locks() -> &'static [NativeLockStatement] {
 }
 
 /// Whether a kind is an allow-listed fixed lock statement.
+#[cfg(test)]
 pub fn is_lock(kind: &str) -> bool {
     lock_statement(kind).is_some()
 }
@@ -1621,18 +1628,23 @@ const GUARDS: &[NativeGuardStatement] = &[
 /// Administration-owned release/engineering fragments arrive as typed
 /// fill values. The render helpers below pin these bytes to the Rust
 /// port in `feature_availability.rs`.
+#[cfg(test)]
 pub const PMS_SCHEDULED_FEATURE_EXISTS: &str = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND {active})";
+#[cfg(test)]
 pub const PMS_SCHEDULED_FEATURE_ENG_WRAP: &str = "(SELECT ({accepted} OR {engineering}) FROM (SELECT {company}::text company_id) engineering_subject)";
+#[cfg(test)]
 pub const PMS_SCHEDULED_ACTIVE_ROLLOUT: &str = "(CASE WHEN {alias}.module_id='legal' THEN {alias}.rollout_state IN ('pilot','available') AND {legal} ELSE ({alias}.rollout_state='pilot' OR ({alias}.rollout_state='available' AND {prod})) END)";
 
 /// Fill one bundled scheduled-feature fragment slot. Single-pass per slot:
 /// callers fill in fragment order (active/accepted/engineering last) so a
 /// fill value is never re-scanned for slots.
+#[cfg(test)]
 fn fill_scheduled_slot(template: &str, slot: &str, value: &str) -> String {
     template.replace(&format!("{{{slot}}}"), value)
 }
 
 /// Render the plain rollout EXISTS fragment from the bundled contract.
+#[cfg(test)]
 pub fn render_scheduled_feature_exists(company: &str, module: &str, active: &str) -> String {
     let filled = fill_scheduled_slot(PMS_SCHEDULED_FEATURE_EXISTS, "company", company);
     let filled = fill_scheduled_slot(&filled, "module", module);
@@ -1640,6 +1652,7 @@ pub fn render_scheduled_feature_exists(company: &str, module: &str, active: &str
 }
 
 /// Render the engineering-subject wrapper fragment from the bundled contract.
+#[cfg(test)]
 pub fn render_scheduled_feature_eng_wrap(
     company: &str,
     accepted: &str,
@@ -1651,6 +1664,7 @@ pub fn render_scheduled_feature_eng_wrap(
 }
 
 /// Render the active-rollout CASE fragment from the bundled contract.
+#[cfg(test)]
 pub fn render_scheduled_active_rollout(alias: &str, legal: &str, prod: &str) -> String {
     let filled = fill_scheduled_slot(PMS_SCHEDULED_ACTIVE_ROLLOUT, "legal", legal);
     let filled = fill_scheduled_slot(&filled, "prod", prod);
@@ -2532,6 +2546,7 @@ const READS: &[NativeReadStatement] = &[
 ];
 
 /// Whether a kind is an allow-listed owner read (never a write command).
+#[cfg(test)]
 pub fn is_read(kind: &str) -> bool {
     read_statement(kind).is_some() || crate::adapters::native_read_dynamic::is_dynamic_read(kind)
 }
@@ -2542,6 +2557,7 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeReadStatement> {
 }
 
 /// Whether a kind is an allow-listed caller-unit guard condition.
+#[cfg(test)]
 pub fn is_guard(kind: &str) -> bool {
     guard_statement(kind).is_some()
 }
@@ -2552,6 +2568,7 @@ pub fn guard_statement(kind: &str) -> Option<&'static NativeGuardStatement> {
 }
 
 /// Whether a kind is an allow-listed caller-unit write (never a read).
+#[cfg(test)]
 pub fn is_write(kind: &str) -> bool {
     write_statement(kind).is_some()
 }

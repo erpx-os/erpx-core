@@ -18,12 +18,8 @@ use erpx_platform_runtime_server::public::http_support::{
     body::to_bytes, header, json, routing::get,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{
-    BusinessError, Clock, FailureKind, RecordId, TimestampMillis,
-};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, RecordId};
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 /// One exact `(Host, Holding slug)` pair. The private API owns the mapping;

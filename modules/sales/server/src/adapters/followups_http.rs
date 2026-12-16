@@ -10,7 +10,7 @@ use crate::domain::followups::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    body::to_bytes, get, header, post, serde_json,
+    body::to_bytes, header, post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use serde_json::Value;
@@ -119,6 +119,7 @@ fn workspace_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(test)]
 fn valid_order_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
@@ -129,6 +130,7 @@ fn valid_order_id(value: &str) -> bool {
 
 /// Workspace view shape the TS route forwarder accepts: exact key subset,
 /// required view keys, array/boolean/object types (its `purchase` is optional).
+#[cfg(test)]
 fn valid_workspace(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         object.keys().all(|key| {
@@ -506,6 +508,7 @@ impl FollowupHttpState {
         Ok(response.value())
     }
 
+    #[cfg(test)]
     pub async fn workspace(
         &self,
         headers: &HeaderMap,
@@ -518,6 +521,7 @@ impl FollowupHttpState {
         }
     }
 
+    #[cfg(test)]
     async fn workspace_inner(
         &self,
         headers: &HeaderMap,

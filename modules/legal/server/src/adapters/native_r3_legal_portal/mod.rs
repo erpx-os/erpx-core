@@ -119,7 +119,9 @@ pub use postgres::{
     snapshot_image_sql,
 };
 pub use purchase_ports::{
-    PURCHASE_PORT_BLOCKERS, PgPortalPurchasePorts, PortalCapabilityCandidate,
-    PortalCapabilityCatalogPort, PortalPackageDependency, PortalScheduledShapePort,
-    UnavailablePortalCapabilityCatalog, UnavailablePortalScheduledShapes,
+    PURCHASE_PORT_BLOCKERS, PgPortalCapabilityCatalog, PgPortalPurchasePorts,
+    PgPortalScheduledShapes, PortalCapabilityCandidate, PortalCapabilityCatalogPort,
+    PortalEngineeringAttestation, PortalEngineeringIdentity, PortalPackageDependency,
+    PortalRosterEntry, PortalScheduledShapePort, UnavailablePortalCapabilityCatalog,
+    UnavailablePortalScheduledShapes,
 };

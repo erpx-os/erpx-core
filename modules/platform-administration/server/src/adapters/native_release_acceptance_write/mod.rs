@@ -16,7 +16,7 @@ mod http;
 mod postgres;
 
 pub use application::{
-    OP_EVIDENCE, OP_REVIEW, OP_REVOKE, OP_SUBMIT, ReleaseAcceptanceStatusPorts,
+    OP_EVIDENCE, OP_REVIEW, OP_REVOKE, OP_SUBMIT, CommitEvidence, ReleaseAcceptanceStatusPorts,
     ReleaseAcceptanceWriteFuture, ReleaseAcceptanceWritePorts, ReleaseInputs, authorize,
     bind_release_evidence, fingerprint, input_blockers, release_acceptance_status,
     release_acceptance_status_value,

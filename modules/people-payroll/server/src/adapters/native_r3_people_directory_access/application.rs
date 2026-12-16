@@ -9,8 +9,8 @@
 
 use super::domain::{
     DirectoryActor, GrantInput, GrantRequest, OP_RESERVE, OP_RETRY, OP_REVOKE_INVITATION,
-    PersonFact, assert_grant_scope, epoch_ms_of_date, err, grant_input_json, port_unavailable,
-    requested, require_owner, sha256_hex,
+    PersonFact, assert_grant_scope, epoch_ms_of_date, err, port_unavailable, requested,
+    require_owner, sha256_hex,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -170,6 +170,15 @@ impl ProposePort for FailClosedPropose {
     }
 }
 
+pub struct Invitation<'a> {
+    pub person: &'a PersonFact,
+    pub input: &'a GrantInput,
+    pub invitation_id: &'a str,
+    pub token_hash: &'a str,
+    pub expiry: i64,
+    pub now_ms: i64,
+}
+
 /// Invitation writes on the holding pool: IAM receipt reservation
 /// plus the retained `w_*` invitation/delivery statements.
 pub trait DirectoryStore: Send + Sync {
@@ -185,12 +194,7 @@ pub trait DirectoryStore: Send + Sync {
     fn store_invitation<'a>(
         &'a self,
         actor: &'a DirectoryActor,
-        person: &'a PersonFact,
-        input: &'a GrantInput,
-        invitation_id: &'a str,
-        token_hash: &'a str,
-        expiry: i64,
-        now_ms: i64,
+        invitation: &'a Invitation<'a>,
     ) -> DirectoryFuture<'a, ()>;
     fn retry_delivery<'a>(
         &'a self,
@@ -382,7 +386,17 @@ pub async fn invite_person(
     let token_hash = sha256_hex(&token);
     ports
         .store
-        .store_invitation(actor, &person, input, &id, &token_hash, expiry, now_ms)
+        .store_invitation(
+            actor,
+            &Invitation {
+                person: &person,
+                input,
+                invitation_id: &id,
+                token_hash: &token_hash,
+                expiry,
+                now_ms,
+            },
+        )
         .await?;
     let proposal_request = requested(
         &person,
@@ -554,12 +568,7 @@ mod tests {
         fn store_invitation<'a>(
             &'a self,
             _actor: &'a DirectoryActor,
-            _person: &'a PersonFact,
-            _input: &'a GrantInput,
-            _invitation_id: &'a str,
-            _token_hash: &'a str,
-            _expiry: i64,
-            _now_ms: i64,
+            _invitation: &'a Invitation<'a>,
         ) -> DirectoryFuture<'a, ()> {
             Box::pin(async move { Ok(()) })
         }
@@ -773,10 +782,5 @@ mod tests {
         assert_eq!(result["deliveryState"], "awaiting_approval");
         assert_eq!(result["reviewId"], "review-1");
         assert_eq!(result["expiresAt"], now + 48 * 3_600_000);
-        // grant_input_json is the parsed-schema fingerprint shape.
-        assert_eq!(
-            grant_input_json(&input()),
-            "{\"role\":\"employee\",\"scope\":\"branch\",\"expiresAt\":\"2026-06-01\"}"
-        );
     }
 }

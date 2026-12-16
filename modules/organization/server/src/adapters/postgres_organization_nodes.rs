@@ -9,8 +9,8 @@ use crate::{
         OrganizationFuture, OrganizationNodeRepository, OrganizationWorkspace, ReviewChangeCommand,
         SaveChangeCommand, SaveTargetFacts, SharedChannel, WorkspaceChange, WorkspaceDefaults,
         WorkspaceEvent, WorkspaceLeaveDefault, WorkspaceLevel, WorkspaceMonthlyPayGroup,
-        WorkspaceNode, WorkspacePayDefault, WorkspacePosition, WorkspaceSpendingTemplate,
-        WorkspaceTemplate, project_workspace_people,
+        WorkspaceNode, WorkspacePayDefault, WorkspacePeopleRequest, WorkspacePosition,
+        WorkspaceSpendingTemplate, WorkspaceTemplate, project_workspace_people,
     },
     domain::access::{AccessPerson, AccessPosition},
     domain::organization_nodes::{
@@ -449,6 +449,30 @@ pub async fn ensure_organization_channels(
     })
 }
 
+#[derive(Clone, Copy)]
+struct ReceiptRequest<'a> {
+    actor: &'a OrganizationCommandActor,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
+    version: i64,
+    now: i64,
+}
+
+#[derive(Clone, Copy)]
+struct ChangeEventRequest<'a> {
+    company: &'a str,
+    change_id: &'a str,
+    key: &'a str,
+    event: &'a str,
+    actor: &'a str,
+    version: i64,
+    snapshot: &'a Value,
+    now: i64,
+}
+
 impl<'c> PgOrganizationNodes<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self { connection }
@@ -512,17 +536,17 @@ impl<'c> PgOrganizationNodes<'c> {
             })
     }
 
-    async fn save_receipt(
-        &mut self,
-        actor: &OrganizationCommandActor,
-        key: &str,
-        operation: &str,
-        record_id: &str,
-        hash: &str,
-        result: &Value,
-        version: i64,
-        now: i64,
-    ) -> Result<(), Error> {
+    async fn save_receipt(&mut self, request: &ReceiptRequest<'_>) -> Result<(), Error> {
+        let ReceiptRequest {
+            actor,
+            key,
+            operation,
+            record_id,
+            hash,
+            result,
+            version,
+            now,
+        } = *request;
         let command_actor = command_actor(actor)?;
         let authority = command_actor.receipt_authority()?;
         let inserted = sqlx::query(
@@ -1150,17 +1174,17 @@ impl<'c> PgOrganizationNodes<'c> {
         ensure_organization_channels(&mut *self.connection, company, now).await
     }
 
-    async fn insert_event(
-        &mut self,
-        company: &str,
-        change_id: &str,
-        key: &str,
-        event: &str,
-        actor: &str,
-        version: i64,
-        snapshot: &Value,
-        now: i64,
-    ) -> Result<(), Error> {
+    async fn insert_event(&mut self, request: &ChangeEventRequest<'_>) -> Result<(), Error> {
+        let ChangeEventRequest {
+            company,
+            change_id,
+            key,
+            event,
+            actor,
+            version,
+            snapshot,
+            now,
+        } = *request;
         sqlx::query(
             "INSERT INTO organization_node_change_events(id,change_id,company_id,action,actor_id,version,snapshot_json,created_at) \
              VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
@@ -1389,10 +1413,9 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                     Some(_) => "TRUE".to_owned(),
                     None => filters.sql_state().to_owned(),
                 };
-                let mut sql = format!(
-                    "SELECT *,NOT iam_same_person(requested_by,$1,company_id) independent_reviewer \
+                let mut sql = "SELECT *,NOT iam_same_person(requested_by,$1,company_id) independent_reviewer \
                      FROM organization_node_changes WHERE company_id=$2"
-                );
+                    .to_owned();
                 let mut index = 3;
                 if filters.change_id.is_some() {
                     sql.push_str(&format!(" AND id=${index}"));
@@ -1539,16 +1562,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
             } else {
                 Vec::new()
             };
-            let people = project_workspace_people(
-                roster_people,
-                &roster_positions,
-                &grants,
+            let people = project_workspace_people(WorkspacePeopleRequest {
+                people: roster_people,
+                positions: &roster_positions,
+                grants: &grants,
                 can_manage,
                 can_read_hr_details,
-                branch,
-                department,
-                &today,
-            );
+                branch_id: branch,
+                department_id: department,
+                today: &today,
+            });
             let monthly_pay_groups = if can_see_default_pay {
                 let group_rows = sqlx::query(MONTHLY_PAY_GROUPS_SQL)
                     .bind(actor.company_id.as_str())
@@ -1943,20 +1966,20 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
             .execute(&mut *self.connection)
             .await
             .map_err(write_error)?;
-            self.insert_event(
-                projection.company_id.as_str(),
-                &command.record_id,
-                &command.key,
-                if command.submit {
+            self.insert_event(&ChangeEventRequest {
+                company: projection.company_id.as_str(),
+                change_id: &command.record_id,
+                key: &command.key,
+                event: if command.submit {
                     "submitted"
                 } else {
                     "drafted"
                 },
-                projection.user_id.as_str(),
+                actor: projection.user_id.as_str(),
                 version,
-                &snapshot,
+                snapshot: &snapshot,
                 now,
-            )
+            })
             .await?;
             if command.submit {
                 self.notice(
@@ -1978,20 +2001,20 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 &command.record_id,
                 &snapshot_input(&command.input),
             )?;
-            self.save_receipt(
-                &command.actor,
-                &command.key,
-                if command.submit {
+            self.save_receipt(&ReceiptRequest {
+                actor: &command.actor,
+                key: &command.key,
+                operation: if command.submit {
                     "organization.node-change.submit"
                 } else {
                     "organization.node-change.save"
                 },
-                &command.record_id,
-                &hash,
-                &result,
+                record_id: &command.record_id,
+                hash: &hash,
+                result: &result,
                 version,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -2092,16 +2115,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 "reason": command.input.reason,
                 "appliedNodeId": command.node_id,
             });
-            self.insert_event(
-                projection.company_id.as_str(),
-                &command.change.id,
-                &command.key,
+            self.insert_event(&ChangeEventRequest {
+                company: projection.company_id.as_str(),
+                change_id: &command.change.id,
+                key: &command.key,
                 event,
-                projection.user_id.as_str(),
+                actor: projection.user_id.as_str(),
                 version,
-                &snapshot,
+                snapshot: &snapshot,
                 now,
-            )
+            })
             .await?;
             self.notice(
                 &projection.company_id,
@@ -2130,16 +2153,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 &command.change.id,
                 &decision,
             )?;
-            self.save_receipt(
-                &command.actor,
-                &command.key,
-                "organization.node-change.review",
-                &command.change.id,
-                &hash,
-                &result,
+            self.save_receipt(&ReceiptRequest {
+                actor: &command.actor,
+                key: &command.key,
+                operation: "organization.node-change.review",
+                record_id: &command.change.id,
+                hash: &hash,
+                result: &result,
                 version,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -2172,16 +2195,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
             .await
             .map_err(write_error)?;
             let snapshot = json!({"expectedVersion": command.change.version});
-            self.insert_event(
-                projection.company_id.as_str(),
-                &command.change.id,
-                &command.key,
-                "cancelled",
-                projection.user_id.as_str(),
-                command.version,
-                &snapshot,
+            self.insert_event(&ChangeEventRequest {
+                company: projection.company_id.as_str(),
+                change_id: &command.change.id,
+                key: &command.key,
+                event: "cancelled",
+                actor: projection.user_id.as_str(),
+                version: command.version,
+                snapshot: &snapshot,
                 now,
-            )
+            })
             .await?;
             self.notice(
                 &projection.company_id,
@@ -2198,16 +2221,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 &command.change.id,
                 &snapshot,
             )?;
-            self.save_receipt(
-                &command.actor,
-                &command.key,
-                "organization.node-change.cancel",
-                &command.change.id,
-                &hash,
-                &result,
-                command.version,
+            self.save_receipt(&ReceiptRequest {
+                actor: &command.actor,
+                key: &command.key,
+                operation: "organization.node-change.cancel",
+                record_id: &command.change.id,
+                hash: &hash,
+                result: &result,
+                version: command.version,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })

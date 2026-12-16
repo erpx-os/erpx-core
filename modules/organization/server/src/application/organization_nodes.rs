@@ -250,20 +250,32 @@ pub struct WorkspaceSpendingTemplate {
     pub reason: String,
 }
 
+pub struct WorkspacePeopleRequest<'a> {
+    pub people: Vec<AccessPerson>,
+    pub positions: &'a [AccessPosition],
+    pub grants: &'a [crate::domain::position::PositionManagerGrant],
+    pub can_manage: bool,
+    pub can_read_hr_details: bool,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub today: &'a str,
+}
+
 /// Project the retained overview people: the actor's branch/department
 /// window, HR-detail redaction without `people.manage`, then reporting
 /// issues over the full roster plus the manager-grant issue. Issue
 /// computation always sees the unredacted source rows.
-pub fn project_workspace_people(
-    people: Vec<AccessPerson>,
-    positions: &[AccessPosition],
-    grants: &[crate::domain::position::PositionManagerGrant],
-    can_manage: bool,
-    can_read_hr_details: bool,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    today: &str,
-) -> Vec<AccessPerson> {
+pub fn project_workspace_people(request: WorkspacePeopleRequest<'_>) -> Vec<AccessPerson> {
+    let WorkspacePeopleRequest {
+        people,
+        positions,
+        grants,
+        can_manage,
+        can_read_hr_details,
+        branch_id,
+        department_id,
+        today,
+    } = request;
     let visible = |person: &AccessPerson| {
         branch_id.is_none_or(|branch| person.branch_id.as_deref() == Some(branch))
             && department_id

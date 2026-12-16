@@ -35,7 +35,7 @@ use super::application::{
     PortalUploadStore, PortalViewFacts, StagedPortalAttachment, normalize_billing,
 };
 use super::domain::{
-    PURCHASE_PREDICATE_OPEN, PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
+    PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
     PortalRecoveryStageWire, PortalShareFactsWire, PortalShareFullWire, PortalShareWire,
     PortalSnapshotDetailWire, PortalSnapshotUnitWire, QuickAccessPreferenceWire, valid_predicate,
     valid_upload_media,

@@ -1389,12 +1389,14 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
             let route = erpx_people_payroll_server::public::expense_route::expense_route(
                 connection,
                 &mut department,
-                company,
-                owner,
-                &excluded,
-                false,
-                erpx_people_payroll_server::public::expense_route::SpendingKind::Purchase,
-                now,
+                erpx_people_payroll_server::public::expense_route::ExpenseRouteRequest {
+                    company_id: company,
+                    user_id: owner,
+                    excluded: &excluded,
+                    department_only: false,
+                    kind: erpx_people_payroll_server::public::expense_route::SpendingKind::Purchase,
+                    now,
+                },
             )
             .await?;
             Ok(other_flow_route_fact(route))
@@ -1473,12 +1475,14 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
                 connection,
                 &mut department,
                 &mut identities,
-                &scope,
-                input.owner,
-                &preparers,
-                &saved,
-                &decisions,
-                input.now,
+                erpx_people_payroll_server::public::expense_route::SpendingStepCandidatesRequest {
+                    scope: &scope,
+                    requester: input.owner,
+                    preparers: &preparers,
+                    step: &saved,
+                    decisions: &decisions,
+                    now: input.now,
+                },
             )
             .await
         })

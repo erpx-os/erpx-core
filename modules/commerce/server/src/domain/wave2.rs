@@ -85,14 +85,6 @@ pub fn invalid() -> BusinessError {
     )
 }
 
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCE_WAVE2_UNAVAILABLE",
-        "The native Commerce service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

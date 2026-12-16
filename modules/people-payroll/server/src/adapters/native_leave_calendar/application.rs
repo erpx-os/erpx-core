@@ -6,8 +6,8 @@ use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
 use super::domain::{
-    HolidayRow, LeaveCalendarFacts, LeaveCalendarMonth, LeaveRequestRow, invalid, month_bounds,
-    month_invalid, valid_id, valid_month,
+    LeaveCalendarFacts, LeaveCalendarMonth, invalid, month_bounds, month_invalid, valid_id,
+    valid_month,
 };
 
 pub type CalendarFuture<'a, T> =
@@ -74,7 +74,9 @@ pub async fn leave_calendar_month<R: LeaveCalendarRead + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_leave_calendar::domain::fixture_row;
+    use crate::adapters::native_leave_calendar::domain::{
+        HolidayRow, LeaveRequestRow, fixture_row,
+    };
     use std::sync::{Arc, Mutex};
 
     struct Probe {

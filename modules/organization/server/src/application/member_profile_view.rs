@@ -9,7 +9,8 @@
 //! [`MemberProfileViewPorts`]; composition binds them. This layer never
 //! opens a transaction and never reads another owner's rows directly.
 use crate::domain::member_profile_view::{
-    ProfilePostFact, ProfileRow, ProfileView, ProfileWorkFact, assert_active, not_found, present,
+    PresentRequest, ProfilePostFact, ProfileRow, ProfileView, ProfileWorkFact, assert_active,
+    not_found, present,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -93,16 +94,16 @@ pub async fn member_profile_view<P: MemberProfileViewPorts>(
     }
     let presented_ids: Vec<String> = post_ids.iter().take(8).map(|post| post.id.clone()).collect();
     let posts = ports.posts(&presented_ids, 20).await?;
-    present(
-        &actor.holding_slug,
-        &actor.user_id,
+    present(&PresentRequest {
+        holding_slug: &actor.holding_slug,
+        actor_user_id: &actor.user_id,
         user_id,
-        account.as_ref().map(|fact| fact.name.as_str()),
-        profile.as_ref(),
-        &work,
-        post_ids.len(),
-        &posts,
-    )
+        account_name: account.as_ref().map(|fact| fact.name.as_str()),
+        profile: profile.as_ref(),
+        work: &work,
+        post_ids_len: post_ids.len(),
+        posts: &posts,
+    })
 }
 
 #[cfg(test)]

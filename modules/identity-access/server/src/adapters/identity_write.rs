@@ -8,7 +8,7 @@
 //! and commits a receipt, audit and outbox event in the same unit (CQRS command
 //! side). There is no TypeScript SQL copy and no fallback writer.
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, query::Query};
 

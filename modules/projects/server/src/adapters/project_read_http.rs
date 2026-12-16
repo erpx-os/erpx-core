@@ -172,10 +172,10 @@ fn bounded(data: serde_json::Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -269,7 +269,7 @@ async fn list_projects(
         let resolved = resolve(&state, &request, &slug, None)?;
         let (http_request, target) = backend(&state, &resolved, &request);
         let rows = target.backend.list_projects(http_request).await?;
-        Ok(serde_json::to_value(rows).map_err(|_| request_invalid())?)
+        serde_json::to_value(rows).map_err(|_| request_invalid())
     }
     .await;
     match result {
@@ -287,7 +287,7 @@ async fn read_project(
         let resolved = resolve(&state, &request, &slug, Some(&project_id))?;
         let (http_request, target) = backend(&state, &resolved, &request);
         let row = target.backend.read_project(http_request).await?;
-        Ok(serde_json::to_value(row).map_err(|_| request_invalid())?)
+        serde_json::to_value(row).map_err(|_| request_invalid())
     }
     .await;
     match result {
@@ -305,7 +305,7 @@ async fn list_milestones(
         let resolved = resolve(&state, &request, &slug, Some(&project_id))?;
         let (http_request, target) = backend(&state, &resolved, &request);
         let rows = target.backend.list_milestones(http_request).await?;
-        Ok(serde_json::to_value(rows).map_err(|_| request_invalid())?)
+        serde_json::to_value(rows).map_err(|_| request_invalid())
     }
     .await;
     match result {

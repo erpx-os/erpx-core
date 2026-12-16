@@ -17,8 +17,8 @@ mod http;
 mod postgres;
 
 pub use application::{
-    SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa, authorize_permission,
-    bind_system_evidence, conflict_error, fingerprint,
+    EvidencePrepare, SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa,
+    authorize_permission, bind_system_evidence, conflict_error, fingerprint,
 };
 pub use backend::{
     AuthorizedEvidenceExecutor, EvidenceExecuteFuture, EvidenceExecuteRequest, EvidenceExecutor,
@@ -44,5 +44,6 @@ pub use http::{
     system_evidence_router,
 };
 pub use postgres::{
-    PgSystemEvidenceBind, bind_system_evidence_on_pool, bind_system_evidence_on_pool_with_prepare,
+    PgSystemEvidenceBind, SystemEvidenceBindOnPool, bind_system_evidence_on_pool,
+    bind_system_evidence_on_pool_with_prepare,
 };

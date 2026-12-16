@@ -10,7 +10,7 @@ use crate::public::finance_attachment_command::FinanceAttachmentResult;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode,
-    body::{Body, to_bytes},
+    body::to_bytes,
     header,
     routing::post,
     serde_json,
@@ -284,6 +284,7 @@ async fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::body::Body;
 
     struct Probe;
 

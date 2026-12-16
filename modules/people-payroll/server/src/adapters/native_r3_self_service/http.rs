@@ -3,11 +3,15 @@
 //! owned here. The People-owned next-shift row is read with SQLx; the aggregate
 //! is a composition port, never reimplemented in TypeScript or stubbed.
 
-use super::application::{NextShiftRead, OwnerFuture, SummaryAggregatePort};
+use super::application::{NextShiftRead, SummaryAggregatePort};
+#[cfg(test)]
+use super::application::OwnerFuture;
 use super::domain::{
-    NextShift, SummaryActor, SummaryResult, SummaryTarget, invalid, not_found, unavailable,
-    valid_id, valid_slug,
+    SummaryActor, SummaryResult, SummaryTarget, invalid, not_found, valid_id, valid_slug,
 };
+#[cfg(test)]
+use super::domain::NextShift;
+#[cfg(test)]
 use super::postgres::PgNextShiftRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,

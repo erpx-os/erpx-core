@@ -279,7 +279,7 @@ fn js_number(raw: &str) -> Option<f64> {
     }
 }
 
-fn radix_digits<'a>(value: &'a str, marker: u8) -> Option<&'a str> {
+fn radix_digits(value: &str, marker: u8) -> Option<&str> {
     let bytes = value.as_bytes();
     if bytes.len() > 2
         && bytes[0] == b'0'

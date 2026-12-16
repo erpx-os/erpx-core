@@ -6,17 +6,17 @@
 //! missing/malformed native reply fails closed in the TS client with 503.
 
 use super::application::{
-    CalendarFuture, CalendarQuery, CalendarRead, ImportBatchFuture, ImportBatchRead,
+    ImportBatchFuture, ImportBatchRead,
     PropertyReadinessFuture, PropertyReadinessRead, RoomSummaryFuture, RoomSummaryQuery,
     RoomSummaryRead,
 };
 use super::domain::{
-    CalendarRecord, ImportBatchRow, PropertyReadinessFacts, RoomSummaryFacts,
+    ImportBatchRow, PropertyReadinessFacts, RoomSummaryFacts,
     configuration_unavailable, invalid_configuration, invalid_request, valid_filter, valid_id,
     valid_slug,
 };
 use super::postgres::{
-    PgCalendarRead, PgImportBatchRead, PgPropertyReadinessRead, PgRoomSummaryRead,
+    PgImportBatchRead, PgPropertyReadinessRead, PgRoomSummaryRead,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Query, Request, Response, Router,

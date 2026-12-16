@@ -99,10 +99,11 @@ pub async fn read_handoff_project<R: ProjectActualsRead + ?Sized>(
         return Err(super::domain::invalid());
     }
     let row = reader.handoff_project(scope).await?;
-    if let Some(project) = &row {
-        if !super::domain::valid_id(&project.project_id) {
-            return Err(super::domain::unavailable());
-        }
+    if row
+        .as_ref()
+        .is_some_and(|project| !super::domain::valid_id(&project.project_id))
+    {
+        return Err(super::domain::unavailable());
     }
     Ok(row)
 }

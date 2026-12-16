@@ -768,7 +768,7 @@ pub async fn front_hotel_record(
     let property = property
         .filter(|value| !value.is_empty())
         .ok_or_else(workspace_invalid)?;
-    let mut selection = PmsWorkspaceSelection {
+    let selection = PmsWorkspaceSelection {
         property_id: Some(property.to_owned()),
         day_controls: false,
         view: PmsWorkspaceView::Detail {

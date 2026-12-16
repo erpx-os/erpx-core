@@ -189,16 +189,16 @@ fn router_with_readers(
     router_with_maps(configured, BTreeMap::new(), BTreeMap::new())
 }
 
+type RouterTarget = (
+    LaneTarget,
+    Arc<dyn DirectoryHierarchyRead>,
+    Arc<dyn NodeReferenceRead>,
+    Arc<dyn ExecutiveEvidenceRead>,
+);
+
 /// Full injection path: one reader for each family, keyed by the same
 /// `(host, holding_slug)` pair so a Holding cannot reach another Holding's pool.
-fn router_with_all(
-    targets: Vec<(
-        LaneTarget,
-        Arc<dyn DirectoryHierarchyRead>,
-        Arc<dyn NodeReferenceRead>,
-        Arc<dyn ExecutiveEvidenceRead>,
-    )>,
-) -> Result<Router, BusinessError> {
+fn router_with_all(targets: Vec<RouterTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     let mut references = BTreeMap::new();
     let mut executives = BTreeMap::new();

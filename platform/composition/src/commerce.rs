@@ -1932,7 +1932,7 @@ impl<C: Clock + Send + Sync + 'static> CommerceOrderHttpBackend for CommerceBack
                         move || selection?.resolve(),
                         order_id,
                         idempotency_key,
-                        input,
+                        *input,
                     )
                     .await
                     .map_err(business),

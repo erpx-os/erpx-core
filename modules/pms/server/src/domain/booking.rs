@@ -268,7 +268,7 @@ pub fn booking_link_token(secret: &str, kind: PmsBookingLinkKind, id: &str) -> S
 /// Split a presented link into id and signature. Bounds and character class are
 /// enforced here so an oversized or structured token never reaches the store.
 pub fn split_booking_link(
-    kind: PmsBookingLinkKind,
+    _kind: PmsBookingLinkKind,
     token: &str,
 ) -> Result<(&str, &str), BusinessError> {
     if token.is_empty() || token.len() > MAX_TOKEN_LEN || token.chars().any(char::is_control) {

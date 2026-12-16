@@ -6,7 +6,7 @@
 //! SQL and never calls a TypeScript route.
 
 use super::application::{
-    NativeRouteBackend, RouteFuture, RouteReply, RouteRequest, missing_key, valid_key,
+    NativeRouteBackend, RouteReply, RouteRequest, missing_key, valid_key,
 };
 use super::domain::{
     IamOperation, LaneTarget, RouteCookie, RouteFamily, RouteInput, RouteMethod, iam_operation,
@@ -378,6 +378,7 @@ async fn companies_active(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_lane_44::application::RouteFuture;
     use erpx_platform_runtime_server::public::http_support::serve;
     use std::net::SocketAddr;
 

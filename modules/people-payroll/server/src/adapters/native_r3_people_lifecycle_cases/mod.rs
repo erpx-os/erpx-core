@@ -23,8 +23,8 @@ mod postgres;
 pub use crate::adapters::native_r3_people_lifecycle_writes::LifecycleActor;
 pub use application::{
     BatchChildPlan, CalendarTaskPort, CaseFuture, CasePorts, CaseReads, CaseUnit, NotificationPort,
-    OrgGraphGuardPort, StaffOrgError, StaffOrgFacts, StaffOrganizationPort, complete_task,
-    preview_batch, preview_case, save_case, submit_batch,
+    OrgGraphGuardPort, RetirementNotifyRequest, StaffOrgError, StaffOrgFacts,
+    StaffOrganizationPort, complete_task, preview_batch, preview_case, save_case, submit_batch,
 };
 pub use domain::{
     BatchInput, BatchItem, BatchItemPreview, BatchPreview, BatchResult, Binding, ClearanceTask,

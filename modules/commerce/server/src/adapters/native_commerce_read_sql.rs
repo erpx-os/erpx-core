@@ -2348,6 +2348,7 @@ const READ_STOCK_BY_WAREHOUSE_PRODUCT: NativeCommerceReadStatement = NativeComme
 /// literal once stops the owner contract from drifting between wrappers.
 macro_rules! service_refund_cash_sql {
     ($sources:literal) => {
+        #[cfg(test)]
         const SQL_SERVICE_REFUND_CASH_SOURCES: &str = $sources;
         const SQL_SERVICE_REFUND_CASH_ACCOUNTS: &str = concat!(
             "SELECT account_id id,code,name FROM (",
@@ -3261,7 +3262,6 @@ const READ_PURCHASE_STOCK_LINES: NativeCommerceReadStatement = NativeCommerceRea
 /// (`owner_write_postgres.rs`, ledger unit), and the four attachment
 /// owner-version steps via the separate WRITES registry below
 /// (caller-unit plans, no ledger), byte-identical to the retired literals.
-
 /// Native successor for `commerce_rd_service_parts_posting_entry`. The caller binds `[company_id, branch_id, assignment_id, user_id, role, assignment_version, then (assignment_id, user_id, role) x5]`.
 pub const RD_SERVICE_PARTS_POSTING_ENTRY: &str = "commerce_rd_service_parts_posting_entry";
 const SQL_SERVICE_PARTS_POSTING_ENTRY: &str = r#"WITH entry_scope AS(SELECT ?::text company_id,?::text branch_id,NULL::text department_id),entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT true FROM entry_scope CROSS JOIN entry_clock WHERE EXISTS(SELECT 1 FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) assignment WHERE id=? AND user_id=? AND company_id=entry_scope.company_id AND role=? AND version=?) AND ((EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=entry_scope.company_id
@@ -4234,6 +4234,7 @@ const WRITES: &[NativeWriteStatement] = &[
 ];
 
 /// Whether a kind is an allow-listed owner write (never a read).
+#[cfg(test)]
 pub fn is_write(kind: &str) -> bool {
     write_statement(kind).is_some()
 }

@@ -147,6 +147,7 @@ pub enum PmsImportInput<'a> {
 }
 
 impl PmsImportInput<'_> {
+    #[cfg(test)]
     pub fn operation(&self) -> &'static str {
         match self {
             Self::Preview(_) => IMPORT_PREVIEW_OPERATION,

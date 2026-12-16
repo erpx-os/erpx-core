@@ -8,8 +8,8 @@
 use crate::domain::followups::{
     ChangeFollowup, CreateFollowup, FollowupAction, FollowupActor, FollowupOrder, FollowupReceipt,
     FollowupReceiptSnapshot, FollowupSource, access_changed, idempotency_conflict, not_found,
-    owner_changed, owner_required, readback_invalid, replay_result, source_changed,
-    source_not_found, source_required, version_conflict,
+    owner_required, readback_invalid, replay_result, source_not_found, source_required,
+    version_conflict,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -332,50 +332,4 @@ pub async fn change_customer_followup<R: FollowupCommandRepository>(
         )
         .await?;
     Ok(receipt)
-}
-
-/// Helper used by the adapter readback: the expected owner/due/status for one
-/// change action.
-pub fn expected_change(source: &FollowupSource, input: &ChangeFollowup) -> (String, String, String) {
-    (
-        match input.action {
-            FollowupAction::Reassign => input.owner_id.clone().unwrap_or_default(),
-            _ => source.owner_id.clone().unwrap_or_default(),
-        },
-        match input.action {
-            FollowupAction::Reassign => input.due_date.clone().unwrap_or_default(),
-            _ => source.due_date.clone().unwrap_or_default(),
-        },
-        input.action.status().to_owned(),
-    )
-}
-
-pub fn receipt_snapshot(
-    raw: &str,
-    operation: &str,
-    actor: &FollowupActor,
-    id: &str,
-    request_hash: &str,
-) -> FollowupReceiptSnapshot {
-    FollowupReceiptSnapshot {
-        request_hash: request_hash.to_owned(),
-        result_json: raw.to_owned(),
-        operation: operation.to_owned(),
-        actor_id: actor.user_id.clone(),
-        record_id: id.to_owned(),
-    }
-}
-
-pub fn ensure_owner(actual: Option<&str>, expected: &str) -> Result<(), BusinessError> {
-    if actual != Some(expected) {
-        return Err(owner_changed());
-    }
-    Ok(())
-}
-
-pub fn ensure_source(actual: &FollowupSource, before: &FollowupSource) -> Result<(), BusinessError> {
-    if actual.witness != before.witness || actual.order_id != before.order_id {
-        return Err(source_changed());
-    }
-    Ok(())
 }

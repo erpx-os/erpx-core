@@ -13,6 +13,16 @@ use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
 
 type Error = PgTransactionError<BusinessError>;
 
+type EngagementRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+
 fn business(kind: FailureKind, code: &'static str, message: &'static str) -> Error {
     BusinessError::new(kind, code, message).into()
 }
@@ -174,7 +184,7 @@ pub async fn validate_staff_organization(
         return Err(transaction());
     }
     let today = utc_date(request.now);
-    let engagement: Option<(String, Option<String>, Option<String>, Option<String>, Option<String>, String, String)> =
+    let engagement: Option<EngagementRow> =
         sqlx::query_as(
             "SELECT person_id,branch_id,department_id,position_id,manager_person_id,status,start_date \
              FROM hr_engagements WHERE id=$1 AND company_id=$2",
@@ -261,14 +271,14 @@ pub async fn validate_staff_organization(
         {
             continue;
         }
-        if let Some(level) = candidate.level_number {
-            if report.level_number.unwrap_or(0) <= level {
-                return Err(business(
-                    FailureKind::InvalidInput,
-                    "MANAGER_LEVEL_INVALID",
-                    "Reassign direct reports before changing their manager to an equal or less senior level.",
-                ));
-            }
+        if let Some(level) = candidate.level_number
+            && report.level_number.unwrap_or(0) <= level
+        {
+            return Err(business(
+                FailureKind::InvalidInput,
+                "MANAGER_LEVEL_INVALID",
+                "Reassign direct reports before changing their manager to an equal or less senior level.",
+            ));
         }
     }
     if request.require_active && !issues.is_empty() {
@@ -322,16 +332,15 @@ pub async fn validate_staff_organization(
                     "Choose one active manager in this company.",
                 ));
             }
-            if let Some(level) = candidate.level_number {
-                if let Some(manager_level) = managers[0].level_number {
-                    if manager_level >= level {
-                        return Err(business(
-                            FailureKind::InvalidInput,
-                            "MANAGER_LEVEL_INVALID",
-                            "The reporting manager must be more senior.",
-                        ));
-                    }
-                }
+            if let Some(level) = candidate.level_number
+                && let Some(manager_level) = managers[0].level_number
+                && manager_level >= level
+            {
+                return Err(business(
+                    FailureKind::InvalidInput,
+                    "MANAGER_LEVEL_INVALID",
+                    "The reporting manager must be more senior.",
+                ));
             }
         }
     }
@@ -395,14 +404,14 @@ pub async fn stage_leave_default(
     } else {
         today
     };
-    if let Some((_, from, _, _)) = &existing {
-        if from >= &effective {
-            return Err(business(
-                FailureKind::Conflict,
-                "LEAVE_ASSIGNMENT_OVERLAP",
-                "Review the current leave assignment before accepting this default.",
-            ));
-        }
+    if let Some((_, from, _, _)) = &existing
+        && from >= &effective
+    {
+        return Err(business(
+            FailureKind::Conflict,
+            "LEAVE_ASSIGNMENT_OVERLAP",
+            "Review the current leave assignment before accepting this default.",
+        ));
     }
     let end = if changed {
         format!("{year}-12-31")

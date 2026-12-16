@@ -1723,7 +1723,7 @@ impl<'a> CalendarService<'a> {
                         .or_else(|| access.staff_person_id.clone()),
                     attendance: "organizer".to_owned(),
                 }];
-                let mut put = |chosen: &mut Vec<Chosen>, entry: Chosen| {
+                let put = |chosen: &mut Vec<Chosen>, entry: Chosen| {
                     if let Some(existing) =
                         chosen.iter_mut().find(|slot| slot.user_id == entry.user_id)
                     {

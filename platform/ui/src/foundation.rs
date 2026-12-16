@@ -106,7 +106,7 @@ fn complete_task(
 
 #[component]
 pub fn FoundationScreen() -> Element {
-    let inbox = use_signal(|| erpx_client::Inbox::sample());
+    let inbox = use_signal(erpx_client::Inbox::sample);
     let mut selected = use_signal(|| None::<u64>);
     let mut filter = use_signal(|| Filter::Open);
     let mut query = use_signal(String::new);
@@ -118,11 +118,7 @@ pub fn FoundationScreen() -> Element {
     let total = rows.len();
     let done_count = rows.iter().filter(|row| row.done).count();
     let open_count = total - done_count;
-    let pct = if total == 0 {
-        0
-    } else {
-        done_count * 100 / total
-    };
+    let pct = (done_count * 100).checked_div(total).unwrap_or_default();
     let shown = visible(&rows, *filter.read(), &query.read());
     let current = *selected.read();
     let active = shown

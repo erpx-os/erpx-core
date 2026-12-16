@@ -194,22 +194,20 @@ fn visible_core(
         })
         .collect::<Vec<_>>()
         .join(" OR ");
+    let clock = format!(
+        "WITH learning_source_clock AS {}",
+        render_learning_clock_probe("floor(extract(epoch FROM clock_timestamp())*1000)::bigint")
+    );
+    let probe = render_learning_native_source_probe("learning_source");
+    let perm = lit(permitted);
+    let actor_scope = render_learning_actor_scope_exists_probe(
+        "learning_source.company_id,?::text branch_id,?::text department_id",
+        " ",
+        ASSIGNMENT_READ_SQL,
+    );
+    let scheduled = scheduled_segment(&actor.scheduled);
     format!(
-        "EXISTS({clock} {probe} CROSS JOIN learning_source_clock WHERE learning_source.id={id_column} AND learning_source.company_id={company_column} AND {perm} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND {actor_scope} AND ({capabilities}) AND {scheduled})",
-        clock = format!(
-            "WITH learning_source_clock AS {}",
-            render_learning_clock_probe(
-                "floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
-            )
-        ),
-        probe = render_learning_native_source_probe("learning_source"),
-        perm = lit(permitted),
-        actor_scope = render_learning_actor_scope_exists_probe(
-            "learning_source.company_id,?::text branch_id,?::text department_id",
-            " ",
-            ASSIGNMENT_READ_SQL,
-        ),
-        scheduled = scheduled_segment(&actor.scheduled),
+        "EXISTS({clock} {probe} CROSS JOIN learning_source_clock WHERE learning_source.id={id_column} AND learning_source.company_id={company_column} AND {perm} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND {actor_scope} AND ({capabilities}) AND {scheduled})"
     )
 }
 

@@ -305,16 +305,6 @@ pub fn notice_preview(title: &str, body: &str) -> String {
     format!("{title} \u{2014} {body}")
 }
 
-/// Retained `audience_json` for named sends.
-pub fn named_audience_json(recipients: &[String]) -> String {
-    serde_json::json!({"kind": "named", "ids": recipients}).to_string()
-}
-
-/// Retained `audience_json` for broadcast sends: the zod audience object.
-pub fn audience_json(audience: Audience) -> String {
-    serde_json::json!({"kind": audience.kind.as_str(), "id": audience.id}).to_string()
-}
-
 /// The `{data}` receipt of a successful notice send.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NoticeReceipt {

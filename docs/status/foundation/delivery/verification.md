@@ -18,6 +18,39 @@ The approved merge brought PR 1 into development at `d1f9fee6ee`. The first inte
 
 Both TypeScript projects passed. The seven-file ESLint check had zero errors and 11 unused-symbol warnings. The architecture checker reported zero legacy edges. The catalogue counted 2,732 suites, including 676 PostgreSQL suites. Repository layout passed. The targeted unit run passed 945 tests across 49 files. Strict library Clippy passed on Agent, Assets, Brand, Benefits, Billing, CRM, POS and Support. These results cover selected owners. The [P03 verification record](p03.md) covers the expanded workspace.
 
+## Route checks at `e6d6b8d39b`
+
+[Run 49794487271](https://github.com/erpx-os/erpx-core/actions/runs/49794487271) failed on the earlier revision. The Admin route check exposed contracts outside the root TypeScript project. Native worker Clippy reported 642 People and Payroll diagnostics. The checks below use the project-specific commands and preserve both CI jobs.
+
+- [x] Check all 21 application projects, rerunning each failing project after repairs. Launcher uses the registered identifier `apps`. No deployment was performed.
+- [x] Recheck both TypeScript projects, lint the 21 repaired files, and repeat the 49-file unit run. The focused lint run produced two unused-parameter warnings and no errors. All 945 tests passed.
+- [x] Regenerate and check the workspace catalogue after the dependency change. Architecture checks found zero legacy edges. Repository layout passed.
+- [x] Check 317 Markdown files and 1,881 references, including the [P03 record](p03.md). One private artifact remains unavailable for verification.
+- [ ] Recheck the latest pull request after native caller fixes. A passing route type check does not cover application behavior.
+
+```bash
+for app in account admin apps assets booking finance forms learn legal legal-portal manufacturing people pms portal pos projects recruit sales service supply support
+do
+  bun scripts/testing/app-typecheck.ts --app="$app" || exit 1
+done
+```
+
+## Native owner verification
+
+The native worker reaches transitive dependencies before checking the composition crate. A clean owner run alone cannot certify this job. Preserve the CI warning policy and verify the callers after a signature change.
+
+- [x] Replace wide argument lists with request types and migrate caller code for Learning, Commerce, People and Payroll. The strict native worker run progressed through these libraries to Organization and Projects.
+- [x] Exercise the five new Foundation packages via the boundary checker. Strict Clippy passed for the four libraries. Build Launcher on the host and for WASM.
+- [x] Run the nine selected Rust test targets below. All 1,662 tests passed.
+- [x] Compare the expense quota query with the canonical Rust projection rendered from the shared JSON contract. Retain the separate assertion for the literal SQL and bind order.
+- [ ] Verify the full workspace, test targets and Linux native worker after fixing downstream warnings. A broad Clippy census during the transition reported 1,377 diagnostics across owner and composition libraries. The count includes intermediate changes and can change as additional code compiles.
+
+```bash
+cargo test --locked -p erpx-commerce-server -p erpx-learning-server -p erpx-people-payroll-server --lib --test learning --test order --test order_http --test receipt_http --test leave --test workforce --no-fail-fast
+cargo clippy --locked -p erpx-edge -p erpx-client -p erpx-catalog -p erpx-ui --all-targets -- -D warnings
+cargo clippy --workspace --locked --lib --keep-going --features erpx-platform-composition/files-scan-worker,erpx-platform-composition/contracts --message-format short
+```
+
 ## Remaining migration work
 
 | Task | Evidence and retained consumers | Next check |

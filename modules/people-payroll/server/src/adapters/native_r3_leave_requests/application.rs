@@ -29,6 +29,13 @@ pub struct LeaveActor {
     pub evidence_reader: bool,
 }
 
+pub struct LeaveCommand<'a> {
+    pub kind: LeaveCommandKind,
+    pub id: Option<&'a str>,
+    pub body: &'a Value,
+    pub key: Option<&'a str>,
+}
+
 /// The one owner-owned read that had no native SQL before this slice: the
 /// paged "my leave" list, including the keyset cursor and strict filter.
 pub trait LeaveRequestsRead: Send + Sync {
@@ -73,10 +80,7 @@ pub trait LeaveRequestsBackend: Send + Sync {
         host: &'a str,
         headers: &'a HeaderMap,
         actor: &'a LeaveActor,
-        kind: LeaveCommandKind,
-        id: Option<&'a str>,
-        body: &'a Value,
-        key: Option<&'a str>,
+        command: LeaveCommand<'a>,
     ) -> LeaveFuture<'a, Value>;
 }
 
@@ -88,26 +92,29 @@ pub trait LeaveRequestsBackend: Send + Sync {
 /// headers carry the session cookie and work-selection proof the
 /// authorized backend resolves, exactly as the retained transport
 /// forwarded them.
-#[allow(clippy::too_many_arguments)]
+pub struct LeaveOverrideDecision<'a> {
+    pub host: &'a str,
+    pub headers: &'a HeaderMap,
+    pub actor: &'a LeaveActor,
+    pub id: &'a str,
+    pub outcome: &'a str,
+    pub expected_version: i64,
+    pub reason: &'a str,
+    pub key: &'a str,
+}
+
 pub async fn decide_leave_override(
     backend: &dyn LeaveRequestsBackend,
-    host: &str,
-    headers: &HeaderMap,
-    actor: &LeaveActor,
-    id: &str,
-    outcome: &str,
-    expected_version: i64,
-    reason: &str,
-    key: &str,
+    input: LeaveOverrideDecision<'_>,
 ) -> Result<Value, BusinessError> {
-    let (kind, body) = match outcome {
+    let (kind, body) = match input.outcome {
         "approve" => (
             LeaveCommandKind::Approve,
-            json!({"expectedVersion": expected_version, "note": reason, "override": true}),
+            json!({"expectedVersion": input.expected_version, "note": input.reason, "override": true}),
         ),
         "reject" => (
             LeaveCommandKind::Transition,
-            json!({"action": "reject", "expectedVersion": expected_version, "note": reason, "override": true}),
+            json!({"action": "reject", "expectedVersion": input.expected_version, "note": input.reason, "override": true}),
         ),
         _ => {
             return Err(invalid(
@@ -117,6 +124,16 @@ pub async fn decide_leave_override(
         }
     };
     backend
-        .command(host, headers, actor, kind, Some(id), &body, Some(key))
+        .command(
+            input.host,
+            input.headers,
+            input.actor,
+            LeaveCommand {
+                kind,
+                id: Some(input.id),
+                body: &body,
+                key: Some(input.key),
+            },
+        )
         .await
 }

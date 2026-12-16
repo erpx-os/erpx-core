@@ -17,8 +17,8 @@
 //! and settings gates mirror TS order: schema parse, `allowed(...)`,
 //! then the unit.
 use erpx_commerce_server::public::commerce_masters::{
-    parse_party_master, parse_warehouse_master, party_master_probe, product_master_probe,
-    save_party_master, save_product_master, save_warehouse_master,
+    SavePartyMaster, parse_party_master, parse_warehouse_master, party_master_probe,
+    product_master_probe, save_party_master, save_product_master, save_warehouse_master,
 };
 use erpx_commerce_server::public::commerce_masters_http::{
     CommerceMastersHttpBackend, CommerceMastersHttpFuture, CommerceMastersHttpRequest,
@@ -320,13 +320,15 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                         .await?;
                         save_party_master(
                             connection,
-                            &company_id,
-                            &actor_id,
-                            &currency,
-                            id.as_deref(),
-                            &raw,
-                            &key,
-                            now,
+                            SavePartyMaster {
+                                company_id: &company_id,
+                                actor_id: &actor_id,
+                                currency: &currency,
+                                id: id.as_deref(),
+                                raw: &raw,
+                                key: &key,
+                                now,
+                            },
                         )
                         .await
                     })

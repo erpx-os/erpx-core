@@ -204,6 +204,7 @@ pub(crate) mod provisioning_evidence_postgres;
 pub(crate) mod technology_evidence_http;
 pub(crate) mod technology_postgres;
 
+#[cfg(test)]
 pub(crate) mod account_self_guards;
 pub(crate) mod erpx_manage_authority;
 pub(crate) mod messaging_people;

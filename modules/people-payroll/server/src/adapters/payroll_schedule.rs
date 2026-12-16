@@ -160,8 +160,7 @@ async fn schedule_group(
     .map(|row| {
         let frequency: String = row.try_get("frequency").map_err(|_| unavailable())?;
         let schedule_version: i64 = row.try_get("schedule_version").map_err(|_| unavailable())?;
-        let frequency =
-            ScheduleFrequency::parse(&frequency).ok_or_else(|| unavailable())?;
+        let frequency = ScheduleFrequency::parse(&frequency).ok_or_else(unavailable)?;
         Ok(ScheduleGroup { frequency, schedule_version })
     })
     .transpose()

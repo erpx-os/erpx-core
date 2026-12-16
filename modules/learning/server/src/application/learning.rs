@@ -6,7 +6,7 @@
 //! into the root reads and the POST commands here: each use case probes the
 //! repository purchase port on the same unit and gates before replay, row
 //! work or commit, mirroring the retained TS preflight/bridge checks.
-use crate::domain::eligibility_facts::learning_benefit_continuation;
+use crate::domain::eligibility_facts::{BenefitContinuation, learning_benefit_continuation};
 use crate::domain::learning::{
     AssignmentChange, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRequest, AssignmentRow,
     CertificateRevocation, CertificateRevokePlan, CertificateRow, CourseChange, CourseChangePlan,
@@ -868,16 +868,16 @@ pub async fn learning_detail<R: LearningReadRepository>(
     );
     object.insert(
         "benefitContinuation".to_owned(),
-        learning_benefit_continuation(
-            actor.user_id.as_str(),
-            actor.company_id.as_str(),
-            &actor.modules,
-            &actor.permissions,
-            None,
-            &assignment,
-            handoff.as_ref(),
-            certificate.as_ref(),
-        )
+        learning_benefit_continuation(&BenefitContinuation {
+            user_id: actor.user_id.as_str(),
+            company_id: actor.company_id.as_str(),
+            modules: &actor.modules,
+            permissions: &actor.permissions,
+            certificate_history: None,
+            assignment: &assignment,
+            handoff: handoff.as_ref(),
+            certificate: certificate.as_ref(),
+        })
         .unwrap_or(Value::Null),
     );
     Ok(project_detail(Value::Object(object), purchases.as_ref()))

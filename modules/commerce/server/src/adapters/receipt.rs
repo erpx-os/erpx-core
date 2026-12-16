@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
+type GoodsRow = (String, String, String, String, String, String, i64, i64, i64);
 
 const AUTHORITY: &str = "SELECT EXISTS(SELECT 1 FROM assignments a \
  WHERE a.id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.revoked_at IS NULL \
@@ -353,7 +354,7 @@ impl CommerceReceiptRepository for PgCommerceReceipt {
     ) -> PgWorkFuture<'a, Option<GoodsEffectReadback>, BusinessError> {
         Box::pin(async move {
             Self::ready(c).await?;
-            let row: Option<(String, String, String, String, String, String, i64, i64, i64)> =
+            let row: Option<GoodsRow> =
                 sqlx::query_as(
                     "SELECT v.journal_id,v.chart_id,v.document_currency,v.journal_currency,\
                      v.stock_currency,v.valuation_date,v.fx_rate_micros,\
