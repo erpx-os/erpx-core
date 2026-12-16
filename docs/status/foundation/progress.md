@@ -9,7 +9,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P01 | 6/6 | 0 | 0 | 0 | 0 | 0 |
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 0/5 | 0 | 2 | 1 | 2 | 0 |
-| P04 | 0/4 | 0 | 0 | 0 | 3 | 1 |
+| P04 | 0/4 | 0 | 0 | 3 | 0 | 1 |
 | P05 | 18/95 | 0 | 0 | 0 | 1 | 76 |
 | P06 | 0/5 | 0 | 0 | 0 | 0 | 5 |
 | P07 | 0/4 | 0 | 0 | 0 | 0 | 4 |
@@ -57,13 +57,13 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P03-DEV · [blocked](delivery/p03.md) · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
 - [ ] P03-RENDER · [review](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
 - [ ] P03-CAT · [review](delivery/p03.md) · Prove that a product outside the Core build set can be added
-- [ ] P03-QUALITY · [in_progress](delivery/p03.md) · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
+- [ ] P03-QUALITY · in_progress · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
 
 ## P04
 
-- [ ] P04-LOGIN · [review](delivery/p04-login.md) · Set up the first machine administrator and test branch and organization accounts
-- [ ] P04-SHELL · [review](delivery/p04-shell.md) · Open Tiles + Inbox as the role-based start page with direct links
-- [ ] P04-LOCAL · [review](delivery/p04-local.md) · Test macOS Local, Server, and free LAN sharing modes
+- [ ] P04-LOGIN · in_progress · Set up the first machine administrator and test branch and organization accounts
+- [ ] P04-SHELL · in_progress · Open Tiles + Inbox as the role-based start page with direct links
+- [ ] P04-LOCAL · in_progress · Test macOS Local, Server, and free LAN sharing modes
 - [ ] P04-READY · planned · Certify the shared base for per-app teams
 
 ## P05

@@ -175,29 +175,39 @@
       "id": "P03-QUALITY",
       "title": "Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points",
       "status": "in_progress",
-      "evidence": "delivery/p03.md",
-      "worker": "w-quality",
+      "worker": "w-comments",
       "resources": [
-        "docs/status/foundation/delivery/p03-quality.md"
+        "modules/collaboration/server/src/adapters"
       ]
     },
     {
       "id": "P04-LOGIN",
       "title": "Set up the first machine administrator and test branch and organization accounts",
-      "status": "review",
-      "evidence": "delivery/p04-login.md"
+      "status": "in_progress",
+      "worker": "w-pglogin",
+      "resources": [
+        "modules/identity-access/server"
+      ]
     },
     {
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
-      "status": "review",
-      "evidence": "delivery/p04-shell.md"
+      "status": "in_progress",
+      "worker": "w-shell3",
+      "resources": [
+        "platform/client",
+        "platform/ui/src/foundation.rs"
+      ]
     },
     {
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
-      "status": "review",
-      "evidence": "delivery/p04-local.md"
+      "status": "in_progress",
+      "worker": "w-g1",
+      "resources": [
+        "platform/composition/src/main.rs",
+        "platform/composition/src/private_development_api.rs"
+      ]
     },
     {
       "id": "P04-READY",
