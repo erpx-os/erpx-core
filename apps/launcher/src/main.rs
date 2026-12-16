@@ -13,6 +13,7 @@ mod it;
 mod people;
 mod supply;
 mod learn;
+mod recruit;
 
 #[cfg(all(feature = "blitz", target_arch = "wasm32"))]
 fn main() {
@@ -49,6 +50,8 @@ fn main() {
         dioxus::native::launch_cfg(supply::SupplyStandalone, vec![], vec![Box::new(config)]);
     } else if learn::selected() {
         dioxus::native::launch_cfg(learn::LearnStandalone, vec![], vec![Box::new(config)]);
+    } else if recruit::selected() {
+        dioxus::native::launch_cfg(recruit::RecruitStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -90,6 +93,8 @@ fn main() {
         dioxus::native::launch_cfg(supply::SupplyStandalone, vec![], vec![Box::new(config)]);
     } else if learn::selected() {
         dioxus::native::launch_cfg(learn::LearnStandalone, vec![], vec![Box::new(config)]);
+    } else if recruit::selected() {
+        dioxus::native::launch_cfg(recruit::RecruitStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -127,6 +132,8 @@ fn main() {
         dioxus::launch(supply::SupplyStandalone);
     } else if learn::selected() {
         dioxus::launch(learn::LearnStandalone);
+    } else if recruit::selected() {
+        dioxus::launch(recruit::RecruitStandalone);
     } else {
         dioxus::launch(erpx_ui::FoundationScreen);
     }
