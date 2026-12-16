@@ -357,6 +357,10 @@ name = "member_directory"
 path = "tests/member_directory.rs"
 
 [[test]]
+name = "work_context_postgres_login"
+path = "tests/work_context_postgres_login.rs"
+
+[[test]]
 name = "collaboration_mention_principals"
 path = "tests/collaboration_mention_principals.rs"
 

@@ -16,7 +16,7 @@ New or confirmed coverage in `erpx-identity-access-server` (test-only insertions
 - Organization (holding) scope: domain `holding_assignment_applies_across_the_organization`; application `holding_scoped_login_applies_across_the_organization` (branched workspace passes, company-only workspace passes, foreign company denies). The codebase names the company-wide scope `Holding`.
 - Expiry: `expired_selection_or_assignment_never_passes_at_login_time_checks` (selection `expires_at`, assignment `valid_from`/`valid_until` boundaries) and `expired_login_session_is_refused_without_a_snapshot` (`SESSION_EXPIRED`, unauthenticated, zero port calls at and past expiry).
 
-Open: PostgreSQL-level holding-scoped and expired-selection fixtures in the `work_context_postgres` suite (currently branch-only), and the same cases through `PgWorkContextReader` with a leased harness.
+PostgreSQL-level cases pass on a leased database through the real `PgWorkContextReader` (`work_context_postgres_login` suite, 2/2, plus the existing `work_context_postgres` suite 2/2): holding assignment in branched and company-only workspaces passes, foreign-company assignment denies, and selection/assignment expiry boundaries (`expires_at == now`, `valid_until == now`, `valid_from > now`, `valid_from == now`) deny or pass exactly as the pure rules state. The foreign-company denial arrives via the reader's company join (row absent), not an in-memory scope check; the pure tests cover that branch.
 
 ## Reproduce
 
