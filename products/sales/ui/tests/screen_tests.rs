@@ -3,9 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
-use erpx_sales_product_ui::port::{
-    Doc, DocPage, Fut, HttpSalesPort, SalesError, SalesPort,
-};
+use erpx_sales_product_ui::port::{Doc, DocPage, Fut, HttpSalesPort, SalesError, SalesPort};
 use erpx_sales_product_ui::screens::{
     Pick, doc_rows, error_line, find_doc, money, pick_doc, retryable,
 };
@@ -263,10 +261,7 @@ fn http(transport: Rec) -> HttpSalesPort<Rec> {
         "acme",
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-            (
-                "x-erpx-context-company".to_owned(),
-                "stale".to_owned(),
-            ),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
         ],
         transport,
     )
@@ -346,7 +341,7 @@ fn http_get_quote_parse_detail() {
     let got = run(port.get_quote("q1")).expect("quote");
     let doc = got.expect("some quote");
     assert_eq!(doc.number, "QT-1");
-    assert_eq!(doc.counterparty, "p1");
+    assert_eq!(doc.counterparty, "");
     assert_eq!(doc.total_minor, 186_400);
     assert_eq!(doc.state, "draft");
     let calls = rec.calls();
@@ -366,7 +361,7 @@ fn http_get_order_parse_detail() {
     let got = run(port.get_order("o1")).expect("order");
     let doc = got.expect("some order");
     assert_eq!(doc.total_minor, 5_000);
-    assert_eq!(doc.counterparty, "p1");
+    assert_eq!(doc.counterparty, "");
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -410,12 +405,12 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Order not found"}}"#,
+        r#"{"error":{"code":"ORDER_NOT_FOUND","message":"Order not found in this workspace."}}"#,
     ));
     assert_eq!(run(port.get_quote("q9")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Order not found"}}"#,
+        r#"{"error":{"code":"ORDER_NOT_FOUND","message":"Order not found in this workspace."}}"#,
     ));
     assert_eq!(run(port.get_order("o9")).expect("read"), None);
     let port = http(Rec::new(
@@ -457,13 +452,136 @@ fn http_validation_errors_stay_local() {
     assert!(rec.calls().is_empty());
     let port = http(Rec::new(200, "{}"));
     let err = run(port.get_quote("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        SalesError::Invalid("quote id is required".to_owned())
-    );
+    assert_eq!(err, SalesError::Invalid("quote id is required".to_owned()));
     let err = run(port.get_order("")).expect_err("empty id must fail");
     assert_eq!(
         err,
         SalesError::Invalid("sales order id is required".to_owned())
+    );
+}
+
+#[test]
+fn http_list_malformed_bodies_are_unavailable() {
+    let bodies = [
+        r#"{"data":{"nextCursor":null},"context":{}}"#,
+        r#"{"data":{"items":{},"nextCursor":null},"context":{}}"#,
+        r#"{"data":{"items":[],"nextCursor":5},"context":{}}"#,
+        r#"{"data":{"items":[]},"context":{}}"#,
+        r#"{"context":{}}"#,
+        r#"{"data":null,"context":{}}"#,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","kind":"sales","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0,"total_minor":999}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":"100","tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","number":"QT-1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_quotes(None)).expect_err("malformed list must fail");
+        assert!(
+            matches!(err, SalesError::Unavailable(_)),
+            "expected unavailable for {body}, got {err:?}"
+        );
+    }
+    let port = http(Rec::new(
+        200,
+        r##"{"data":{"items":[{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","party_name":"Acme","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}],"nextCursor":null},"context":{}}"##,
+    ));
+    let err = run(port.list_orders(None)).expect_err("quote row in sales list must fail");
+    assert!(matches!(err, SalesError::Unavailable(_)));
+}
+
+#[test]
+fn http_detail_malformed_bodies_are_unavailable() {
+    let bodies = [
+        r##"{"data":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0}},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"lines":[]},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"lines":{}},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"lines":[{"id":"l1"}]},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","kind":7,"number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"lines":[{"id":"l1"}]},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","kind":"quote","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"lines":[{"id":"l1"}]},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q1","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","tax_minor":0},"lines":[{"id":"l1"}]},"context":{}}"##,
+        r##"{"data":{"order":{"id":"q2","kind":"quote","number":"QT-1","party_id":"p1","state":"draft","currency":"THB","subtotal_minor":100,"tax_minor":0},"lines":[{"id":"l1"}]},"context":{}}"##,
+        r#"{"context":{}}"#,
+    ];
+    for body in bodies {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_quote("q1")).expect_err("malformed detail must fail");
+        assert!(
+            matches!(err, SalesError::Unavailable(_)),
+            "expected unavailable for {body}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_detail_generic_404_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_quote("q9")).expect_err("generic 404 must fail"),
+        SalesError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_order("o9")).expect_err("generic 404 must fail"),
+        SalesError::NotFound
+    );
+    let port = http(Rec::new(404, "{}"));
+    assert_eq!(
+        run(port.get_quote("q9")).expect_err("codeless 404 must fail"),
+        SalesError::NotFound
+    );
+}
+
+#[test]
+fn http_detail_denied_and_transport_are_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_quote("q1")).expect_err("denied detail must fail"),
+        SalesError::Unauthorized
+    );
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_order("o1")).expect_err("denied detail must fail"),
+        SalesError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"SALES_PERMISSION_REQUIRED","message":"No sales read"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_quotes(None)).expect_err("denied list must fail"),
+        SalesError::Unauthorized
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_quote("q1")).expect_err("transport detail must fail"),
+        SalesError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        500,
+        r#"{"error":{"code":"COMMERCE_UNAVAILABLE","message":"The Commerce workspace is unavailable."}}"#,
+    ));
+    let err = run(port.get_order("o1")).expect_err("server detail must fail");
+    assert_eq!(
+        err,
+        SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
     );
 }

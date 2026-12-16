@@ -103,10 +103,7 @@ impl<T: Transport> HttpSalesPort<T> {
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -136,36 +133,70 @@ impl<T: Transport> HttpSalesPort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, SalesError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(SalesError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(SalesError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, SalesError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, SalesError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, SalesError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(SalesError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
     }
 }
 
-fn map_status(status: u16, body: &str) -> SalesError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => SalesError::Unauthorized,
-        404 => SalesError::NotFound,
-        400 | 422 => SalesError::Invalid(message),
-        _ => SalesError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> SalesError {
+        match self {
+            FetchError::Transport(message) => SalesError::Unavailable(message),
+            FetchError::Invalid(message) => SalesError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => SalesError::Unauthorized,
+                404 => SalesError::NotFound,
+                400 | 422 => SalesError::Invalid(message),
+                _ => SalesError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -175,6 +206,11 @@ fn error_message(body: &str) -> Option<String> {
         .get("message")?
         .as_str()
         .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -190,39 +226,37 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
+fn text_req(row: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|key| row.get(*key).and_then(Value::as_str))
+        .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_default()
 }
 
-fn minor_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn num_req(row: &Value, key: &str) -> Option<i64> {
+    row.get(key).and_then(Value::as_i64)
 }
 
-fn total_of(row: &Value) -> i64 {
-    if let Some(total) = row.get("total_minor").and_then(Value::as_i64) {
-        return total;
+fn doc_of(row: &Value, kind: &str) -> Option<Doc> {
+    if row.get("kind").and_then(Value::as_str) != Some(kind) {
+        return None;
     }
-    minor_of(row, &["subtotal_minor"]) + minor_of(row, &["tax_minor"])
-}
-
-fn doc_of(row: &Value) -> Option<Doc> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    let number = {
-        let found = text_of(row, &["number"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
+    let subtotal = num_req(row, "subtotal_minor")?;
+    let tax = num_req(row, "tax_minor")?;
+    let total = subtotal.checked_add(tax)?;
+    if let Some(declared) = row.get("total_minor") {
+        if declared.as_i64() != Some(total) {
+            return None;
+        }
+    }
+    text_req(row, &["party_id"])?;
     Some(Doc {
-        id,
-        number,
-        counterparty: text_of(row, &["party_name", "party_id", "counterparty"]),
-        total_minor: total_of(row),
-        currency: text_of(row, &["currency"]),
-        state: text_of(row, &["status", "state"]),
+        id: text_req(row, &["id"])?,
+        number: text_req(row, &["number"])?,
+        counterparty: text_req(row, &["party_name"]).unwrap_or_default(),
+        total_minor: total,
+        currency: text_req(row, &["currency"])?,
+        state: text_req(row, &["state", "status"])?,
     })
 }
 
@@ -234,10 +268,6 @@ fn data_of(body: &str) -> Result<Value, SalesError> {
         .ok_or_else(|| SalesError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
-}
-
 fn kind_suffix(kind: &str, cursor: Option<&str>) -> String {
     let mut suffix = format!("/sales/documents?kind={kind}");
     if let Some(cursor) = cursor.filter(|value| !value.is_empty()) {
@@ -246,26 +276,45 @@ fn kind_suffix(kind: &str, cursor: Option<&str>) -> String {
     suffix
 }
 
-fn page_of(data: &Value) -> DocPage {
-    DocPage {
-        items: data
-            .get("items")
-            .and_then(Value::as_array)
-            .map(|rows| rows.iter().filter_map(doc_of).collect())
-            .unwrap_or_default(),
-        next_cursor: data
-            .get("nextCursor")
-            .and_then(Value::as_str)
-            .or_else(|| data.get("next_cursor").and_then(Value::as_str))
-            .map(str::to_owned),
+fn page_of(data: &Value, kind: &str) -> Result<DocPage, SalesError> {
+    let rows = data.get("items").and_then(Value::as_array).ok_or_else(|| {
+        SalesError::Unavailable("missing items in sales documents response".into())
+    })?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(
+            doc_of(row, kind)
+                .ok_or_else(|| SalesError::Unavailable("malformed sales document row".into()))?,
+        );
     }
+    Ok(DocPage {
+        items,
+        next_cursor: cursor_of(data)?,
+    })
+}
+
+fn cursor_of(data: &Value) -> Result<Option<String>, SalesError> {
+    for key in ["nextCursor", "next_cursor"] {
+        if let Some(value) = data.get(key) {
+            return match value {
+                Value::Null => Ok(None),
+                Value::String(text) => Ok(Some(text.clone())),
+                _ => Err(SalesError::Unavailable(
+                    "malformed nextCursor in sales documents response".into(),
+                )),
+            };
+        }
+    }
+    Err(SalesError::Unavailable(
+        "missing nextCursor in sales documents response".into(),
+    ))
 }
 
 impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
     fn list_quotes<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, DocPage> {
         Box::pin(async move {
             let reply = self.get(&kind_suffix("quote", cursor))?;
-            Ok(page_of(&data_of(&reply.body)?))
+            page_of(&data_of(&reply.body)?, "quote")
         })
     }
 
@@ -276,7 +325,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
     fn list_orders<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, DocPage> {
         Box::pin(async move {
             let reply = self.get(&kind_suffix("sales", cursor))?;
-            Ok(page_of(&data_of(&reply.body)?))
+            page_of(&data_of(&reply.body)?, "sales")
         })
     }
 
@@ -299,15 +348,27 @@ impl<T: Transport> HttpSalesPort<T> {
             return Err(SalesError::Invalid(missing.into()));
         }
         let suffix = format!("/commerce/orders/{}", escape(id));
-        let Some(reply) = self.get_opt(&suffix)? else {
+        let Some(reply) = self.get_opt(&suffix, &["ORDER_NOT_FOUND"])? else {
             return Ok(None);
         };
         let data = data_of(&reply.body)?;
-        let row = nested(&data, "order");
-        let found = text_of(row, &["kind"]);
-        if !found.is_empty() && found != kind {
+        let bad = || SalesError::Unavailable("malformed sales document detail".into());
+        let row = data
+            .get("order")
+            .filter(|value| value.is_object())
+            .ok_or_else(bad)?;
+        data.get("lines")
+            .and_then(Value::as_array)
+            .filter(|rows| !rows.is_empty() && rows.iter().all(Value::is_object))
+            .ok_or_else(bad)?;
+        let found = text_req(row, &["kind"]).ok_or_else(bad)?;
+        if found != kind {
             return Ok(None);
         }
-        Ok(doc_of(row))
+        let doc = doc_of(row, kind).ok_or_else(bad)?;
+        if doc.id != id {
+            return Err(SalesError::Unavailable("sales document id mismatch".into()));
+        }
+        Ok(Some(doc))
     }
 }
