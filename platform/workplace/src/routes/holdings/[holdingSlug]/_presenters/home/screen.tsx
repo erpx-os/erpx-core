@@ -42,6 +42,8 @@ export default async function Home({params,searchParams}:{ params: Promise<{ hol
   const metrics = await nativeEzzeMetrics(actor).catch(() => null);
   if (metrics && query.view === "executive") return <EzzeExecutivePage metrics={metrics} />;
   if (metrics && query.view === "documents") return <EzzeDocumentsPage actor={actor} />;
-  return <SocialPage actor={actor} heading={metrics ? <EzzeFeedHeader /> : undefined}
-    rail={metrics ? <Suspense><EzzeFeedRail metrics={metrics} /></Suspense> : undefined} tag={typeof query.tag === "string" ? query.tag.normalize("NFC").toLowerCase() : undefined}/>;
+  const task=(Array.isArray(query.task)?query.task[0]:query.task)?.trim();
+  const inbox=`${holdingOrigin(holdingSlug)??""}/${task?`?task=${encodeURIComponent(task)}`:""}`;
+  return <><p><a href={inbox}>Open my inbox</a></p><SocialPage actor={actor} heading={metrics ? <EzzeFeedHeader /> : undefined}
+    rail={metrics ? <Suspense><EzzeFeedRail metrics={metrics} /></Suspense> : undefined} tag={typeof query.tag === "string" ? query.tag.normalize("NFC").toLowerCase() : undefined}/></>;
 }
