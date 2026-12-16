@@ -7,7 +7,7 @@ import { ExpenseEditor } from "@erpx/people-payroll-ui/components/expense-contro
 import { PageHeader } from "@erpx/platform-ui/components/primitives";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
-import {nativeExpenseOptions} from '@erpx/people-payroll-server/public/native-expense-read';
+import {expenseOptions} from '@erpx/people-payroll-server/public/expenses';
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +23,7 @@ export default async function NewExpense({
     <ExpenseEnvironment actor={actor}><FeaturePage className="ui-page-content request-page" data-source="live">
       <Link href={canonicalUiHref(`${base}/work?${new URLSearchParams(returnTo)}`)}>← My work</Link>
       <PageHeader appearance="standard" eyebrow="Personal requests" title="Expense claim" description="Attach evidence, describe the expense, and review who receives it before sending." />
-      <ExpenseNewWork><ExpenseEditor base={base} options={await nativeExpenseOptions(actor)} initialOpen returnTo={returnTo} /></ExpenseNewWork>
+      <ExpenseNewWork><ExpenseEditor base={base} options={await expenseOptions(actor)} initialOpen returnTo={returnTo} /></ExpenseNewWork>
     </FeaturePage></ExpenseEnvironment>
   );
 }

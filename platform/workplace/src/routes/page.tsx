@@ -1,10 +1,9 @@
 import type { PageProps } from "@erpx/platform-contracts/next-routes";
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
-import { headers } from "next/headers";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { createAuth } from "@erpx/identity-access-server/public/auth";
 import {
+  currentSession,
   requireManageErpxContext,
   requireAccountAccess,
   assignmentApplies,
@@ -21,7 +20,10 @@ export const dynamic = "force-dynamic";
 export default async function RootPage({
   searchParams,
 }: PageProps<"/">) {
-  const session = await (await createAuth()).api.getSession({ headers: await headers() });
+  const session = await currentSession().then(value => value.session).catch(error => {
+    if (error instanceof Error && error.message === "UNAUTHENTICATED") return null;
+    throw error;
+  });
   if (!session) redirect("/login");
 
   const query = await searchParams;

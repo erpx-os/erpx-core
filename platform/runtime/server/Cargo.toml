@@ -120,3 +120,7 @@ path = "../../../tests/integration/shared.executive/rust-executive-generation-dr
 [[test]]
 name = "control_plane_read_port_postgres"
 path = "../../../tests/integration/shared.runtime/rust-control-plane-read-port-postgres.test.rs"
+
+[[test]]
+name = "executive_evidence_read_http"
+path = "../../../tests/unit/shared.executive/rust-executive-evidence-read-http.test.rs"

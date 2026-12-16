@@ -1,17 +1,17 @@
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 
 import betaStyles from "@erpx/collaboration-ui/components/beta.module.css";
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { createAuth } from "@erpx/identity-access-server/public/auth";
+import { currentSession } from "@erpx/identity-access-server/public/authorization";
 
 import { OnboardingForm } from "@erpx/collaboration-ui/components/onboarding-form";
 import { nativeManageErpxOnboardingViewForPage } from "../../lib/native-manage-erpx";
 export const dynamic = "force-dynamic";
 export default async function Onboarding() {
-  const session = await (
-    await createAuth()
-  ).api.getSession({ headers: await headers() });
+  const session = await currentSession().then(value => value.session).catch(error => {
+    if (error instanceof Error && error.message === "UNAUTHENTICATED") return null;
+    throw error;
+  });
   if (!session) redirect("/login");
   const verified = session.user.emailVerified;
   const view = verified
