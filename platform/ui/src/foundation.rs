@@ -281,6 +281,16 @@ fn legal_active(
             || tiles.iter().any(|tile| area_term(tile) == "legal"))
 }
 
+fn it_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("identity_access")
+        && (sections.iter().any(|section| section.id() == "identity_access")
+            || tiles.iter().any(|tile| area_term(tile) == "identity_access"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2143,6 +2153,58 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct ItPort(Arc<dyn erpx_it_product_ui::ItPort>);
+
+impl PartialEq for ItPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_it_port() -> ItPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_it_product_ui::HttpItPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    ItPort(Arc::new(http))
+}
+
+#[component]
+fn ItPanel(port: ItPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Technology",
+            { erpx_it_product_ui::ItHome(port.clone(), slug.clone()) }
+            { erpx_it_product_ui::EntryList(port.clone(), slug.clone()) }
+            { erpx_it_product_ui::AssignmentList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2187,6 +2249,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let crm_port = use_signal(live_crm_port);
     let customer_port = use_signal(live_customer_port);
     let legal_port = use_signal(live_legal_port);
+    let it_port = use_signal(live_it_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2323,6 +2386,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let customer = customer_port.read().clone();
     let legal_on = legal_active(area_now.as_deref(), &sections, &tiles);
     let legal = legal_port.read().clone();
+    let it_on = it_active(area_now.as_deref(), &sections, &tiles);
+    let it = it_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2576,7 +2641,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if legal_on {
                     LegalPanel { port: legal.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on {
+                if it_on {
+                    ItPanel { port: it.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -2772,7 +2840,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -2843,7 +2911,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -3479,6 +3547,34 @@ mod tests {
         let module_work = work_context(true, &["module.legal.read"]);
         let module_tiles = area_tiles(Some(&module_work));
         assert!(!legal_active(Some("legal"), &[], &module_tiles));
+    }
+
+    #[test]
+    fn it_active_requires_the_identity_access_area_and_an_entitlement() {
+        let work = work_context(true, &["iam.read"]).with_sections(vec![
+            erpx_client::Section::new(
+                "identity_access",
+                "Identity & Access",
+                Some("iam.read".to_owned()),
+            ),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(it_active(Some("identity_access"), &sections, &tiles));
+        assert!(!it_active(Some("finance"), &sections, &tiles));
+        assert!(!it_active(Some("it"), &sections, &tiles));
+        assert!(!it_active(Some("technology"), &sections, &tiles));
+        assert!(!it_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn it_active_ignores_the_iam_tile_without_a_server_section() {
+        let work = work_context(true, &["iam.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(!it_active(Some("identity_access"), &[], &tiles));
+        assert!(!it_active(Some("identity_access"), &[], &[]));
     }
 
     #[test]
