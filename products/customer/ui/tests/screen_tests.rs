@@ -506,3 +506,86 @@ fn http_validation_errors_stay_local() {
         CustomerError::Invalid("portal document id is required".to_owned())
     );
 }
+
+#[test]
+fn http_malformed_success_pages_are_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"hasMore":false,"nextCursor":null}}"#,
+    ));
+    let err = run(port.get_customer("c1")).expect_err("timeline without items must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer timeline".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"items":[]}}"#));
+    let err = run(port.get_customer("c1")).expect_err("timeline without customer must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer timeline".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"items":[{"source_id":"o1"}]}}"#,
+    ));
+    let err = run(port.get_customer("c1")).expect_err("timeline row without id must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer timeline".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"hasMore":false,"nextCursor":null}}"#,
+    ));
+    let err = run(port.list_customers(None)).expect_err("directory without items must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer directory".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"name":"Acme","code":"ACM-1"}]}}"#,
+    ));
+    let err = run(port.list_customers(None)).expect_err("directory row without id must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer directory".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"number":"INV-9","kind":"invoice"}]}}"#,
+    ));
+    let err = run(port.list_docs()).expect_err("portal row without binding must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer portal projection".to_owned())
+    );
+    let err = run(port.get_doc("b1")).expect_err("portal row without binding must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer portal projection".to_owned())
+    );
+}
+
+#[test]
+fn http_denied_and_transport_failures_stay_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"CUSTOMER_PORTAL_BINDING_UNAVAILABLE","message":"not available"}}"#,
+    ));
+    let err = run(port.list_docs()).expect_err("denied list must fail");
+    assert_eq!(err, CustomerError::Unauthorized);
+    let err = run(port.get_doc("b1")).expect_err("denied detail must fail");
+    assert_eq!(err, CustomerError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_customer("c1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("connection refused".to_owned())
+    );
+    let err = run(port.list_customers(None)).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("connection refused".to_owned())
+    );
+}

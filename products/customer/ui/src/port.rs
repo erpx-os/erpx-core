@@ -290,14 +290,21 @@ fn doc_of(row: &Value) -> Option<Doc> {
     })
 }
 
-fn timeline_of(data: &Value) -> Option<TimelinePage> {
-    let customer = customer_of(data.get("customer")?)?;
-    let items = data
-        .get("items")
+fn rows_of<'a>(data: &'a Value, message: &str) -> Result<Vec<&'a Value>, CustomerError> {
+    data.get("items")
         .and_then(Value::as_array)
-        .map(|rows| rows.iter().filter_map(item_of).collect())
-        .unwrap_or_default();
-    Some(TimelinePage {
+        .map(|rows| rows.iter().collect())
+        .ok_or_else(|| CustomerError::Unavailable(message.into()))
+}
+
+fn timeline_of(data: &Value) -> Result<TimelinePage, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid customer timeline".into());
+    let customer = data.get("customer").and_then(customer_of).ok_or_else(bad)?;
+    let mut items = Vec::new();
+    for row in rows_of(data, "invalid customer timeline")? {
+        items.push(item_of(row).ok_or_else(bad)?);
+    }
+    Ok(TimelinePage {
         customer,
         items,
         next_cursor: data
@@ -305,6 +312,15 @@ fn timeline_of(data: &Value) -> Option<TimelinePage> {
             .and_then(Value::as_str)
             .map(str::to_owned),
     })
+}
+
+fn docs_of(data: &Value) -> Result<Vec<Doc>, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid customer portal projection".into());
+    let mut docs = Vec::new();
+    for row in rows_of(data, "invalid customer portal projection")? {
+        docs.push(doc_of(row).ok_or_else(bad)?);
+    }
+    Ok(docs)
 }
 
 fn data_of(body: &str) -> Result<Value, CustomerError> {
@@ -328,11 +344,11 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
             let suffix = format!("/customers{}", cursor_suffix(cursor));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(customer_of).collect())
-                .unwrap_or_default();
+            let bad = || CustomerError::Unavailable("invalid customer directory".into());
+            let mut items = Vec::new();
+            for row in rows_of(&data, "invalid customer directory")? {
+                items.push(customer_of(row).ok_or_else(bad)?);
+            }
             Ok(CustomerPage {
                 items,
                 next_cursor: data
@@ -351,7 +367,7 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(timeline_of(&data))
+            Ok(Some(timeline_of(&data)?))
         })
     }
 
@@ -359,12 +375,9 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
         Box::pin(async move {
             let reply = self.get("/customer-portal")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(doc_of).collect())
-                .unwrap_or_default();
-            Ok(DocPage { items })
+            Ok(DocPage {
+                items: docs_of(&data)?,
+            })
         })
     }
 
@@ -375,12 +388,7 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(doc_of).collect::<Vec<Doc>>())
-                .unwrap_or_default();
-            Ok(items.into_iter().find(|doc| doc.id == id))
+            Ok(docs_of(&data)?.into_iter().find(|doc| doc.id == id))
         })
     }
 }
