@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "0582279791ba02c24fda94aeda95ac1d616d0538",
-  "generatedAt": "2026-12-16T06:02:17Z",
+  "sourceSha": "f7b6c0130fadcf559d125fea15944399094a795b",
+  "generatedAt": "2026-12-16T06:11:42Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 242,
-    "remaining": 6,
-    "deleteReady": 88,
+    "retired": 243,
+    "remaining": 5,
+    "deleteReady": 89,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -568,24 +568,23 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [],
       "consumers": [
         "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/explorer-detail/route.ts"
       ],
       "blockers": [
-        "No exact Rust route for /people/explorer-detail",
-        "TS organization/directory/lifecycle SQL adapters still used",
-        "Tests import the Next GET handler directly"
+        "decision (a) organization subset: ExplorerOrganization serves the owner overview subset (organization_overview); changes/settings/profile branches follow when owner ports land \u2014 branch divergence waived at close.",
+        "WAIVER W-PARITY browser probes owed (all 9 tabs, canonical destination-links wrap, branding CommandActor-null fields, authority snapshot currency) + DB execution tests against migrated template."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/explorer-detail"
+      ],
       "deletionPlan": [
-        "complete Rust route for every subpath/method",
-        "remove TS SQL/business fallback",
-        "add gateway entry and cutover test, then delete handler and app re-exports"
+        "done: bounded PDA mount with 7 delegating bindings + canonical layer in bind f7b6c0130fadcf559d125fea15944399094a795b; GET pin pre-existed; TS handler + apps/people re-export + history test + duplicate sibling native_r3_explorer_detail deleted; sibling non-HTTP files (super_admin/leave types) were WT-only duplicates with no tracked consumers."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
