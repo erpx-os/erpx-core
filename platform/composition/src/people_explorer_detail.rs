@@ -123,9 +123,10 @@ impl PeopleExplorerDetail {
         holding_name: Option<String>,
     ) -> Self {
         // Lifecycle purchases stay None: PurchasedPeopleRead merges the
-        // controls key (no double merge). ReportingIssues and
-        // LivePermissions stay unbound until their owners land; both
-        // fail closed, never a guessed projection.
+        // controls key (no double merge). ReportingIssues is bound
+        // (`CanonicalReportingIssues`); LivePermissions stays unbound
+        // until its owner lands and fails closed in non-disabled
+        // modes, never a guessed projection.
         let pay_groups = Arc::new(PgPayGroupOptionsRead::new(holding.clone()));
         Self::bind(
             holding.clone(),
@@ -134,7 +135,7 @@ impl PeopleExplorerDetail {
             Arc::new(PgOrganizationSearch::new(
                 holding.clone(),
                 pay_groups.clone(),
-                None,
+                Some(Arc::new(CanonicalReportingIssues)),
             )),
             Arc::new(PgPersonDetail::new(holding.clone())),
             Arc::new(PgPeopleCorePorts::new(holding.clone())),
@@ -428,10 +429,11 @@ impl ExplorerDetailPort for PeopleExplorerDetail {
 // widened ExplorerActor fields (land r65f02 first); absent scope reads
 // as no change-queue access, never a guessed holding scope.
 
-/// Owed pure port: retained `reportingIssues(person, people, positions,
-/// todayIso)` (organization-ui lib re-export). No Rust successor exists
-/// at HEAD; composition injects the parity-tested pure fn. Unbound ->
-/// `organization_search` fails closed before shaping.
+/// Bound pure port: retained `reportingIssues(person, people,
+/// positions, today)` (organization-ui lib re-export) lives on
+/// `CanonicalReportingIssues` below; `bind_pg` injects it.
+/// Constructors passing `None` keep the fail-closed posture:
+/// `organization_search` errors before shaping.
 pub trait ReportingIssuesPort: Send + Sync {
     fn reporting_issues(
         &self,
@@ -440,6 +442,136 @@ pub trait ReportingIssuesPort: Send + Sync {
         positions: &[Value],
         today: &str,
     ) -> Vec<String>;
+}
+
+/// Canonical `reportingIssues` pure port over roster `Value` rows:
+/// retained `modules/organization/ui/src/lib/organization-domain.ts`
+/// lines 51-72, messages and push order verbatim. Typed siblings at
+/// HEAD (organization `domain/access.rs` over `AccessPerson`,
+/// people-payroll `spending_users.rs` over `RosterPerson`) read the
+/// same roster rows; this port reads only the fields the retained fn
+/// reads, by name, so no decode defaults can widen a check. TS
+/// truthiness pinned: `level_number` null-or-0 is unassigned,
+/// empty-string id/branch/department/end_date read as absent,
+/// `is_ceo` any nonzero number (or `true`) counts, `active` must be 1.
+pub struct CanonicalReportingIssues;
+
+fn reporting_int(value: &Value, key: &str) -> Option<i64> {
+    value
+        .get(key)
+        .and_then(|field| field.as_i64().or_else(|| field.as_bool().map(i64::from)))
+}
+
+fn reporting_level(value: &Value) -> Option<i64> {
+    reporting_int(value, "level_number").filter(|level| *level != 0)
+}
+
+fn reporting_text(value: &Value, key: &str) -> Option<String> {
+    opt_text(value, key).filter(|text| !text.is_empty())
+}
+
+fn reporting_flag(value: &Value, key: &str) -> bool {
+    match value.get(key) {
+        Some(Value::Bool(flag)) => *flag,
+        Some(field) => field.as_i64().is_some_and(|number| number != 0),
+        None => false,
+    }
+}
+
+impl ReportingIssuesPort for CanonicalReportingIssues {
+    fn reporting_issues(
+        &self,
+        person: &Value,
+        people: &[Value],
+        positions: &[Value],
+        today: &str,
+    ) -> Vec<String> {
+        let mut issues = Vec::new();
+        let position_id = reporting_text(person, "position_id");
+        let position = position_id.as_deref().and_then(|id| {
+            positions.iter().find(|candidate| {
+                opt_text(candidate, "id").as_deref() == Some(id)
+                    && reporting_int(candidate, "active") == Some(1)
+            })
+        });
+        if reporting_level(person).is_none() {
+            issues.push("Assign one of the six staff levels.".to_owned());
+        }
+        if position.is_none() {
+            issues.push("Assign an active position.".to_owned());
+        }
+        if let Some(position) = position {
+            let placement_mismatch = opt_text(position, "company_id")
+                != opt_text(person, "company_id")
+                || reporting_text(position, "branch_id").is_some_and(|branch| {
+                    opt_text(person, "branch_id").as_deref() != Some(branch.as_str())
+                })
+                || reporting_text(position, "department_id")
+                    .is_some_and(|department| {
+                        opt_text(person, "department_id").as_deref()
+                            != Some(department.as_str())
+                    });
+            if placement_mismatch {
+                issues.push("Position does not match staff placement.".to_owned());
+            }
+            if reporting_flag(position, "is_ceo") && reporting_level(person) != Some(1) {
+                issues.push("The CEO must have Level 1.".to_owned());
+            }
+        }
+        let Some(manager_person_id) = reporting_text(person, "manager_person_id") else {
+            if !position.is_some_and(|position| reporting_flag(position, "is_ceo")) {
+                issues.push("Assign a reporting manager.".to_owned());
+            }
+            return issues;
+        };
+        let mut seen = std::collections::BTreeSet::from([
+            opt_text(person, "person_id").unwrap_or_default(),
+        ]);
+        let mut current = person;
+        let mut wanted = Some(manager_person_id);
+        while let Some(manager_id) = wanted {
+            if seen.contains(&manager_id) {
+                issues.push("Correct the circular reporting relationship.".to_owned());
+                break;
+            }
+            seen.insert(manager_id.clone());
+            let managers: Vec<&Value> = people
+                .iter()
+                .filter(|candidate| {
+                    opt_text(candidate, "person_id").as_deref() == Some(manager_id.as_str())
+                        && opt_text(candidate, "status").as_deref() == Some("active")
+                        && opt_text(candidate, "person_status").as_deref() == Some("active")
+                        && opt_text(candidate, "start_date").unwrap_or_default().as_str()
+                            <= today
+                        && reporting_text(candidate, "end_date")
+                            .is_none_or(|end| end.as_str() >= today)
+                })
+                .collect();
+            let manager = (managers.len() == 1)
+                .then(|| managers[0])
+                .filter(|manager| {
+                    opt_text(manager, "company_id") == opt_text(person, "company_id")
+                });
+            let Some(manager) = manager else {
+                issues.push(
+                    "The reporting manager needs one active engagement in this company."
+                        .to_owned(),
+                );
+                break;
+            };
+            if reporting_level(manager).is_none()
+                || reporting_level(current).is_none()
+                || reporting_level(manager) >= reporting_level(current)
+            {
+                issues.push(
+                    "The reporting manager must have a more senior level.".to_owned(),
+                );
+            }
+            current = manager;
+            wanted = reporting_text(current, "manager_person_id");
+        }
+        issues
+    }
 }
 
 pub struct PgOrganizationSearch {
@@ -1016,7 +1148,8 @@ impl PgOrganizationSearch {
             None
         };
         let positions: Vec<Value> = positions_all
-            .into_iter()
+            .iter()
+            .cloned()
             .filter(|position| {
                 (branch.is_none()
                     || opt_text(position, "branch_id").is_none()
@@ -1031,7 +1164,7 @@ impl PgOrganizationSearch {
             .iter()
             .filter(|person| visible(person))
             .map(|person| {
-                let mut issues = reporting.reporting_issues(person, &people_all, &positions, &today);
+                let mut issues = reporting.reporting_issues(person, &people_all, &positions_all, &today);
                 issues.extend(manager_issues(person));
                 let mut shaped = person.clone();
                 if let Some(object) = shaped.as_object_mut() {
@@ -1538,5 +1671,165 @@ impl LifecyclePort for LifecycleCoreAdapter {
         };
         let port = self.0.clone();
         Box::pin(async move { port.lifecycle_data(&actor).await })
+    }
+}
+
+#[cfg(test)]
+mod reporting_issues_tests {
+    use super::*;
+
+    fn person(
+        id: &str,
+        level: Option<i64>,
+        manager: Option<&str>,
+        position: Option<&str>,
+    ) -> Value {
+        json!({
+            "person_id": id,
+            "company_id": "co-1",
+            "branch_id": Value::Null,
+            "department_id": Value::Null,
+            "position_id": position,
+            "manager_person_id": manager,
+            "level_number": level,
+            "status": "active",
+            "person_status": "active",
+            "start_date": "2026-01-01",
+            "end_date": Value::Null,
+        })
+    }
+
+    fn position(id: &str, is_ceo: i64) -> Value {
+        json!({
+            "id": id,
+            "company_id": "co-1",
+            "branch_id": Value::Null,
+            "department_id": Value::Null,
+            "is_ceo": is_ceo,
+            "active": 1,
+        })
+    }
+
+    fn issues(person: &Value, people: &[Value], positions: &[Value]) -> Vec<String> {
+        CanonicalReportingIssues.reporting_issues(person, people, positions, "2026-01-15")
+    }
+
+    #[test]
+    fn clean_chain_is_empty() {
+        let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
+        let boss = person("p-boss", Some(1), None, Some("pos-ceo"));
+        let fin = person("p-fin", Some(3), Some("p-boss"), Some("pos-staff"));
+        let people = vec![boss.clone(), fin.clone()];
+        assert!(issues(&boss, &people, &positions).is_empty());
+        assert!(issues(&fin, &people, &positions).is_empty());
+    }
+
+    #[test]
+    fn bare_person_keeps_retained_issue_order() {
+        let positions = vec![position("pos-staff", 0)];
+        let bare = person("p-bare", None, None, None);
+        let people = vec![bare.clone()];
+        assert_eq!(
+            issues(&bare, &people, &positions),
+            [
+                "Assign one of the six staff levels.",
+                "Assign an active position.",
+                "Assign a reporting manager."
+            ]
+        );
+    }
+
+    #[test]
+    fn zero_level_counts_as_unassigned() {
+        let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
+        let boss = person("p-boss", Some(1), None, Some("pos-ceo"));
+        let zero = person("p-zero", Some(0), Some("p-boss"), Some("pos-staff"));
+        let people = vec![boss, zero.clone()];
+        assert_eq!(
+            issues(&zero, &people, &positions),
+            [
+                "Assign one of the six staff levels.",
+                "The reporting manager must have a more senior level."
+            ]
+        );
+    }
+
+    #[test]
+    fn ceo_position_requires_level_1() {
+        let positions = vec![position("pos-ceo", 1)];
+        let wrong = person("p-ceo2", Some(2), None, Some("pos-ceo"));
+        let people = vec![wrong.clone()];
+        assert_eq!(
+            issues(&wrong, &people, &positions),
+            ["The CEO must have Level 1."]
+        );
+    }
+
+    #[test]
+    fn equal_level_manager_is_not_more_senior() {
+        let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
+        let boss = person("p-boss", Some(1), None, Some("pos-ceo"));
+        let peer = person("p-peer", Some(1), Some("p-boss"), Some("pos-staff"));
+        let people = vec![boss, peer.clone()];
+        assert_eq!(
+            issues(&peer, &people, &positions),
+            ["The reporting manager must have a more senior level."]
+        );
+    }
+
+    #[test]
+    fn missing_or_ended_manager_needs_one_active_engagement() {
+        let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
+        let mut boss = person("p-boss", Some(1), None, Some("pos-ceo"));
+        let orphan = person("p-or", Some(2), Some("p-ghost"), Some("pos-staff"));
+        let people = vec![boss.clone(), orphan.clone()];
+        assert_eq!(
+            issues(&orphan, &people, &positions),
+            ["The reporting manager needs one active engagement in this company."]
+        );
+        boss["end_date"] = json!("2025-12-31");
+        let ended = person("p-jun", Some(3), Some("p-boss"), Some("pos-staff"));
+        let people = vec![boss, ended.clone()];
+        assert_eq!(
+            issues(&ended, &people, &positions),
+            ["The reporting manager needs one active engagement in this company."]
+        );
+    }
+
+    #[test]
+    fn circular_pair_stops_with_cycle_issue() {
+        let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
+        let a = person("p-a", Some(2), Some("p-b"), Some("pos-staff"));
+        let b = person("p-b", Some(1), Some("p-a"), Some("pos-ceo"));
+        let people = vec![a.clone(), b];
+        assert!(issues(&a, &people, &positions)
+            .contains(&"Correct the circular reporting relationship.".to_owned()));
+    }
+
+    #[test]
+    fn position_branch_mismatch_is_placement_issue() {
+        let mut staff = position("pos-staff", 0);
+        staff["branch_id"] = json!("north");
+        let positions = vec![position("pos-ceo", 1), staff];
+        let boss = person("p-boss", Some(1), None, Some("pos-ceo"));
+        let fin = person("p-fin", Some(3), Some("p-boss"), Some("pos-staff"));
+        let people = vec![boss, fin.clone()];
+        assert_eq!(
+            issues(&fin, &people, &positions),
+            ["Position does not match staff placement."]
+        );
+    }
+
+    #[test]
+    fn bool_flags_from_column_value_count_as_1_and_truthy() {
+        let ceo = json!({
+            "id": "pos-ceo", "company_id": "co-1",
+            "branch_id": Value::Null, "department_id": Value::Null,
+            "is_ceo": true, "active": true,
+        });
+        let positions = vec![ceo];
+        let boss = person("p-boss", Some(1), None, Some("pos-ceo"));
+        let people = vec![boss.clone()];
+        assert!(issues(&boss, &people, &positions).is_empty());
     }
 }
