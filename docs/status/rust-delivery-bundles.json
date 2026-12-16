@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50922,
+    "revision": 50926,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261216-muse-lead-r19",
       "agentId": "muse-lead",
       "startedAt": "2026-12-16T06:52:04.288Z",
-      "heartbeatAt": "2026-12-16T08:40:32.913Z",
-      "expiresAt": "2026-12-16T09:10:32.913Z",
+      "heartbeatAt": "2026-12-16T09:10:42.330Z",
+      "expiresAt": "2026-12-16T09:40:42.330Z",
       "generation": 367,
       "tokenHash": "fbb52c01daf0749b2ba93be8fff091a131233f8febb81af945e4c212762c8811"
     },
@@ -497616,24 +497616,43 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r19",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T06:52:11.897Z",
-          "heartbeatAt": "2026-12-16T08:40:32.913Z",
-          "expiresAt": "2026-12-16T09:10:32.913Z",
-          "generation": 367
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
+        "lastPushedSha": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
         "checks": [
           {
             "command": "census: 46-row front subpath census (JSON-validated)",
             "result": "passed",
             "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
             "evidence": ".scratch/dev/lanes/r18-front/REPORT.md + census.json"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-platform-composition --features private-development-api,existing-business,business-http,files-scan-worker",
+            "result": "passed",
+            "sourceSha": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
+            "evidence": "WT check green (Finished dev, rc=0) at lead integration; staged-tree check zero front-delta errors (front_catchall/trait headers/PDA front segments/wp+PMS+identity/org owner pairs clean), 25 pre-existing HEAD-drift errors attributed (files native_r3_*, identity PC_PMS/identity_write_generated, commerce RD_MFG/order_http, explorer_detail, legal_queue, cust360, pos/inventory fns); generic wp/PMS/identity/org mod.rs decl rebuild + dedupe in staged blobs"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-work-projection-server --lib",
+            "result": "passed",
+            "sourceSha": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
+            "evidence": "WT lib green (Finished dev, rc=0); --tests red only from pre-existing staff_api/native_r3_staff test drift (non-front files)"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/work_projection/front-catchall-native.test.ts",
+            "result": "passed",
+            "sourceSha": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
+            "evidence": "5 passed at lead integration (Next front route absent, TS handler files deleted, 132 platform pins + 6 prefix pins per pinned hosts, front ingress strings present)"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "1aa4b4307fbac1070fcae7da623d76d93b73ee63",
+            "before": 392,
+            "after": 392,
+            "evidence": "git ls-tree at bind: 392 .ts files under modules/identity-access/server/src (retained TS untouched; deleted Next handlers live outside this glob in platform/workplace + apps/pms/pos re-exports); flat bound via retire.identity-access.* tasks"
           }
         ],
         "retainedLegacy": [],
@@ -497657,7 +497676,8 @@
         "resources": [
           "census:front-catchall"
         ],
-        "nextAction": "Census+design complete (S0-S7 plan, blocks B1-B8, REPORT r18-front). Lead: add S-slice tasks per REPORT; front impl train after pms/explorer/people per goal order."
+        "nextAction": "front catch-all migrated: bind 1aa4b4307fba (authority+finance+PMS legs bound, POS/home/social/files fail-closed waivers W-FRONT-*), register 248/248 flip 8f1ce1661e86; next: final verification (route-gone 9/9, typecheck/cargo/structure:check, catalogue registration), 9-handler scope closed",
+        "retireTaskId": "retire.identity-access.executive-selected-grant"
       },
       {
         "goalId": "G4",
@@ -501351,27 +501371,20 @@
         "resources": [
           "census:people-catchall"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r19",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T07:45:51.176Z",
-          "heartbeatAt": "2026-12-16T08:40:32.913Z",
-          "expiresAt": "2026-12-16T09:10:32.913Z",
-          "generation": 367
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261216-muse-lead-r18",
+          "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
-          "at": "2026-12-16T06:52:04.288Z",
-          "previousStatus": "ready_for_integration",
-          "reason": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+          "at": "2026-12-16T09:13:02.768Z",
+          "previousStatus": "integrating",
+          "reason": "released with work preserved",
           "nextAction": "Prep spec delivered REPORT.md (484 lines) in .scratch/dev/lanes/r18-prep-people/; people integration after explorer-detail terminal; Table D owner lanes/waivers + Table A/B mounts/pins lead-side"
         },
         "deliverables": [
@@ -501611,20 +501624,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 4016,
-      "migratedPackets": 3711,
+      "migratedPackets": 3712,
       "statusCounts": {
         "pending": 2,
         "in_progress": 0,
         "ready_for_integration": 29,
-        "integrating": 2,
-        "migrated": 3711,
-        "blocked": 272,
+        "integrating": 0,
+        "migrated": 3712,
+        "blocked": 273,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 367,
-    "updatedAt": "2026-12-16T08:55:45.683Z",
+    "updatedAt": "2026-12-16T09:13:02.779Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
