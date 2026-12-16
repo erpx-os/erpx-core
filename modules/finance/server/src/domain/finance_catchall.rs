@@ -638,14 +638,14 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                     Action::JournalWorkspace {
                         id: id(segments, 1),
                     },
-                    PINNED,
+                    TRANSPORT,
                 ));
             }
             _ => {}
         }
     }
     if n == 1 && s0 == "bank" {
-        return Ok(classified(Action::BankWorkspace, PINNED));
+        return Ok(classified(Action::BankWorkspace, TRANSPORT));
     }
     if s0.starts_with("expense-setup") {
         if s0 != "expense-setup" || n != 1 {
@@ -661,7 +661,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
         return Ok(classified(Action::ExpenseSetupWorkspace, CROSS));
     }
     match s0 {
-        "due-drafts" if n == 1 => return Ok(classified(Action::DueDraftWorkspace, PINNED)),
+        "due-drafts" if n == 1 => return Ok(classified(Action::DueDraftWorkspace, RUST)),
         "group-editions" if n == 1 => return Ok(classified(Action::GroupEditionWorkspace, RUST)),
         "group-editions" if n == 3 && segments[2] == "export" => {
             return Ok(classified(
@@ -671,21 +671,21 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                 PROVIDER,
             ));
         }
-        "instruments" if n == 1 => return Ok(classified(Action::InstrumentWorkspace, PINNED)),
-        "asset-policies" if n == 1 => return Ok(classified(Action::AssetPolicyWorkspace, PINNED)),
+        "instruments" if n == 1 => return Ok(classified(Action::InstrumentWorkspace, RUST)),
+        "asset-policies" if n == 1 => return Ok(classified(Action::AssetPolicyWorkspace, RUST)),
         "book-adjustments" if n == 1 => {
-            return Ok(classified(Action::BookAdjustmentWorkspace, PINNED));
+            return Ok(classified(Action::BookAdjustmentWorkspace, RUST));
         }
         "business-contracts" if n == 1 => {
-            return Ok(classified(Action::BusinessContractWorkspace, PINNED));
+            return Ok(classified(Action::BusinessContractWorkspace, RUST));
         }
-        "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, PINNED)),
+        "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, RUST)),
         "bank-match-groups" if n == 1 => {
             return Ok(classified(Action::BankMatchGroupWorkspace, RUST));
         }
         "collection-cases" if n == 1 => return Ok(classified(Action::CollectionWorkspace, RUST)),
         "cash-forecast" if n == 1 => return Ok(classified(Action::CashForecast, RUST)),
-        "book-mappings" if n == 1 => return Ok(classified(Action::BookMappingWorkspace, PINNED)),
+        "book-mappings" if n == 1 => return Ok(classified(Action::BookMappingWorkspace, RUST)),
         "planning" if n == 1 => return Ok(classified(Action::PlanningWorkspace, RUST)),
         "budget-revisions" if n == 3 && segments[2] == "actuals" => {
             return Ok(classified(
@@ -732,8 +732,8 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             ));
         }
         "ai" if n == 1 => return Ok(classified(Action::AiWorkspace, PROVIDER)),
-        "accounting-profiles" => return Ok(classified(Action::AccountingProfiles, if n == 1 { PINNED } else { RUST })),
-        "financial-events" => return Ok(classified(Action::FinancialEvents, if n == 1 { PINNED } else { RUST })),
+        "accounting-profiles" => return Ok(classified(Action::AccountingProfiles, RUST)),
+        "financial-events" => return Ok(classified(Action::FinancialEvents, RUST)),
         "tax-identities" if n == 1 => return Ok(classified(Action::TaxIdentityWorkspace, RUST)),
         "withholding-months" if n == 1 => {
             return Ok(classified(Action::WithholdingMonthWorkspace, RUST));
@@ -807,7 +807,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                 Action::SupplierBatchExportRecovery {
                     id: id(segments, 1),
                 },
-                PINNED,
+                TRANSPORT,
             ));
         }
         "supplier-batches" => {
@@ -839,7 +839,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                 Action::PeriodWorkspace {
                     id: id(segments, 1),
                 },
-                PINNED,
+                TRANSPORT,
             ));
         }
         "periods" => return Ok(classified(Action::PeriodList, RUST)),
@@ -859,11 +859,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                     Action::ServiceInvoiceReadback {
                         id: id(segments, 1),
                     },
-                    if n == 3 && segments[2] == "workspace" {
-                        PINNED
-                    } else {
-                        TRANSPORT
-                    },
+                    TRANSPORT,
                 )
             } else {
                 classified(Action::InvoicesGone, PINNED)
@@ -883,11 +879,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                     Action::ServicePaymentReadback {
                         id: id(segments, 1),
                     },
-                    if n == 3 && segments[2] == "workspace" {
-                        PINNED
-                    } else {
-                        TRANSPORT
-                    },
+                    TRANSPORT,
                 )
             } else {
                 classified(Action::PaymentsGone, PINNED)
@@ -908,7 +900,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             };
             return Ok(classified(Action::Aging { kind }, RUST));
         }
-        "engines" => return Ok(classified(Action::EngineWorkspace, if n == 1 { PINNED } else { RUST })),
+        "engines" => return Ok(classified(Action::EngineWorkspace, RUST)),
         "intercompany" => return Ok(classified(Action::IntercompanyWorkspace, RUST)),
         "group-entities" => return Ok(classified(Action::GroupEntityWorkspace, RUST)),
         "consolidation-runs" => return Ok(classified(Action::ConsolidationRunWorkspace, RUST)),
@@ -994,7 +986,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::RevenueRecognize {
                 id: id(segments, 1),
             },
-            PINNED,
+            RUST,
         ));
     }
     if s0 == "due-drafts" && n == 1 {
@@ -1089,12 +1081,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "instruments" && n == 1 {
-        return Ok(classified(Action::InstrumentPrepare, PINNED));
+        return Ok(classified(Action::InstrumentPrepare, DUE));
     }
     if s0 == "instruments" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1103,7 +1095,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "runs" {
@@ -1111,7 +1103,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::InstrumentRunPrepare {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1122,7 +1114,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "reverse" {
@@ -1130,12 +1122,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::InstrumentRunReverse {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "asset-policies" && n == 1 {
-        return Ok(classified(Action::AssetPolicyPrepare, PINNED));
+        return Ok(classified(Action::AssetPolicyPrepare, DUE));
     }
     if s0 == "asset-policies" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1144,7 +1136,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "runs" {
@@ -1152,7 +1144,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::AssetPolicyRunPrepare {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1163,7 +1155,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "reverse" {
@@ -1171,12 +1163,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::AssetPolicyRunReverse {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "book-adjustments" && n == 1 {
-        return Ok(classified(Action::BookAdjustmentPrepare, PINNED));
+        return Ok(classified(Action::BookAdjustmentPrepare, DUE));
     }
     if s0 == "book-adjustments" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["post", "reject"]) {
@@ -1185,7 +1177,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "reverse" {
@@ -1193,12 +1185,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::BookAdjustmentReverse {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "business-contracts" && n == 1 {
-        return Ok(classified(Action::BusinessContractPrepare, PINNED));
+        return Ok(classified(Action::BusinessContractPrepare, DUE));
     }
     if s0 == "business-contracts" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject", "cancel"]) {
@@ -1207,7 +1199,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "bill" {
@@ -1215,7 +1207,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::BusinessContractBill {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1224,7 +1216,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::BillingCorrectionPrepare {
                 id: id(segments, 1),
             },
-            PINNED,
+            DUE,
         ));
     }
     if s0 == "billing-corrections" && n == 3 {
@@ -1234,7 +1226,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1243,11 +1235,11 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::BusinessBillRevision {
                 id: id(segments, 1),
             },
-            PINNED,
+            DUE,
         ));
     }
     if s0 == "recognition-plans" && n == 1 {
-        return Ok(classified(Action::RecognitionPrepare, PINNED));
+        return Ok(classified(Action::RecognitionPrepare, DUE));
     }
     if s0 == "recognition-plans" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["post", "reject"]) {
@@ -1256,7 +1248,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
         if segments[2] == "reverse" {
@@ -1264,15 +1256,15 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::RecognitionReverse {
                     id: id(segments, 1),
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "company-tools" && n == 1 {
-        return Ok(classified(Action::CompanyToolSet, PINNED));
+        return Ok(classified(Action::CompanyToolSet, DUE));
     }
     if s0 == "group-editions" && n == 1 {
-        return Ok(classified(Action::GroupEditionPrepare, PINNED));
+        return Ok(classified(Action::GroupEditionPrepare, DUE));
     }
     if s0 == "group-editions" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1281,12 +1273,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "ownership-editions" && n == 1 {
-        return Ok(classified(Action::OwnershipEditionPrepare, PINNED));
+        return Ok(classified(Action::OwnershipEditionPrepare, DUE));
     }
     if s0 == "ownership-editions" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1295,12 +1287,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
     if s0 == "acquisition-editions" && n == 1 {
-        return Ok(classified(Action::AcquisitionEditionPrepare, PINNED));
+        return Ok(classified(Action::AcquisitionEditionPrepare, DUE));
     }
     if s0 == "acquisition-editions" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1309,7 +1301,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1370,16 +1362,16 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "budget-revisions" && n == 1 {
-        return Ok(classified(Action::BudgetRevisionPrepare, PINNED));
+        return Ok(classified(Action::BudgetRevisionPrepare, DUE));
     }
     if s0 == "budget-revisions" && n == 2 && segments[1] == "import" {
-        return Ok(classified(Action::BudgetImportCsv, PINNED));
+        return Ok(classified(Action::BudgetImportCsv, DUE));
     }
     if s0 == "forecasts" && n == 1 {
-        return Ok(classified(Action::ForecastPrepare, PINNED));
+        return Ok(classified(Action::ForecastPrepare, DUE));
     }
     if s0 == "report-definitions" && n == 1 {
-        return Ok(classified(Action::ReportDefinitionPrepare, PINNED));
+        return Ok(classified(Action::ReportDefinitionPrepare, DUE));
     }
     if matches!(s0, "budget-revisions" | "forecasts" | "report-definitions") && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1393,7 +1385,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1402,14 +1394,14 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::ReportSnapshot {
                 id: id(segments, 1),
             },
-            PINNED,
+            DUE,
         ));
     }
     if s0 == "dimensions" && n == 1 {
-        return Ok(classified(Action::DimensionCreate, PINNED));
+        return Ok(classified(Action::DimensionCreate, DUE));
     }
     if s0 == "book-mappings" && n == 1 {
-        return Ok(classified(Action::BookRulePrepare, PINNED));
+        return Ok(classified(Action::BookRulePrepare, DUE));
     }
     if s0 == "book-mappings" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1418,7 +1410,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1501,7 +1493,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         ));
     }
     if s0 == "statement-packages" && n == 1 {
-        return Ok(classified(Action::StatementPackagePrepare, RUST));
+        return Ok(classified(Action::StatementPackagePrepare, DUE));
     }
     if s0 == "statement-packages" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["issue", "reject", "cancel"]) {
@@ -1510,12 +1502,12 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                RUST,
+                DUE,
             ));
         }
     }
     if s0 == "year-closings" && n == 1 {
-        return Ok(classified(Action::YearClosingPrepare, PINNED));
+        return Ok(classified(Action::YearClosingPrepare, DUE));
     }
     if s0 == "year-closings" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["post", "reject", "cancel"]) {
@@ -1524,7 +1516,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1658,7 +1650,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
         ));
     }
     if s0 == "calculation-runs" && n == 1 {
-        return Ok(classified(Action::CalculationRunCreate, PINNED));
+        return Ok(classified(Action::CalculationRunCreate, DUE));
     }
     if s0 == "calculation-runs" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["review", "approve", "reject"]) {
@@ -1667,7 +1659,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1752,7 +1744,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
         ));
     }
     if s0 == "fx-revaluations" && n == 1 {
-        return Ok(classified(Action::FxRevaluationPrepare, PINNED));
+        return Ok(classified(Action::FxRevaluationPrepare, DUE));
     }
     if s0 == "fx-revaluations" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1761,7 +1753,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                DUE,
             ));
         }
     }
@@ -1770,11 +1762,11 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             Action::PeriodCloseChecks {
                 id: id(segments, 1),
             },
-            PINNED,
+            DUE,
         ));
     }
     if s0 == "supplier-batches" && n == 1 {
-        return Ok(classified(Action::SupplierBatchCreate, PINNED));
+        return Ok(classified(Action::SupplierBatchCreate, TRANSPORT));
     }
     if s0 == "supplier-batches" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "cancel"]) {
@@ -1783,7 +1775,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                     id: id(segments, 1),
                     action: a,
                 },
-                PINNED,
+                TRANSPORT,
             ));
         }
         if segments[2] == "export" {
@@ -1791,7 +1783,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 Action::SupplierBatchExport {
                     id: id(segments, 1),
                 },
-                PINNED,
+                TRANSPORT,
             ));
         }
     }
@@ -1800,7 +1792,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             Action::SupplierInstructionResult {
                 id: id(segments, 1),
             },
-            PINNED,
+            TRANSPORT,
         ));
     }
     if s0 == "supplier-instructions" && n == 3 && segments[2] == "confirm" {
@@ -1808,7 +1800,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             Action::SupplierInstructionConfirm {
                 id: id(segments, 1),
             },
-            PINNED,
+            TRANSPORT,
         ));
     }
     if s0 == "refunds" && n == 3 && segments[2] == "approve" {
@@ -2332,14 +2324,7 @@ mod tests {
             ("workspace", "post"),
         ] {
             let c = get(&["journals", "j-1", tail]).expect("journal workspace");
-            assert_eq!(
-                c.disposition,
-                if tail == "workspace" {
-                    Disposition::NativePinned
-                } else {
-                    Disposition::NativeTransport
-                }
-            );
+            assert_eq!(c.disposition, Disposition::NativeTransport);
             assert!(matches!(
                 c.action,
                 Action::JournalEditWorkspace { .. }
@@ -2652,8 +2637,7 @@ mod tests {
             );
         }
         // The statement export sibling stays Provider; the planning and
-        // reporting POST families stay TsOnly (budget-revisions POST
-        // flipped NativePinned in Batch E2).
+        // reporting POST families stay TsOnly.
         assert_eq!(
             get(&["statement-packages", "s1", "export"])
                 .unwrap()
@@ -2662,15 +2646,11 @@ mod tests {
         );
         assert_eq!(
             post(&["budget-revisions"]).unwrap().disposition,
-            Disposition::NativePinned
+            Disposition::TsOnly
         );
         assert_eq!(
             post(&["statement-packages"]).unwrap().disposition,
-            Disposition::RustWorkspace
-        );
-        assert_eq!(
-            post(&["statement-packages", "s1", "issue"]).unwrap().disposition,
-            Disposition::RustWorkspace
+            Disposition::TsOnly
         );
     }
 
@@ -2785,598 +2765,22 @@ mod tests {
     }
 
     #[test]
-    fn group_edition_workspace_and_posts_are_native_pinned() {
+    fn group_edition_workspace_is_rust_workspace() {
         assert_eq!(
             get(&["group-editions"]).unwrap().disposition,
             Disposition::RustWorkspace
         );
-        // The export sibling stays Provider; the POST families
-        // flipped TsOnly -> PINNED (Batch D first slice).
+        // The export sibling stays Provider; the POST families stay
+        // TsOnly.
         assert_eq!(
             get(&["group-editions", "g1", "export"])
                 .unwrap()
                 .disposition,
             Disposition::Provider
         );
-        let c = post(&["group-editions"]).unwrap();
-        assert_eq!(c.action, Action::GroupEditionPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareGroupReportEdition");
-        for action in ["approve", "reject"] {
-            let c = post(&["group-editions", "group-edition-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::GroupEditionDecide {
-                    id: "group-edition-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideGroupReportEdition");
-        }
         assert_eq!(
-            post(&["group-editions", "group-edition-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["group-editions", "group-edition-1"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn ownership_edition_posts_are_native_pinned() {
-        let c = post(&["ownership-editions"]).unwrap();
-        assert_eq!(c.action, Action::OwnershipEditionPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareOwnershipEdition");
-        for action in ["approve", "reject"] {
-            let c = post(&["ownership-editions", "ownership-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::OwnershipEditionDecide {
-                    id: "ownership-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideOwnershipEdition");
-        }
-        assert_eq!(
-            post(&["ownership-editions", "ownership-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["ownership-editions", "ownership-1"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn acquisition_edition_posts_are_native_pinned() {
-        let c = post(&["acquisition-editions"]).unwrap();
-        assert_eq!(c.action, Action::AcquisitionEditionPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareAcquisitionEdition");
-        for action in ["approve", "reject"] {
-            let c = post(&["acquisition-editions", "acquisition-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::AcquisitionEditionDecide {
-                    id: "acquisition-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideAcquisitionEdition");
-        }
-        assert_eq!(
-            post(&["acquisition-editions", "acquisition-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["acquisition-editions", "acquisition-1"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn recognition_posts_are_native_pinned() {
-        let c = post(&["recognition-plans"]).unwrap();
-        assert_eq!(c.action, Action::RecognitionPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareRecognitionRun");
-        for action in ["post", "reject"] {
-            let c = post(&["recognition-plans", "recognition-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::RecognitionDecide {
-                    id: "recognition-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideRecognitionRun");
-        }
-        let c = post(&["recognition-plans", "recognition-1", "reverse"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::RecognitionReverse {
-                id: "recognition-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 200);
-        assert_eq!(c.action.service(), "reverseRecognitionRun");
-        assert_eq!(
-            post(&["recognition-plans", "recognition-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["recognition-plans", "recognition-1"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn company_tool_set_is_native_pinned() {
-        let c = post(&["company-tools"]).unwrap();
-        assert_eq!(c.action, Action::CompanyToolSet);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 200);
-        assert_eq!(c.action.service(), "setFinanceCompanyTool");
-        assert_eq!(post(&["company-tools", "planning"]).unwrap_err(), not_found());
-    }
-
-    #[test]
-    fn book_rule_and_dimension_posts_are_native_pinned() {
-        let c = post(&["dimensions"]).unwrap();
-        assert_eq!(c.action, Action::DimensionCreate);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "createFinanceDimension");
-        let c = post(&["book-mappings"]).unwrap();
-        assert_eq!(c.action, Action::BookRulePrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBookRule");
-        for action in ["approve", "reject"] {
-            let c = post(&["book-mappings", "rule-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::BookRuleDecide {
-                    id: "rule-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideBookRule");
-        }
-        assert_eq!(
-            post(&["book-mappings", "rule-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(post(&["dimensions", "x"]).unwrap_err(), not_found());
-    }
-
-    #[test]
-    fn instrument_posts_are_native_pinned() {
-        let c = post(&["instruments"]).unwrap();
-        assert_eq!(c.action, Action::InstrumentPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareInstrument");
-        for action in ["approve", "reject"] {
-            let c = post(&["instruments", "instrument-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::InstrumentDecide {
-                    id: "instrument-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideInstrument");
-        }
-        let c = post(&["instruments", "instrument-1", "runs"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::InstrumentRunPrepare {
-                id: "instrument-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareInstrumentRun");
-        for action in ["post", "reject"] {
-            let c = post(&["instrument-runs", "run-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::InstrumentRunDecide {
-                    id: "run-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideInstrumentRun");
-        }
-        let c = post(&["instrument-runs", "run-1", "reverse"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::InstrumentRunReverse {
-                id: "run-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 200);
-        assert_eq!(c.action.service(), "reverseInstrumentRun");
-        assert_eq!(
-            post(&["instruments", "instrument-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(post(&["instruments", "instrument-1"]).unwrap_err(), not_found());
-        assert_eq!(
-            post(&["instrument-runs", "run-1", "approve"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn asset_policy_posts_are_native_pinned() {
-        let c = post(&["asset-policies"]).unwrap();
-        assert_eq!(c.action, Action::AssetPolicyPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareAssetPolicy");
-        for action in ["approve", "reject"] {
-            let c = post(&["asset-policies", "policy-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::AssetPolicyDecide {
-                    id: "policy-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideAssetPolicy");
-        }
-        let c = post(&["asset-policies", "policy-1", "runs"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::AssetPolicyRunPrepare {
-                id: "policy-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareAssetPolicyRun");
-        for action in ["post", "reject"] {
-            let c = post(&["asset-policy-runs", "run-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::AssetPolicyRunDecide {
-                    id: "run-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideAssetPolicyRun");
-        }
-        let c = post(&["asset-policy-runs", "run-1", "reverse"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::AssetPolicyRunReverse {
-                id: "run-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 200);
-        assert_eq!(c.action.service(), "reverseAssetPolicyRun");
-        assert_eq!(
-            post(&["asset-policies", "policy-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["asset-policies", "policy-1"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["asset-policy-runs", "run-1", "approve"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn business_contract_posts_are_native_pinned() {
-        let c = post(&["business-contracts"]).unwrap();
-        assert_eq!(c.action, Action::BusinessContractPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBusinessContract");
-        for action in ["approve", "reject", "cancel"] {
-            let c = post(&["business-contracts", "contract-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::BusinessContractDecide {
-                    id: "contract-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideBusinessContract");
-        }
-        let c = post(&["business-contracts", "contract-1", "bill"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::BusinessContractBill {
-                id: "contract-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBusinessBilling");
-    }
-
-    #[test]
-    fn book_adjustment_posts_are_native_pinned() {
-        let c = post(&["book-adjustments"]).unwrap();
-        assert_eq!(c.action, Action::BookAdjustmentPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBookAdjustment");
-        for action in ["post", "reject"] {
-            let c = post(&["book-adjustments", "adjustment-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::BookAdjustmentDecide {
-                    id: "adjustment-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideBookAdjustment");
-        }
-        let c = post(&["book-adjustments", "adjustment-1", "reverse"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::BookAdjustmentReverse {
-                id: "adjustment-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 200);
-        assert_eq!(c.action.service(), "reverseBookAdjustment");
-        assert_eq!(
-            post(&["book-adjustments", "adjustment-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["book-adjustments", "adjustment-1"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["book-adjustments", "adjustment-1", "approve"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn billing_correction_posts_are_native_pinned() {
-        let c = post(&["business-bills", "bill-1", "corrections"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::BillingCorrectionPrepare {
-                id: "bill-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBillingCorrection");
-        for action in ["post", "reject"] {
-            let c = post(&["billing-corrections", "correction-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::BillingCorrectionDecide {
-                    id: "correction-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideBillingCorrection");
-        }
-        let c = post(&["business-bills", "bill-1", "revisions"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::BusinessBillRevision {
-                id: "bill-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBusinessBillingRevision");
-        // `corrections` and `revisions` literals must not fall
-        // through to each other or to the decide arms.
-        assert!(post(&["business-bills", "bill-1", "bogus"]).is_err());
-        assert!(post(&["billing-corrections", "correction-1", "bogus"]).is_err());
-    }
-
-    #[test]
-    fn period_close_checks_are_native_pinned() {
-        let c = post(&["periods", "period-1", "close-checks"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::PeriodCloseChecks {
-                id: "period-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 200);
-        assert_eq!(c.action.service(), "snapshotCloseChecks");
-        assert!(post(&["periods", "close-checks"]).is_err());
-        assert!(post(&["periods", "period-1", "bogus"]).is_err());
-    }
-
-    #[test]
-    fn plan_posts_are_native_pinned() {
-        let c = post(&["budget-revisions"]).unwrap();
-        assert_eq!(c.action, Action::BudgetRevisionPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareBudgetEdition");
-        let c = post(&["budget-revisions", "import"]).unwrap();
-        assert_eq!(c.action, Action::BudgetImportCsv);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "importBudgetCsv");
-        let c = post(&["forecasts"]).unwrap();
-        assert_eq!(c.action, Action::ForecastPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareForecastEdition");
-        let c = post(&["report-definitions"]).unwrap();
-        assert_eq!(c.action, Action::ReportDefinitionPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareFinancialReport");
-        for family in ["budget-revisions", "forecasts", "report-definitions"] {
-            for action in ["approve", "reject"] {
-                let c = post(&[family, "plan-1", action]).unwrap();
-                assert_eq!(
-                    c.action,
-                    Action::PlanDecide {
-                        family,
-                        id: "plan-1".to_owned(),
-                        action,
-                    }
-                );
-                assert_eq!(c.disposition, Disposition::NativePinned);
-                assert_eq!(c.action.success_status(), 200);
-                assert_eq!(c.action.service(), "decideFinancePlan");
-            }
-        }
-        let c = post(&["report-definitions", "plan-1", "snapshot"]).unwrap();
-        assert_eq!(
-            c.action,
-            Action::ReportSnapshot {
-                id: "plan-1".to_owned(),
-            }
-        );
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "snapshotFinancialReport");
-        assert_eq!(
-            post(&["budget-revisions", "plan-1"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["report-definitions", "plan-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["forecasts", "plan-1", "snapshot"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn zero_usage_bills_are_native_pinned() {
-        for action in ["approve", "reject"] {
-            let c = post(&["zero-usage-bills", "bill-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::ZeroUsageBillDecide {
-                    id: "bill-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideNoChargeBilling");
-        }
-        assert_eq!(post(&["zero-usage-bills"]).unwrap_err(), not_found());
-        assert_eq!(
-            post(&["zero-usage-bills", "bill-1"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["zero-usage-bills", "bill-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn fx_posts_are_native_pinned() {
-        let c = post(&["fx-revaluations"]).unwrap();
-        assert_eq!(c.action, Action::FxRevaluationPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareFxRevaluation");
-        for action in ["approve", "reject"] {
-            let c = post(&["fx-revaluations", "run-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::FxRevaluationDecide {
-                    id: "run-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideFxRevaluation");
-        }
-        assert_eq!(
-            post(&["fx-revaluations", "run-1"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["fx-revaluations", "run-1", "bogus"]).unwrap_err(),
-            not_found()
-        );
-    }
-
-    #[test]
-    fn year_closing_posts_are_native_pinned() {
-        let c = post(&["year-closings"]).unwrap();
-        assert_eq!(c.action, Action::YearClosingPrepare);
-        assert_eq!(c.disposition, Disposition::NativePinned);
-        assert_eq!(c.action.success_status(), 201);
-        assert_eq!(c.action.service(), "prepareYearClosing");
-        for action in ["post", "reject", "cancel"] {
-            let c = post(&["year-closings", "closing-1", action]).unwrap();
-            assert_eq!(
-                c.action,
-                Action::YearClosingDecide {
-                    id: "closing-1".to_owned(),
-                    action,
-                }
-            );
-            assert_eq!(c.disposition, Disposition::NativePinned);
-            assert_eq!(c.action.success_status(), 200);
-            assert_eq!(c.action.service(), "decideYearClosing");
-        }
-        assert_eq!(
-            post(&["year-closings", "closing-1"]).unwrap_err(),
-            not_found()
-        );
-        assert_eq!(
-            post(&["year-closings", "closing-1", "bogus"]).unwrap_err(),
-            not_found()
+            post(&["group-editions"]).unwrap().disposition,
+            Disposition::TsOnly
         );
     }
 
