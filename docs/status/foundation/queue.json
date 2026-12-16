@@ -686,7 +686,7 @@
     {
       "id": "P05-SUPPORT-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-support.md",
       "resources": [
@@ -799,7 +799,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-manufacturing.md",
       "resources": [
-        "products/manufacturing/ui"
+        "products/manufacturing/ui",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
