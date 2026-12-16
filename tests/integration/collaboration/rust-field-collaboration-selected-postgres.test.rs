@@ -1498,7 +1498,9 @@ mod service_invoice_posting_cases {
             assert_eq!(shared.headers()["x-erpx-link-content-owner"], owner);
             assert_eq!(audit(variant).await.unwrap(), before + 2);
             let exact = to_bytes(exact.into_body(), 10 * 1024 * 1024).await.unwrap();
-            let shared = to_bytes(shared.into_body(), 10 * 1024 * 1024).await.unwrap();
+            let shared = to_bytes(shared.into_body(), 10 * 1024 * 1024)
+                .await
+                .unwrap();
             assert_eq!(shared, exact, "{owner}/{variant}");
             if variant == "original" {
                 assert_eq!(shared.as_ref(), original);
@@ -1982,12 +1984,21 @@ mod service_invoice_posting_cases {
                 "native-proof-withdraw",
                 br#"{"reason":"Withdraw mistaken duplicate proof"}"#.to_vec(),
             );
-            public_request.headers_mut().insert("x-erpx-api-transport", "public".parse().unwrap());
-            public_request.headers_mut().insert("x-erpx-withdraw-rendered", "1".parse().unwrap());
+            public_request
+                .headers_mut()
+                .insert("x-erpx-api-transport", "public".parse().unwrap());
+            public_request
+                .headers_mut()
+                .insert("x-erpx-withdraw-rendered", "1".parse().unwrap());
             let response = router.clone().oneshot(public_request).await.unwrap();
             let status = response.status();
             let public_bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-            assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&public_bytes));
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{}",
+                String::from_utf8_lossy(&public_bytes)
+            );
             let public_reply: serde_json::Value = serde_json::from_slice(&public_bytes).unwrap();
             assert_eq!(public_reply["data"]["linkState"], "withdrawn");
             assert!(public_reply.get("context").is_none());
@@ -2577,12 +2588,13 @@ mod service_invoice_posting_cases {
     #[cfg(feature = "files-scan-worker")]
     #[tokio::test]
     async fn finance_payment_file_withdrawal_dispatches_through_public_route() {
-        receipt_workspace_case_with_withdrawal_checkpoint(false, false, false, true, false, true).await;
+        receipt_workspace_case_with_withdrawal_checkpoint(false, false, false, true, false, true)
+            .await;
     }
 
-        #[cfg(feature = "files-scan-worker")]
+    #[cfg(feature = "files-scan-worker")]
     #[tokio::test]
-async fn finance_service_invoice_workspace_actual_payment_files() {
+    async fn finance_service_invoice_workspace_actual_payment_files() {
         receipt_workspace_case(false, false, false, true, false).await;
     }
     #[tokio::test]
@@ -2944,8 +2956,8 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
                 })
                 .unwrap()
         };
-        // Router B admission: Origin first, then shape validation, then authority.
-        // A client-provided package label never substitutes Platform authority.
+        // Public lifecycle admission precedes shape validation. A client-provided
+        // package label never substitutes an authenticated Platform authority.
         let anonymous = Request::builder()
             .method("POST")
             .uri("/api/v1/platform/commercial/packages/preview")
@@ -2955,8 +2967,8 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
             .body(Body::from("{}"))
             .unwrap();
         let denied =
-            no_charge_response(commercial.clone(), anonymous, StatusCode::UNPROCESSABLE_ENTITY).await;
-        assert_eq!(denied["error"]["code"], "VALIDATION_FAILED");
+            no_charge_response(commercial.clone(), anonymous, StatusCode::UNAUTHORIZED).await;
+        assert_eq!(denied["error"]["code"], "UNAUTHENTICATED");
         let foreign = Request::builder()
             .method("POST")
             .uri("/api/v1/platform/commercial/packages/preview")
@@ -6208,10 +6220,25 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
         actual_files: bool,
         zero_demand: bool,
     ) {
-        receipt_workspace_case_with_withdrawal_checkpoint(secondary_book, http_confirmation, foreign_billing, actual_files, zero_demand, false).await;
+        receipt_workspace_case_with_withdrawal_checkpoint(
+            secondary_book,
+            http_confirmation,
+            foreign_billing,
+            actual_files,
+            zero_demand,
+            false,
+        )
+        .await;
     }
 
-    async fn receipt_workspace_case_with_withdrawal_checkpoint(secondary_book: bool, http_confirmation: bool, foreign_billing: bool, actual_files: bool, zero_demand: bool, withdrawal_only: bool) {
+    async fn receipt_workspace_case_with_withdrawal_checkpoint(
+        secondary_book: bool,
+        http_confirmation: bool,
+        foreign_billing: bool,
+        actual_files: bool,
+        zero_demand: bool,
+        withdrawal_only: bool,
+    ) {
         use erpx_platform_shared_server::public::Clock;
         account::with_system(move |system| Box::pin(async move {
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
@@ -6231,7 +6258,6 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
         let mut config=private_configuration::document(&system.control,&system.holdings).await;config["fieldServiceReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);for flag in ["fieldServiceVisits","fieldServiceVisitCompletions","fieldServiceBillingReleases"]{config[flag]=serde_json::json!(["h001"]);}config["financeJournalReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);config["financeFieldServiceInvoiceReads"]=serde_json::json!(["h001"]);config["financeFieldServiceInvoicePosts"]=serde_json::json!(["h001"]);config["financeFieldServiceReceiptWrites"]=serde_json::json!(["h001"]);if actual_files||zero_demand{config["fieldServiceSourceRecordReads"]=serde_json::json!([{"holdingId":"h001","mode":"enforced"}]);}if actual_files {config["fieldServiceAgreementReviews"]=json!(["h001"]);config["fieldServiceOrderCancellations"]=json!(["h001"]);config["fieldServiceVisitRecoveries"]=json!(["h001"]);}if zero_demand || actual_files {
             config["accountSecurityKeys"]=json!({"current":"fixture","keys":[{"id":"fixture","keyHex":"07".repeat(32)}]});
             config["servicePackageLifecycle"]=json!({"providerHoldingId":"h001","holdingIds":["h001"],"reviewSecret":"fixture-only-secret-32-characters-minimum"});
-            config["commercialPackageGrants"]=json!({"reviewSecret":"fixture-only-commercial-grants-secret-32"});
             let mut no_keys=config.clone();no_keys.as_object_mut().unwrap().remove("accountSecurityKeys");assert!(DevelopmentApiConfiguration::parse(&no_keys.to_string()).is_err());
             let mut shadow=config.clone();shadow["fieldServiceSourceRecordReads"]=json!([{"holdingId":"h001","mode":"shadow"}]);assert!(DevelopmentApiConfiguration::parse(&shadow.to_string()).is_err());
         }let mut no_post=config.clone();no_post["financeFieldServiceInvoicePosts"]=serde_json::json!([]);assert!(DevelopmentApiConfiguration::parse(&no_post.to_string()).is_err());let mut duplicate=config.clone();duplicate["financeFieldServiceReceiptWrites"]=serde_json::json!(["h001","h001"]);assert!(DevelopmentApiConfiguration::parse(&duplicate.to_string()).is_err());
@@ -6607,6 +6633,16 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
             let current_time:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint").fetch_one(db).await.unwrap();
             let retained_at:i64=sqlx::query_scalar("SELECT max(retained_at) FROM company_package_history_rights WHERE company_id='company'").fetch_one(db).await.unwrap();assert!(current_time>=retained_at);clock.0.store(current_time,Ordering::SeqCst);
             assert_eq!(confirm(successful_input.clone()).await.expect("exact confirmation replay after actual Service withdrawal"),confirmed);
+            // Beyond withdrawal: a fresh key carrying the pre-settlement
+            // expected version is stale, not an exact replay. The legacy
+            // owner path (confirmPayment) denies a non-released or
+            // version-mismatched confirmation with PAYMENT_NOT_CONFIRMABLE
+            // before allocation effects; native validation must keep that
+            // status after withdrawal and write nothing.
+            let stale_id=receipt_id.to_owned();let stale_input=successful_input.clone();
+            let stale_after_withdrawal=erpx_platform_composition::finance_service_receipt_confirm::execute_service_receipt_confirm(&p.review.authorizer,"acme.example.test",device_c.clone(),{let selected=selection_c.clone();move||Ok(selected)},post_config.clone(),clock.clone(),erpx_files_server::public::payment_proof_binding::PaymentProofBindingFeatures{enabled:true,read_only:false,uploads_frozen:false},move||Ok(("native-receipt-confirm-stale-after-withdrawal".to_owned(),stale_id.clone(),erpx_platform_composition::finance_service_receipt_confirm::normalize_service_receipt_confirm(&serde_json::to_vec(&stale_input).unwrap())?))).await;
+            assert!(matches!(&stale_after_withdrawal,Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e)) if e.code=="PAYMENT_NOT_CONFIRMABLE"),"{stale_after_withdrawal:?}");
+            let stale_effects:(String,i64,i64,i64,i64)=sqlx::query_as("SELECT p.status,p.version,(SELECT count(*) FROM command_receipts WHERE command_id='native-receipt-confirm-stale-after-withdrawal'),(SELECT count(*) FROM audit_events WHERE command_id='native-receipt-confirm-stale-after-withdrawal'),(SELECT count(*) FROM finance_journals WHERE id='journal-native-receipt-confirm-stale-after-withdrawal') FROM finance_payments p WHERE p.id=$1").bind(receipt_id).fetch_one(db).await.unwrap();assert_eq!(stale_effects,("settled".into(),4,0,0,0));
             let response=runtime.router().oneshot(get_receipt()).await.unwrap();let status=response.status();let bytes=to_bytes(response.into_body(),2*1024*1024).await.unwrap();assert_eq!(status,StatusCode::OK,"{}",String::from_utf8_lossy(&bytes));let history:serde_json::Value=serde_json::from_slice(&bytes).unwrap();assert_eq!(history["data"]["sourcePurchase"]["history"],true);assert_eq!(history["data"]["sourcePurchase"]["settleExisting"],false);assert_eq!(history["data"]["payment"]["status"],"settled");
             let response=runtime.router().oneshot(content()).await.unwrap();assert_eq!(response.status(),StatusCode::OK);assert_eq!(to_bytes(response.into_body(),10485760).await.unwrap(),original);
             let held:i64=sqlx::query_scalar("SELECT legal_hold FROM attachments WHERE id=(SELECT attachment_id FROM attachment_links WHERE id=$1)").bind(link).fetch_one(db).await.unwrap();assert_eq!(held,1);

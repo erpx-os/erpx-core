@@ -202,7 +202,7 @@ describe('Identity access read-tail r34 wiring', () => {
       ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
       ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
-      ['adapters/record-source-authority.ts', '9fc95f99fbf05cf55bb305c436e4ff28f2fa54b02320b576ce4e474751ede006'],
+      ['adapters/record-source-authority.ts', 'f9920ff1680a146435219cd33e1eb5c075d61b3de3dd31f5e651784507743445'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));

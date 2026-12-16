@@ -70,6 +70,7 @@ const migrated: Array<[string, string, string, string, string, string]> = [
   ['payroll-readiness.ts', "ppRd43EmployeeEngagementProjection('e.id')", 'SELECT e.id FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id', 'people_payroll_rd_payroll_source_current', '', '[company_id, pay_group_id, currency, period_end, period_start, scope_engagement_id, scope_engagement_id2]'],
   ['technology-provisioning-facts.ts', "ppRd43EffectiveCutoffProjection('1')", 'FROM people_access_cutoffs WHERE company_id=$1 AND person_id=$2', 'people_payroll_rd_tech_access_cutoff', 'pp-read-tail-r67-native.ts', 'techAccessCutoff<Record<string,unknown>>(database, actor.companyId, e.person_id, observedNow)'],
   ['technology-provisioning-facts.ts', "ppRd43EffectiveCutoffProjection('max(effective_at) at')", 'FROM people_access_cutoffs WHERE company_id=$1 AND person_id=$2', 'people_payroll_rd_tech_effective_cutoff', 'pp-read-tail-r67-native.ts', 'techEffectiveCutoff<{at:number|null}>(database, op.company_id, plan.personId, observedNow)'],
+  ['people-hr-settings.ts', "ppRd43ActiveLeavePolicyProjection('id,name,version,effective_from')", 'FROM leave_policy_versions WHERE company_id=? AND status=\'active\'', 'people_payroll_rd_hr_active_policies', 'pp-read-tail-r69-native.ts', 'hrActivePolicies<{'],
 ];
 
 describe('People Payroll read-tail r43 five-family dedupe', () => {
@@ -105,6 +106,7 @@ describe('People Payroll read-tail r43 five-family dedupe', () => {
     }
     expect(uses('payroll-readiness.ts', 'ppRd43EmployeeEngagementProjection')).toBe(0);
     expect(uses('technology-provisioning-facts.ts', 'ppRd43EffectiveCutoffProjection')).toBe(0);
+    expect(uses('people-hr-settings.ts', 'ppRd43ActiveLeavePolicyProjection')).toBe(0);
   });
 
   test('the migrated projections name native read-plan kinds instead of the builder', () => {
@@ -133,6 +135,7 @@ describe('People Payroll read-tail r43 five-family dedupe', () => {
     }
     expect(count('technology-provisioning-facts.ts', 'techAccessCutoff<')).toBe(1);
     expect(count('technology-provisioning-facts.ts', 'techEffectiveCutoff<')).toBe(1);
+    expect(count('people-hr-settings.ts', 'hrActivePolicies<')).toBe(1);
   });
 
   test('locks, native kinds, cross-owner projections and r1-r42 builders stay untouched', () => {

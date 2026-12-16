@@ -45,7 +45,7 @@ describe('Messaging attachment purchase witness and guard', () => {
   });
 
   it('keeps purchase commands, assertion fences and failure mapping untouched', () => {
-    expect(adapter).toContain('purchaseCommandBoundary(database,mode,key');
+    expect(adapter).toContain('primePurchaseBoundary(database,mode,key');
     expect(adapter).toContain('nativeClearCommandAssertions(database, actor.companyId, key)');
     expect(adapter).toContain('MESSAGING_ATTACHMENT_CHANGED');
   });

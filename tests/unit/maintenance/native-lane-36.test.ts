@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('server-only', () => ({}));
 const incomingHeaders = vi.hoisted(() => ({ value: new Headers() }));
 vi.mock('next/headers', () => ({ headers: async () => incomingHeaders.value }));
+vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({
+  nativeRequest: (url: URL, init: { method?: string; headers: Record<string, string> }) => fetch(url, init),
+}));
 
 import {
   requireAttachmentDescriptor,
@@ -80,9 +83,9 @@ describe('native Maintenance lane-36 descriptor transport', () => {
       expect(url.origin).toBe('http://127.0.0.1:3198');
       expect(url.pathname).toBe(`/api/v1/holdings/${slug}/maintenance/lane-36/attachment-target`);
       expect(url.searchParams.get('id')).toBe('work-1');
-      expect((init.headers as Headers).get('host')).toBe(host);
-      expect((init.headers as Headers).get('x-erpx-context-company')).toBe(company);
-      expect((init.headers as Headers).get('cookie')).toBe('session=abc');
+      expect((init.headers as Record<string, string>).host).toBe(host);
+      expect((init.headers as Record<string, string>)['x-erpx-context-company']).toBe(company);
+      expect((init.headers as Record<string, string>).cookie).toBe('session=abc');
       expect(JSON.stringify(init)).not.toContain('SELECT');
     }
   });

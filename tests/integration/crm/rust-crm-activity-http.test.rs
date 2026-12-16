@@ -8,9 +8,8 @@ use erpx_crm_server::public::activities_http::{
 };
 use erpx_crm_server::public::activity_workspace_http::{
     CrmActivityWorkspaceHttpBackend, CrmActivityWorkspaceHttpFuture,
-    CrmActivityWorkspaceHttpResponse, CrmActivityWorkspaceHttpTarget,
-    CrmActivityWorkspaceReadKind, CrmActivityWorkspaceReadRequest,
-    crm_activity_workspace_http_router,
+    CrmActivityWorkspaceHttpResponse, CrmActivityWorkspaceHttpTarget, CrmActivityWorkspaceReadKind,
+    CrmActivityWorkspaceReadRequest, crm_activity_workspace_http_router,
 };
 use erpx_crm_server::public::commands_http::{CommandHttpFuture, CrmCommandHttpReply};
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
@@ -458,11 +457,7 @@ fn workspace_router_rejects_invalid_configuration() {
         origin: "https://acme.example.test".into(),
         backend: Arc::new(WorkspaceProbe),
     };
-    assert!(crm_activity_workspace_http_router(vec![
-        target(),
-        target(),
-    ])
-    .is_err());
+    assert!(crm_activity_workspace_http_router(vec![target(), target(),]).is_err());
     let mut bad_origin = target();
     bad_origin.origin = "http://acme.example.test".into();
     assert!(crm_activity_workspace_http_router(vec![bad_origin]).is_err());
@@ -526,7 +521,10 @@ async fn workspace_get_router_never_swallows_backend_denial() {
 
     let (status, body, _) = http(
         addr,
-        get("/api/v1/holdings/acme/crm/activities/work", "acme.example.test"),
+        get(
+            "/api/v1/holdings/acme/crm/activities/work",
+            "acme.example.test",
+        ),
     )
     .await;
     assert_eq!(status, 503);

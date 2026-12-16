@@ -33,13 +33,31 @@ impl CrmAccountCommandHttpBackend for Noop {
         })
     }
     fn create_contact<'a>(&'a self, _: CrmAccountCommandHttpRequest<'a>) -> CommandHttpFuture<'a> {
-        Box::pin(async { Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")) })
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ))
+        })
     }
     fn link_guest<'a>(&'a self, _: CrmAccountCommandHttpRequest<'a>) -> CommandHttpFuture<'a> {
-        Box::pin(async { Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")) })
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ))
+        })
     }
     fn guest_sharing<'a>(&'a self, _: CrmAccountCommandHttpRequest<'a>) -> CommandHttpFuture<'a> {
-        Box::pin(async { Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")) })
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ))
+        })
     }
 }
 
@@ -390,13 +408,7 @@ async fn actual_router_dispatches_all_native_identity_actions() {
     ] {
         let (status, body, _) = http(
             addr,
-            post(
-                PATH,
-                "acme.example.test",
-                Some(key),
-                None,
-                payload,
-            ),
+            post(PATH, "acme.example.test", Some(key), None, payload),
         )
         .await;
         assert_eq!(status, 200, "{action}");

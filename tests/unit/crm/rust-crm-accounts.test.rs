@@ -244,7 +244,10 @@ async fn link_finance_application_delegates_the_retained_plan() {
 }
 
 fn native(value: serde_json::Value) -> serde_json::Value {
-    let action = value.get("action").and_then(serde_json::Value::as_str).unwrap_or("");
+    let action = value
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
     match action {
         "create-contact" => serde_json::from_value::<ContactCreateInput>(value)
             .ok()
@@ -255,14 +258,27 @@ fn native(value: serde_json::Value) -> serde_json::Value {
             .ok()
             .and_then(|input| validate_guest_link(&input).ok())
             .map(|plan| {
-                json!(["link-guest", plan.contact_id, plan.guest_id, plan.property_id, plan.evidence, plan.sharing_evidence])
+                json!([
+                    "link-guest",
+                    plan.contact_id,
+                    plan.guest_id,
+                    plan.property_id,
+                    plan.evidence,
+                    plan.sharing_evidence
+                ])
             })
             .unwrap_or(serde_json::Value::Null),
         "guest-sharing" => serde_json::from_value::<GuestSharingInput>(value)
             .ok()
             .and_then(|input| validate_guest_sharing(&input).ok())
             .map(|plan| {
-                json!(["guest-sharing", plan.link_id, plan.expected_version, plan.state, plan.evidence])
+                json!([
+                    "guest-sharing",
+                    plan.link_id,
+                    plan.expected_version,
+                    plan.state,
+                    plan.evidence
+                ])
             })
             .unwrap_or(serde_json::Value::Null),
         _ => serde_json::Value::Null,
@@ -286,16 +302,25 @@ fn identity_family_matches_ts_zod_for_all_owner_complete_actions() {
     let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const cases=JSON.parse(process.argv[2]);process.stdout.write(JSON.stringify(cases.map(input=>{const r=m.crmIdentityCommand.safeParse(input);if(!r.success)return null;const d=r.data;switch(d.action){case'create-contact':return['create-contact',d.accountId,d.name,d.detail];case'link-guest':return['link-guest',d.contactId,d.guestId,d.propertyId,d.evidence,d.sharingEvidence===undefined?null:d.sharingEvidence];case'guest-sharing':return['guest-sharing',d.linkId,d.expectedVersion,d.state,d.evidence];default:return null;}})));"#;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let module = root.join("modules/crm/server/src/domain/identities.ts");
-    let output = std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-        .current_dir(root)
-        .args(["--conditions=react-server", "-e", script])
-        .arg(module)
-        .arg(cases.to_string())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "actual CRM TS identity schema unavailable");
+    let output =
+        std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
+            .current_dir(root)
+            .args(["--conditions=react-server", "-e", script])
+            .arg(module)
+            .arg(cases.to_string())
+            .output()
+            .unwrap();
+    assert!(
+        output.status.success(),
+        "actual CRM TS identity schema unavailable"
+    );
     let expected: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
-    let actual: Vec<serde_json::Value> = cases.as_array().unwrap().iter().map(|value| native(value.clone())).collect();
+    let actual: Vec<serde_json::Value> = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| native(value.clone()))
+        .collect();
     assert_eq!(actual, expected);
 }
 
@@ -317,7 +342,13 @@ impl IdentityFamilyRepository for IdentityFake {
         plan: &'a ContactCreatePlan,
         now: i64,
     ) -> AccountsFuture<'a, (), Self::Error> {
-        self.contact = Some((company_id.into(), record_id.into(), created_by.into(), plan.clone(), now));
+        self.contact = Some((
+            company_id.into(),
+            record_id.into(),
+            created_by.into(),
+            plan.clone(),
+            now,
+        ));
         Box::pin(async { Ok(()) })
     }
 
@@ -330,7 +361,14 @@ impl IdentityFamilyRepository for IdentityFake {
         plan: &'a GuestLinkPlan,
         now: i64,
     ) -> AccountsFuture<'a, (), Self::Error> {
-        self.guest = Some((company_id.into(), link_id.into(), sharing_event_id.into(), created_by.into(), plan.clone(), now));
+        self.guest = Some((
+            company_id.into(),
+            link_id.into(),
+            sharing_event_id.into(),
+            created_by.into(),
+            plan.clone(),
+            now,
+        ));
         Box::pin(async { Ok(()) })
     }
 
@@ -342,7 +380,13 @@ impl IdentityFamilyRepository for IdentityFake {
         plan: &'a GuestSharingPlan,
         now: i64,
     ) -> AccountsFuture<'a, (), Self::Error> {
-        self.sharing = Some((company_id.into(), sharing_event_id.into(), created_by.into(), plan.clone(), now));
+        self.sharing = Some((
+            company_id.into(),
+            sharing_event_id.into(),
+            created_by.into(),
+            plan.clone(),
+            now,
+        ));
         Box::pin(async { Ok(()) })
     }
 }
@@ -385,11 +429,13 @@ fn intake_identity_descriptors_carry_retained_contracts() {
 
     let contact = IntakeDescriptor::create_contact(
         "key-contact",
-        &validate_contact_create(&serde_json::from_value(json!({
-            "action":"create-contact","accountId":"account-1",
-            "name":"Front Desk","detail":"Reception contact"
-        }))
-        .unwrap())
+        &validate_contact_create(
+            &serde_json::from_value(json!({
+                "action":"create-contact","accountId":"account-1",
+                "name":"Front Desk","detail":"Reception contact"
+            }))
+            .unwrap(),
+        )
         .unwrap(),
     );
     assert_eq!(contact.operation, "crm.identity.create-contact");
@@ -403,11 +449,13 @@ fn intake_identity_descriptors_carry_retained_contracts() {
     // the application layer, not the descriptor.
     let guest = IntakeDescriptor::link_guest(
         "key-guest",
-        &validate_guest_link(&serde_json::from_value(json!({
-            "action":"link-guest","contactId":"contact-1","guestId":"guest-1",
-            "propertyId":"property-1","evidence":"Confirmed stay"
-        }))
-        .unwrap())
+        &validate_guest_link(
+            &serde_json::from_value(json!({
+                "action":"link-guest","contactId":"contact-1","guestId":"guest-1",
+                "propertyId":"property-1","evidence":"Confirmed stay"
+            }))
+            .unwrap(),
+        )
         .unwrap(),
     );
     assert_eq!(guest.operation, "crm.identity.link-guest");
@@ -416,21 +464,20 @@ fn intake_identity_descriptors_carry_retained_contracts() {
     assert!(guest.existing);
     assert_eq!(guest.purpose, CrmPurpose::NewWork);
     assert_eq!(guest.capabilities, ["sales.crm", "pms.reservations"]);
-    assert_eq!(
-        guest.receipt(),
-        json!({"id": "contact-1", "version": 1})
-    );
+    assert_eq!(guest.receipt(), json!({"id": "contact-1", "version": 1}));
 
     for (state, purpose) in [
         ("granted", CrmPurpose::NewWork),
         ("revoked", CrmPurpose::SettleExisting),
     ] {
         let sharing = IntakeDescriptor::guest_sharing(
-            &validate_guest_sharing(&serde_json::from_value(json!({
-                "action":"guest-sharing","linkId":"guest-link-1","expectedVersion":1,
-                "state":state,"evidence":"Review completed"
-            }))
-            .unwrap())
+            &validate_guest_sharing(
+                &serde_json::from_value(json!({
+                    "action":"guest-sharing","linkId":"guest-link-1","expectedVersion":1,
+                    "state":state,"evidence":"Review completed"
+                }))
+                .unwrap(),
+            )
             .unwrap(),
         );
         assert_eq!(sharing.operation, "crm.identity.guest-sharing");

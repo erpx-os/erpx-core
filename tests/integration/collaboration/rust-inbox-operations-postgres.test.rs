@@ -36,7 +36,8 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::sync::Arc;
 
 async fn seed(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -139,10 +140,7 @@ async fn seed_grants(pool: &DatabasePool, packages: &[&str]) {
     tx.commit().await.unwrap();
 }
 
-async fn run<T, F>(
-    pool: DatabasePool,
-    f: F,
-) -> Result<T, PgTransactionError<BusinessError>>
+async fn run<T, F>(pool: DatabasePool, f: F) -> Result<T, PgTransactionError<BusinessError>>
 where
     F: for<'c> FnOnce(
             &'c mut sqlx::PgConnection,
@@ -187,7 +185,14 @@ async fn composed_target(
             }
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
             targets
-                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .target(
+                    connection,
+                    &company_id,
+                    &user_id,
+                    &source_type,
+                    &source_id,
+                    0,
+                )
                 .await
         })
     })
@@ -201,9 +206,18 @@ fn visible(
     source_id: &str,
 ) -> impl std::future::Future<Output = Option<InboxTarget>> {
     async move {
-        composed_target(pool, "co", user_id, source_type, source_id, None, None, None)
-            .await
-            .unwrap()
+        composed_target(
+            pool,
+            "co",
+            user_id,
+            source_type,
+            source_id,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
     }
 }
 
@@ -329,10 +343,7 @@ async fn exception_with(
 
 fn visible_sources() -> Arc<dyn ExceptionSourcePolicy> {
     Arc::new(StubSources(
-        LINKED
-            .iter()
-            .map(|(_, kind, id)| (*kind, *id))
-            .collect(),
+        LINKED.iter().map(|(_, kind, id)| (*kind, *id)).collect(),
     ))
 }
 
@@ -342,9 +353,7 @@ async fn exception_without_source_policy_fails_closed_for_non_task_kinds() {
         seed(&pool).await;
         for (exception_id, kind, _) in LINKED {
             assert_eq!(
-                denied(
-                    &exception_with(pool.clone(), "user-1", exception_id, None, None).await
-                ),
+                denied(&exception_with(pool.clone(), "user-1", exception_id, None, None).await),
                 (
                     "OPERATIONS_EXCEPTION_NOT_FOUND",
                     "Exception or source is unavailable in this scope."
@@ -475,8 +484,14 @@ async fn staff_task_exception_stays_on_the_task_proof() {
         assert_eq!(target.source, None);
         assert_eq!(
             denied(
-                &exception_with(pool.clone(), "user-3", "exc-1", Some(posts), Some(no_sources))
-                    .await
+                &exception_with(
+                    pool.clone(),
+                    "user-3",
+                    "exc-1",
+                    Some(posts),
+                    Some(no_sources)
+                )
+                .await
             ),
             ("TASK_NOT_FOUND", "Task not found.")
         );
@@ -522,8 +537,17 @@ async fn task_visible_for_participants_and_members() {
         // A stranger to every arm stays invisible.
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-3", "task", "t-1", None, None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "task",
+                    "t-1",
+                    None,
+                    None,
+                    None
+                )
+                .await
             ),
             ("TASK_NOT_FOUND", "Task not found.")
         );
@@ -596,7 +620,10 @@ async fn readers_without_the_role_or_module_are_denied() {
                 )
                 .await
             ),
-            ("MODULE_FORBIDDEN", "Operations is unavailable to the selected role.")
+            (
+                "MODULE_FORBIDDEN",
+                "Operations is unavailable to the selected role."
+            )
         );
         // Field-service rows fail closed without the native work source.
         assert_eq!(
@@ -667,7 +694,7 @@ async fn enforced_authority_denies_before_the_purchase_gate() {
             ),
             (
                 "WORK_TASK_AUTHORITY_CHANGED",
-                "Choose the current original task account and Company role."
+                "Choose the current task account and Company role."
             )
         );
     })
@@ -699,15 +726,33 @@ async fn missing_rows_keep_their_oracle_codes_and_messages() {
         );
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-1", "task", "missing", None, None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "task",
+                    "missing",
+                    None,
+                    None,
+                    None
+                )
+                .await
             ),
             ("TASK_NOT_FOUND", "Task not found.")
         );
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-1", "post", "missing", None, None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "post",
+                    "missing",
+                    None,
+                    None,
+                    None
+                )
+                .await
             ),
             ("POST_NOT_FOUND", "This post is unavailable.")
         );
@@ -745,8 +790,17 @@ async fn unpurchased_company_is_denied_with_the_decision_code() {
         // refusal surfaces for its own capability.
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-1", "task", "t-1", None, enforced, enforced)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "task",
+                    "t-1",
+                    None,
+                    enforced,
+                    enforced
+                )
+                .await
             ),
             (
                 "PACKAGE_REQUIRED",
@@ -797,7 +851,9 @@ async fn enforced_mode_with_history_grant_stays_visible() {
             )
             .await
             .unwrap()
-            .unwrap_or_else(|| panic!("granted {source_type} {source_id} must resolve in enforced mode"));
+            .unwrap_or_else(|| {
+                panic!("granted {source_type} {source_id} must resolve in enforced mode")
+            });
             assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
             assert_eq!(target.source, None, "{source_type}");
         }
@@ -844,28 +900,27 @@ async fn unknown_sources_fail_closed_without_inventing_links() {
 async fn port_commits_nothing_and_rolls_back_with_the_caller() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        let rolled_back: Result<Option<InboxTarget>, _> =
-            PgUnitOfWork::new(pool.clone())
-                .run_once(TransactionOptions::default(), move |connection| {
-                    Box::pin(async move {
-                        let mut targets = PgInboxTargets::with_delegate(
-                            None,
-                            None,
-                            OperationsInboxTargets::new(None, None),
-                        );
-                        let resolved = targets
-                            .target(connection, "co", "user-1", "task", "t-1", 0)
-                            .await?;
-                        assert!(resolved.is_some());
-                        Err(BusinessError::new(
-                            erpx_platform_shared_server::public::FailureKind::Conflict,
-                            "SYNTHETIC_ROLLBACK",
-                            "Synthetic caller failure.",
-                        )
-                        .into())
-                    })
+        let rolled_back: Result<Option<InboxTarget>, _> = PgUnitOfWork::new(pool.clone())
+            .run_once(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut targets = PgInboxTargets::with_delegate(
+                        None,
+                        None,
+                        OperationsInboxTargets::new(None, None),
+                    );
+                    let resolved = targets
+                        .target(connection, "co", "user-1", "task", "t-1", 0)
+                        .await?;
+                    assert!(resolved.is_some());
+                    Err(BusinessError::new(
+                        erpx_platform_shared_server::public::FailureKind::Conflict,
+                        "SYNTHETIC_ROLLBACK",
+                        "Synthetic caller failure.",
+                    )
+                    .into())
                 })
-                .await;
+            })
+            .await;
         assert!(matches!(
             rolled_back,
             Err(PgTransactionError::Business(ref error)) if error.code == "SYNTHETIC_ROLLBACK"

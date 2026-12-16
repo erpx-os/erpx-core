@@ -53,7 +53,10 @@ fn actor(
         "h001",
         command_actor(company, user, assignment, role),
         modules.iter().map(|value| (*value).to_owned()).collect(),
-        permissions.iter().map(|value| (*value).to_owned()).collect(),
+        permissions
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
     )
 }
 
@@ -136,7 +139,8 @@ fn code(error: BrandError) -> &'static str {
 }
 
 async fn migrate(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -399,7 +403,9 @@ async fn exercise(pool: &DatabasePool, pool_people: &People) {
         after_conflict, draft_effects,
         "a changed-body replay conflict leaves the draft and evidence unchanged"
     );
-    let initial = workspace(pool, &pool_people.owner, NOW + 100).await.unwrap();
+    let initial = workspace(pool, &pool_people.owner, NOW + 100)
+        .await
+        .unwrap();
     assert_eq!(initial.drafts.len(), 1);
     assert_eq!(
         serde_json::from_str::<Value>(&initial.drafts[0].identity_json).unwrap(),
@@ -415,7 +421,10 @@ async fn exercise(pool: &DatabasePool, pool_people: &People) {
     let scoped = workspace(pool, &pool_people.claimant, NOW + 100)
         .await
         .unwrap();
-    assert!(scoped.drafts.is_empty(), "non-managers only see their own drafts");
+    assert!(
+        scoped.drafts.is_empty(),
+        "non-managers only see their own drafts"
+    );
     assert!(!scoped.can_manage && !scoped.can_lock);
     assert!(scoped.history.is_empty());
 
@@ -546,11 +555,12 @@ async fn exercise(pool: &DatabasePool, pool_people: &People) {
             .collect::<Vec<_>>(),
         ["publish", "save", "draft"]
     );
-    let storefront: (String, String) =
-        sqlx::query_as("SELECT short_name,accent_color FROM storefront_app_brands WHERE company_id='company'")
-            .fetch_one(pool.raw())
-            .await
-            .unwrap();
+    let storefront: (String, String) = sqlx::query_as(
+        "SELECT short_name,accent_color FROM storefront_app_brands WHERE company_id='company'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
     assert_eq!(
         storefront,
         ("Branding owned".into(), "#123456".into()),
@@ -567,8 +577,11 @@ async fn exercise(pool: &DatabasePool, pool_people: &People) {
         ("brand-version-brand-publish-0004".into(), 1),
         "the active pointer selects the exact immutable published version"
     );
-    let receipt: String =
-        scalar(pool, "SELECT operation FROM command_receipts WHERE command_id='brand-publish-0004'").await;
+    let receipt: String = scalar(
+        pool,
+        "SELECT operation FROM command_receipts WHERE command_id='brand-publish-0004'",
+    )
+    .await;
     assert_eq!(receipt, "brand.identity.publish");
     let audit: i64 = scalar(
         pool,
@@ -617,7 +630,12 @@ async fn exercise(pool: &DatabasePool, pool_people: &People) {
     save(
         pool,
         &pool_people.head,
-        draft("Approved logo identity", "#224488", Some("logo-approved"), 1),
+        draft(
+            "Approved logo identity",
+            "#224488",
+            Some("logo-approved"),
+            1,
+        ),
         "brand-media-0006",
         NOW + 800,
     )
@@ -801,7 +819,10 @@ async fn exercise(pool: &DatabasePool, pool_people: &People) {
     let active = workspace(pool, &pool_people.owner, NOW + 2_000)
         .await
         .unwrap();
-    assert_eq!(active.active.unwrap().identity.visual.accent_color, "#778899");
+    assert_eq!(
+        active.active.unwrap().identity.visual.accent_color,
+        "#778899"
+    );
     assert_eq!(
         active.locks[0].category, "visual",
         "the unlocked category remains retained evidence"

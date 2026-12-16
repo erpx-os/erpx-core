@@ -395,7 +395,20 @@ async fn page_accepts_iso_year_zero_and_upper_date_boundary() {
         item.due_date = date.into();
         item.close_date = Some(date.into());
         let mut repo = Repo::new(vec![item], Vec::new());
-        assert!(crm_pipeline(&actor(), &query(), &mut repo, &mut People, &mut Customers, &mut allowed(), NOW).await.is_ok(), "{date}");
+        assert!(
+            crm_pipeline(
+                &actor(),
+                &query(),
+                &mut repo,
+                &mut People,
+                &mut Customers,
+                &mut allowed(),
+                NOW
+            )
+            .await
+            .is_ok(),
+            "{date}"
+        );
     }
 }
 

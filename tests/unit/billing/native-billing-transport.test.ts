@@ -196,7 +196,8 @@ describe('billing approve-target native ingress (actions-round-5)', () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(apiSet).toContain('"approve-target",');
-    expect(api).not.toContain('const data = await ports.command(');
+    expect(api).not.toContain('ports.command(');
+    expect(api).toContain('const data = await nativeCostCommand(actor, holdingId, input, key);');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(nativeActions).toContain('"approve-target",');
@@ -310,7 +311,8 @@ describe('billing enroll native ingress (actions-round-6)', () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(apiSet).toContain('"enroll",');
-    expect(api).not.toContain('const data = await ports.command(');
+    expect(api).not.toContain('ports.command(');
+    expect(api).toContain('const data = await nativeCostCommand(actor, holdingId, input, key);');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     expect(nativeActions).toContain('"enroll",');
@@ -328,8 +330,9 @@ describe('billing enroll native ingress (actions-round-6)', () => {
 // closed with NATIVE_BILLING_REQUIRED. This slice wires the TS command
 // request mapping, route dispatch and api.ts native set to the mounted
 // Rust routers. The Stripe payment actions (`portal`, `setup`,
-// `resolve-legacy`, `payment-mode`) stay retained: their Rust router has
-// no composition mount yet.
+// `resolve-legacy`, `payment-mode`) dispatch to the owner payment
+// router, which still has no composition mount (lead-owned); the
+// retained handler fails them closed until that mount lands.
 describe('billing enrollment and admin native dispatch (holdings-billing census)', () => {
   it('registers the exact POST routes in the Rust owner routers', async () => {
     const enrollment = await ts('adapters/enrollment_command_http.rs');
@@ -439,36 +442,52 @@ describe('billing enrollment and admin native dispatch (holdings-billing census)
         priceId: 'price-1',
       },
     });
-    // The Stripe payment actions dispatch to the native payment router:
-    // link bodies are exactly {version, reason}; payment-mode also
-    // carries paymentMode/consent when present.
+    // The Stripe payment link actions carry exactly {version, reason};
+    // payment-mode carries paymentMode/consent, with absent optionals
+    // dropped by JSON serialization for the native domain to judge.
     for (const action of ['portal', 'setup', 'resolve-legacy'] as const) {
       expect(
-        nativeBillingCommandRequest({
-          action,
-          version: 1,
-          reason: 'Retained Stripe payment action',
-          paymentMode: 'manual',
-        }),
-      ).toEqual({
-        action,
-        body: { version: 1, reason: 'Retained Stripe payment action' },
-      });
+        JSON.parse(
+          JSON.stringify(
+            nativeBillingCommandRequest({
+              action,
+              version: 1,
+              reason: 'Open the billing portal',
+              paymentMode: 'manual',
+            })?.body,
+          ),
+        ),
+      ).toEqual({ version: 1, reason: 'Open the billing portal' });
     }
     expect(
-      nativeBillingCommandRequest({
-        action: 'payment-mode',
-        version: 1,
-        reason: 'Retained Stripe payment action',
-        paymentMode: 'manual',
-      }),
+      JSON.parse(
+        JSON.stringify(
+          nativeBillingCommandRequest({
+            action: 'payment-mode',
+            version: 1,
+            reason: 'Switch to manual payment',
+            paymentMode: 'manual',
+          })?.body,
+        ),
+      ),
+    ).toEqual({ version: 1, reason: 'Switch to manual payment', paymentMode: 'manual' });
+    expect(
+      JSON.parse(
+        JSON.stringify(
+          nativeBillingCommandRequest({
+            action: 'payment-mode',
+            version: 1,
+            reason: 'Switch to auto payment',
+            paymentMode: 'auto',
+            consent: true,
+          })?.body,
+        ),
+      ),
     ).toEqual({
-      action: 'payment-mode',
-      body: {
-        version: 1,
-        reason: 'Retained Stripe payment action',
-        paymentMode: 'manual',
-      },
+      version: 1,
+      reason: 'Switch to auto payment',
+      paymentMode: 'auto',
+      consent: true,
     });
   });
 
@@ -494,25 +513,31 @@ describe('billing enrollment and admin native dispatch (holdings-billing census)
   it('flips live dispatch to native while the retained service stays fail-closed', async () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target', 'portal', 'setup', 'resolve-legacy', 'payment-mode'])
+    for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target'])
       expect(apiSet).toContain(`"${action}",`);
-    // No retained TS command fallthrough remains in the handler.
-    expect(api).not.toContain('const data = await ports.command(');
+    // The Stripe payment four joined the native set in the payment
+    // cutover; only the invoice pair stays on its separate command.
+    for (const action of ['portal', 'setup', 'resolve-legacy', 'payment-mode'])
+      expect(apiSet).toContain(`"${action}",`);
+    for (const action of ['approve', 'void'])
+      expect(apiSet).not.toContain(`"${action}",`);
+    // No retained TS writer remains wired in the handler at all.
+    expect(api).not.toContain('ports.command(');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
     for (const action of ['change-plan', 'cancel-hosted', 'withdraw', 'revise-plan', 'assign-target', 'portal', 'setup', 'resolve-legacy', 'payment-mode'])
       expect(nativeActions).toContain(`"${action}",`);
-    expect(billing).not.toContain('case "portal":');
-    expect(billing).not.toContain('case "payment-mode":');
+    expect(billing).toContain('case "portal":');
+    expect(billing).toContain('case "payment-mode":');
   });
 });
 
 // Wave-2 shape slice: the Rust Holding-owner target read returns the
 // deliberately narrowed projection (`holding_target_data` in
-// holding_target_http.rs). The TS owner now serves that identical shape on
-// the Holding surface: a validated native client read when configured, and
-// the retained read projected by the TS mirror of `holding_target_data`
-// otherwise. The Platform surface keeps the full view.
+// holding_target_http.rs). The Holding surface serves that shape only
+// from the validated native client read and fails closed when it is
+// unconfigured (the retained TS mirror is no longer a fallback). The
+// Platform surface keeps the full view.
 const wave2Price = {
   id: 'price-1',
   effectiveMonth: '2026-11',
@@ -847,6 +872,7 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
     const ports = {
       ready: async () => {},
       repository: {
+        platformAccounts: async () => ({ rows: [] }),
         holdingSlug: async () => ({ rows: [{ slug: 'acme' }] }),
       },
       platformActor: async () => ({
@@ -894,9 +920,12 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
     );
     expect(nativeResponse.status).toBe(200);
     expect((await nativeResponse.json()).data).toEqual(wave2NarrowedView);
-    // Holding + unconfigured native: retained read projected to same shape.
+    // Holding + unconfigured native: fail closed, retained read never runs.
     const fallbackPorts = {
       ...ports,
+      target: async () => {
+        throw new Error('retained target read must not run');
+      },
       nativeTarget: async () => undefined,
     };
     const fallbackRun = createBillingApi(fallbackPorts as never).billingHandler(false);
@@ -904,10 +933,9 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
       new Request('https://acme.example.test/api/v1/holdings/acme/billing/target?month=2026-11'),
       ctx(['target']),
     );
-    expect(fallbackResponse.status).toBe(200);
-    expect((await fallbackResponse.json()).data).toEqual(wave2NarrowedView);
-    // Platform: direct-to-TS target fails closed (404); the pinned
-    // gateway path is served by the native platform target router.
+    expect(fallbackResponse.status).toBe(503);
+    expect(await fallbackResponse.json()).toEqual({ code: 'NATIVE_BILLING_UNAVAILABLE' });
+    // Platform: full view unchanged, native Holding read never consulted.
     let nativeConsulted = false;
     const platformPorts = {
       ...ports,
@@ -921,17 +949,21 @@ describe('billing holding target narrowed projection (wave-2 shape slice)', () =
       new Request('https://fixture.example/api?holdingId=h001&month=2026-11'),
       ctx(['target']),
     );
-    expect(platformResponse.status).toBe(404);
+    expect(platformResponse.status).toBe(200);
+    const platformData = (await platformResponse.json()).data;
+    expect(platformData.approval).toEqual({ eligible: false, blockers: ['ai_unverified'] });
+    expect(platformData.sources).toHaveLength(4);
     expect(nativeConsulted).toBe(false);
   });
 });
 
-// Wave-2 POST census: every one of the 24 billing actions is now accounted
-// for. 18 dispatch through the native command transport (wave-1 pattern),
-// `approve`/`void` dispatch through the native invoice command, and the
-// Stripe four stay on the retained TS command because their Rust router
-// exists owner-side with no composition mount (lead-owned). There is no
-// remaining mounted-but-undispatched group to cut over.
+// POST census: every one of the 24 billing actions is now accounted
+// for. 22 dispatch through the native command transport (wave-1 pattern
+// plus the Stripe payment four), and `approve`/`void` dispatch through
+// the native invoice command. The payment Rust router exists
+// owner-side with no composition mount yet (lead-owned), so the
+// retained handler fails those four closed until that mount lands;
+// there is no remaining undispatched group and no TS writer fallback.
 describe('billing POST action census (wave-2)', () => {
   const stripeFour = ['portal', 'setup', 'resolve-legacy', 'payment-mode'] as const;
   const commandActions = [
@@ -955,7 +987,7 @@ describe('billing POST action census (wave-2)', () => {
     'assign-target',
   ] as const;
 
-  it('enumerates exactly the 24 actions and maps every command action', () => {
+  it('enumerates exactly the 24 actions and maps all but the invoice pair', () => {
     const options = (
       billingInput.shape.action as unknown as { options: readonly string[] }
     ).options;
@@ -969,31 +1001,29 @@ describe('billing POST action census (wave-2)', () => {
         version: 1,
         reason: 'Wave two census reason',
       });
-      if ((stripeFour as readonly string[]).includes(action)) {
-        expect(mapped?.action).toBe(action);
-      } else if (action !== 'approve' && action !== 'void') {
+      if (action !== 'approve' && action !== 'void') {
         expect(mapped?.action).toBe(action);
       }
     }
   });
 
-  it('keeps dispatch sets exact: 22 command + invoice pair', async () => {
+  it('keeps dispatch sets exact: 22 command + invoice pair, no TS writer', async () => {
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    for (const action of commandActions) expect(apiSet).toContain(`"${action}",`);
-    for (const action of stripeFour) expect(apiSet).toContain(`"${action}",`);
+    for (const action of [...commandActions, ...stripeFour])
+      expect(apiSet).toContain(`"${action}",`);
     for (const action of ['approve', 'void'])
       expect(apiSet).not.toContain(`"${action}",`);
     expect(api).toContain('input.action === "approve"');
     expect(api).toContain('ports.nativeInvoiceCommand');
+    expect(api).not.toContain('ports.command(');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    for (const action of [...commandActions, 'approve', 'void'])
+    for (const action of [...commandActions, ...stripeFour, 'approve', 'void'])
       expect(nativeActions).toContain(`"${action}",`);
-    for (const action of stripeFour) expect(nativeActions).toContain(`"${action}",`);
   });
 
-  it('pins every mounted Rust router in composition and the Stripe payment mount', async () => {
+  it('pins every mounted Rust router in composition and the Stripe mount gap', async () => {
     const composition = await readFile(
       new URL(
         '../../../platform/composition/src/private_development_api.rs',
@@ -1016,21 +1046,117 @@ describe('billing POST action census (wave-2)', () => {
       'target_rate_http::billing_rate_target_router(',
     ])
       expect(composition).toContain(mount);
-    // The Stripe payment router is composition-mounted behind real ports.
-    expect(composition).toContain(
-      'payment_command_http::billing_payment_command_router(',
-    );
-    expect(composition).toContain('BillingPaymentBackend');
-    const billingStripe = await readFile(
-      new URL(
-        '../../../platform/composition/src/billing_stripe.rs',
-        import.meta.url,
-      ),
-      'utf8',
-    );
-    expect(billingStripe).toContain('CompositionStripePayment');
+    // The Stripe payment router is owner-side only: zero composition mount.
+    expect(composition).not.toContain('payment_command');
     expect(await ts('adapters/payment_command_http.rs')).toContain(
       'pub fn billing_payment_command_router(',
     );
+  });
+});
+
+// r16w23 payment cutover behavior: the client posts each payment action
+// to its owner route with the exact body and validates the receipt link.
+describe('billing payment native client dispatch (r16w23)', () => {
+  const actor = {
+    userId: 'owner-1',
+    holdingId: 'h001',
+    holdingSlug: 'acme',
+    platform: false,
+    role: 'holding_owner',
+    assignmentId: 'assignment-1',
+  };
+  const incoming = new Headers({ host: 'acme.example.test' });
+  type Call = { method: string; url: string; key: string | null; body: string | undefined };
+  const make = (data: unknown, calls: Call[] = []) => ({
+    calls,
+    client: createNativeBillingClient(
+      nativeBillingConfiguration(
+        JSON.stringify({
+          privateBaseUrl: 'http://127.0.0.1:4310',
+          timeoutMs: 5000,
+          holdings: [
+            { origin: 'https://acme.example.test', holdingSlug: 'acme', holdingId: 'h001' },
+          ],
+        }),
+      ),
+      (async (method: string, url: URL, headers: Headers, body: string | undefined) => {
+        calls.push({ method, url: url.pathname, key: headers.get('idempotency-key'), body });
+        return new Response(
+          JSON.stringify({
+            data,
+            context: {
+              userId: 'owner-1',
+              holdingId: 'h001',
+              platform: false,
+              role: 'holding_owner',
+              assignmentId: 'assignment-1',
+              expiresAt: Date.now() + 60000,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as never,
+    ),
+  });
+
+  it('posts portal to the Stripe portal route and returns the validated link', async () => {
+    const { client, calls } = make({ ok: true, url: 'https://billing.stripe.com/p/session/test_1' });
+    const result = await client.command(incoming, actor, {
+      holdingId: 'h001',
+      holdingSlug: 'acme',
+      action: 'portal',
+      key: 'billing-payment-0001',
+      body: { version: 2, reason: 'Open the billing portal' },
+    });
+    expect(result).toEqual({ ok: true, url: 'https://billing.stripe.com/p/session/test_1' });
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.url).toBe('/api/v1/holdings/acme/billing/stripe/portal');
+    expect(calls[0]?.key).toBe('billing-payment-0001');
+    expect(JSON.parse(calls[0]?.body ?? '')).toEqual({
+      version: 2,
+      reason: 'Open the billing portal',
+    });
+  });
+
+  it('posts setup, resolve-legacy and payment-mode to their owner routes', async () => {
+    for (const [action, route, body] of [
+      ['setup', '/api/v1/holdings/acme/billing/stripe/setup', { version: 1, reason: 'Save a test card' }],
+      ['resolve-legacy', '/api/v1/holdings/acme/billing/stripe/resolve-legacy', { version: 1, reason: 'Review legacy' }],
+      ['payment-mode', '/api/v1/holdings/acme/billing/payment-mode', { version: 3, reason: 'Begin auto-pay', paymentMode: 'auto', consent: true }],
+    ] as const) {
+      const { client, calls } = make({ ok: true, url: 'https://checkout.stripe.com/c/pay/cs_1' });
+      await client.command(incoming, actor, {
+        holdingId: 'h001',
+        holdingSlug: 'acme',
+        action: action as never,
+        key: 'billing-payment-0001',
+        body: body as never,
+      });
+      expect(calls[0]?.url).toBe(route);
+      expect(JSON.parse(calls[0]?.body ?? '')).toEqual(body);
+    }
+  });
+
+  it('fails closed on a non-Stripe link and on unexpected receipt fields', async () => {
+    const evil = make({ ok: true, url: 'https://evil.example.test/session' });
+    await expect(
+      evil.client.command(incoming, actor, {
+        holdingId: 'h001',
+        holdingSlug: 'acme',
+        action: 'portal',
+        key: 'billing-payment-0001',
+        body: { version: 1, reason: 'Open the billing portal' },
+      }),
+    ).rejects.toMatchObject({ code: 'NATIVE_BILLING_RESPONSE_INVALID' });
+    const extra = make({ ok: true, url: 'https://billing.stripe.com/p/session/x', extra: 1 });
+    await expect(
+      extra.client.command(incoming, actor, {
+        holdingId: 'h001',
+        holdingSlug: 'acme',
+        action: 'setup',
+        key: 'billing-payment-0001',
+        body: { version: 1, reason: 'Save a test card' },
+      }),
+    ).rejects.toMatchObject({ code: 'NATIVE_BILLING_RESPONSE_INVALID' });
   });
 });

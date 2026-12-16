@@ -14,12 +14,14 @@ use erpx_crm_server::public::activities_native::{
     change_activity, create_activity,
 };
 use erpx_crm_server::public::activity_source::{
-    CrmActivitySourceKind, CrmActivitySourceRequest, inspect_crm_activity_source, inspect_crm_activity_recipient_source,
-    lock_crm_activity_sources, CrmReviewedAccountLinkRequest,
-    inspect_crm_reviewed_account_link, lock_crm_reviewed_account_link_sources,
+    CrmActivitySourceKind, CrmActivitySourceRequest, CrmReviewedAccountLinkRequest,
+    inspect_crm_activity_recipient_source, inspect_crm_activity_source,
+    inspect_crm_reviewed_account_link, lock_crm_activity_sources,
+    lock_crm_reviewed_account_link_sources,
 };
 use erpx_crm_server::public::leads_native::{
-    LeadActor, LeadChangeInput, LeadCreateInput, OpportunityChangeInput, PgCrmLeadCommands, apply_crm_qualification, apply_crm_qualification_retained, change_lead, create_lead,
+    LeadActor, LeadChangeInput, LeadCreateInput, OpportunityChangeInput, PgCrmLeadCommands,
+    apply_crm_qualification, apply_crm_qualification_retained, change_lead, create_lead,
 };
 use erpx_crm_server::public::pipeline::{
     CrmPipelineActor, CrmPipelineCustomerDirectory, CrmPipelineEntitlement,
@@ -1290,7 +1292,8 @@ fn actor(
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -2243,12 +2246,23 @@ async fn lead_and_opportunity_require_exact_owner_even_for_identity_alias() {
     // Execute the retained application against controlled repository facts to
     // obtain its actual ownership decisions. The native checks below use the
     // real migrated PostgreSQL owner rows, not this oracle repository.
-    let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let module=root.join("modules/crm/server/src/application/leads.ts");
-    let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const row={id:'lead',owner_id:'owner',status:'open',stage:'discovery',opportunity_id:'opp'};const repo={records:async()=>[row],replay:async()=>null,commit:async()=>({ok:true})};const app=m.createCRMApplication({actorId:'alias',canRead:true,canSales:true,canApprove:false,canPms:false,canSupport:false,clock:{now:()=>1},authorize:()=>{},repository:async()=>repo,activityWork:async()=>[]});const result=[];for(const run of [()=>app.changeLead('lead',{action:'disqualify',expectedVersion:1,reason:'Not ready'},'test-command'),()=>app.changeOpportunity('lead',{action:'lose',expectedVersion:1,leadVersion:2,lossReason:'other',reason:'Not ready'},'test-command')]){try{await run();result.push('allowed')}catch(e){result.push(e.code)}}process.stdout.write(JSON.stringify(result));"#;
-    let oracle=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(root).args(["--conditions=react-server","-e",script]).arg(module).output().unwrap();
-    assert!(oracle.status.success(),"actual CRM application oracle: {}",String::from_utf8_lossy(&oracle.stderr));
-    let expected:Vec<String>=serde_json::from_slice(&oracle.stdout).unwrap();assert_eq!(expected,["CRM_OWNER_REQUIRED","CRM_OWNER_REQUIRED"]);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let module = root.join("modules/crm/server/src/application/leads.ts");
+    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const row={id:'lead',owner_id:'owner',status:'open',stage:'discovery',opportunity_id:'opp'};const repo={records:async()=>[row],replay:async()=>null,commit:async()=>({ok:true})};const app=m.createCRMApplication({actorId:'alias',canRead:true,canSales:true,canApprove:false,canPms:false,canSupport:false,clock:{now:()=>1},authorize:()=>{},repository:async()=>repo,activityWork:async()=>[]});const result=[];for(const run of [()=>app.changeLead('lead',{action:'disqualify',expectedVersion:1,reason:'Not ready'},'test-command'),()=>app.changeOpportunity('lead',{action:'lose',expectedVersion:1,leadVersion:2,lossReason:'other',reason:'Not ready'},'test-command')]){try{await run();result.push('allowed')}catch(e){result.push(e.code)}}process.stdout.write(JSON.stringify(result));"#;
+    let oracle =
+        std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
+            .current_dir(root)
+            .args(["--conditions=react-server", "-e", script])
+            .arg(module)
+            .output()
+            .unwrap();
+    assert!(
+        oracle.status.success(),
+        "actual CRM application oracle: {}",
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    let expected: Vec<String> = serde_json::from_slice(&oracle.stdout).unwrap();
+    assert_eq!(expected, ["CRM_OWNER_REQUIRED", "CRM_OWNER_REQUIRED"]);
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         let alias=LeadActor {user_id:"alias".into(),company_id:"company".into(),can_read:true,can_sales:true,can_manage:false,can_pms:false,can_support:false,same_person_ids:vec!["owner".into()]};

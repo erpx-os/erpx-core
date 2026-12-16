@@ -21,20 +21,37 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 
-
 struct ActualLineageCounts;
-impl erpx_quality_server::public::purchase_lineage::QualityLineageCountPort for ActualLineageCounts {
-    type Witness = erpx_inventory_server::public::quality_disposition_count::CurrentQualityDispositionCount;
-    fn inspect<'a>(&'a mut self,c:&'a mut sqlx::PgConnection,r:erpx_quality_server::public::purchase_lineage::CountLineageRequest)->erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a,Option<Self::Witness>,BusinessError> {
-        Box::pin(async move { erpx_inventory_server::public::quality_disposition_count::inspect_quality_disposition_count(c,erpx_inventory_server::public::quality_disposition_count::QualityDispositionCountRequest {company_id:r.company_id,branch_id:r.branch_id,warehouse_id:r.warehouse_id,count_id:r.count_id,hold_id:r.hold_id}).await })
+impl erpx_quality_server::public::purchase_lineage::QualityLineageCountPort
+    for ActualLineageCounts
+{
+    type Witness =
+        erpx_inventory_server::public::quality_disposition_count::CurrentQualityDispositionCount;
+    fn inspect<'a>(
+        &'a mut self,
+        c: &'a mut sqlx::PgConnection,
+        r: erpx_quality_server::public::purchase_lineage::CountLineageRequest,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+        'a,
+        Option<Self::Witness>,
+        BusinessError,
+    > {
+        Box::pin(async move {
+            erpx_inventory_server::public::quality_disposition_count::inspect_quality_disposition_count(c,erpx_inventory_server::public::quality_disposition_count::QualityDispositionCountRequest {company_id:r.company_id,branch_id:r.branch_id,warehouse_id:r.warehouse_id,count_id:r.count_id,hold_id:r.hold_id}).await
+        })
     }
-    fn require_current<'a>(&'a mut self,c:&'a mut sqlx::PgConnection,witness:&'a Self::Witness)->erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a,(),BusinessError> {
+    fn require_current<'a>(
+        &'a mut self,
+        c: &'a mut sqlx::PgConnection,
+        witness: &'a Self::Witness,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { witness.require_current(c).await })
     }
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let migrations = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -378,9 +395,18 @@ async fn count_save_creates_and_revises_a_draft_with_native_lot_snapshots() {
 
 #[tokio::test]
 async fn native_quality_count_checks_actual_snapshots_and_scraps_the_lot_not_the_hold_id() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, inspect_quality_count_decision_projection, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        inspect_quality_count_decision_projection, lock_count_transition_guard_sources,
+        plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-quality','company','branch','warehouse','QC-1','2026-11-10','scrap','draft',1,-5000,'maker','maker','reviewer',0,0);
@@ -513,9 +539,18 @@ const digest=createHash('sha256').update(JSON.stringify({reason:'Approved scrap'
 
 #[tokio::test]
 async fn native_quality_count_checks_split_warehouse_lot_remains_depleted() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects,
+        prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-quality','company','branch','warehouse','QC-1','2026-11-10','scrap','draft',1,-5000,'maker','maker','reviewer',0,0);
@@ -596,9 +631,18 @@ async fn native_quality_count_checks_split_warehouse_lot_remains_depleted() {
 
 #[tokio::test]
 async fn native_quality_count_checks_partial_scrap_and_remaining_trigger() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects,
+        prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-quality','company','branch','warehouse','QC-1','2026-11-10','scrap','draft',1,-2000,'maker','maker','reviewer',0,0);
@@ -692,9 +736,18 @@ async fn native_quality_count_checks_partial_scrap_and_remaining_trigger() {
 
 #[tokio::test]
 async fn native_quality_count_checks_finalized_purchase_ancestry_real_owner() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects,
+        prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_quality_holds(id,company_id,branch_id,warehouse_id,product_id,reason,due_date,status,created_by,last_result,version,created_at,updated_at,lot_id,held_quantity_milli,quantity_scope,source_type,source_id) VALUES('root','company','branch','warehouse','product','Failed','2026-11-10','held','maker','fail',1,0,0,'lot-a',10000,'partial','goods_receipt','origin');
@@ -806,9 +859,18 @@ async fn native_quality_count_checks_finalized_purchase_ancestry_real_owner() {
 
 #[tokio::test]
 async fn native_quality_count_checks_reject_restores_hold_and_records_event() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, inspect_quality_count_decision_projection, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        inspect_quality_count_decision_projection, lock_count_transition_guard_sources,
+        plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-quality','company','branch','warehouse','QC-1','2026-11-10','scrap','draft',1,-5000,'maker','maker','reviewer',0,0);
@@ -886,9 +948,18 @@ async fn native_quality_count_checks_reject_restores_hold_and_records_event() {
 
 #[tokio::test]
 async fn native_quality_count_checks_projection_detects_omitted_row_drift_after_reject() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, inspect_quality_count_decision_projection, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        inspect_quality_count_decision_projection, lock_count_transition_guard_sources,
+        plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-quality','company','branch','warehouse','QC-1','2026-11-10','scrap','draft',1,-5000,'maker','maker','reviewer',0,0);
@@ -972,9 +1043,18 @@ async fn native_quality_count_checks_projection_detects_omitted_row_drift_after_
 
 #[tokio::test]
 async fn native_quality_count_checks_reject_captures_unlisted_hold_lot() {
-    use erpx_inventory_server::public::counts::{apply_quality_count_effects, apply_quality_count_decision, inspect_count_transition_guard, lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects, prepare_inventory_quality_count};
-    use erpx_inventory_server::public::service_initial_physical_count::{CountAction, CountAuthority};
-    use erpx_quality_server::public::quality_commands::{lock_quality_count_disposition_sources, prepare_quality_count_disposition, QualityCountDispositionAction, QualityCountDispositionFacts};
+    use erpx_inventory_server::public::counts::{
+        apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,
+        lock_count_transition_guard_sources, plan_count_transition, plan_count_transition_effects,
+        prepare_inventory_quality_count,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    use erpx_quality_server::public::quality_commands::{
+        QualityCountDispositionAction, QualityCountDispositionFacts,
+        lock_quality_count_disposition_sources, prepare_quality_count_disposition,
+    };
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-quality','company','branch','warehouse','QC-1','2026-11-10','scrap','draft',1,-5000,'maker','maker','reviewer',0,0);
@@ -1044,7 +1124,9 @@ async fn native_quality_count_checks_reject_captures_unlisted_hold_lot() {
 
 #[tokio::test]
 async fn native_quality_count_checks_direct_request_origin_not_receipt_authority() {
-    use erpx_inventory_server::public::counts::{inspect_direct_quality_count_origin,lock_count_transition_guard_sources};
+    use erpx_inventory_server::public::counts::{
+        inspect_direct_quality_count_origin, lock_count_transition_guard_sources,
+    };
     use erpx_quality_server::public::quality_commands::lock_quality_count_disposition_sources;
     fixture::with_database(2,|pool|async move {
         setup(&pool).await;
@@ -1099,8 +1181,10 @@ async fn native_quality_count_checks_direct_request_origin_not_receipt_authority
 async fn quality_count_pre_snapshot_inversions_retry_whole_unit_without_effects() {
     use erpx_commerce_server::public::quality_scrap_stock::lock_quality_scrap_stock_sources;
     use erpx_inventory_server::public::quality_scrap_count::lock_quality_scrap_count_sources;
-    use erpx_quality_server::public::quality_commands::{lock_quality_command_sources,lock_quality_count_disposition_sources};
     use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+    use erpx_quality_server::public::quality_commands::{
+        lock_quality_command_sources, lock_quality_count_disposition_sources,
+    };
     fixture::with_database(3,|pool|async move {
         setup(&pool).await;
         sqlx::query("CREATE TABLE quality_count_retry_probe(id text PRIMARY KEY)").execute(pool.raw()).await.unwrap();
@@ -1157,25 +1241,44 @@ async fn quality_count_pre_snapshot_inversions_retry_whole_unit_without_effects(
     }).await;
 }
 
-
 #[test]
 fn large_internal_projection_matches_pinned_bun_without_changing_command_limit() {
-        use std::io::Write;
-        let bun = std::env::var_os("ERPX_BUN_BIN").expect("pinned Bun required");
-        let version = std::process::Command::new(&bun).arg("--version").output().expect("Bun version");
-        assert!(version.status.success());
-        assert_eq!(String::from_utf8(version.stdout).unwrap().trim(), "1.4.3");
-        for (first, second) in [(2_100_000, 1), (1_100_000, 1_100_000)] {
-            let lines = format!("[{{\"id\":\"a\",\"description\":{},\"quantity\":9007199254740991,\"decimal\":1.25,\"negative_zero\":-0,\"keys\":{{\"10\":1,\"2\":2,\"a\":3}}}},{{\"id\":\"b\",\"description\":{},\"optional\":null}}]", serde_json::to_string(&format!("{}ไทย🙂\n\"\\", "x".repeat(first))).unwrap(), serde_json::to_string(&"y".repeat(second)).unwrap());
-            let lots = r#"[{"id":"lot-b","version":0},{"id":"lot-a","version":12}]"#;
-            let reason = "Review ✓\n\"\\";
-            let input = serde_json::json!({"reason":reason,"lines":lines,"lots":lots}).to_string();
-            let script = "import {createHash} from 'node:crypto';const x=JSON.parse(await Bun.stdin.text());const lines=JSON.parse(x.lines),lotLines=JSON.parse(x.lots);process.stdout.write(createHash('sha256').update(JSON.stringify({reason:x.reason,lines,lotLines})).digest('hex'));";
-            let mut child = std::process::Command::new(&bun).args(["-e", script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-            let result = child.wait_with_output().unwrap();
-            assert!(result.status.success());
-            assert_eq!(erpx_workflow_server::public::service_count_decision_evidence::service_count_decision_digest(reason, &lines, lots).unwrap(), String::from_utf8(result.stdout).unwrap());
-            assert!(erpx_workflow_server::public::commands::CommandJson::parse(&lines).is_err(), "incoming command cap must remain enforced");
-        }
+    use std::io::Write;
+    let bun = std::env::var_os("ERPX_BUN_BIN").expect("pinned Bun required");
+    let version = std::process::Command::new(&bun)
+        .arg("--version")
+        .output()
+        .expect("Bun version");
+    assert!(version.status.success());
+    assert_eq!(String::from_utf8(version.stdout).unwrap().trim(), "1.4.3");
+    for (first, second) in [(2_100_000, 1), (1_100_000, 1_100_000)] {
+        let lines = format!(
+            "[{{\"id\":\"a\",\"description\":{},\"quantity\":9007199254740991,\"decimal\":1.25,\"negative_zero\":-0,\"keys\":{{\"10\":1,\"2\":2,\"a\":3}}}},{{\"id\":\"b\",\"description\":{},\"optional\":null}}]",
+            serde_json::to_string(&format!("{}ไทย🙂\n\"\\", "x".repeat(first))).unwrap(),
+            serde_json::to_string(&"y".repeat(second)).unwrap()
+        );
+        let lots = r#"[{"id":"lot-b","version":0},{"id":"lot-a","version":12}]"#;
+        let reason = "Review ✓\n\"\\";
+        let input = serde_json::json!({"reason":reason,"lines":lines,"lots":lots}).to_string();
+        let script = "import {createHash} from 'node:crypto';const x=JSON.parse(await Bun.stdin.text());const lines=JSON.parse(x.lines),lotLines=JSON.parse(x.lots);process.stdout.write(createHash('sha256').update(JSON.stringify({reason:x.reason,lines,lotLines})).digest('hex'));";
+        let mut child = std::process::Command::new(&bun)
+            .args(["-e", script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(erpx_workflow_server::public::service_count_decision_evidence::service_count_decision_digest(reason, &lines, lots).unwrap(), String::from_utf8(result.stdout).unwrap());
+        assert!(
+            erpx_workflow_server::public::commands::CommandJson::parse(&lines).is_err(),
+            "incoming command cap must remain enforced"
+        );
     }
+}

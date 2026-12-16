@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
 const workflow = vi.hoisted(() => ({ assertion: vi.fn(), assertionPlan: vi.fn() }));
 vi.mock('@erpx/workflow-server/public/command-assertions', () => ({ assertion: workflow.assertion, assertionPlan: workflow.assertionPlan }));
-vi.mock('@erpx/commercial-server/public/purchase-command-boundary', async importOriginal => {
+vi.mock('@erpx/commercial-server/public/purchase-boundary-client', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, commercePackageEnforcementMode: async () => 'enforced' };
 });

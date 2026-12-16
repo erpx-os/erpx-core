@@ -4,8 +4,8 @@
 //! as a `[[test]]` target named `crm_guest_history` before `cargo test` picks it
 //! up. No build was run by the worker (BUILD FREEZE).
 use erpx_crm_server::public::guest_history::{
-    CONTACT_SQL, STAYS_SQL, GuestHistoryActor, GuestHistoryFuture, GuestHistoryRepository,
-    GuestHistorySource, crm_guest_history,
+    CONTACT_SQL, GuestHistoryActor, GuestHistoryFuture, GuestHistoryRepository, GuestHistorySource,
+    STAYS_SQL, crm_guest_history,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use std::future::Future;
@@ -102,13 +102,15 @@ fn native_read_fails_closed_before_touching_the_repository() {
         source: GuestHistorySource::default(),
         calls: 0,
     };
-    assert!(run(crm_guest_history(
-        &denied,
-        "contact-1",
-        &mut fixture,
-        TimestampMillis::new(100),
-    ))
-    .is_err());
+    assert!(
+        run(crm_guest_history(
+            &denied,
+            "contact-1",
+            &mut fixture,
+            TimestampMillis::new(100),
+        ))
+        .is_err()
+    );
     assert_eq!(fixture.calls, 0);
 }
 

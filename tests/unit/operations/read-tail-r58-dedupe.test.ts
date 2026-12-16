@@ -4,6 +4,18 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { operationsTaskCohort, operationsTaskVisibility } from '../../../modules/operations/server/src/adapters/executive-task-cohort';
 import { OPERATIONS_EXISTS_HEAD } from '../../../modules/operations/server/src/adapters/read-tail-r55-sources';
+import { setNativeProjectReadTransportForTest } from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3198', timeoutMs: 1000, holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+const FINAL_ROOT_ORACLE: Record<string, string> = {
+  projects_rd_final_root_members: 'SELECT "project_id","user_id","added_by","created_at" FROM staff_project_members',
+  projects_rd_final_root_projects: 'SELECT "id","company_id","branch_id","department_id","title","description","owner_user_id","version","created_at","updated_at","lifecycle_status" FROM staff_projects',
+};
+setNativeProjectReadTransportForTest(async (_url, init) => {
+  const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+  const sql = FINAL_ROOT_ORACLE[body.kind];
+  if (!sql) throw new Error(`unstubbed fragment kind ${body.kind}`);
+  return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+});
 
 const srcRoot = resolve(__dirname, '../../../modules/operations/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/operations/server/src/adapters/${name}`, import.meta.url), 'utf8');

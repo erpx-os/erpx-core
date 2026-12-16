@@ -3,8 +3,8 @@
 use erpx_collaboration_server::public::social::{
     Access, Audience, Change, CommentSnapshot, CommentState, DraftSnapshot, FollowTarget,
     HandoverAuthority, HandoverRecipientAuthority, HandoverSource, HandoverSourceAuthority,
-    MentionInput, MentionKind, OwnerPlan, PostSnapshot, PostState, Receipt, SocialActor, SocialUnit,
-    execute, hashtags, normalize_tag, normalize_tags, post_not_found, post_tags, text,
+    MentionInput, MentionKind, OwnerPlan, PostSnapshot, PostState, Receipt, SocialActor,
+    SocialUnit, execute, hashtags, normalize_tag, normalize_tags, post_not_found, post_tags, text,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
@@ -101,21 +101,13 @@ impl SocialUnit for Unit {
     async fn draft(&mut self, id: &str) -> Result<Option<DraftSnapshot>, BusinessError> {
         Ok(self.drafts.get(id).cloned())
     }
-    async fn comment(
-        &mut self,
-        id: &str,
-        post_id: &str,
-    ) -> Result<CommentSnapshot, BusinessError> {
+    async fn comment(&mut self, id: &str, post_id: &str) -> Result<CommentSnapshot, BusinessError> {
         self.comments
             .get(id)
             .filter(|comment| comment.post_id == post_id)
             .cloned()
             .ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::NotFound,
-                    "COMMENT_NOT_FOUND",
-                    "missing",
-                )
+                BusinessError::new(FailureKind::NotFound, "COMMENT_NOT_FOUND", "missing")
             })
     }
     async fn resolve_person(&mut self, id: &str) -> Result<Option<String>, BusinessError> {
@@ -180,7 +172,9 @@ impl SocialUnit for Unit {
     }
     async fn require_unit_current(&mut self) -> Result<(), BusinessError> {
         if let Some((date, recipients, sources, expected)) = self.handover.clone() {
-            let current = self.handover_authority(&date, &recipients, &sources).await?;
+            let current = self
+                .handover_authority(&date, &recipients, &sources)
+                .await?;
             if current != expected {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
@@ -238,7 +232,10 @@ fn public_port_exposes_bounded_topic_and_audience_values() {
         vec!["policy".to_owned(), "ops".to_owned()]
     );
     assert_eq!(normalize_tag(" Ops ").unwrap(), "ops");
-    assert_eq!(normalize_tag("bad tag").unwrap_err().code, "SOCIAL_INPUT_INVALID");
+    assert_eq!(
+        normalize_tag("bad tag").unwrap_err().code,
+        "SOCIAL_INPUT_INVALID"
+    );
     assert_eq!(
         normalize_tags(&hashtags("  Reply #Ops  ")).unwrap(),
         vec!["ops".to_owned()]
@@ -248,7 +245,10 @@ fn public_port_exposes_bounded_topic_and_audience_values() {
     assert_eq!(FollowTarget::parse("topic").unwrap(), FollowTarget::Topic);
     assert_eq!(MentionKind::parse("person").unwrap(), MentionKind::Person);
     assert_eq!(PostState::parse("published").unwrap(), PostState::Published);
-    assert_eq!(CommentState::parse("tombstoned").unwrap(), CommentState::Tombstoned);
+    assert_eq!(
+        CommentState::parse("tombstoned").unwrap(),
+        CommentState::Tombstoned
+    );
 }
 
 #[tokio::test]
@@ -348,7 +348,10 @@ async fn creates_and_archives_a_story_with_owner_versions() {
     .unwrap();
     assert_eq!((archived.version, archived.status), (2, "archived"));
     match unit.applied.unwrap() {
-        OwnerPlan::ArchiveStory { id, expected_version } => {
+        OwnerPlan::ArchiveStory {
+            id,
+            expected_version,
+        } => {
             assert_eq!((id.as_str(), expected_version), ("story-1", 1));
         }
         other => panic!("unexpected plan {other:?}"),
@@ -509,7 +512,10 @@ async fn report_requires_a_published_readable_post_and_bounded_reason() {
     )
     .await
     .unwrap();
-    assert_eq!((receipt.id.as_str(), receipt.status), ("post-1", "reported"));
+    assert_eq!(
+        (receipt.id.as_str(), receipt.status),
+        ("post-1", "reported")
+    );
     match unit.applied.as_ref().unwrap() {
         OwnerPlan::ReportPost {
             id,
@@ -774,8 +780,7 @@ async fn draft_save_rejects_changed_content_duplicate_sources_and_rich_drift_bef
     // Rich document body drift.
     let mut change = save_draft("Hello");
     if let Change::SavePostDraft {
-        rich_content_json,
-        ..
+        rich_content_json, ..
     } = &mut change
     {
         *rich_content_json = Some(rich_doc("Other"));
@@ -792,8 +797,7 @@ async fn draft_save_rejects_changed_content_duplicate_sources_and_rich_drift_bef
     // Matching rich content saves.
     let mut change = save_draft("Hello");
     if let Change::SavePostDraft {
-        rich_content_json,
-        ..
+        rich_content_json, ..
     } = &mut change
     {
         *rich_content_json = Some(rich_doc("Hello"));
@@ -831,8 +835,7 @@ async fn draft_update_requires_rich_reload_and_publish_revalidates_mentions_and_
     assert!(unit.applied.is_none());
     // Publish re-resolves a stale mention label.
     let mut draft = draft_snapshot(id);
-    draft.mentions_json =
-        r#"[{"kind":"person","targetId":"person-1","label":"Stale"}]"#.into();
+    draft.mentions_json = r#"[{"kind":"person","targetId":"person-1","label":"Stale"}]"#.into();
     unit.drafts.insert(id.into(), draft);
     execute(
         &mut unit,
@@ -1017,7 +1020,10 @@ async fn upload_drafts_bind_the_retained_comment_and_post_edit_target() {
     .await
     .unwrap_err();
     assert_eq!(stale.code, "VERSION_CONFLICT");
-    unit.drafts.get_mut("post-edit-upload-1").unwrap().edit_post_version = Some(1);
+    unit.drafts
+        .get_mut("post-edit-upload-1")
+        .unwrap()
+        .edit_post_version = Some(1);
     let unavailable = execute(
         &mut unit,
         &CommandKey::new("social-command-0005").unwrap(),
@@ -1192,7 +1198,10 @@ async fn creates_and_cancels_comment_and_post_edit_upload_drafts() {
     )
     .await
     .unwrap();
-    assert_eq!((edit_cancelled.version, edit_cancelled.status), (2, "cancelled"));
+    assert_eq!(
+        (edit_cancelled.version, edit_cancelled.status),
+        (2, "cancelled")
+    );
     match unit.applied.as_ref().unwrap() {
         OwnerPlan::UploadDraftCancel { id, version } => {
             assert_eq!(id, "post-edit-upload-social-command-0003");
@@ -1250,12 +1259,23 @@ async fn handover_authority_plans_publish_and_exact_replay() {
     let receipt = execute(&mut unit, &key(), handover_change("2026-11-24", 3))
         .await
         .unwrap();
-    assert_eq!((receipt.id.as_str(), receipt.version, receipt.status), ("post-post-draft-social-command-0001", 1, "published"));
+    assert_eq!(
+        (receipt.id.as_str(), receipt.version, receipt.status),
+        ("post-post-draft-social-command-0001", 1, "published")
+    );
     match unit.applied.as_ref().unwrap() {
-        OwnerPlan::PublishHandoverPost { post_id, participants, sources, .. } => {
+        OwnerPlan::PublishHandoverPost {
+            post_id,
+            participants,
+            sources,
+            ..
+        } => {
             assert_eq!(post_id, &receipt.id);
             assert_eq!(participants, &vec!["person-1".to_owned()]);
-            assert_eq!((sources[0].kind.as_str(), sources[0].id.as_str()), ("staff_task", "task-1"));
+            assert_eq!(
+                (sources[0].kind.as_str(), sources[0].id.as_str()),
+                ("staff_task", "task-1")
+            );
         }
         other => panic!("unexpected plan {other:?}"),
     }

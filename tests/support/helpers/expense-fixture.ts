@@ -2,7 +2,7 @@ import { mapSpendingOrganization } from "./spending-organization";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
 import { env } from "../runtime-env";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import {expenseUpdateSchema} from '@erpx/people-payroll-server/adapters/expense-drafts';
+import {saveExpense,transitionExpense,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
 import {request as httpRequest} from 'node:http';
@@ -40,8 +40,9 @@ export async function expenseFixture(mapped = true, withMoneyQuote = true, withF
   async function claim(who = claimant) {
     return String(
       (
-        await saveExpenseNative(
+        await saveExpense(
           who,
+          null,
           expenseUpdateSchema.parse({
             expectedVersion: 1,
             expenseDate: "2026-09-01",
@@ -64,7 +65,7 @@ export async function expenseFixture(mapped = true, withMoneyQuote = true, withF
     action: "submit" | "approve" | "reject" | "cancel",
   ) {
     const row = await getExpense(who, id);
-    return transitionExpenseNative(
+    return transitionExpense(
       who,
       id,
       action,
@@ -339,20 +340,4 @@ export async function revokeExpenseAttachmentNative(actor: WorkContext, id: stri
 /** Native PDA preview (gateway pin `expenses/preview`, no Idempotency-Key). */
 export async function previewExpenseNative(actor: WorkContext, raw: unknown): Promise<NativeExpensePreviewResult> {
   return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/preview`, raw ?? {}, undefined);
-}
-
-/** Native PDA draft create/update (gateway pins `POST /expenses`, `POST /expenses/{id}`; 201 receipt). */
-export async function saveExpenseNative(actor: WorkContext, raw: unknown, command: string, id?: string): Promise<NativeExpenseWriteResult> {
-  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses${id ? `/${id}` : ""}`, raw, command);
-}
-
-/** Native PDA lifecycle transition (`submit|approve|reject|cancel` pins). */
-export async function transitionExpenseNative(
-  actor: WorkContext,
-  id: string,
-  action: "submit" | "approve" | "reject" | "cancel",
-  input: { expectedVersion: number; reason?: string; override?: boolean },
-  command: string,
-): Promise<NativeExpenseWriteResult> {
-  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/${id}/${action}`, input, command);
 }

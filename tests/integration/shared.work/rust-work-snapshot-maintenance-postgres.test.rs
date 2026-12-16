@@ -1499,6 +1499,8 @@ async fn other_flow_beta_tenant_finance_loads_field_financial() {
                     },
                     ReadSources,
                     move |connection, current| {
+                        let probe = probe.clone();
+                        let tenant = tenant.clone();
                         Box::pin(async move {
                             assert!(current.beta(), "fixture company must derive beta");
                             let snapshot = read_native_work_snapshot_with_options(

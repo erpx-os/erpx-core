@@ -26,7 +26,8 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::BusinessError;
 
 async fn seed(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -138,10 +139,7 @@ async fn seed_grants(pool: &DatabasePool, packages: &[&str]) {
     tx.commit().await.unwrap();
 }
 
-async fn run<T, F>(
-    pool: DatabasePool,
-    f: F,
-) -> Result<T, PgTransactionError<BusinessError>>
+async fn run<T, F>(pool: DatabasePool, f: F) -> Result<T, PgTransactionError<BusinessError>>
 where
     F: for<'c> FnOnce(
             &'c mut sqlx::PgConnection,
@@ -182,7 +180,14 @@ async fn composed_target(
             }
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
             targets
-                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .target(
+                    connection,
+                    &company_id,
+                    &user_id,
+                    &source_type,
+                    &source_id,
+                    0,
+                )
                 .await
         })
     })
@@ -259,8 +264,16 @@ async fn readers_without_the_role_or_module_are_denied() {
         // No records.read: the readable check denies first.
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-4", "talent_application", "app-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-4",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    None
+                )
+                .await
             ),
             (
                 "PERMISSION_REQUIRED",
@@ -269,8 +282,16 @@ async fn readers_without_the_role_or_module_are_denied() {
         );
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-4", "marketing_candidate", "mc-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-4",
+                    "marketing_candidate",
+                    "mc-1",
+                    None,
+                    None
+                )
+                .await
             ),
             (
                 "PERMISSION_REQUIRED",
@@ -279,8 +300,16 @@ async fn readers_without_the_role_or_module_are_denied() {
         );
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-4", "manufacturing_order", "mo-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-4",
+                    "manufacturing_order",
+                    "mo-1",
+                    None,
+                    None
+                )
+                .await
             ),
             (
                 "PERMISSION_REQUIRED",
@@ -290,22 +319,52 @@ async fn readers_without_the_role_or_module_are_denied() {
         // records.read without the module denies with the module code.
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-2", "talent_application", "app-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-2",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    None
+                )
+                .await
             ),
-            ("MODULE_FORBIDDEN", "Your current role cannot access Talent.")
+            (
+                "MODULE_FORBIDDEN",
+                "Your current role cannot access Talent."
+            )
         );
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-1", "marketing_candidate", "mc-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "marketing_candidate",
+                    "mc-1",
+                    None,
+                    None
+                )
+                .await
             ),
-            ("MODULE_FORBIDDEN", "Your current role cannot access Marketing.")
+            (
+                "MODULE_FORBIDDEN",
+                "Your current role cannot access Marketing."
+            )
         );
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-1", "manufacturing_order", "mo-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "manufacturing_order",
+                    "mo-1",
+                    None,
+                    None
+                )
+                .await
             ),
             (
                 "MODULE_FORBIDDEN",
@@ -317,8 +376,16 @@ async fn readers_without_the_role_or_module_are_denied() {
         // enforced).
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-5", "talent_application", "app-1", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-5",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    None
+                )
+                .await
             ),
             (
                 "TALENT_PRIVACY_FORBIDDEN",
@@ -356,8 +423,16 @@ async fn enforced_authority_denies_before_the_purchase_gate() {
         // oracle code before any purchase decision.
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-4", "talent_application", "app-1", None, enforced)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-4",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    enforced
+                )
+                .await
             ),
             (
                 "TALENT_ACCESS_CHANGED",
@@ -377,7 +452,10 @@ async fn enforced_authority_denies_before_the_purchase_gate() {
                 )
                 .await
             ),
-            ("MODULE_FORBIDDEN", "Your current role cannot access Marketing.")
+            (
+                "MODULE_FORBIDDEN",
+                "Your current role cannot access Marketing."
+            )
         );
         assert_eq!(
             denied(
@@ -407,8 +485,16 @@ async fn missing_rows_keep_their_oracle_codes_and_messages() {
         seed(&pool).await;
         assert_eq!(
             denied(
-                &composed_target(pool.clone(), "co", "user-1", "talent_application", "missing", None, None)
-                    .await
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "talent_application",
+                    "missing",
+                    None,
+                    None
+                )
+                .await
             ),
             ("TALENT_APPLICATION_NOT_FOUND", "Application not found.")
         );
@@ -445,9 +531,24 @@ async fn missing_rows_keep_their_oracle_codes_and_messages() {
         // Out-of-frame rows read as missing, exactly like the retained
         // scopes.
         for (user_id, source_type, source_id, code) in [
-            ("user-1", "talent_application", "app-1", "TALENT_APPLICATION_NOT_FOUND"),
-            ("user-2", "marketing_candidate", "mc-1", "MARKETING_CANDIDATE_NOT_FOUND"),
-            ("user-3", "manufacturing_order", "mo-1", "MANUFACTURING_ORDER_NOT_FOUND"),
+            (
+                "user-1",
+                "talent_application",
+                "app-1",
+                "TALENT_APPLICATION_NOT_FOUND",
+            ),
+            (
+                "user-2",
+                "marketing_candidate",
+                "mc-1",
+                "MARKETING_CANDIDATE_NOT_FOUND",
+            ),
+            (
+                "user-3",
+                "manufacturing_order",
+                "mo-1",
+                "MANUFACTURING_ORDER_NOT_FOUND",
+            ),
         ] {
             let (actual_code, _) = denied(
                 &composed_target(
@@ -468,36 +569,29 @@ async fn missing_rows_keep_their_oracle_codes_and_messages() {
 }
 
 #[tokio::test]
-async fn talent_application_stays_visible_without_purchase_gate() {
+async fn unpurchased_company_is_denied_with_the_decision_code() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        // Decision A (r11w13 s5.1): the talent delegate has no purchase
-        // gate (inbox_talent.rs:534) -- an unpurchased enforced company
-        // still resolves a visible application. Marketing and
-        // manufacturing keep their exact PACKAGE_REQUIRED refusals in
-        // the split tests below.
-        let target = composed_target(
-            pool.clone(),
-            "co",
-            "user-1",
-            "talent_application",
-            "app-1",
-            None,
-            Some(PackageEnforcementMode::Enforced),
-        )
-        .await
-        .unwrap()
-        .expect("talent application must resolve without a purchase gate");
-        assert_eq!(target.href.as_deref(), Some("/talent/app-1"));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unpurchased_marketing_company_is_denied_with_the_decision_code() {
-    fixture::with_database(2, |pool| async move {
-        seed(&pool).await;
-        // Empty purchase facts in enforced mode: the exact oracle refusal.
+        // Empty purchase facts in enforced mode: each oracle's exact
+        // refusal surfaces for its own capability.
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "talent_application",
+                    "app-1",
+                    None,
+                    Some(PackageEnforcementMode::Enforced),
+                )
+                .await
+            ),
+            (
+                "PACKAGE_REQUIRED",
+                "This package does not permit the requested work."
+            )
+        );
         assert_eq!(
             denied(
                 &composed_target(
@@ -516,14 +610,6 @@ async fn unpurchased_marketing_company_is_denied_with_the_decision_code() {
                 "The Marketing addon or retained history is required."
             )
         );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unpurchased_manufacturing_company_is_denied_with_the_decision_code() {
-    fixture::with_database(2, |pool| async move {
-        seed(&pool).await;
         assert_eq!(
             denied(
                 &composed_target(
@@ -550,12 +636,21 @@ async fn unpurchased_manufacturing_company_is_denied_with_the_decision_code() {
 async fn enforced_mode_with_history_grant_stays_visible() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        seed_grants(&pool, &["recruit", "sales", "sales-marketing", "manufacturing"]).await;
+        seed_grants(
+            &pool,
+            &["recruit", "sales", "sales-marketing", "manufacturing"],
+        )
+        .await;
         // One grant per owner covers the capability behind its slice.
         for (user_id, source_type, source_id, href) in [
             ("user-1", "talent_application", "app-1", "/talent/app-1"),
             ("user-2", "marketing_candidate", "mc-1", "/marketing/mc-1"),
-            ("user-3", "manufacturing_order", "mo-1", "/manufacturing/mo-1"),
+            (
+                "user-3",
+                "manufacturing_order",
+                "mo-1",
+                "/manufacturing/mo-1",
+            ),
         ] {
             let target = composed_target(
                 pool.clone(),
@@ -658,28 +753,27 @@ async fn unknown_sources_fail_closed_without_inventing_links() {
 async fn port_commits_nothing_and_rolls_back_with_the_caller() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        let rolled_back: Result<Option<InboxTarget>, _> =
-            PgUnitOfWork::new(pool.clone())
-                .run_once(TransactionOptions::default(), move |connection| {
-                    Box::pin(async move {
-                        let mut targets = PgInboxTargets::with_delegate(
-                            None,
-                            None,
-                            TalentInboxTargets::new(None, None),
-                        );
-                        let resolved = targets
-                            .target(connection, "co", "user-1", "talent_application", "app-1", 0)
-                            .await?;
-                        assert!(resolved.is_some());
-                        Err(BusinessError::new(
-                            erpx_platform_shared_server::public::FailureKind::Conflict,
-                            "SYNTHETIC_ROLLBACK",
-                            "Synthetic caller failure.",
-                        )
-                        .into())
-                    })
+        let rolled_back: Result<Option<InboxTarget>, _> = PgUnitOfWork::new(pool.clone())
+            .run_once(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut targets = PgInboxTargets::with_delegate(
+                        None,
+                        None,
+                        TalentInboxTargets::new(None, None),
+                    );
+                    let resolved = targets
+                        .target(connection, "co", "user-1", "talent_application", "app-1", 0)
+                        .await?;
+                    assert!(resolved.is_some());
+                    Err(BusinessError::new(
+                        erpx_platform_shared_server::public::FailureKind::Conflict,
+                        "SYNTHETIC_ROLLBACK",
+                        "Synthetic caller failure.",
+                    )
+                    .into())
                 })
-                .await;
+            })
+            .await;
         assert!(matches!(
             rolled_back,
             Err(PgTransactionError::Business(ref error)) if error.code == "SYNTHETIC_ROLLBACK"

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-vi.mock('@erpx/commercial-server/public/purchase-command-boundary', () => ({
+vi.mock('@erpx/commercial-server/public/purchase-boundary-client', () => ({
   posPackageEnforcementMode: async () =>
     process.env.ERPX_POS_PACKAGE_ENFORCEMENT === 'enforced' ? 'enforced' : 'disabled',
 }));

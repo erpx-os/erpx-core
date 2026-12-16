@@ -200,7 +200,6 @@ fn router(p: &review::Prepared) -> axum::Router {
             erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
         ),
         p.system.scenario.clock.clone(),
-        p.system.holdings[0].clone(),
     );
     let backend = MarketingBackend::new(
         Arc::new(review::account::fixture::account::policy()),
@@ -224,7 +223,6 @@ fn command_router(p: &review::Prepared) -> axum::Router {
             erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
         ),
         p.system.scenario.clock.clone(),
-        p.system.holdings[0].clone(),
     );
     let backend = MarketingBackend::new(
         Arc::new(review::account::fixture::account::policy()),

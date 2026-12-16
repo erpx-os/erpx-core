@@ -1,7 +1,3 @@
-// Posts detail + task-source + task route-gone witness (r29w06 scope,
-// landed with the scoped native-api-proxy postsDetail rewrite bypass +
-// pins; task assertions landed with the r51w09/r51w30 bindings;
-// ai-drafts assertions landed with Phase B (r55w15)).
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,32 +5,31 @@ import { describe, expect, it } from 'vitest';
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const suffix = 'api/v1/holdings/[holdingSlug]/posts/[id]';
-// In-scope deletion package: posts/[id] bare (GET+POST) and
-// posts/[id]/task-source product handlers plus launcher re-exports.
-// No compat re-exports exist for this family (verified at HEAD).
+// The whole posts family is deleted together in one package: the four
+// product handlers plus their four launcher re-exports. No compat
+// re-exports exist for this family.
 const routes = [
   `products/apps/ui/src/routes/${suffix}/route.ts`,
+  `products/apps/ui/src/routes/${suffix}/ai-drafts/route.ts`,
+  `products/apps/ui/src/routes/${suffix}/task/route.ts`,
   `products/apps/ui/src/routes/${suffix}/task-source/route.ts`,
   `apps/launcher/src/app/${suffix}/route.ts`,
-  `apps/launcher/src/app/${suffix}/task-source/route.ts`,
-  `products/apps/ui/src/routes/${suffix}/task/route.ts`,
-  `apps/launcher/src/app/${suffix}/task/route.ts`,
-  `products/apps/ui/src/routes/${suffix}/ai-drafts/route.ts`,
   `apps/launcher/src/app/${suffix}/ai-drafts/route.ts`,
+  `apps/launcher/src/app/${suffix}/task/route.ts`,
+  `apps/launcher/src/app/${suffix}/task-source/route.ts`,
 ];
 const handler = 'modules/collaboration/server/src/adapters/social_http.rs';
-const betaHttp = 'modules/collaboration/server/src/adapters/beta_http.rs';
-const betaPg = 'modules/collaboration/server/src/adapters/beta_pg.rs';
+const aiDrafts = 'modules/collaboration/server/src/adapters/native_r3_post_ai_drafts.rs';
 const postTask = 'modules/collaboration/server/src/adapters/native_r3_post_task.rs';
 const gateway = 'platform/composition/src/private_development_api.rs';
 
-describe('posts detail + task-source routes are gone from TypeScript and native-owned (r29w06 scope)', () => {
-  it('deletes only the completed posts/{id}, task-source, task and ai-drafts TS handlers', () => {
+describe('posts family routes are gone from TypeScript and native-owned', () => {
+  it('deletes every posts family TS handler and launcher re-export together', () => {
     expect(routes).toHaveLength(8);
     for (const file of routes) expect(existsSync(resolve(root, file)), file).toBe(false);
   });
 
-  it('registers native post detail and command on the social router', () => {
+  it('registers the native post detail and command on the social router', () => {
     const http = read(handler);
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}"');
     expect(http).toContain('get(read_post_detail).post(post_command)');
@@ -44,9 +39,7 @@ describe('posts detail + task-source routes are gone from TypeScript and native-
     expect(http).toContain('canonical_destination_links(&post)');
     expect(http).toContain('SOCIAL_POST_DETAIL_PORT_UNAVAILABLE');
     // All nine TS post actions decode natively (seven fast-path plus
-    // the beta fall-through for delete/edit comment). Rich comment and
-    // comment-image inputs stay refused/degraded by waiver (REPORT.md);
-    // this test does not assert rich parity.
+    // the beta fall-through for delete/edit comment).
     expect(http).toContain('decode_beta_post_command');
     expect(read('modules/collaboration/server/src/adapters/social_http_wire.rs')).toContain(
       '"delete_comment"',
@@ -55,50 +48,63 @@ describe('posts detail + task-source routes are gone from TypeScript and native-
     expect(read('platform/composition/src/collaboration.rs')).toContain("fn post_detail<'a>(");
   });
 
-  it('registers native task-source on beta_router with PgBetaBackend', () => {
-    const http = read(betaHttp);
-    expect(http).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/task-source"');
-    expect(http).toContain('get(read_task_source)');
-    // Mounted backend at HEAD. The dedicated PgPostTaskBackend router is
-    // the second complete backend; assert its registration exists but do
-    // not mount both routers (duplicate registration, see r18w08 draft).
-    expect(read(betaPg)).toContain("fn task_source<'a>(");
-    expect(read(postTask)).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/task-source"');
+  it('registers native ai-drafts and post-task routers with public mounts', () => {
+    const ai = read(aiDrafts);
+    expect(ai).toContain('pub fn post_ai_drafts_router(');
+    expect(ai).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/ai-drafts"');
+    expect(ai).toContain('SOCIAL_AI_DRAFT_PORT_UNAVAILABLE');
+    const task = read(postTask);
+    expect(task).toContain('pub fn native_r3_post_task_router(');
+    expect(task).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/task-source"');
+    expect(task).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/task"');
+    expect(task).toContain('BETA_TASK_CREATOR_UNAVAILABLE');
+    const pub = read('modules/collaboration/server/src/public/mod.rs');
+    expect(pub).toContain('pub mod native_r3_post_ai_drafts;');
+    expect(pub).toContain('pub mod native_r3_post_task;');
   });
 
-  it('mounts social_router and beta_router and admits only the in-scope pins at the gateway', () => {
+  it('binds the cross-owner ports and admits the family at the gateway', () => {
     const gate = read(gateway);
     expect(gate).toContain('social_router(social_targets)');
-    expect(gate).toContain('beta_router(beta_targets)');
+    // Either the mounted beta router or the standalone per-route
+    // routers must carry the family, with both ports bound.
+    const mounted =
+      gate.includes('beta_router(beta_targets)') ||
+      (gate.includes('post_ai_drafts_router(') && gate.includes('native_r3_post_task_router('));
+    expect(mounted).toBe(true);
+    const aiBound = gate.includes('with_ai_port(') || gate.includes('.ai_port(');
+    const taskBound = gate.includes('with_task_creator(') || gate.includes('with_beta_creator(');
+    expect(aiBound).toBe(true);
+    expect(taskBound).toBe(true);
+    for (const pattern of [
+      '"posts", _]',
+      '"posts", _, "task-source"',
+      '"posts", _, "task"',
+      '"posts", _, "ai-drafts"',
+    ]) {
+      expect(gate, pattern).toContain(pattern);
+    }
     const paths = JSON.parse(read('scripts/local/native-api-paths.json')) as {
       holdingPaths: { method: string; path: string }[];
     };
     for (const entry of [
       { method: 'GET', path: 'posts/{id}' },
       { method: 'POST', path: 'posts/{id}' },
-      { method: 'GET', path: 'posts/{id}/task-source' },
-      { method: 'POST', path: 'posts/{id}/task' },
       { method: 'POST', path: 'posts/{id}/ai-drafts' },
+      { method: 'POST', path: 'posts/{id}/task' },
+      { method: 'GET', path: 'posts/{id}/task-source' },
     ]) {
       expect(paths.holdingPaths).toContainEqual(entry);
     }
-    expect(gate).toContain('posts_beta_bindings::beta_backend(');
   });
 
-  it('keeps beta-api.ts for the beta catch-all and beta/home?post= readers', () => {
-    // Deleting posts/[id]/route.ts retires only its api.ts branches.
-    // beta-api.ts still serves the beta catch-all, and postView wiring
-    // still feeds beta/home?post=, so the adapter itself must remain.
-    expect(
-      existsSync(resolve(root, 'modules/manage-erpx/server/src/adapters/beta-api.ts')),
-    ).toBe(true);
-  });
-
-  it('bypasses the /posts/ to /feed/ rewrite only for detail, task-source, task and ai-drafts', () => {
-    const proxy = read('scripts/local/native-api-proxy.ts');
-    expect(proxy).toContain('const postsDetail =');
-    expect(proxy).toContain('postsDetail || contextGuard === "supplier-bill-policy"');
-    expect(proxy).toContain('(task-source|task|ai-drafts)');
-    expect(proxy).toContain('"/posts/=/feed/"'.slice(0, 0) + 'nativeApiRewrite');
+  it('retires the stories TS route to the native social handler', () => {
+    const stories = `products/apps/ui/src/routes/${'api/v1/holdings/[holdingSlug]/stories'}/route.ts`;
+    expect(existsSync(resolve(root, stories)), stories).toBe(false);
+    expect(read(handler)).toContain('"/api/v1/holdings/{holding_slug}/stories"');
+    expect(read(handler)).toContain('get(read_stories).post(create_story)');
+    const paths = JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] };
+    for (const method of ['GET', 'POST']) expect(paths.holdingPaths).toContainEqual({ method, path: 'stories' });
+    expect(read(gateway)).toContain('social_router(social_targets)');
   });
 });

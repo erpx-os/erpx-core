@@ -17,8 +17,7 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
 
 // --- Independent transcription of the retained TypeScript reader SQL. ---
-const TS_SCOPE: &str =
-    "l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?)";
+const TS_SCOPE: &str = "l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?)";
 const TS_ASSIGNMENTS: &str = r#"SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments"#;
 const TS_HR_PEOPLE: &str = r#"SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people"#;
 const TS_HR_ENGAGEMENTS: &str = r#"SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_engagements"#;
@@ -349,12 +348,18 @@ impl ActivityWorkspaceDirectory for FakeDirectory {
         &'a mut self,
         _company_id: &'a str,
         _lead_id: &'a str,
-    ) -> ActivityWorkspaceFuture<'a, Vec<erpx_crm_server::public::activity_workspace::ActivityRecipient>, Self::Error> {
+    ) -> ActivityWorkspaceFuture<
+        'a,
+        Vec<erpx_crm_server::public::activity_workspace::ActivityRecipient>,
+        Self::Error,
+    > {
         Box::pin(async move {
-            Ok(vec![erpx_crm_server::public::activity_workspace::ActivityRecipient {
-                id: "owner".into(),
-                name: "Owner Name".into(),
-            }])
+            Ok(vec![
+                erpx_crm_server::public::activity_workspace::ActivityRecipient {
+                    id: "owner".into(),
+                    name: "Owner Name".into(),
+                },
+            ])
         })
     }
 }
@@ -375,7 +380,10 @@ async fn workspace_and_work_use_cases_enforce_read_and_scope() {
     assert_eq!(data.history[0].activity_id, "activity");
     assert_eq!(serde_json::to_value(&data).unwrap()["canCreate"], true);
 
-    assert_eq!(activity_work(&actor(), &mut repo).await.unwrap()[0].queue, "todo");
+    assert_eq!(
+        activity_work(&actor(), &mut repo).await.unwrap()[0].queue,
+        "todo"
+    );
 
     let mut no_read = actor();
     no_read.has_read = false;
@@ -410,10 +418,12 @@ fn workspace_wire_shape_is_pinned_for_the_strict_client() {
     let data = ActivityWorkspaceData {
         view,
         history: vec![history_row()],
-        recipients: vec![erpx_crm_server::public::activity_workspace::ActivityRecipient {
-            id: "owner".into(),
-            name: "Owner Name".into(),
-        }],
+        recipients: vec![
+            erpx_crm_server::public::activity_workspace::ActivityRecipient {
+                id: "owner".into(),
+                name: "Owner Name".into(),
+            },
+        ],
     };
     let value = serde_json::to_value(&data).unwrap();
     let mut keys = value
@@ -425,7 +435,14 @@ fn workspace_wire_shape_is_pinned_for_the_strict_client() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        vec!["canCreate", "canManage", "history", "items", "lead", "recipients"]
+        vec![
+            "canCreate",
+            "canManage",
+            "history",
+            "items",
+            "lead",
+            "recipients"
+        ]
     );
 
     let item = value["items"][0].as_object().unwrap();
@@ -434,10 +451,30 @@ fn workspace_wire_shape_is_pinned_for_the_strict_client() {
     assert_eq!(
         item_keys,
         vec![
-            "activity_type", "branch_id", "canChange", "canComplete", "canManage", "company_id",
-            "created_at", "created_by", "department_id", "details", "due_date", "id",
-            "lead_id", "lead_stage", "lead_status", "lead_title", "outcome", "ownerEligible",
-            "owner_eligible", "owner_id", "owner_name", "status", "subject", "updated_at",
+            "activity_type",
+            "branch_id",
+            "canChange",
+            "canComplete",
+            "canManage",
+            "company_id",
+            "created_at",
+            "created_by",
+            "department_id",
+            "details",
+            "due_date",
+            "id",
+            "lead_id",
+            "lead_stage",
+            "lead_status",
+            "lead_title",
+            "outcome",
+            "ownerEligible",
+            "owner_eligible",
+            "owner_id",
+            "owner_name",
+            "status",
+            "subject",
+            "updated_at",
             "version",
         ]
     );
@@ -468,13 +505,29 @@ fn workspace_wire_shape_is_pinned_for_the_strict_client() {
     );
 
     let work = serde_json::to_value(work_items(&[activity()], &actor())).unwrap();
-    let mut work_keys = work[0].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+    let mut work_keys = work[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     work_keys.sort_unstable();
     assert_eq!(
         work_keys,
         vec![
-            "blocker", "detail", "dueAt", "href", "id", "nextAction", "queue", "relationships",
-            "responsibleQueue", "status", "title", "type", "updatedAt",
+            "blocker",
+            "detail",
+            "dueAt",
+            "href",
+            "id",
+            "nextAction",
+            "queue",
+            "relationships",
+            "responsibleQueue",
+            "status",
+            "title",
+            "type",
+            "updatedAt",
         ]
     );
 }

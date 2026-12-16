@@ -1,10 +1,9 @@
 import {seedCommerceFulfillment} from "../../support/helpers/commerce-fulfillment-seed";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { env, applyMigrations } from "../../support/runtime-env";
-import { expenseFixture, expenseDb as db, key } from "../../support/helpers/expense-fixture";
+import { expenseFixture, expenseDb as db, key, postExpenseNative } from "../../support/helpers/expense-fixture";
 import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
-import {postExpenseNative as postExpense} from "../../support/helpers/expense-fixture";
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import {createInvoice,invoiceSchema,postInvoice} from '@erpx/finance-server/public/finance';
 import {settleInvoice} from '@erpx/commerce-server/public/commerce';
@@ -72,8 +71,8 @@ it("keeps approval, GL and payment separate and returns an unposted GL review fo
 it("posts one balanced GL under retries and blocks a revoked primary",async()=>{
   const id=await f.claim();await f.throughAccounts(id);await f.action(f.manager,id,"approve");
   const row=await getExpense(f.manager,id), input={attachmentSetIds:[],expectedVersion:Number(row.version),periodId:f.period,entryDate:"2026-09-02"}, command=key();
-  const result=await postExpense(f.manager,id,input,command);
-  expect(await postExpense(f.manager,id,input,command)).toEqual(result);
+  const result=await postExpenseNative(f.manager,id,input,command);
+  expect(await postExpenseNative(f.manager,id,input,command)).toEqual(result);
   const sums=await db.prepare("SELECT SUM(l.debit_minor) debit,SUM(l.credit_minor) credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.source_id=?").bind(id).first();
   expect(sums).toEqual({debit:10700,credit:10700});
   await db.prepare("UPDATE assignments SET revoked_at=1 WHERE company_id=? AND user_id=? AND role='treasury'").bind(f.company,f.payer.userId).run();

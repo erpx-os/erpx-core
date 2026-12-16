@@ -6,6 +6,9 @@ import {
   expenseDb as db,
   expenseFixture,
   key,
+  postExpenseNative,
+  reverseExpenseNative,
+  createExpensePaymentNative,
 } from "../../support/helpers/expense-fixture";
 import {
   aiSnapshotGuard,
@@ -684,16 +687,16 @@ it('clears a revoked original Expense queued author through native failure bookk
 
 
 it('keeps queued payment AI as a real duty after independent unused-preparation cancellation until the original worker closes it without provider IO',async()=>{
- const {nativeExpenseDetail:expenseDetail}=await import('@erpx/people-payroll-server/public/native-expense-read'),{postExpenseNative:postExpense,reverseExpenseNative:reverseExpense}=await import('../../support/helpers/expense-fixture'),{createExpensePayment,cancelExpensePayment}=await import('@erpx/people-payroll-server/public/expense-payments'),{withOwnerPackageObligations,readOwnerPackageObligations,ownerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),{packageGrantStore,readCompanyPackageGrants,packageGrantRevision}=await import('@erpx/commercial-server/public/package-grants');
+ const {expenseDetail}=await import('@erpx/people-payroll-server/public/expenses'),{cancelExpensePayment}=await import('@erpx/people-payroll-server/public/expense-payments'),{withOwnerPackageObligations,readOwnerPackageObligations,ownerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations'),{packageGrantStore,readCompanyPackageGrants,packageGrantRevision}=await import('@erpx/commercial-server/public/package-grants');
  await connection();await expenseAiPurchaseGrant();vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_ATTACHMENTS_V2','false');
  const scope={companyId:f.company,packageId:'people-expenses',packageVersion:1},observe=()=>withOwnerPackageObligations(db,scope,tx=>readOwnerPackageObligations(db,tx,{...scope,now:Date.now()}));
  const store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-expense-payment-ai-closure-provider'}),obligations:(tx,companyId,packageId)=>ownerPackageObligations(db,tx,companyId,packageId)});
  const withdrawal=async()=>{const grants=await readCompanyPackageGrants(db,f.company),current=grants.find(row=>row.packageId==='people-expenses')!;return {companyId:f.company,expectedRevision:packageGrantRevision(f.company,grants),idempotencyKey:key(),changes:[{expectedVersion:current.version,grant:{...current,state:'inactive' as const,version:current.version+1,reason:'Actual cancelled payment source and queued provider duty have settled',evidence:'test:expense-payment-ai-closure'}}]};};
  try{
-  const id=await f.claim();await f.throughAccounts(id);await f.action(f.manager,id,'approve');await postExpense(f.manager,id,{expectedVersion:Number((await getExpense(f.manager,id)).version),periodId:f.period,entryDate:'2026-09-02'},key());
-  const posted=await getExpense(f.payer,id),draftId=String((await createExpensePayment(f.payer,id,Number(posted.version),key())).draftId);await f.attach(draftId,'expense_payment');
+  const id=await f.claim();await f.throughAccounts(id);await f.action(f.manager,id,'approve');await postExpenseNative(f.manager,id,{expectedVersion:Number((await getExpense(f.manager,id)).version),periodId:f.period,entryDate:'2026-09-02'},key());
+  const posted=await getExpense(f.payer,id),draftId=String((await createExpensePaymentNative(f.payer,id,Number(posted.version),key())).draftId);await f.attach(draftId,'expense_payment');
   const queued=await queueExpenseAi(db,f.payer,aiEnv,id,{expectedVersion:1,paymentId:draftId,retry:false},key());expect(queued.state).toBe('queued');expect(await db.prepare('SELECT state FROM expense_ai_usage WHERE id=?').bind(queued.proposalId).first<string>('state')).toBe('reserved');
-  await reverseExpense(f.manager,id,{expectedVersion:Number((await getExpense(f.manager,id)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Original unpaid claim is no longer owed'},key());
+  await reverseExpenseNative(f.manager,id,{expectedVersion:Number((await getExpense(f.manager,id)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Original unpaid claim is no longer owed'},key());
   await expenseAiPurchaseGrant('draining');const cancelled=await cancelExpensePayment(f.payer,id,draftId,{expectedVersion:1,expenseVersion:Number((await getExpense(f.payer,id)).version),reason:'Independent Treasury verified the preparation was not paid',paymentNotExecuted:true},key());expect(cancelled).toMatchObject({id:draftId,status:'cancelled',version:2});
   expect((await expenseDetail(f.payer,id)).paymentDrafts.find(row=>row.id===draftId)).toMatchObject({status:'cancelled'});expect((await observe()).observations.find(row=>row.moduleId==='people_payroll')!.outstanding).toBeGreaterThan(0);
   const request=await withdrawal();await expect(withOwnerPackageObligations(db,scope,tx=>store.batch.applyIn(tx,request,async()=>{}))).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');

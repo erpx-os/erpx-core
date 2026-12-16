@@ -107,7 +107,8 @@ it('wires the quoted-order CTA to a scoped, hydrated follow-up creation drawer',
  const view=readFileSync('modules/sales/ui/src/components/customers/sales-views.tsx','utf8');
  expect(view).toContain('linkedSource ? { ...query, kind: "all" } : query');
  expect(view).toContain('const orderId = queryValue(query, "orderId")');
- expect(view).toContain('customerFollowupWorkspace(actor, orderId).catch(() => null)');
+ expect(view).toContain('nativeCustomerFollowupWorkspaceRead(actor, orderId, incoming).catch(() => null)');
+ expect(view).not.toContain('@erpx/sales-server/public/customer-followups');
  expect(view).toContain('const sourceUnavailable = newForm && !!orderId && !source;');
  expect(view).toContain('newForm = query.new === "1" && (data.canCreateFollowup || linkedSource)');
  expect(view).toContain('showCreate && <HubCreate');

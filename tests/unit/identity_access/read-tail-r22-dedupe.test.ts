@@ -92,6 +92,8 @@ describe('Identity access GPO overview native read retirement', () => {
     for (const name of [
       'nativePositionGpoOverview',
       'nativePositionGpoOverviewForHolding',
+      'nativeGpoRulesOverview',
+      'nativeMarkPositionGpoNotRequired',
     ])
       expect(client, name).toContain(`export ${name.startsWith('nativePositionGpoOverview') ? 'function' : 'async function'} ${name}`);
     expect(client).toContain("'not-required'");

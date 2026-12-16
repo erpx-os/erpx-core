@@ -173,36 +173,6 @@ impl OrganizationSetupHttpBackend for PgBackend {
                 .map_err(failure)
         })
     }
-
-    fn save_level_leave<'a>(
-        &'a self,
-        request: SaveLevelLeaveHttpRequest<'a>,
-    ) -> OrganizationSetupHttpFuture<'a> {
-        let pool = self.pool.clone();
-        let actor = self.actor.clone();
-        let key = request.key.to_owned();
-        let level_id = request.level_id.to_owned();
-        let input = request.input.clone();
-        Box::pin(async move {
-            PgUnitOfWork::new(pool)
-                .run_once(TransactionOptions::default(), move |connection| {
-                    Box::pin(async move {
-                        let mut ports = PgOrganizationSetup::new(connection);
-                        save_level_leave(
-                            &mut ports,
-                            actor,
-                            &level_id,
-                            input,
-                            &key,
-                            &TestClock,
-                        )
-                        .await
-                    })
-                })
-                .await
-                .map_err(failure)
-        })
-    }
 }
 
 async fn seed(pool: &DatabasePool) {

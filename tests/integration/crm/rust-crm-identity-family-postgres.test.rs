@@ -19,7 +19,8 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::BusinessError;
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -239,7 +240,10 @@ fn lead_plan(extra: serde_json::Value) -> erpx_crm_server::public::leads_native:
         "contactName": "Synthetic contact", "contactDetail": "contact@example.test",
         "source": "referral", "brief": "Install office", "dueDate": "2026-11-20"
     });
-    value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     let input: LeadCreateInput = serde_json::from_value(value).unwrap();
     validate_lead_create(&lead_actor(), &input).unwrap()
 }

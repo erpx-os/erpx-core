@@ -2,6 +2,16 @@ import {describe,it,expect,vi,beforeEach,afterEach} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 vi.mock('server-only',()=>({}));
+// FU-C3 inventory cutover: live count scope now plans predicates through
+// the async native client; answer it with the frozen sync builder so this
+// suite keeps asserting byte-identical composition (r72 precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async () => {
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 import {nativeInventoryGuard,nativeInventoryLock,nativeInventoryReadFirst} from '../../../modules/inventory/server/src/adapters/native-inventory-read';
 import {serviceInitialCountExists,nativeServiceCountPersistedMarker} from '../../../modules/inventory/server/src/adapters/native-service-count-source';
 import {attachmentLotImage,countAttachmentImage,countAttachmentQualityImage,countRecordExists,stockHistoryExists} from '../../../modules/inventory/server/src/adapters/native-scoped-field';

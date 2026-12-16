@@ -1,13 +1,14 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
-use erpx_collaboration_server::public::staff_facts::{readable_post, ReadablePostFact};
+use erpx_collaboration_server::public::staff_facts::{ReadablePostFact, readable_post};
 use erpx_platform_runtime_server::public::postgres::{
-    load_migrations, migrate_database, DatabasePool, MigrationTrack,
+    DatabasePool, MigrationTrack, load_migrations, migrate_database,
 };
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -81,26 +82,38 @@ async fn published_company_posts_require_a_current_matching_assignment() {
             })
         );
         // Archived and moderated rows are not readable through the published read.
-        assert!(readable(&pool, "company", "holder", "archived-post")
-            .await
-            .is_none());
-        assert!(readable(&pool, "company", "holder", "moderated-post")
-            .await
-            .is_none());
+        assert!(
+            readable(&pool, "company", "holder", "archived-post")
+                .await
+                .is_none()
+        );
+        assert!(
+            readable(&pool, "company", "holder", "moderated-post")
+                .await
+                .is_none()
+        );
         // Company isolation and an absent row stay absent.
-        assert!(readable(&pool, "company", "holder", "foreign-post")
-            .await
-            .is_none());
-        assert!(readable(&pool, "company", "holder", "missing")
-            .await
-            .is_none());
+        assert!(
+            readable(&pool, "company", "holder", "foreign-post")
+                .await
+                .is_none()
+        );
+        assert!(
+            readable(&pool, "company", "holder", "missing")
+                .await
+                .is_none()
+        );
         // Revoked and expired assignments cannot read even a company post.
-        assert!(readable(&pool, "company", "revoked-user", "company-post")
-            .await
-            .is_none());
-        assert!(readable(&pool, "company", "expired-user", "company-post")
-            .await
-            .is_none());
+        assert!(
+            readable(&pool, "company", "revoked-user", "company-post")
+                .await
+                .is_none()
+        );
+        assert!(
+            readable(&pool, "company", "expired-user", "company-post")
+                .await
+                .is_none()
+        );
     })
     .await;
 }
@@ -111,31 +124,43 @@ async fn branch_and_department_audiences_follow_assignment_scope() {
         setup(&pool).await;
         // Holding sees a branch post; the matching branch assignment sees it;
         // a different branch assignment does not.
-        assert!(readable(&pool, "company", "holder", "branch-post")
-            .await
-            .is_some());
-        assert!(readable(&pool, "company", "branch-user", "branch-post")
-            .await
-            .is_some());
+        assert!(
+            readable(&pool, "company", "holder", "branch-post")
+                .await
+                .is_some()
+        );
+        assert!(
+            readable(&pool, "company", "branch-user", "branch-post")
+                .await
+                .is_some()
+        );
         assert!(
             readable(&pool, "company", "other-branch-user", "branch-post")
                 .await
                 .is_none()
         );
         // A department in that branch can also read the branch post.
-        assert!(readable(&pool, "company", "dept-user", "branch-post")
-            .await
-            .is_some());
+        assert!(
+            readable(&pool, "company", "dept-user", "branch-post")
+                .await
+                .is_some()
+        );
         // A department post needs a matching department scope, not holding.
-        assert!(readable(&pool, "company", "dept-user", "department-post")
-            .await
-            .is_some());
-        assert!(readable(&pool, "company", "holder", "department-post")
-            .await
-            .is_none());
-        assert!(readable(&pool, "company", "branch-user", "department-post")
-            .await
-            .is_none());
+        assert!(
+            readable(&pool, "company", "dept-user", "department-post")
+                .await
+                .is_some()
+        );
+        assert!(
+            readable(&pool, "company", "holder", "department-post")
+                .await
+                .is_none()
+        );
+        assert!(
+            readable(&pool, "company", "branch-user", "department-post")
+                .await
+                .is_none()
+        );
         assert!(
             readable(&pool, "company", "other-branch-user", "other-branch-post")
                 .await
@@ -159,28 +184,42 @@ async fn participants_team_and_project_audiences_resolve_on_their_owner_rows() {
                 .await
                 .is_some()
         );
-        assert!(readable(&pool, "company", "holder", "participants-post")
-            .await
-            .is_none());
-        assert!(readable(&pool, "company", "team-user", "team-post")
-            .await
-            .is_some());
-        assert!(readable(&pool, "company", "holder", "team-post")
-            .await
-            .is_none());
+        assert!(
+            readable(&pool, "company", "holder", "participants-post")
+                .await
+                .is_none()
+        );
+        assert!(
+            readable(&pool, "company", "team-user", "team-post")
+                .await
+                .is_some()
+        );
+        assert!(
+            readable(&pool, "company", "holder", "team-post")
+                .await
+                .is_none()
+        );
         // Organization-managed teams are not a Social audience.
-        assert!(readable(&pool, "company", "team-user", "managed-team-post")
-            .await
-            .is_none());
-        assert!(readable(&pool, "company", "project-owner", "project-post")
-            .await
-            .is_some());
-        assert!(readable(&pool, "company", "project-member", "project-post")
-            .await
-            .is_some());
-        assert!(readable(&pool, "company", "holder", "project-post")
-            .await
-            .is_none());
+        assert!(
+            readable(&pool, "company", "team-user", "managed-team-post")
+                .await
+                .is_none()
+        );
+        assert!(
+            readable(&pool, "company", "project-owner", "project-post")
+                .await
+                .is_some()
+        );
+        assert!(
+            readable(&pool, "company", "project-member", "project-post")
+                .await
+                .is_some()
+        );
+        assert!(
+            readable(&pool, "company", "holder", "project-post")
+                .await
+                .is_none()
+        );
     })
     .await;
 }

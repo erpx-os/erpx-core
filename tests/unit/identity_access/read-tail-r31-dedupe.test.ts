@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { currentAssignmentReadScope } from '../../../modules/identity-access/server/src/adapters/record-source-authority';
+import { currentAssignmentReadScope, currentAssignmentReadScopeArgs } from '../../../modules/identity-access/server/src/adapters/record-source-authority';
 import {
   planIdentityControlRead,
   setIdentityControlReadForTest,
 } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
-import { identityAccessWorkforceActorScope } from '../../../modules/identity-access/server/src/public/record-source-authority';
+import { currentAssignmentReadScopeArgs as publicScopeArgs, identityAccessWorkforceActorScope } from '../../../modules/identity-access/server/src/public/record-source-authority';
 import { revokedSessionProbeSql } from '../../../modules/identity-access/server/src/adapters/iam-probe-sql';
 import {
   privateFileDenialAuthoritySourceLocks,
@@ -34,8 +34,8 @@ const ORACLE_WHERE = `EXISTS(SELECT 1 FROM assignments g WHERE g.id=?)`;
 const renderedHead = (where: string) => `${O_HEAD}${where}`;
 const port = readAbsent('adapters/control_read_plan.rs');
 const guardOracle: Record<string, string> = {};
-for (const m of port.matchAll(/pub const SQL_GUARD_([A-Z_]+): &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/g))
-  guardOracle[`pc_guard_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+for (const m of port.matchAll(/pub const SQL_(GUARD|TAIL)_([A-Z0-9_]+): &str =\s*"((?:[^"\\]|\\.)*)";/g))
+  guardOracle[`pc_${m[1]!.toLowerCase()}_${m[2]!.toLowerCase()}`] = m[3]!.replace(/\\"/g, '"');
 
 describe('Identity access read-tail r31 byte oracles', () => {
   test('workforce actor-scope head oracle matches the native registry head byte-identically', () => {
@@ -69,7 +69,7 @@ describe('Identity access read-tail r31 wiring', () => {
     const attachment = readAbsent('adapters/attachment-read.ts');
     expect(admin).toContain('pc_admin_workspace_actor_scope');
     expect(admin).toContain('pc_admin_workspace_actor_scope_hr');
-    expect(admin).toContain('...current.args,assignment.id,actor.companyId,assignment.version!');
+    expect(admin).toContain('...args,assignment.id,actor.companyId,assignment.version!');
     expect(attachment).toContain('identityAccessWorkforceActorScope(database,actor)');
     expect(attachment).not.toContain('currentAssignmentReadScope(');
     expect(admin).not.toContain('SELECT 1 FROM(SELECT ?::text company_id');
@@ -125,8 +125,8 @@ describe('Identity access workforce actor-scope native kinds', () => {
   afterEach(() => setIdentityControlReadForTest(undefined));
 
   test('each closed kind resolves from the scope bind count and remains byte-identical to the retired TS builder oracle', async () => {
-    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
     for (const shape of shapes) {
+      setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
       const scope = await currentAssignmentReadScope(shape.actor as never, 'workforce_actor_scope');
       const sql = renderedHead(scope.where);
       expect(port, shape.kind).toContain(shape.sha);
@@ -156,6 +156,59 @@ describe('Identity access workforce actor-scope native kinds', () => {
     expect(readAbsent('public/record-source-authority.ts')).toContain("[26, 'identity_access_workforce_actor_scope_authority_hr']");
     expect(readAbsent('adapters/attachment-read.ts')).toContain('identityAccessWorkforceActorScope');
     expect(readAbsent('adapters/attachment-read.ts')).not.toContain('workforceActorScopeSql');
+  });
+});
+
+describe('Identity access workforce actor-scope args twin', () => {
+  const baseActor = (): Record<string, unknown> => ({
+    assignmentId: 'assignment-1',
+    userId: 'user-1',
+    role: 'staff',
+    companyId: 'company-1',
+    branchId: 'branch-1',
+    departmentId: 'department-1',
+    iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null },
+  });
+  const authority = { sessionId: 'session-1', revision: 3, assignmentVersion: 7 };
+  const shapes = [
+    { kind: 'base', binds: 16, actor: baseActor() },
+    { kind: 'authority', binds: 22, actor: { ...baseActor(), authority } },
+    { kind: 'hr', binds: 20, actor: { ...baseActor(), iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } } },
+    { kind: 'authority_hr', binds: 26, actor: { ...baseActor(), authority, iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } } },
+  ];
+
+  afterEach(() => setIdentityControlReadForTest(undefined));
+
+  test('args twin matches the scope helper binds for every shape', async () => {
+    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
+    for (const shape of shapes) {
+      const expected = (await currentAssignmentReadScope(shape.actor as never, 'workforce_actor_scope')).args;
+      expect(expected.length, shape.kind).toBe(shape.binds);
+      expect(currentAssignmentReadScopeArgs(shape.actor as never), shape.kind).toEqual(expected);
+      expect(publicScopeArgs(shape.actor as never), shape.kind).toEqual(expected);
+    }
+  });
+
+  test('permission denied yields no binds; allowed keeps the base binds', async () => {
+    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
+    expect(currentAssignmentReadScopeArgs(baseActor() as never, 'roster.read')).toEqual([]);
+    expect(await currentAssignmentReadScope(baseActor() as never, 'workforce_actor_scope', 'roster.read')).toEqual({ where: 'FALSE', args: [] });
+    const allowed = { ...baseActor(), iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, permissions: ['roster.read'] } };
+    const scope = await currentAssignmentReadScope(allowed as never, 'workforce_actor_scope', 'roster.read');
+    expect(scope.where).toContain(`iam_role_allows(g.role,g.company_id,'roster.read')`);
+    expect(scope.args.length).toBe(16);
+    expect(currentAssignmentReadScopeArgs(allowed as never, 'roster.read')).toEqual(scope.args);
+  });
+
+  test('in-owner residual reads use the args twin; public entry re-exports it', () => {
+    expect(readAbsent('adapters/admin-workspace.ts')).toContain('currentAssignmentReadScopeArgs(actor)');
+    expect(readAbsent('adapters/admin-workspace.ts')).not.toContain('currentAssignmentReadScope(');
+    expect(readAbsent('adapters/queued-command-authority.ts')).toContain('currentAssignmentReadScopeArgs(actor)');
+    expect(readAbsent('adapters/queued-command-authority.ts')).not.toContain('currentAssignmentReadScope(');
+    expect(readAbsent('adapters/queued-command-authority.ts')).not.toContain('assignmentReadSql');
+    const pub = readAbsent('public/record-source-authority.ts');
+    expect(pub).toContain('currentAssignmentReadScopeArgs');
+    expect(pub).not.toContain('await currentAssignmentReadScope');
   });
 });
 
@@ -278,3 +331,4 @@ describe('native-control-read-plan verified() transaction-control shapes', () =>
     await expect(planIdentityControlRead('pc_beta_reviewed_parent_guard', ['p', 1, 'i', 'c', 1])).resolves.toEqual({ sql, values: ['p', 1, 'i', 'c', 1] });
   });
 });
+

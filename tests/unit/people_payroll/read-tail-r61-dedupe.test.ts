@@ -84,6 +84,8 @@ describe('People Payroll read-tail r61 dedupe', () => {
       expect(src(o.file), o.file + ' native calendar kind').toContain('people_payroll_rd_leave_calendar_exists');
     }
     expect(uses('leave-self-service.ts', 'ppRd61HolidayCalendarsByCompanySql')).toBe(0);
+    expect(uses('people-hr-settings.ts', 'ppRd61HolidayCalendarsByCompanySql')).toBe(0);
+    expect(src('people-hr-settings.ts')).toContain('hrActiveCalendars');
   });
 
   test('r54-r60 builders, advisory, locks, native variants and other calendar reads stay untouched', () => {

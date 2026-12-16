@@ -62,8 +62,8 @@ async fn all_immutable_schema_tracks_bootstrap_fresh_isolated_databases() {
         MigrationTrack::HoldingRead,
     ] {
         with_database(2, move |pool| async move {
-            let root =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../migrations/postgres");
             let files = load_migrations(root, track).await.unwrap();
             assert!(!files.is_empty());
             let result = migrate_database(&pool, track, &files).await.unwrap();

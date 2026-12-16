@@ -84,6 +84,6 @@ describe('Projects read-tail r27 member EXISTS family dedupe', () => {
 function untouchedInvariants(): boolean {
   const purchases = src('purchases.ts');
   return purchases.includes('lockQueuedCommandAuthority')
-    && purchases.includes('purchaseCommandBoundary')
+    && purchases.includes('primePurchaseBoundary')
     && purchases.includes('projects_rd_purchase_assignment_authority');
 }

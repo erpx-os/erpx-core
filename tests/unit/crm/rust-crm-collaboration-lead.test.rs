@@ -102,13 +102,15 @@ fn native_read_fails_closed_before_touching_the_repository() {
         }),
         calls: 0,
     };
-    assert!(run(crm_collaboration_notification_lead(
-        &denied,
-        "activity-1",
-        &mut fixture,
-        TimestampMillis::new(100),
-    ))
-    .is_err());
+    assert!(
+        run(crm_collaboration_notification_lead(
+            &denied,
+            "activity-1",
+            &mut fixture,
+            TimestampMillis::new(100),
+        ))
+        .is_err()
+    );
     assert_eq!(fixture.calls, 0);
 }
 

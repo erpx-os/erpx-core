@@ -864,6 +864,31 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
     })),
   });
+  // Sales follow-up reads: the native follow-ups client fails closed 503
+  // without ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG, and the read-execute pool
+  // bridge behind followup-work and the summaries oracle needs the
+  // documents config on this proxy instead of any ambient dev-PDA value.
+  // Fixture actors carry slug 'test' for h001 (the proxy rewrites the path
+  // to acme); the follow-ups client allows one slug per origin host, so the
+  // h001 entry registers as 'test' while the documents entry keeps acme.
+  process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h001' ? 'test' : slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+    })),
+  });
+  process.env.ERPX_NATIVE_SALES_DOCUMENTS_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+    })),
+  });
 }
 
 /** Stops the proxy and the native test API. Safe to call repeatedly. */

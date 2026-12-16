@@ -613,8 +613,7 @@ async fn publication_create_writes_sr022_025_and_replays_idempotently() {
             now: NOW,
         };
 
-        let port = manage(pool.clone(), live());
-        let row = create_publication(&store, files_dyn.clone(), &port, &publisher(), request.clone())
+        let row = create_publication(&store, files_dyn.clone(), request.clone())
             .await
             .unwrap();
         let id = stable_id("company", "publisher", "key-00000001");
@@ -659,7 +658,7 @@ async fn publication_create_writes_sr022_025_and_replays_idempotently() {
         assert!(details.contains("\"revision\":3"), "{details}");
 
         // Replay: identical row, no second object write, no duplicate writes.
-        let replay = create_publication(&store, files_dyn.clone(), &port, &publisher(), request.clone())
+        let replay = create_publication(&store, files_dyn.clone(), request.clone())
             .await
             .unwrap();
         assert_eq!(replay.id, row.id);
@@ -684,7 +683,7 @@ async fn publication_create_writes_sr022_025_and_replays_idempotently() {
         // Same key, different payload: idempotency conflict.
         let mut conflicted = request;
         conflicted.input.alt_text = "Other mark".into();
-        let error = create_publication(&store, files_dyn, &port, &publisher(), conflicted)
+        let error = create_publication(&store, files_dyn, conflicted)
             .await
             .unwrap_err();
         assert_eq!(error.kind, FailureKind::Conflict);

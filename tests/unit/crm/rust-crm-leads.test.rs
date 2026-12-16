@@ -123,14 +123,22 @@ fn lead_create_date_matches_iso_year_zero_and_leap_boundaries() {
 #[test]
 fn qualification_retains_year_zero_close_date_and_rejects_invalid_leap_day() {
     let mut input = LeadChangeInput {
-        action: "qualify".into(), expected_version: 1, owner_id: None, due_date: None,
-        reason: "Qualify lead".into(), customer_id: Some("customer".into()),
-        expected_value: Some("100.00".into()), close_date: Some("0000-02-29".into()),
+        action: "qualify".into(),
+        expected_version: 1,
+        owner_id: None,
+        due_date: None,
+        reason: "Qualify lead".into(),
+        customer_id: Some("customer".into()),
+        expected_value: Some("100.00".into()),
+        close_date: Some("0000-02-29".into()),
     };
     let plan = validate_lead_change(&actor(), &input).unwrap();
     assert_eq!(plan.close_date.as_deref(), Some("0000-02-29"));
     input.close_date = Some("0000-02-30".into());
-    assert_eq!(validate_lead_change(&actor(), &input).unwrap_err().code, "CRM_LEAD_INPUT_INVALID");
+    assert_eq!(
+        validate_lead_change(&actor(), &input).unwrap_err().code,
+        "CRM_LEAD_INPUT_INVALID"
+    );
 }
 
 #[test]
@@ -197,7 +205,14 @@ fn native_action_slice_fails_closed_for_cross_owner_work() {
     );
     assert_eq!(
         NATIVE_OPPORTUNITY_ACTIONS,
-        ["link-quote", "negotiate", "lose", "reopen", "win", "win-pms"]
+        [
+            "link-quote",
+            "negotiate",
+            "lose",
+            "reopen",
+            "win",
+            "win-pms"
+        ]
     );
     for action in ["create", "unknown"] {
         assert!(!native_lead_action(action), "{action}");
@@ -247,10 +262,7 @@ fn intake_descriptors_carry_retained_create_and_qualify_contracts() {
     assert_eq!(create.purpose, CrmPurpose::NewWork);
     assert_eq!(create.capabilities, ["sales.crm"]);
     assert_eq!(create.permissions, ["commerce.read", "commerce.sales"]);
-    assert_eq!(
-        create.receipt(),
-        json!({"id": "lead-key-1", "version": 1})
-    );
+    assert_eq!(create.receipt(), json!({"id": "lead-key-1", "version": 1}));
 
     let mut pms_input = create_input();
     pms_input.source_kind = Some("pms".into());

@@ -1,5 +1,5 @@
 import { createServer, type RequestListener } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -155,9 +155,17 @@ describe('OC66 C1 manufacturing posting prerequisites (native client swap landed
     );
     expect(read('scripts/local/native-api-paths.json')).toContain('"path": "production/posting-setup/prerequisites"');
 
-    // [42] landing: TS catch-all deleted (route-gone test owns the
-    // deletion assertions); subtree arms served by the native router.
-    expect(existsSync(resolve(root, routePath))).toBe(false);
-    expect(read('platform/composition/src/private_development_api.rs')).toContain('posting_setup_subtree_router(');
+    const route = read(routePath);
+    expect(route).toContain("['profiles','existing'].includes(path[0])");
+    expect(route).not.toContain('await nativeManufacturingPostingPrerequisites(request,actor,holdingSlug)');
+    expect(route).toContain('await manufacturingPostingProfiles(actor)');
+    expect(route).toContain('await manufacturingExistingPostingSetup(actor)');
+    expect(route).toContain('await createManufacturingPostingChart(actor');
+    expect(route).toContain('await createManufacturingPostingAccount(actor');
+    expect(route).toContain('await createManufacturingPostingPeriod(actor');
+    expect(route).toContain('await confirmManufacturingPostingRate(actor');
+    expect(route).toContain('await confirmExistingManufacturingPostingSetup(actor');
+    expect(route).toContain('nativeAccountingProfileCommand');
+    expect(route).not.toContain('nativeManufacturingPostingPrerequisites');
   });
 });

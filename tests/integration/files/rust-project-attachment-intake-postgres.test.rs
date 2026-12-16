@@ -166,7 +166,6 @@ async fn stages_a_project_file_and_gates_availability_on_the_scan_receipt() {
             &upload_id,
             "application/pdf",
             PDF.to_vec(),
-            None,
             availability(),
             NOW,
         )
@@ -515,7 +514,6 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
             &reserved.upload_intent_id,
             "application/pdf",
             PDF.to_vec(),
-            None,
             availability(),
             NOW,
         )
@@ -528,7 +526,6 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
             &reserved.upload_intent_id,
             "application/pdf",
             PDF.to_vec(),
-            None,
             availability(),
             NOW,
         )
@@ -547,7 +544,6 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
                     PDF.iter()
                         .map(|byte| if *byte == b'4' { b'5' } else { *byte })
                         .collect(),
-                    None,
                     availability(),
                     NOW,
                 )

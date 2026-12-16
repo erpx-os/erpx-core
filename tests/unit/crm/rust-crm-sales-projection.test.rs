@@ -6,9 +6,8 @@
 use erpx_crm_server::public::sales_projection::{
     COUNTS_DENIED_SQL, COUNTS_SCOPED_SQL, COUNTS_SQL, OPEN_DENIED_SQL, OPEN_SCOPED_SQL, OPEN_SQL,
     SalesOpenOpportunities, SalesOpenOpportunityRow, SalesOpportunityCountRow,
-    SalesOpportunityCounts, SalesProjectionActor, SalesProjectionFuture,
-    SalesProjectionRepository, SalesProjectionTier, crm_sales_open_opportunities,
-    crm_sales_opportunity_counts,
+    SalesOpportunityCounts, SalesProjectionActor, SalesProjectionFuture, SalesProjectionRepository,
+    SalesProjectionTier, crm_sales_open_opportunities, crm_sales_opportunity_counts,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use std::future::Future;
@@ -51,7 +50,10 @@ fn actor(purchase_enforced: bool, permissions: &[&str]) -> SalesProjectionActor 
     SalesProjectionActor {
         user_id: "user-1".to_owned(),
         company_id: CompanyId::new("company").expect("company"),
-        permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+        permissions: permissions
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
         purchase_enforced,
         assignment_id: "assignment-1".to_owned(),
         role: "sales_manager".to_owned(),
@@ -111,7 +113,11 @@ fn run<T, E>(future: impl Future<Output = Result<T, E>>) -> Result<T, E> {
 fn purchase_tier_selects_the_retired_statement_once() {
     for (enforced, permissions, expected) in [
         (false, &[][..], SalesProjectionTier::Unenforced),
-        (false, &["commerce.read"][..], SalesProjectionTier::Unenforced),
+        (
+            false,
+            &["commerce.read"][..],
+            SalesProjectionTier::Unenforced,
+        ),
         (true, &["commerce.read"][..], SalesProjectionTier::Scoped),
         (true, &[][..], SalesProjectionTier::Denied),
     ] {
@@ -145,21 +151,25 @@ fn purchase_tier_selects_the_retired_statement_once() {
 #[test]
 fn expired_context_fails_closed_before_the_repository() {
     let mut fixture = make_fixture();
-    assert!(run(crm_sales_opportunity_counts(
-        &actor(true, &["commerce.read"]),
-        &counts(),
-        &mut fixture,
-        TimestampMillis::new(500),
-    ))
-    .is_err());
+    assert!(
+        run(crm_sales_opportunity_counts(
+            &actor(true, &["commerce.read"]),
+            &counts(),
+            &mut fixture,
+            TimestampMillis::new(500),
+        ))
+        .is_err()
+    );
     assert_eq!(fixture.calls, 0);
-    assert!(run(crm_sales_open_opportunities(
-        &actor(true, &["commerce.read"]),
-        &open(),
-        &mut fixture,
-        TimestampMillis::new(500),
-    ))
-    .is_err());
+    assert!(
+        run(crm_sales_open_opportunities(
+            &actor(true, &["commerce.read"]),
+            &open(),
+            &mut fixture,
+            TimestampMillis::new(500),
+        ))
+        .is_err()
+    );
     assert_eq!(fixture.calls, 0);
 }
 

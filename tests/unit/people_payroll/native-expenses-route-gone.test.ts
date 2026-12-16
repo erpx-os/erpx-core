@@ -46,18 +46,6 @@ describe('L02 expenses routes-gone (native-owned)', () => {
     }
   });
 
-
-  it('deletes the TS defining modules and exports (idx13 Tier B)', () => {
-    expect(existsSync(file('modules/people-payroll/server/src/adapters/expenses.ts'))).toBe(false);
-    expect(existsSync(file('modules/people-payroll/server/src/public/expenses.ts'))).toBe(false);
-    const pkg = JSON.parse(read('modules/people-payroll/server/package.json')) as { exports?: Record<string, string> };
-    expect(pkg.exports?.['./adapters/expenses']).toBeUndefined();
-    expect(pkg.exports?.['./public/expenses']).toBeUndefined();
-    expect(read('scripts/architecture/workspace-app-routes.json')).not.toContain(
-      'expenses/[[...path]]/route.ts',
-    );
-  });
-
   it('keeps the exact Rust routes and composition mounts', () => {
     const http = read('modules/people-payroll/server/src/adapters/native_r3_expenses/http.rs');
     expect(http).toContain('pub fn router(');

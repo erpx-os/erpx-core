@@ -135,7 +135,9 @@ fn runone_failure_record_warns_by_name_and_still_logs_job_failed() {
     let jobs = source("platform/runtime/server/src/adapters/runtime/jobs.ts");
 
     let failed_call = "runtimeJobEffects(write, undefined, holdingId).failed(Date.now()+Math.min(60_000,1000*2**Math.min(row.attempts,6)),String(code).slice(0,64),row.attempts>=6?Date.now():null,row.id,row.lease_token)";
-    let failed_at = jobs.find(failed_call).expect("failure-record call must be retained");
+    let failed_at = jobs
+        .find(failed_call)
+        .expect("failure-record call must be retained");
     let ack_warn = jobs
         .find("event:'job_failure_record_failed',holdingId,eventId:row.id")
         .expect("failure-record failure must warn by name");
@@ -282,7 +284,8 @@ fn sweep_perimeters_warn_by_name_and_continue() {
         "pms_holding_failed",
     ] {
         assert!(
-            jobs.contains(&format!("isolate('{event}',slot.id")) || jobs.contains(&format!("event:'{event}',holdingId:slot.id")),
+            jobs.contains(&format!("isolate('{event}',slot.id"))
+                || jobs.contains(&format!("event:'{event}',holdingId:slot.id")),
             "{event} perimeter must warn by name instead of aborting the sweep"
         );
     }
@@ -294,7 +297,9 @@ fn sweep_perimeters_warn_by_name_and_continue() {
     // Attachment cleanup only advances its hourly cadence when every due
     // cleanup succeeded, so a failed Holding retries on the next pulse.
     assert!(
-        jobs.contains("if (cleanupDue && cleaned && !cleanupFailed) attachmentCleanupAt = Date.now();"),
+        jobs.contains(
+            "if (cleanupDue && cleaned && !cleanupFailed) attachmentCleanupAt = Date.now();"
+        ),
         "attachment cleanup cadence must not skip a failed Holding"
     );
     // Expense-AI resource resolution happens inside the named isolation.

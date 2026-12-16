@@ -307,7 +307,7 @@ fn gateway_native_templates_match_pin_slice_exactly() {
             Some(GwFamily::Leave)
         } else if path.starts_with("executive") {
             Some(GwFamily::Executive)
-        } else if (path == "commerce" || path.starts_with("commerce/")) && path != "commerce/fulfillments/{id}/invoice" {
+        } else if path.starts_with("commerce/") && path != "commerce/fulfillments/{id}/invoice" {
             Some(GwFamily::Commerce)
         } else if path.starts_with("expenses") {
             Some(GwFamily::Expenses)
@@ -319,10 +319,8 @@ fn gateway_native_templates_match_pin_slice_exactly() {
             None
         }
     }
-    let pin: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../scripts/local/native-api-paths.json"
-    ))
-    .unwrap();
+    let pin: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scripts/local/native-api-paths.json")).unwrap();
     let expected: Vec<(GwFamily, &str, &str)> = pin["holdingPaths"]
         .as_array()
         .unwrap()
@@ -336,15 +334,15 @@ fn gateway_native_templates_match_pin_slice_exactly() {
         .iter()
         .map(|x| (x.family, x.method, x.path))
         .collect();
-    assert_eq!(actual.len(), 148);
+    assert_eq!(actual.len(), 121);
     assert_eq!(actual, expected);
     for (family, want) in [
-        (GwFamily::Iam, 20),
-        (GwFamily::Leave, 11),
-        (GwFamily::Executive, 24),
-        (GwFamily::Commerce, 50),
+        (GwFamily::Iam, 19),
+        (GwFamily::Leave, 10),
+        (GwFamily::Executive, 15),
+        (GwFamily::Commerce, 35),
         (GwFamily::Expenses, 20),
-        (GwFamily::Invoicing, 13),
+        (GwFamily::Invoicing, 12),
         (GwFamily::Calendar, 10),
     ] {
         assert_eq!(gw_count(family), want, "family {}", family.as_str());
@@ -397,10 +395,19 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert!(!gw_template_matches("a/{id}/b", "a/%2e/b"));
     assert!(!gw_template_matches("a/{1bad}/b", "a/x/b"));
     let expanded = gw_expand("acme.jesadakorn.com", "acme");
-    assert_eq!(expanded.len(), 1 + 148 + 14);
-    assert_eq!(expanded[0], "acme.jesadakorn.com|/api/v1/holdings/acme/calendar");
-    assert_eq!(expanded[1], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections");
-    assert_eq!(expanded[expanded.len() - 1], "ezze-dev.jesadakorn.com|DELETE|/api/mcp/executive");
+    assert_eq!(expanded.len(), 1 + 121 + 2);
+    assert_eq!(
+        expanded[0],
+        "acme.jesadakorn.com|/api/v1/holdings/acme/calendar"
+    );
+    assert_eq!(
+        expanded[1],
+        "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections"
+    );
+    assert_eq!(
+        expanded[expanded.len() - 1],
+        "erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive"
+    );
 }
 
 // R3 templates (integration.r3.next-api-native-reads): the pinned subset
@@ -409,10 +416,8 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
 #[test]
 fn r3_templates_match_pin_subset_exactly() {
     use erpx_platform_runtime_server::public::r3_templates::*;
-    let pin: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../scripts/local/native-api-paths.json"
-    ))
-    .unwrap();
+    let pin: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scripts/local/native-api-paths.json")).unwrap();
     let rows: Vec<(&str, &str)> = pin["holdingPaths"]
         .as_array()
         .unwrap()
@@ -428,7 +433,11 @@ fn r3_templates_match_pin_subset_exactly() {
     assert_eq!(actual.len(), 11);
     assert_eq!(actual, expected);
     for x in R3_DIRECT.iter().chain(R3_TRANSPORT.iter()) {
-        assert!(!rows.contains(&(x.method, x.path)), "pin must not hold {}", x.path);
+        assert!(
+            !rows.contains(&(x.method, x.path)),
+            "pin must not hold {}",
+            x.path
+        );
     }
     assert_eq!(R3_DIRECT.len(), 2);
     assert_eq!(R3_TRANSPORT.len(), 3);
@@ -442,7 +451,10 @@ fn r3_template_matching_splits_pin_direct_transport() {
     assert!(r3_pin_is_native("POST", "agent/workspace-read"));
     assert!(!r3_pin_is_native("GET", "agents"));
     assert!(!r3_pin_is_native("GET", "people/payroll/runs-page"));
-    assert!(!r3_pin_is_native("POST", "people/payroll/runs/%2e%2e/approve"));
+    assert!(!r3_pin_is_native(
+        "POST",
+        "people/payroll/runs/%2e%2e/approve"
+    ));
     assert!(!r3_pin_is_native("GET", "people/payroll/runs/r1/approve"));
     assert!(r3_direct_is_native("GET", "agents"));
     assert!(r3_direct_is_native("POST", "agents"));
@@ -450,10 +462,22 @@ fn r3_template_matching_splits_pin_direct_transport() {
     assert!(!r3_direct_is_native("POST", "agent/workspace-read"));
     assert!(r3_transport_is_native("GET", "people/payroll/runs-page"));
     assert!(r3_transport_is_native("GET", "people/payroll/work-rows"));
-    assert!(r3_transport_is_native("POST", "people/payroll/groups/g1/schedule"));
-    assert!(!r3_transport_is_native("POST", "people/payroll/runs/r1/calculate"));
+    assert!(r3_transport_is_native(
+        "POST",
+        "people/payroll/groups/g1/schedule"
+    ));
+    assert!(!r3_transport_is_native(
+        "POST",
+        "people/payroll/runs/r1/calculate"
+    ));
     let expanded = r3_pin_expand("acme.jesadakorn.com", "acme");
     assert_eq!(expanded.len(), 11);
-    assert_eq!(expanded[0], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary");
-    assert_eq!(expanded[10], "acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read");
+    assert_eq!(
+        expanded[0],
+        "acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary"
+    );
+    assert_eq!(
+        expanded[10],
+        "acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read"
+    );
 }

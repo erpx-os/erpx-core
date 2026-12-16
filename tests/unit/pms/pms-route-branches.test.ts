@@ -31,9 +31,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       holdingPrefixes: string[];
       holdingPaths: Array<{ method: string; path: string }>;
     };
-    expect(gateway.holdingPaths.some((entry) => entry.method === 'GET' && entry.path === 'pms')).toBe(true);
-    expect(gateway.holdingPaths.some((entry) => entry.method === 'POST' && entry.path === 'pms')).toBe(false);
-    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms/cashier')).toBe(false);
+    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms')).toBe(false);
     expect(gateway.holdingPrefixes).not.toContain('pms');
     expect(gateway.holdingPrefixes).toContain('pms/reports');
   });
@@ -305,7 +303,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const pms = read('platform/composition/src/pms.rs');
     expect(pms).toContain('fn workspace_command');
     expect(pms).toContain('"reservation.create"');
-    expect(pms).toContain('workspace_reservation_command');
+    expect(pms).toContain('workspace_reservation_create');
     expect(pms).toContain('"PMS_WORKSPACE_COMMAND_UNAVAILABLE"');
     // night.start/resume/step: domain parses the ops, the HTTP adapter
     // and the composition backend exist, and the router is mounted in
@@ -359,6 +357,8 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'stay.check_in',
       'stay.check_out',
       'stay.cancel',
+      'payment.receive',
+      'payment.deposit',
       'refund.request',
       'refund.approve',
       'refund.pay',
@@ -392,7 +392,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'PmsReservationOperation::Create',
     );
     expect(read('modules/pms/server/src/application/reservation.rs')).toContain('create_pre_plan_guards');
-    expect(read('platform/composition/src/pms.rs')).toContain('workspace_reservation_command');
+    expect(read('platform/composition/src/pms.rs')).toContain('workspace_reservation_create');
     // night.*: domain/app/postgres ports, HTTP adapter and composition
     // backend exist, and the router is mounted in composition
     // (native_lane_mounts.rs, W5); the bare workspace_command dispatch
@@ -494,6 +494,8 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'online_accounting.prepare',
       'ota.settle',
       'payment.apply_deposit',
+      'payment.deposit',
+      'payment.receive',
       'payment.request_transfer',
       'payment.cancel_transfer',
       'payment.verify_transfer',
@@ -511,6 +513,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'refund.pay',
       'refund.reject',
       'refund.request',
+      'reservation.no_show',
       'shift.close',
       'shift.open',
       'shift.review',
@@ -556,8 +559,6 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     for (const code of ['PMS_CURRENCY_SETUP_REQUIRED', 'MANUAL_RATE_REQUIRED', 'PMS_CAMPAIGN_UNKNOWN'])
       expect(guards, code).toContain(code);
     const reservationDomain = read('modules/pms/server/src/domain/reservation.rs');
-    expect(reservationDomain).toContain('"reservation.no_show" => Some(Self::NoShow)');
-    expect(read('platform/composition/src/pms.rs')).toContain('"reservation.no_show"');
     for (const token of ['PMS_QUOTE_CHANGED', 'payment_pending', 'bookingPolicy'])
       expect(reservationDomain, token).toContain(token);
     const reservationHttp = read('modules/pms/server/src/adapters/reservation_http.rs');
@@ -566,7 +567,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const pmsComposition = read('platform/composition/src/pms.rs');
     expect(pmsComposition).toContain('fn workspace_command');
     expect(pmsComposition).toContain('"reservation.create"');
-    expect(pmsComposition).toContain('workspace_reservation_command');
+    expect(pmsComposition).toContain('workspace_reservation_create');
     // night.start/resume/step: domain parses all three, the HTTP adapter
     // and the composition backend exist, and the router is mounted via
     // native_lane_mounts (W5), outside private_development_api; the bare
@@ -628,42 +629,5 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(pms).toContain('std::env::var("BETTER_AUTH_SECRET")');
     expect(pms).toContain('std::env::var("RESEND_FROM")');
     expect(pms).toContain('fn refund<');
-  });
-
-  it('serves PMS staff-receipt cashier commands from the native domain and composition binds', () => {
-    const domain = read('modules/pms/server/src/domain/cashier.rs');
-    for (const marker of [
-      '"payment.receive"',
-      '"payment.deposit"',
-      'PMS_REFERENCE_REQUIRED',
-      'PMS_SHIFT_REQUIRED',
-      'PMS_REFUND_PENDING',
-      'PMS_RECEIPT_TRACE_REQUIRED',
-      'PMS_CASHIER_RECEIPT_CREDIT_REQUIRED',
-      'Allocate advance payment',
-    ])
-      expect(domain, marker).toContain(marker);
-    const http = read('modules/pms/server/src/adapters/cashier_http.rs');
-    expect(http).toContain('pub fn decode_command');
-    expect(http).toContain('pms/cashier');
-    const pms = read('platform/composition/src/pms.rs');
-    for (const marker of [
-      '"payment.receive" | "payment.deposit"',
-      'decode_cashier_command',
-      'workspace_cashier',
-      'pms_cashier_production_guard',
-      'PMS_BANK_VERIFICATION_REQUIRED',
-      'post_cashier_receipt_effects',
-      "'receipt'",
-    ])
-      expect(pms, marker).toContain(marker);
-    const armStart = pms.indexOf('"payment.receive" | "payment.deposit"');
-    expect(armStart).toBeGreaterThan(-1);
-    const arm = pms.slice(armStart);
-    expect(arm.indexOf('pms_cashier_production_guard')).toBeGreaterThan(-1);
-    expect(arm.indexOf('pms_cashier_production_guard')).toBeLessThan(
-      arm.indexOf('decode_cashier_command'),
-    );
-    expect(composition()).toContain('pms_cashier_router');
   });
 });

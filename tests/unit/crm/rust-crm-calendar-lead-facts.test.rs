@@ -4,10 +4,9 @@
 //! as a `[[test]]` target named `crm_calendar_lead_facts` before `cargo test`
 //! picks it up. No build was run by the worker (BUILD FREEZE).
 use erpx_crm_server::public::calendar_lead_facts::{
-    CalendarLeadFacts, CalendarLeadFactsActor, CalendarLeadFactsFuture,
-    CalendarLeadFactsMode, CalendarLeadFactsRepository, CalendarLeadFactsRow,
-    CalendarLeadFactsTier, LEAD_FACTS_DENIED_SQL, LEAD_FACTS_SCOPED_SQL, LEAD_FACTS_SQL,
-    crm_calendar_lead_facts,
+    CalendarLeadFacts, CalendarLeadFactsActor, CalendarLeadFactsFuture, CalendarLeadFactsMode,
+    CalendarLeadFactsRepository, CalendarLeadFactsRow, CalendarLeadFactsTier,
+    LEAD_FACTS_DENIED_SQL, LEAD_FACTS_SCOPED_SQL, LEAD_FACTS_SQL, crm_calendar_lead_facts,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use std::future::Future;
@@ -38,7 +37,10 @@ fn actor(purchase_enforced: bool, permissions: &[&str]) -> CalendarLeadFactsActo
     CalendarLeadFactsActor {
         user_id: "user-1".to_owned(),
         company_id: CompanyId::new("company").expect("company"),
-        permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+        permissions: permissions
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
         purchase_enforced,
         assignment_id: "assignment-1".to_owned(),
         role: "sales_manager".to_owned(),
@@ -89,7 +91,11 @@ fn run<T, E>(future: impl Future<Output = Result<T, E>>) -> Result<T, E> {
 fn purchase_tier_selects_the_retired_statement_once() {
     for (enforced, permissions, expected) in [
         (false, &[][..], CalendarLeadFactsTier::Unenforced),
-        (false, &["commerce.read"][..], CalendarLeadFactsTier::Unenforced),
+        (
+            false,
+            &["commerce.read"][..],
+            CalendarLeadFactsTier::Unenforced,
+        ),
         (true, &["commerce.read"][..], CalendarLeadFactsTier::Scoped),
         (true, &[][..], CalendarLeadFactsTier::Denied),
     ] {
@@ -119,13 +125,15 @@ fn expired_context_fails_closed_before_the_repository() {
         calls: 0,
         tier: None,
     };
-    assert!(run(crm_calendar_lead_facts(
-        &actor(true, &["commerce.read"]),
-        &facts(),
-        &mut fixture,
-        TimestampMillis::new(500),
-    ))
-    .is_err());
+    assert!(
+        run(crm_calendar_lead_facts(
+            &actor(true, &["commerce.read"]),
+            &facts(),
+            &mut fixture,
+            TimestampMillis::new(500),
+        ))
+        .is_err()
+    );
     assert_eq!(fixture.calls, 0);
 }
 

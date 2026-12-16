@@ -40,15 +40,13 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices post cutover', () => {
   it('fails closed with no TypeScript fallback; the TS invoices-post arm is deleted', () => {
-    expect(route()).toContain('parts[2] === "post") throw new ApiError(404, "NOT_FOUND", "Finance resource not found.");');
-    expect(route()).not.toContain('nativeServiceInvoicePost(request, holdingSlug, parts[1])');
-    expect(route()).not.toContain('The native Finance service-invoice post service is unavailable.');
+    const branch = route().split('\n').find((line) => line.includes('nativeServiceInvoicePost(request, holdingSlug, parts[1])'));
+    expect(branch).toBeDefined();
+    expect(branch).toContain('const response = await nativeServiceInvoicePost(request, holdingSlug, parts[1]);');
+    expect(route()).toContain('The native Finance service-invoice post service is unavailable.');
     // Fourth row (2b(1)): the TS postInvoice arm for invoices/{id}/post is
     // gone. Sixth row (payables writes) removed the last postInvoice use
-    // (the shadowed payables post arm) and its route import. The r51w14
-    // invoice slice replaced the shadowed transport arm (and the
-    // confirm-no-charge arm) with retained 404 stubs; the gateway pins
-    // POST finance/invoices/{id}/post and .../confirm-no-charge own the paths.
+    // (the shadowed payables post arm) and its route import.
     expect(route()).not.toContain('postInvoice(actor');
     expect(route()).not.toContain('invoicePostingSchema');
   });

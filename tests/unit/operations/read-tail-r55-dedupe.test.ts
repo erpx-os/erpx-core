@@ -180,6 +180,18 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
 import { operationsTaskVisibility } from '../../../modules/operations/server/src/adapters/executive-task-cohort';
 import { workOperationsSettlementSources } from '../../../modules/operations/server/src/adapters/work-package-obligation-sources';
 import { nativeOperationsFragment } from '../../../modules/operations/server/src/adapters/native-operations-plan';
+import { setNativeProjectReadTransportForTest } from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3198', timeoutMs: 1000, holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+const FINAL_ROOT_ORACLE: Record<string, string> = {
+  projects_rd_final_root_members: 'SELECT "project_id","user_id","added_by","created_at" FROM staff_project_members',
+  projects_rd_final_root_projects: 'SELECT "id","company_id","branch_id","department_id","title","description","owner_user_id","version","created_at","updated_at","lifecycle_status" FROM staff_projects',
+};
+setNativeProjectReadTransportForTest(async (_url, init) => {
+  const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+  const sql = FINAL_ROOT_ORACLE[body.kind];
+  if (!sql) throw new Error(`unstubbed fragment kind ${body.kind}`);
+  return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+});
 
 const W470_DELEGATION = "SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1";
 const W470_APPROVER_START = 'EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=?)';

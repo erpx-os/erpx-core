@@ -12,10 +12,7 @@ use std::sync::{Arc, Mutex};
 struct Noop;
 
 impl CrmLeadCommandHttpBackend for Noop {
-    fn change_lead<'a>(
-        &'a self,
-        _: CrmLeadCommandHttpRequest<'a>,
-    ) -> CrmLeadCommandHttpFuture<'a> {
+    fn change_lead<'a>(&'a self, _: CrmLeadCommandHttpRequest<'a>) -> CrmLeadCommandHttpFuture<'a> {
         Box::pin(async {
             Err(BusinessError::new(
                 FailureKind::NotFound,
@@ -253,12 +250,16 @@ async fn actual_router_forwards_typed_commands_and_rejects_bad_transport() {
             "CRM_COMMAND_REQUEST_INVALID",
         ),
     ] {
-        let (status, body, _) = http(
-            addr,
-            post(path, "acme.example.test", key, origin, payload),
-        )
-        .await;
-        assert_eq!(status, if expected == "ORIGIN_FORBIDDEN" { 403 } else { 422 });
+        let (status, body, _) =
+            http(addr, post(path, "acme.example.test", key, origin, payload)).await;
+        assert_eq!(
+            status,
+            if expected == "ORIGIN_FORBIDDEN" {
+                403
+            } else {
+                422
+            }
+        );
         assert_eq!(body["error"]["code"], expected);
     }
 

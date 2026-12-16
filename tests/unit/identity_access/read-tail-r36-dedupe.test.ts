@@ -209,7 +209,7 @@ describe('Identity access read-tail r36 wiring', () => {
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
       ['adapters/iam-directory-refresh.ts', '802bedd584bd328a03fa6038907cc62bab6a4b4e30c49f36146f741222a5df34'],
       ['adapters/project-worker-startup-subject.ts', '6a4f6ed18e64a978eb5c0d2f22644eb29fe751a81682cf30d384cd743d338303'],
-      ['adapters/queued-command-authority.ts', '7e049cb9c137e8376a686b128870b990866a6fcf7b7e1f4cffdab3ddd48fa2ce'],
+      ['adapters/queued-command-authority.ts', '82260b5c307cc9d4a39a34e28f2805ddbb41a8b0021bae67f4441f7a94812fce'],
       ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
       ['adapters/collaboration-push-session.ts', '66908929c97a8921bba548bec9b7932f7c2e1ed471a0f00d795576015bcf8447'],
     ];

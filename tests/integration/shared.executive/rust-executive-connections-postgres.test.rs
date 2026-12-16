@@ -360,7 +360,10 @@ fn executive_canvas_keeps_no_typescript_reorder_read_oracle() {
         "SELECT version FROM inventory_reorder_policies",
         "SELECT id FROM inventory_reorder_policy_events",
     ] {
-        assert!(!source.contains(token), "retired TS reorder read oracle reappeared: {token}");
+        assert!(
+            !source.contains(token),
+            "retired TS reorder read oracle reappeared: {token}"
+        );
     }
     assert!(
         source.contains("inventory_reorder_policies"),

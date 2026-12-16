@@ -2528,5 +2528,5 @@ async fn quality_origin_allocation_cte_matches_actual_typescript_join() {
     }).await;
 }
 
-#[path = "rust-transit-count-writers-postgres.test.rs"]
+#[path = "rust-transit-count-writers-postgres.rs"]
 mod transit_count_writers;

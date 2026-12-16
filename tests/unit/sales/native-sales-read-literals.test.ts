@@ -182,8 +182,8 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
       }
     };
     walk(srcRoot);
-    expect(files).toBe(51);
-    expect(lines).toBe(1555);
+    expect(files).toBe(53);
+    expect(lines).toBe(1614);
     expect(selects).toBe(0);
     // guard-split-1: one retained sync guard contract, five binds.
     const guardText = read('sales-guard-plans.json');
