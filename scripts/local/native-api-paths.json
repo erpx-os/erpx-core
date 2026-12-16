@@ -2560,6 +2560,10 @@
       "path": "pms/public-booking/reservations"
     },
     {
+      "method": "GET",
+      "path": "pms"
+    },
+    {
       "method": "POST",
       "path": "pos/stripe/webhook"
     },

@@ -31,7 +31,9 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       holdingPrefixes: string[];
       holdingPaths: Array<{ method: string; path: string }>;
     };
-    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms')).toBe(false);
+    expect(gateway.holdingPaths.some((entry) => entry.method === 'GET' && entry.path === 'pms')).toBe(true);
+    expect(gateway.holdingPaths.some((entry) => entry.method === 'POST' && entry.path === 'pms')).toBe(false);
+    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms/cashier')).toBe(false);
     expect(gateway.holdingPrefixes).not.toContain('pms');
     expect(gateway.holdingPrefixes).toContain('pms/reports');
   });
