@@ -142,17 +142,75 @@ if (!existsSync(dispatchBin) || !statSync(dispatchBin).isFile() || (statSync(dis
 }
 env.ERPX_LEGAL_DESTRUCTION_RUNTIME_CONFIG = legalConfigPath;
 env.ERPX_LEGAL_DESTRUCTION_DISPATCH_BIN = dispatchBin;
-async function run(args: string[]) {
-  const child = Bun.spawn(args, { cwd: root, env, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
+async function run(args: string[], extra?: Record<string, string>) {
+  const child = Bun.spawn(args, { cwd: root, env: extra ? { ...env, ...extra } : env, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
   if (await child.exited !== 0) throw new Error('BOOTSTRAP_STEP_FAILED');
 }
-if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
-else {
-  await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
-  for (const step of ['local', 'identity', 'commerce', 'staff']) await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', step]);
+const pdaPort = 44817;
+const pdaHosts: Record<string, string> = { h001: 'acme.erpx.localhost:3443', h002: 'northstar.erpx.localhost:3443', h003: 'erpx-internal.erpx.localhost:3443' };
+const pdaSlugs: Record<string, string> = { h001: 'acme', h002: 'northstar', h003: 'erpx' };
+function pdaDatabase(binding: string, jobs: boolean) {
+  if (nativeState) {
+    const entry = nativeState.entries.find(candidate => candidate.binding === binding);
+    if (!entry) throw new Error('BOOTSTRAP_PDA_CONFIG_INVALID');
+    const url = new URL(`postgresql://erpx_test_admin@127.0.0.1:5432/${entry.newName}`); url.password = nativeState.password;
+    return { url: url.href, leaseToken: entry.token };
+  }
+  const manifest = JSON.parse(readFileSync(`${config}/${jobs ? 'databases-jobs.json' : 'databases.json'}`, 'utf8')) as { databases: Record<string, string> };
+  const url = manifest.databases[binding];
+  if (!url) throw new Error('BOOTSTRAP_PDA_CONFIG_INVALID');
+  return { url, direct: true };
 }
-await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-finance']);
-await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-pos']);
+const pdaHoldings = ['h001', 'h002', 'h003'].map(id => {
+  const binding = id.toUpperCase();
+  return { holdingId: id, slug: pdaSlugs[id]!, host: pdaHosts[id]!, writeBinding: `${binding}_DB`, readBinding: `${binding}_READ_DB`, filesBinding: `${binding}_FILES`, database: pdaDatabase(`${binding}_DB`, false), readDatabase: pdaDatabase(`${binding}_READ_DB`, false), projectionDatabase: pdaDatabase(`${binding}_READ_DB`, true) };
+});
+const pdaConfigPath = `${config}/bootstrap-pda.json`;
+writeFileSync(pdaConfigPath, `${JSON.stringify({ version: 1, mode: 'development', transport: 'direct-loopback', listen: `127.0.0.1:${pdaPort}`, accountHost: 'account.erpx.localhost:3443', requireEmailVerification: true, passwordWorkers: 2, maximumRequests: 16, requestTimeoutMs: 5000, control: pdaDatabase('CONTROL_DB', false), controlRead: pdaDatabase('CONTROL_READ_DB', false), holdings: pdaHoldings, accountBootstrap: true })}\n`, { mode: 0o600 });
+chmodSync(pdaConfigPath, 0o600);
+const ownerWriteConfig = (holdingId: string, slug: string) => JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, holdingSlug: slug, holdingId, origin: `https://${pdaHosts[holdingId]}`, timeoutMs: 15000 });
+async function pdaAnswers() {
+  try { await fetch(`http://127.0.0.1:${pdaPort}/api/health`, { signal: AbortSignal.timeout(1500) }); return true; } catch { return false; }
+}
+if (await pdaAnswers()) throw new Error('BOOTSTRAP_PDA_PORT_OCCUPIED');
+let pda: ReturnType<typeof Bun.spawn>;
+try { pda = Bun.spawn([dispatchBin, 'private-api', '--development-config', pdaConfigPath], { env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/root' }, stdout: 'ignore', stderr: 'inherit', stdin: 'ignore' }); }
+catch { throw new Error('BOOTSTRAP_PDA_SPAWN_FAILED'); }
+let pdaExited = false;
+void pda.exited.then(() => { pdaExited = true; });
+async function stopPda() {
+  if (!pdaExited) {
+    try { process.kill(pda.pid, 'SIGTERM'); } catch { /* already exited */ }
+    let gone = await Promise.race([pda.exited.then(() => true), Bun.sleep(10_000).then(() => false)]);
+    if (!gone) {
+      try { process.kill(pda.pid, 'SIGKILL'); } catch { /* already exited */ }
+      gone = await Promise.race([pda.exited.then(() => true), Bun.sleep(10_000).then(() => false)]);
+      if (!gone) throw new Error('BOOTSTRAP_PDA_TERMINATION_FAILED');
+    }
+  }
+  await pda.exited;
+  if (existsSync(pdaConfigPath)) unlinkSync(pdaConfigPath);
+}
+try {
+  const pdaDeadline = Date.now() + 30_000;
+  let pdaReady = false;
+  while (Date.now() < pdaDeadline) {
+    if (pdaExited) throw new Error('BOOTSTRAP_PDA_EARLY_EXIT');
+    if (await pdaAnswers()) { pdaReady = true; break; }
+    await Bun.sleep(250);
+  }
+  if (!pdaReady) throw new Error('BOOTSTRAP_PDA_READY_TIMEOUT');
+  env.ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG = ownerWriteConfig('h001', 'acme');
+  if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
+  else {
+    await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
+    await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'local'], { ERPX_SEED_HOLDING: 'h001', ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG: ownerWriteConfig('h001', 'acme') });
+    await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'local'], { ERPX_SEED_HOLDING: 'h002', ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG: ownerWriteConfig('h002', 'northstar') });
+    for (const step of ['identity', 'commerce', 'staff']) await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', step]);
+  }
+  await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-finance']);
+  await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-pos']);
+} finally { await stopPda(); }
 // await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-work-routines']);
 // await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-assets']);
 // await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-assets-preventive']);
