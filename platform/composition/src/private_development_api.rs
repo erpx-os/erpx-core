@@ -18481,7 +18481,7 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !people_access_targets.is_empty() {
             router = router.merge(
-                erpx_people_payroll_server::public::native_r3_people_access::router(
+                erpx_people_payroll_server::public::native_r3_people_access::router_without_base(
                     people_access_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,

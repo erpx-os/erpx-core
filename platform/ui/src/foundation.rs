@@ -9,6 +9,8 @@ const DRAWER_CANCEL_ID: &str = "fx-drawer-cancel";
 const DRAWER_DONE_ID: &str = "fx-drawer-complete";
 const DRAWER_RETRY_ID: &str = "fx-drawer-retry";
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired. Sign in again, then try again.";
+const STALE_CHOICE_TEXT: &str = "Your start page changed elsewhere. Showing the latest saved choice — review it, then save again.";
+const SAVED_CHOICE_TEXT: &str = "Start page saved.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -84,6 +86,48 @@ fn is_expiry_message(message: &str) -> bool {
 
 fn is_origin_error(message: &str) -> bool {
     message.contains("ORIGIN_FORBIDDEN") || message.contains("http 403")
+}
+
+fn is_conflict_message(message: &str) -> bool {
+    message.contains("http 409")
+}
+
+fn visible_sections(
+    work: Option<&erpx_client::WorkContext>,
+) -> Vec<erpx_client::Section> {
+    let Some(work) = work.filter(|work| work.valid()) else {
+        return Vec::new();
+    };
+    work.sections()
+        .iter()
+        .filter(|section| {
+            section
+                .permission()
+                .is_none_or(|permission| work.permissions().contains(&permission.to_owned()))
+        })
+        .cloned()
+        .collect()
+}
+
+fn ordered_sections(
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> Vec<erpx_client::Section> {
+    let mut sections = visible_sections(work);
+    let Some(choice) = preference.and_then(|saved| saved.section_id()) else {
+        return sections;
+    };
+    if let Some(index) = sections.iter().position(|section| section.id() == choice) {
+        let chosen = sections.remove(index);
+        sections.insert(0, chosen);
+    }
+    sections
+}
+
+fn load_preference<P: erpx_client::InboxPort>(inbox: &mut erpx_client::Inbox<P>, tiles_on: bool) {
+    if tiles_on {
+        let _ = inbox.fetch_preference();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +237,7 @@ fn filter_from(value: &str) -> Filter {
 struct UrlQuery {
     filter: Filter,
     q: String,
+    tiles: bool,
 }
 
 fn decode_part(value: &str) -> String {
@@ -251,9 +296,11 @@ fn parse_query(search: &str) -> UrlQuery {
     let mut query = UrlQuery {
         filter: Filter::Open,
         q: String::new(),
+        tiles: false,
     };
     let mut seen_filter = false;
     let mut seen_q = false;
+    let mut seen_tiles = false;
     for pair in search.trim_start_matches('?').split('&') {
         if pair.is_empty() {
             continue;
@@ -271,19 +318,26 @@ fn parse_query(search: &str) -> UrlQuery {
                 seen_q = true;
                 query.q = decode_part(value);
             }
+            "tiles" if !seen_tiles => {
+                seen_tiles = true;
+                query.tiles = decode_part(value) == "1";
+            }
             _ => {}
         }
     }
     query
 }
 
-fn build_query(filter: Filter, q: &str) -> String {
+fn build_query(filter: Filter, q: &str, tiles: bool) -> String {
     let mut parts = Vec::new();
     if filter != Filter::Open {
         parts.push(format!("filter={}", filter_name(filter)));
     }
     if !q.is_empty() {
         parts.push(format!("q={}", encode_part(q)));
+    }
+    if tiles {
+        parts.push("tiles=1".to_owned());
     }
     if parts.is_empty() {
         String::new()
@@ -292,8 +346,8 @@ fn build_query(filter: Filter, q: &str) -> String {
     }
 }
 
-fn needs_replace(current: &str, filter: Filter, q: &str) -> Option<String> {
-    let next = build_query(filter, q);
+fn needs_replace(current: &str, filter: Filter, q: &str, tiles: bool) -> Option<String> {
+    let next = build_query(filter, q, tiles);
     (next != current).then_some(next)
 }
 
@@ -488,6 +542,46 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
     }
 }
 
+fn save_choice<P: erpx_client::InboxPort + 'static>(
+    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+    mut draft: Signal<Option<String>>,
+    mut message: Signal<Option<String>>,
+) {
+    let choice = draft.read().clone();
+    let expected = state
+        .read()
+        .0
+        .preference()
+        .map(|saved| saved.revision())
+        .unwrap_or(0);
+    let result = state
+        .write()
+        .0
+        .save_preference(choice.as_deref(), expected);
+    match result {
+        Ok(saved) => {
+            draft.set(saved.section_id().map(str::to_owned));
+            message.set(Some(SAVED_CHOICE_TEXT.to_owned()));
+        }
+        Err(text) => {
+            if is_conflict_message(&text) {
+                draft.set(
+                    state
+                        .read()
+                        .0
+                        .preference()
+                        .and_then(|saved| saved.section_id().map(str::to_owned)),
+                );
+                message.set(Some(STALE_CHOICE_TEXT.to_owned()));
+            } else if is_expiry_message(&text) || state.read().0.session_expired() {
+                message.set(Some(SIGN_IN_TEXT.to_owned()));
+            } else {
+                message.set(Some(text));
+            }
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 struct Live;
 
@@ -615,12 +709,13 @@ fn url_search() -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn reflect_url(filter: Filter, query: &str) {
+fn reflect_url(filter: Filter, query: &str, tiles: bool) {
     let Some(window) = web_sys::window() else {
         return;
     };
     let location = window.location();
-    let Some(search) = needs_replace(&location.search().unwrap_or_default(), filter, query)
+    let Some(search) =
+        needs_replace(&location.search().unwrap_or_default(), filter, query, tiles)
     else {
         return;
     };
@@ -634,8 +729,8 @@ fn reflect_url(filter: Filter, query: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn reflect_url(filter: Filter, query: &str) {
-    let _ = needs_replace("", filter, query);
+fn reflect_url(filter: Filter, query: &str, tiles: bool) {
+    let _ = needs_replace("", filter, query, tiles);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1204,7 +1299,10 @@ fn live_inbox() -> (
     }
     let _ = http.fetch_work_context();
     let error = http.refresh().err().map(|error| error.to_string());
-    (erpx_client::Inbox::new(http), error, slug)
+    let tiles_on = parse_query(&url_search()).tiles;
+    let mut wrapped = erpx_client::Inbox::new(http);
+    load_preference(&mut wrapped, tiles_on);
+    (wrapped, error, slug)
 }
 
 #[component]
@@ -1219,6 +1317,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let UrlQuery {
         filter: initial_filter,
         q: initial_q,
+        tiles: tiles_on,
     } = parse_query(&url_search());
     let mut selected = use_signal(|| None::<u64>);
     let mut filter = use_signal(|| initial_filter);
@@ -1229,8 +1328,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut drawer_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
+    let mut draft = use_signal(|| {
+        state
+            .read()
+            .0
+            .preference()
+            .and_then(|saved| saved.section_id().map(str::to_owned))
+    });
+    let choice_message = use_signal(|| None::<String>);
     use_effect(move || {
-        reflect_url(*filter.read(), &query.read().clone());
+        reflect_url(*filter.read(), &query.read().clone(), tiles_on);
     });
 
     let pending_ids = state.read().0.pending_completions();
@@ -1252,6 +1359,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             .is_some_and(is_expiry_message);
     let work = state.read().0.work_context().cloned();
     let tiles = area_tiles(work.as_ref());
+    let held_preference = state.read().0.preference().cloned();
+    let sections = if tiles_on {
+        ordered_sections(work.as_ref(), held_preference.as_ref())
+    } else {
+        Vec::new()
+    };
+    let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
         .read()
@@ -1387,6 +1501,59 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             span { class: "fx-tile-caption", "{tile.caption()}" }
                             span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
                         }
+                    }
+                }
+            }
+            if tiles_on {
+                section { class: "fx-tiles", aria_label: "Start page sections",
+                    for section in sections.clone() {
+                        div {
+                            key: "{section.id()}",
+                            class: "fx-tile",
+                            style: "cursor: default;",
+                            span { class: "fx-tile-label", "{section.label()}" }
+                            span { class: "fx-tile-caption", "{section.id()}" }
+                            span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
+                        }
+                    }
+                }
+                fieldset { class: "fx-choice",
+                    legend { "Start page" }
+                    label {
+                        input {
+                            r#type: "radio",
+                            name: "fx-start-section",
+                            value: "",
+                            checked: draft_choice.is_none(),
+                            onchange: move |evt| {
+                                let value = evt.value();
+                                draft.set(if value.is_empty() { None } else { Some(value) });
+                            },
+                        }
+                        " None"
+                    }
+                    for section in sections.clone() {
+                        label { key: "{section.id()}",
+                            input {
+                                r#type: "radio",
+                                name: "fx-start-section",
+                                value: "{section.id()}",
+                                checked: draft_choice.as_deref() == Some(section.id()),
+                                onchange: move |evt| {
+                                    let value = evt.value();
+                                    draft.set(if value.is_empty() { None } else { Some(value) });
+                                },
+                            }
+                            " {section.label()}"
+                        }
+                    }
+                    button {
+                        class: "fx-btn",
+                        onclick: move |_| save_choice(state, draft, choice_message),
+                        "Save start page"
+                    }
+                    if let Some(text) = choice_message.read().clone() {
+                        p { class: "fx-notice", role: "status", aria_live: "polite", "{text}" }
                     }
                 }
             }
@@ -1773,6 +1940,33 @@ mod tests {
         )
     }
 
+    fn sections_work() -> erpx_client::WorkContext {
+        erpx_client::WorkContext::new(
+            true,
+            vec![
+                "payroll.read".to_owned(),
+                "records.read".to_owned(),
+                "finance.read".to_owned(),
+            ],
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            None,
+            None,
+            Some(1893456000),
+        )
+        .with_sections(vec![
+            erpx_client::Section::new("payroll", "Payroll", Some("payroll.read".to_owned())),
+            erpx_client::Section::new("records", "Records", Some("records.read".to_owned())),
+            erpx_client::Section::new("finance", "Finance", Some("finance.read".to_owned())),
+            erpx_client::Section::new("admin", "Admin", Some("admin.read".to_owned())),
+            erpx_client::Section::new("home", "Home", None),
+        ])
+    }
+
+    fn section_ids(sections: &[erpx_client::Section]) -> Vec<String> {
+        sections.iter().map(|section| section.id().to_owned()).collect()
+    }
+
     #[test]
     fn area_tiles_group_effective_permissions_and_hide_denied_areas() {
         let work = work_context(
@@ -1842,6 +2036,57 @@ mod tests {
             "http 403 ORIGIN_FORBIDDEN: Use the application origin."
         ));
         assert!(!is_origin_error("transport: connection refused"));
+    }
+
+    #[test]
+    fn ordered_sections_put_the_saved_choice_first_and_hide_denied_sections() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+
+        let ordered = ordered_sections(Some(&work), Some(&saved));
+
+        assert_eq!(
+            section_ids(&ordered),
+            vec!["finance", "payroll", "records", "home"]
+        );
+    }
+
+    #[test]
+    fn ordered_sections_keep_context_order_without_a_permitted_choice() {
+        let work = sections_work();
+        let context_order = vec!["payroll", "records", "finance", "home"];
+
+        assert_eq!(section_ids(&ordered_sections(Some(&work), None)), context_order);
+        let absent = erpx_client::Preference::new(None, 2);
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), Some(&absent))),
+            context_order
+        );
+        let denied = erpx_client::Preference::new(Some("admin".to_owned()), 2);
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), Some(&denied))),
+            context_order
+        );
+        let unknown = erpx_client::Preference::new(Some("gone".to_owned()), 2);
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), Some(&unknown))),
+            context_order
+        );
+    }
+
+    #[test]
+    fn ordered_sections_are_empty_without_a_valid_work_context() {
+        let invalid = work_context(false, &["finance.read"]);
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 1);
+
+        assert!(ordered_sections(None, Some(&saved)).is_empty());
+        assert!(ordered_sections(Some(&invalid), Some(&saved)).is_empty());
+        assert!(is_conflict_message(
+            "http 409 WORKSPACE_PREFERENCE_CHANGED: Review your current workspace preference."
+        ));
+        assert!(!is_conflict_message(
+            "http 401 UNAUTHENTICATED: Sign in to continue."
+        ));
     }
 
     #[test]
@@ -2278,6 +2523,7 @@ mod tests {
     struct Mock {
         get: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
         post: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
+        calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     }
 
     impl Mock {
@@ -2288,6 +2534,7 @@ mod tests {
             Self {
                 get: std::cell::RefCell::new(get),
                 post: std::cell::RefCell::new(post),
+                calls: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             }
         }
     }
@@ -2301,6 +2548,7 @@ mod tests {
             if url.ends_with("/api/health") {
                 return ok(HEALTH_OK);
             }
+            self.calls.borrow_mut().push(format!("GET {url}"));
             let mut queue = self.get.borrow_mut();
             if queue.is_empty() {
                 return Err("no canned GET response".into());
@@ -2310,10 +2558,11 @@ mod tests {
 
         fn post(
             &self,
-            _url: &str,
+            url: &str,
             _headers: &[(String, String)],
             _body: &str,
         ) -> Result<erpx_client::TransportResponse, String> {
+            self.calls.borrow_mut().push(format!("POST {url}"));
             let mut queue = self.post.borrow_mut();
             if queue.is_empty() {
                 return Err("no canned POST response".into());
@@ -2345,6 +2594,92 @@ mod tests {
         );
         let _ = http.refresh();
         erpx_client::Inbox::new(http)
+    }
+
+    #[test]
+    fn load_preference_without_the_tiles_flag_makes_no_extra_request() {
+        let mock = Mock::new(vec![ok(PAGE)], vec![]);
+        let calls = mock.calls.clone();
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            mock,
+        );
+        let _ = http.refresh();
+        let mut inbox = erpx_client::Inbox::new(http);
+        calls.borrow_mut().clear();
+
+        load_preference(&mut inbox, false);
+
+        assert!(calls.borrow().is_empty());
+        assert_eq!(inbox.preference(), None);
+    }
+
+    #[test]
+    fn load_preference_with_the_tiles_flag_fetches_the_saved_choice() {
+        let mock = Mock::new(
+            vec![
+                ok(PAGE),
+                ok(r#"{"data":{"sectionId":"finance","revision":3}}"#),
+            ],
+            vec![],
+        );
+        let calls = mock.calls.clone();
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            mock,
+        );
+        let _ = http.refresh();
+        let mut inbox = erpx_client::Inbox::new(http);
+
+        load_preference(&mut inbox, true);
+
+        assert_eq!(
+            inbox.preference(),
+            Some(&erpx_client::Preference::new(Some("finance".to_owned()), 3))
+        );
+        assert_eq!(
+            calls.borrow().iter().filter(|call| call.contains("workspace-preference")).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn saving_a_choice_updates_the_held_revision_and_the_section_order() {
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(
+                vec![
+                    ok(PAGE),
+                    ok(context_body),
+                    ok(r#"{"data":{"sectionId":null,"revision":1}}"#),
+                ],
+                vec![ok(r#"{"data":{"sectionId":"finance","revision":2}}"#)],
+            ),
+        );
+        let _ = http.refresh();
+        let _ = http.fetch_work_context();
+        let mut inbox = erpx_client::Inbox::new(http);
+        inbox.fetch_preference().unwrap();
+        let work = inbox.work_context().cloned().unwrap();
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), inbox.preference())),
+            vec!["payroll", "finance"]
+        );
+
+        let saved = inbox.save_preference(Some("finance"), 1).unwrap();
+
+        assert_eq!(saved.revision(), 2);
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), inbox.preference())),
+            vec!["finance", "payroll"]
+        );
     }
 
     #[test]
@@ -2545,6 +2880,7 @@ mod tests {
             UrlQuery {
                 filter: Filter::All,
                 q: "invoice".to_owned(),
+                tiles: false,
             }
         );
         assert_eq!(
@@ -2552,6 +2888,7 @@ mod tests {
             UrlQuery {
                 filter: Filter::Done,
                 q: "payroll".to_owned(),
+                tiles: false,
             }
         );
         assert_eq!(
@@ -2559,8 +2896,20 @@ mod tests {
             UrlQuery {
                 filter: Filter::All,
                 q: "one".to_owned(),
+                tiles: false,
             }
         );
+    }
+
+    #[test]
+    fn parse_query_reads_the_tiles_flag_only_for_value_one() {
+        assert!(parse_query("?tiles=1").tiles);
+        assert!(parse_query("?filter=all&tiles=1&q=x").tiles);
+        assert!(!parse_query("?tiles=0").tiles);
+        assert!(!parse_query("?tiles=true").tiles);
+        assert!(!parse_query("?tiles").tiles);
+        assert!(!parse_query("").tiles);
+        assert!(parse_query("?tiles=1&tiles=0").tiles);
     }
 
     #[test]
@@ -2586,14 +2935,22 @@ mod tests {
 
     #[test]
     fn build_query_omits_the_defaults_and_encodes_the_search() {
-        assert_eq!(build_query(Filter::Open, ""), "");
-        assert_eq!(build_query(Filter::All, ""), "?filter=all");
-        assert_eq!(build_query(Filter::Done, ""), "?filter=done");
-        assert_eq!(build_query(Filter::Open, "x y"), "?q=x%20y");
-        assert_eq!(build_query(Filter::All, "a&b=c"), "?filter=all&q=a%26b%3Dc");
+        assert_eq!(build_query(Filter::Open, "", false), "");
+        assert_eq!(build_query(Filter::All, "", false), "?filter=all");
+        assert_eq!(build_query(Filter::Done, "", false), "?filter=done");
+        assert_eq!(build_query(Filter::Open, "x y", false), "?q=x%20y");
         assert_eq!(
-            build_query(Filter::Open, "สวัสดี"),
+            build_query(Filter::All, "a&b=c", false),
+            "?filter=all&q=a%26b%3Dc"
+        );
+        assert_eq!(
+            build_query(Filter::Open, "สวัสดี", false),
             "?q=%E0%B8%AA%E0%B8%A7%E0%B8%B1%E0%B8%AA%E0%B8%94%E0%B8%B5"
+        );
+        assert_eq!(build_query(Filter::Open, "", true), "?tiles=1");
+        assert_eq!(
+            build_query(Filter::All, "x y", true),
+            "?filter=all&q=x%20y&tiles=1"
         );
     }
 
@@ -2606,25 +2963,42 @@ mod tests {
             (Filter::Open, "สวัสดี"),
         ] {
             assert_eq!(
-                parse_query(&build_query(filter, q)),
+                parse_query(&build_query(filter, q, false)),
                 UrlQuery {
                     filter,
                     q: q.to_owned(),
+                    tiles: false,
                 }
             );
         }
+        assert_eq!(
+            parse_query(&build_query(Filter::All, "invoice", true)),
+            UrlQuery {
+                filter: Filter::All,
+                q: "invoice".to_owned(),
+                tiles: true,
+            }
+        );
     }
 
     #[test]
     fn needs_replace_is_none_when_the_url_already_matches() {
-        assert_eq!(needs_replace("", Filter::Open, ""), None);
-        assert_eq!(needs_replace("?filter=all", Filter::All, ""), None);
-        assert_eq!(needs_replace("?q=x%20y", Filter::Open, "x y"), None);
+        assert_eq!(needs_replace("", Filter::Open, "", false), None);
+        assert_eq!(needs_replace("?filter=all", Filter::All, "", false), None);
+        assert_eq!(needs_replace("?q=x%20y", Filter::Open, "x y", false), None);
+        assert_eq!(needs_replace("?tiles=1", Filter::Open, "", true), None);
         assert_eq!(
-            needs_replace("", Filter::All, ""),
+            needs_replace("", Filter::All, "", false),
             Some("?filter=all".to_owned())
         );
-        assert_eq!(needs_replace("?filter=open", Filter::Open, ""), Some(String::new()));
+        assert_eq!(
+            needs_replace("?filter=open", Filter::Open, "", false),
+            Some(String::new())
+        );
+        assert_eq!(
+            needs_replace("", Filter::Open, "", true),
+            Some("?tiles=1".to_owned())
+        );
     }
 
     #[test]

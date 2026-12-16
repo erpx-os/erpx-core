@@ -52,7 +52,7 @@ If Compose cannot find a service, compare context, project key and checkout root
 
 | File | Role |
 | --- | --- |
-| `Dockerfile` | Pinned Rust base plus six system packages, rustfmt, Clippy, and sccache |
+| `Dockerfile` | Pinned Rust base plus six system packages, rustfmt, Clippy, sccache, the dev-scripts layer (Node.js, Bun, Python 3 with pip), and the web layer (wasm32 target, Dioxus CLI) |
 | `compose.yaml` | One `workspace` service, bind-mounted checkout, four segregated cache volumes |
 | `devcontainer.json` | VS Code Dev Containers entry point referencing `compose.yaml` |
 
@@ -66,8 +66,13 @@ Base image: `rust:1.99.1-trixie` at digest `sha256:09027f873d45b8ecd1dc86f1fa13b
 | `ca-certificates` | TLS trust for Cargo registry and Git fetches |
 | `git` | Git sources and checkout operations |
 | `sccache` | Required by `.cargo/config.toml` (`rustc-wrapper = "sccache"`); without it every Cargo invocation in the workspace fails |
+| `python3`, `python3-pip`, `python3-venv` | Python 3.13 for `scripts/docs` tooling; pip plus venv support (the base image's Python has neither) |
+| Node.js 26.11.1 (`node` binary, digest-pinned `node:26.11.1-trixie` stage) | Dev scripts; hosted Node range is 26.11.1, and the build asserts `node --version` = v26.11.1 |
+| Bun 1.4.3 (`bun`/`bunx`, digest-pinned `oven/bun:1.4.3-debian` stage) | Dev scripts and JS tooling; the build asserts `bun --version` = 1.4.3 |
+| `wasm32-unknown-unknown` target (rustup, toolchain 1.99.1) | Web/WASM builds with `dx` |
+| Dioxus CLI 0.8.0-alpha.4 (`dx`, checksum-verified upstream release binary per architecture) | Web builds; prints `dioxus 0.8.0-alpha.4 (d1d8839)`, matching the host `dx` |
 
-The Rust image does not provision a dedicated Python toolchain. Other exclusions include Node.js, Bun, Tesseract, Poppler, libheif, image libraries, and the libvips source provisioning under `/opt/erpx-vips`. Also excluded: WASM target, Dioxus CLI, PostgreSQL, scanner, mailbox, and HTTPS services. Per `architecture.md`, the web layer (WASM target, Dioxus CLI) and database services are separate sets enabled per job, not part of the Rust base. Consequence: crates that probe the provisioned libvips 8.18.7, notably the files server through the `libvips` workspace dependency, do not build in this variant. Scope builds accordingly (see Measurement) or add the required shared file tooling to the Foundation workspace. No project source, cache, or host `target/` is baked into image layers; the Dockerfile copies nothing.
+This variant now provisions Python 3 with pip and venv, Node.js 26.11.1, Bun 1.4.3, the `wasm32-unknown-unknown` target, and the Dioxus CLI. Still excluded: Tesseract, Poppler, libheif, image libraries, the libvips source provisioning under `/opt/erpx-vips`, PostgreSQL, scanner, mailbox, and HTTPS services. The libvips crate (`libvips = "=2.3.0"` in the workspace) is not satisfiable from Debian trixie apt packages: the trixie candidate is `libvips-dev` 8.16.1-1+deb13u2, while `modules/files/server/build.rs` probes pkg-config with `atleast_version("8.18.7")` and the preview runtime gates in `modules/files/server/src/adapters/preview_process.rs` and `modules/files/server/src/adapters/attachments/preview.ts` require the exact version string `8.18.7`. Apt libvips therefore fails the files server build outright; the qualified source provisioning at `/opt/erpx-vips` (8.18.7, as in the default `.devcontainer/` variant) remains the path for that crate, so preview-provider builds stay out of scope for this variant. No project source, cache, or host `target/` is baked into image layers; the only copied files are the `node` and `bun` binaries from their digest-pinned stage images.
 
 ## Toolchain source of truth
 
@@ -140,7 +145,7 @@ Recorded 2026-12-16 at SHA `c0d31e4e21` on macOS 27.2.1 (Apple M3 Max), Colima p
 
 ## Limits
 
-The Compose build and targeted tests passed on Linux ARM64 under Colima on macOS from a clean separate checkout. See the [P03 record](../../docs/status/foundation/delivery/p03.md) for measurements. VS Code Dev Containers attach remains unverified (the extension is not installed on this host), as do native AMD64 timings and WSL 2. Full-workspace builds that need libvips, Node/Bun, or the bundled services require the default `.devcontainer/` variant. Reopening with caches disabled must still build from source; if it does not, that failure is the finding to report, not a reason to restore stale output as evidence.
+The Compose build and targeted tests passed on Linux ARM64 under Colima on macOS from a clean separate checkout. See the [P03 record](../../docs/status/foundation/delivery/p03.md) for measurements. VS Code Dev Containers attach remains unverified (the extension is not installed on this host), as do native AMD64 timings and WSL 2. Full-workspace builds that need libvips or the bundled services require the default `.devcontainer/` variant. Reopening with caches disabled must still build from source; if it does not, that failure is the finding to report, not a reason to restore stale output as evidence.
 
 ## AMD64 addendum (2026-12-16, QEMU-emulated on an ARM64 host)
 

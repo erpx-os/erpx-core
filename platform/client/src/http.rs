@@ -1,6 +1,8 @@
 use std::fmt;
 
-use crate::{Context, Counts, HEADER_NAMES, InboxPort, Item, WorkContext};
+use crate::{
+    Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, WorkContext,
+};
 
 pub struct TransportResponse {
     pub status: u16,
@@ -163,6 +165,7 @@ pub struct HttpInbox<T: Transport> {
     context: Option<Context>,
     work_context: Option<WorkContext>,
     work_error: Option<String>,
+    preference: Option<Preference>,
     transport: T,
     items: Vec<Item>,
     wire_ids: Vec<String>,
@@ -189,6 +192,7 @@ impl<T: Transport> HttpInbox<T> {
             context: None,
             work_context: None,
             work_error: None,
+            preference: None,
             transport,
             items: Vec::new(),
             wire_ids: Vec::new(),
@@ -282,6 +286,76 @@ impl<T: Transport> HttpInbox<T> {
                 }
             }
             Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    fn preference_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/workspace-preference",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    pub fn preference(&self) -> Option<&Preference> {
+        self.preference.as_ref()
+    }
+
+    pub fn fetch_preference(&mut self) -> Result<Option<Preference>, HttpError> {
+        if self.slug.is_empty() {
+            return Err(HttpError::Invalid("holding slug is required".into()));
+        }
+        let response = self
+            .transport
+            .get(&self.preference_url(), &self.send_headers(&[]))
+            .map_err(HttpError::Transport)?;
+        match ensure_ok(&response) {
+            Ok(()) => {
+                let parsed = parse_preference(&response.body)?;
+                self.preference = Some(parsed.clone());
+                Ok(Some(parsed))
+            }
+            Err(HttpError::Status { status: 404, .. }) => {
+                self.preference = None;
+                Ok(None)
+            }
+            Err(error) => {
+                self.note(&error);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn save_preference(
+        &mut self,
+        section_id: Option<&str>,
+        expected_revision: u64,
+    ) -> Result<Preference, HttpError> {
+        if self.slug.is_empty() {
+            return Err(HttpError::Invalid("holding slug is required".into()));
+        }
+        let section = section_id.map(quoted).unwrap_or_else(|| "null".to_owned());
+        let body = format!("{{\"sectionId\":{section},\"expectedRevision\":{expected_revision}}}");
+        let extra = vec![("content-type".to_owned(), "application/json".to_owned())];
+        let response = self
+            .transport
+            .post(&self.preference_url(), &self.send_headers(&extra), &body)
+            .map_err(HttpError::Transport)?;
+        match ensure_ok(&response) {
+            Ok(()) => {
+                let parsed = parse_preference(&response.body)?;
+                self.preference = Some(parsed.clone());
+                self.expired = false;
+                Ok(parsed)
+            }
+            Err(error @ HttpError::Status { status: 409, .. }) => {
+                let _ = self.fetch_preference();
+                Err(error)
+            }
+            Err(error) => {
+                self.note(&error);
+                Err(error)
+            }
         }
     }
 
@@ -625,6 +699,23 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
             .map_err(|error| error.to_string())
     }
 
+    fn preference(&self) -> Option<&Preference> {
+        HttpInbox::preference(self)
+    }
+
+    fn fetch_preference(&mut self) -> Result<Option<Preference>, String> {
+        HttpInbox::fetch_preference(self).map_err(|error| error.to_string())
+    }
+
+    fn save_preference(
+        &mut self,
+        section_id: Option<&str>,
+        expected_revision: u64,
+    ) -> Result<Preference, String> {
+        HttpInbox::save_preference(self, section_id, expected_revision)
+            .map_err(|error| error.to_string())
+    }
+
     fn complete(&mut self, id: u64) -> Result<(), String> {
         let index = self
             .items
@@ -939,6 +1030,11 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
         }
         _ => None,
     };
+    let sections = parse_sections(
+        presentation
+            .and_then(|value| value.get("sections"))
+            .or_else(|| data.get("sections")),
+    );
     let work = WorkContext::new(
         valid,
         permissions,
@@ -947,8 +1043,83 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
         branch_slug,
         department_slug,
         expires_at,
-    );
+    )
+    .with_sections(sections);
     Ok((work, context))
+}
+
+fn parse_sections(value: Option<&Json>) -> Vec<Section> {
+    let Some(entries) = value.and_then(Json::as_arr) else {
+        return Vec::new();
+    };
+    let mut sections = Vec::new();
+    for entry in entries {
+        if let Some(id) = entry.as_str() {
+            if !id.is_empty() {
+                sections.push(Section::new(id, id, None));
+            }
+            continue;
+        }
+        let Some(id) = entry.get("id").and_then(Json::as_str) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let label = entry
+            .get("label")
+            .and_then(Json::as_str)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id)
+            .to_owned();
+        let permission = entry
+            .get("permission")
+            .and_then(Json::as_str)
+            .filter(|permission| !permission.is_empty())
+            .map(str::to_owned);
+        sections.push(Section::new(id.to_owned(), label, permission));
+    }
+    sections
+}
+
+fn parse_preference(body: &str) -> Result<Preference, HttpError> {
+    let root = parse_json(body)?;
+    let data = root
+        .get("data")
+        .ok_or_else(|| HttpError::Malformed("missing data envelope".into()))?;
+    let revision = data
+        .get("revision")
+        .and_then(Json::as_i64)
+        .filter(|revision| *revision >= 0)
+        .ok_or_else(|| HttpError::Malformed("missing revision".into()))?;
+    let section_id = match data.get("sectionId") {
+        Some(Json::Str(value)) if !value.is_empty() => Some(value.clone()),
+        Some(Json::Null) | None => None,
+        _ => {
+            return Err(HttpError::Malformed(
+                "invalid sectionId".to_owned(),
+            ))
+        }
+    };
+    Ok(Preference::new(section_id, revision as u64))
+}
+
+fn quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn parse_page(body: &str) -> Result<WirePage, HttpError> {

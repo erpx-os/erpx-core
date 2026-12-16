@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
 use erpx_client::{
-    ClientProbe, Context, Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse,
-    WorkContext,
+    ClientProbe, Context, Counts, HttpError, HttpInbox, InboxPort, Preference, Section,
+    Transport, TransportResponse, WorkContext,
 };
 
 struct Call {
@@ -1058,7 +1058,7 @@ fn slugless_context_strips_stale_workspace_headers_from_the_base_list() {
     assert_eq!(context_headers(&calls[0]), stamped()[..4].to_vec());
 }
 
-const VALID_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000}}}"#;
+const VALID_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"records","label":"Records"},{"id":"finance","label":"Finance","permission":"finance.read"},{"label":"No id"},"plain"]}}}"#;
 
 const INVALID_CONTEXT: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":false,"branchSlug":"bangkok","departmentSlug":"payroll","expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":null}}"#;
 
@@ -1085,6 +1085,12 @@ fn fetch_valid_context_parses_presentation_and_stamps_following_reads() {
             Some("payroll".to_owned()),
             Some(1893456000),
         )
+        .with_sections(vec![
+            Section::new("payroll", "Payroll", Some("payroll.read".to_owned())),
+            Section::new("records", "Records", None),
+            Section::new("finance", "Finance", Some("finance.read".to_owned())),
+            Section::new("plain", "plain", None),
+        ])
     );
     assert_eq!(inbox.work_context(), Some(&work));
     assert_eq!(inbox.work_error(), None);
@@ -1557,4 +1563,135 @@ fn probe_rechecked_on_every_refresh_episode() {
     assert_eq!(inbox.transport().probes.borrow().len(), 3);
     assert_eq!(inbox.items()[0].title, "One");
     assert!(!inbox.writes_allowed());
+}
+
+const PREF_URL: &str = "https://acme.example.test/api/v1/holdings/acme/workspace-preference";
+
+#[test]
+fn fetch_preference_parses_the_saved_choice_and_stamps_context_headers() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(r#"{"data":{"sectionId":"finance","revision":3}}"#)],
+        vec![],
+    ));
+
+    let preference = inbox.fetch_preference().unwrap();
+
+    assert_eq!(
+        preference,
+        Some(Preference::new(Some("finance".to_owned()), 3))
+    );
+    assert_eq!(inbox.preference(), preference.as_ref());
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[0].url, PREF_URL);
+    assert_eq!(context_headers(&calls[0]), stamped());
+}
+
+#[test]
+fn fetch_preference_treats_an_absent_choice_as_none_never_an_error() {
+    let mut missing = inbox(Mock::new(
+        vec![status(404, "NOT_FOUND", "Not found.")],
+        vec![],
+    ));
+    assert_eq!(missing.fetch_preference(), Ok(None));
+    assert_eq!(missing.preference(), None);
+
+    let mut empty = inbox(Mock::new(
+        vec![ok(r#"{"data":{"sectionId":null,"revision":2}}"#)],
+        vec![],
+    ));
+    assert_eq!(
+        empty.fetch_preference(),
+        Ok(Some(Preference::new(None, 2)))
+    );
+    assert_eq!(
+        empty.preference(),
+        Some(&Preference::new(None, 2))
+    );
+}
+
+#[test]
+fn save_preference_posts_the_choice_with_cas_and_holds_the_new_revision() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![],
+        vec![ok(r#"{"data":{"sectionId":"finance","revision":4}}"#)],
+    ));
+
+    let saved = inbox.save_preference(Some("finance"), 3).unwrap();
+
+    assert_eq!(saved, Preference::new(Some("finance".to_owned()), 4));
+    assert_eq!(inbox.preference(), Some(&saved));
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "POST");
+    assert_eq!(calls[0].url, PREF_URL);
+    assert_eq!(
+        calls[0].body,
+        r#"{"sectionId":"finance","expectedRevision":3}"#
+    );
+    assert_eq!(context_headers(&calls[0]), stamped());
+}
+
+#[test]
+fn save_preference_none_posts_a_null_choice() {
+    let mut inbox = inbox(Mock::new(
+        vec![],
+        vec![ok(r#"{"data":{"sectionId":null,"revision":5}}"#)],
+    ));
+
+    let saved = inbox.save_preference(None, 4).unwrap();
+
+    assert_eq!(saved, Preference::new(None, 5));
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(
+        calls[0].body,
+        r#"{"sectionId":null,"expectedRevision":4}"#
+    );
+}
+
+#[test]
+fn save_preference_conflict_reloads_the_saved_preference() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(r#"{"data":{"sectionId":"inventory","revision":5}}"#)],
+        vec![status(
+            409,
+            "WORKSPACE_PREFERENCE_CHANGED",
+            "Review your current workspace preference.",
+        )],
+    ));
+
+    let error = inbox.save_preference(Some("finance"), 3).unwrap_err();
+
+    assert_eq!(
+        error,
+        HttpError::Status {
+            status: 409,
+            code: "WORKSPACE_PREFERENCE_CHANGED".to_owned(),
+            message: "Review your current workspace preference.".to_owned(),
+        }
+    );
+    assert_eq!(
+        inbox.preference(),
+        Some(&Preference::new(Some("inventory".to_owned()), 5))
+    );
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, "POST");
+    assert_eq!(calls[1].method, "GET");
+    assert_eq!(calls[1].url, PREF_URL);
+}
+
+#[test]
+fn save_preference_401_marks_the_session_expired() {
+    let mut inbox = inbox(Mock::new(
+        vec![],
+        vec![status(401, "UNAUTHENTICATED", "Sign in to continue.")],
+    ));
+
+    let error = inbox.save_preference(Some("finance"), 0).unwrap_err();
+
+    assert!(error.is_session_expired());
+    assert!(inbox.session_expired());
+    assert_eq!(inbox.preference(), None);
 }

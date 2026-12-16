@@ -77,16 +77,27 @@ let accountSso = false;
     throw new Error(`DEV_NATIVE_API_CONFIG_INVALID:${config}`);
   const fields = document as Record<string, unknown>;
   accountSso = fields.accountBootstrap === true;
-  if (!accountSso) {
+  const hasOpsCompanies =
+    Array.isArray(fields.operationsCompanies) && fields.operationsCompanies.length > 0;
+  if (!accountSso || !hasOpsCompanies) {
     const hasReadTarget = ["financeJournalReads", "fieldServiceReads"].some(
       (name) => Array.isArray(fields[name]) && (fields[name] as unknown[]).length > 0,
     );
-    if (!hasReadTarget)
+    if (!accountSso && !hasReadTarget)
       throw new Error(
         "DEV_NATIVE_API_ACCOUNT_SSO_CONFIG_REQUIRED:set accountBootstrap:true with financeJournalReads or fieldServiceReads in the development config",
       );
+    const opsCompanies = hasOpsCompanies
+      ? fields.operationsCompanies
+      : Array.isArray(fields.financeJournalReads)
+        ? fields.financeJournalReads
+        : [];
     const derived = resolve(directory, "pda-config.sso.json");
-    writeFileSync(derived, JSON.stringify({ ...fields, accountBootstrap: true }), { mode: 0o600 });
+    writeFileSync(
+      derived,
+      JSON.stringify({ ...fields, accountBootstrap: true, operationsCompanies: opsCompanies }),
+      { mode: 0o600 },
+    );
     config = derived;
     accountSso = true;
   }

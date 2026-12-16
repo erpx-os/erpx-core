@@ -152,6 +152,62 @@ impl Context {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    id: String,
+    label: String,
+    permission: Option<String>,
+}
+
+impl Section {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        permission: Option<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            permission,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn permission(&self) -> Option<&str> {
+        self.permission.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preference {
+    section_id: Option<String>,
+    revision: u64,
+}
+
+impl Preference {
+    pub fn new(section_id: Option<String>, revision: u64) -> Self {
+        Self {
+            section_id,
+            revision,
+        }
+    }
+
+    pub fn section_id(&self) -> Option<&str> {
+        self.section_id.as_deref()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkContext {
     valid: bool,
     permissions: Vec<String>,
@@ -160,6 +216,7 @@ pub struct WorkContext {
     branch_slug: Option<String>,
     department_slug: Option<String>,
     expires_at: Option<i64>,
+    sections: Vec<Section>,
 }
 
 impl WorkContext {
@@ -180,7 +237,13 @@ impl WorkContext {
             branch_slug,
             department_slug,
             expires_at,
+            sections: Vec::new(),
         }
+    }
+
+    pub fn with_sections(mut self, sections: Vec<Section>) -> Self {
+        self.sections = sections;
+        self
     }
 
     pub fn valid(&self) -> bool {
@@ -209,6 +272,10 @@ impl WorkContext {
 
     pub fn expires_at(&self) -> Option<i64> {
         self.expires_at
+    }
+
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
     }
 }
 
@@ -254,6 +321,22 @@ pub trait InboxPort {
 
     fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
         Ok(None)
+    }
+
+    fn preference(&self) -> Option<&Preference> {
+        None
+    }
+
+    fn fetch_preference(&mut self) -> Result<Option<Preference>, String> {
+        Ok(None)
+    }
+
+    fn save_preference(
+        &mut self,
+        _section_id: Option<&str>,
+        _expected_revision: u64,
+    ) -> Result<Preference, String> {
+        Err("workspace preference is not available".to_owned())
     }
 
     fn has_more(&self) -> bool {
@@ -430,11 +513,27 @@ impl<P: InboxPort> Inbox<P> {
     pub fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
         self.inner.fetch_work_context()
     }
+
+    pub fn preference(&self) -> Option<&Preference> {
+        self.inner.preference()
+    }
+
+    pub fn fetch_preference(&mut self) -> Result<Option<Preference>, String> {
+        self.inner.fetch_preference()
+    }
+
+    pub fn save_preference(
+        &mut self,
+        section_id: Option<&str>,
+        expected_revision: u64,
+    ) -> Result<Preference, String> {
+        self.inner.save_preference(section_id, expected_revision)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Context, Inbox, InboxPort, MemoryInbox, WorkContext};
+    use super::{Context, Inbox, InboxPort, MemoryInbox, Preference, Section, WorkContext};
 
     #[test]
     fn sample_has_five_pending_items() {
@@ -585,7 +684,11 @@ mod tests {
             Some("bangkok".to_owned()),
             Some("payroll".to_owned()),
             Some(1893456000),
-        );
+        )
+        .with_sections(vec![
+            Section::new("payroll", "Payroll", Some("payroll.read".to_owned())),
+            Section::new("finance", "Finance", None),
+        ]);
 
         assert!(work.valid());
         assert_eq!(work.permissions(), ["payroll.read", "records.read"]);
@@ -594,6 +697,23 @@ mod tests {
         assert_eq!(work.branch_slug(), Some("bangkok"));
         assert_eq!(work.department_slug(), Some("payroll"));
         assert_eq!(work.expires_at(), Some(1893456000));
+        assert_eq!(work.sections().len(), 2);
+        assert_eq!(work.sections()[0].id(), "payroll");
+        assert_eq!(work.sections()[0].label(), "Payroll");
+        assert_eq!(work.sections()[0].permission(), Some("payroll.read"));
+        assert_eq!(work.sections()[1].id(), "finance");
+        assert_eq!(work.sections()[1].permission(), None);
+    }
+
+    #[test]
+    fn preference_new_holds_the_choice_and_its_revision() {
+        let saved = Preference::new(Some("finance".to_owned()), 7);
+        let absent = Preference::new(None, 0);
+
+        assert_eq!(saved.section_id(), Some("finance"));
+        assert_eq!(saved.revision(), 7);
+        assert_eq!(absent.section_id(), None);
+        assert_eq!(absent.revision(), 0);
     }
 
     #[test]
