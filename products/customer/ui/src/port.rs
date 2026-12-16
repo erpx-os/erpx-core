@@ -371,9 +371,16 @@ impl<T: Transport + Send + Sync> CustomerPort for HttpCustomerPort<T> {
     fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
         Box::pin(async move {
             self.check(id, "portal document id is required")?;
-            Err(CustomerError::Unavailable(
-                "portal document record is not available".into(),
-            ))
+            let Some(reply) = self.get_opt("/customer-portal")? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let items = data
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().filter_map(doc_of).collect::<Vec<Doc>>())
+                .unwrap_or_default();
+            Ok(items.into_iter().find(|doc| doc.id == id))
         })
     }
 }

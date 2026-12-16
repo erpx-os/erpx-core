@@ -386,15 +386,52 @@ fn http_list_docs_parse_projection() {
 }
 
 #[test]
-fn http_get_doc_without_route_is_unavailable() {
-    let rec = Rec::new(200, "{}");
+fn http_get_doc_picked_returns_row() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"binding_id":"b1","binding_version":1,"order_id":"o1","number":"INV-9","kind":"invoice","state":"shared","due_date":"2026-01-15","currency":"THB","updated_at":1700000000000,"fulfillments":[],"actions":[],"sharedFiles":[{"linkId":"l1","label":"Invoice","previewAvailable":true},{"linkId":"l2","label":"Receipt","previewAvailable":true}]}]}}"#,
+    );
     let port = http(rec.clone());
-    let err = run(port.get_doc("b1")).expect_err("record route must be absent");
+    let got = run(port.get_doc("b1")).expect("doc read");
+    let doc = got.expect("some doc");
+    assert_eq!(doc.id, "b1");
+    assert_eq!(doc.number, "INV-9");
+    assert_eq!(doc.kind, "invoice");
+    assert_eq!(doc.state, "shared");
+    assert_eq!(doc.due_date, "2026-01-15");
+    assert_eq!(doc.currency, "THB");
+    assert_eq!(doc.shared_files, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-portal"
+    );
+}
+
+#[test]
+fn http_get_doc_missing_id_is_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"binding_id":"b1","number":"INV-9","kind":"invoice","state":"shared","due_date":"2026-01-15","currency":"THB","sharedFiles":[]}]}}"#,
+    );
+    let port = http(rec);
+    assert_eq!(run(port.get_doc("gone")).expect("missing read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    assert_eq!(run(port.get_doc("b1")).expect("not found read"), None);
+}
+
+#[test]
+fn http_get_doc_transport_failure_is_unavailable() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_doc("b1")).expect_err("must be unavailable");
     assert_eq!(
         err,
-        CustomerError::Unavailable("portal document record is not available".to_owned())
+        CustomerError::Unavailable("connection refused".to_owned())
     );
-    assert!(rec.calls().is_empty());
 }
 
 #[test]
