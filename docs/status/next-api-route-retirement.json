@@ -2433,6 +2433,14 @@
           ],
           "executesSql": false,
           "planOnly": true
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pms/cashier",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [

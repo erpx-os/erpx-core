@@ -357,8 +357,6 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'stay.check_in',
       'stay.check_out',
       'stay.cancel',
-      'payment.receive',
-      'payment.deposit',
       'refund.request',
       'refund.approve',
       'refund.pay',
@@ -494,8 +492,6 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'online_accounting.prepare',
       'ota.settle',
       'payment.apply_deposit',
-      'payment.deposit',
-      'payment.receive',
       'payment.request_transfer',
       'payment.cancel_transfer',
       'payment.verify_transfer',
@@ -629,5 +625,42 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(pms).toContain('std::env::var("BETTER_AUTH_SECRET")');
     expect(pms).toContain('std::env::var("RESEND_FROM")');
     expect(pms).toContain('fn refund<');
+  });
+
+  it('serves PMS staff-receipt cashier commands from the native domain and composition binds', () => {
+    const domain = read('modules/pms/server/src/domain/cashier.rs');
+    for (const marker of [
+      '"payment.receive"',
+      '"payment.deposit"',
+      'PMS_REFERENCE_REQUIRED',
+      'PMS_SHIFT_REQUIRED',
+      'PMS_REFUND_PENDING',
+      'PMS_RECEIPT_TRACE_REQUIRED',
+      'PMS_CASHIER_RECEIPT_CREDIT_REQUIRED',
+      'Allocate advance payment',
+    ])
+      expect(domain, marker).toContain(marker);
+    const http = read('modules/pms/server/src/adapters/cashier_http.rs');
+    expect(http).toContain('pub fn decode_command');
+    expect(http).toContain('pms/cashier');
+    const pms = read('platform/composition/src/pms.rs');
+    for (const marker of [
+      '"payment.receive" | "payment.deposit"',
+      'decode_cashier_command',
+      'workspace_cashier',
+      'pms_cashier_production_guard',
+      'PMS_BANK_VERIFICATION_REQUIRED',
+      'post_cashier_receipt_effects',
+      "'receipt'",
+    ])
+      expect(pms, marker).toContain(marker);
+    const armStart = pms.indexOf('"payment.receive" | "payment.deposit"');
+    expect(armStart).toBeGreaterThan(-1);
+    const arm = pms.slice(armStart);
+    expect(arm.indexOf('pms_cashier_production_guard')).toBeGreaterThan(-1);
+    expect(arm.indexOf('pms_cashier_production_guard')).toBeLessThan(
+      arm.indexOf('decode_cashier_command'),
+    );
+    expect(composition()).toContain('pms_cashier_router');
   });
 });

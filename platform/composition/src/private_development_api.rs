@@ -7743,6 +7743,7 @@ async fn assemble_checked(
         let mut pms_report_targets = Vec::new();
         let mut pms_reservation_targets = Vec::new();
         let mut pms_guest_account_targets = Vec::new();
+        let mut pms_cashier_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut maintenance_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -9531,6 +9532,14 @@ async fn assemble_checked(
                 });
                 pms_reservation_targets.push(
                     erpx_pms_server::public::reservation::PmsReservationHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: pms_backend.clone(),
+                    },
+                );
+                pms_cashier_targets.push(
+                    erpx_pms_server::public::cashier::PmsCashierHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
@@ -16717,6 +16726,12 @@ Arc::new(crate::legal::LegalService::new(
                     pms_guest_account_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PMS_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !pms_cashier_targets.is_empty() {
+            router = router.merge(
+                erpx_pms_server::public::cashier::pms_cashier_router(pms_cashier_targets)
+                    .map_err(|_| "PRIVATE_API_PMS_CONFIGURATION_INVALID")?,
             );
         }
         if !benefits_targets.is_empty() {

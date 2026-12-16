@@ -10,6 +10,7 @@ pub(crate) mod record_source;
 pub mod refund;
 pub mod room_board;
 
+pub(crate) mod cashier;
 pub(crate) mod guest_account;
 pub mod import_batches;
 pub mod import_opening;

@@ -14,6 +14,8 @@ pub mod scheduled_legal;
 
 pub mod booking_postgres;
 pub mod front_desk;
+pub mod cashier_http;
+pub mod cashier_postgres;
 pub mod guest_account_http;
 pub mod guest_account_postgres;
 pub mod home_metrics_http;

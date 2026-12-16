@@ -61,6 +61,12 @@ use erpx_pms_server::public::booking::{
     PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
     StaffBookingChangeOutcome, StaffBookingScope, UnavailablePmsBookingRefundProcessor,
 };
+use erpx_pms_server::public::cashier::{
+    decode_cashier_command, lock_cashier_sources, pms_cashier, PgPmsCashierRepository,
+    PmsCashierActor, PmsCashierCommand, PmsCashierEffectsOut, PmsCashierHttpBackend,
+    PmsCashierHttpCommandRequest, PmsCashierHttpContext, PmsCashierHttpFuture,
+    PmsCashierHttpResponse, PmsCashierProperty,
+};
 use erpx_pms_server::public::front_desk::{
     lock_front_desk_sources, pms_front_desk, PgPmsFrontDeskRead, PmsFrontDeskSelection,
 };
@@ -98,7 +104,7 @@ use erpx_pms_server::public::pms_workspace::{
 };
 use erpx_pms_server::public::refund::{
     approve_refund, parse_parts, recover_receipt, refunds_for_finance, request_refund,
-    retry_refund, settle_refund, PgPmsRefundRepository, PmsBoardFuture, PmsPosting,
+    retry_refund, settle_refund, PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsPostingLine,
     PmsProviderReceipt, PmsProviderRefund, PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail,
     PmsRefundPart, PmsRefundPayment, PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard,
     PmsRefundRepository, PmsRefundRequest, PmsRefundResult, PmsRefundSelection,
@@ -254,6 +260,15 @@ struct PmsGuestAccountSources;
 impl HoldingWorkSourcePreparation for PmsGuestAccountSources {
     fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move { lock_guest_account_sources(c).await })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PmsCashierSources;
+
+impl HoldingWorkSourcePreparation for PmsCashierSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { lock_cashier_sources(c).await })
     }
 }
 
@@ -3015,6 +3030,258 @@ impl<C: Clock + Send + Sync + 'static> PmsStripeRefundEffectsPoster
             .await
         })
     }
+}
+
+/// TS production guard (application/pms.ts:1599-1604): in production, only
+/// cash tenders may post a direct staff receipt; transfer/edc receipts must
+/// arrive through verified bank evidence (`payment.verify_transfer`, DUE).
+/// Bare dispatch calls this before permission (retained order); the loopback
+/// service calls it at closure entry. A missing/non-string method reaches
+/// the decoder's `PMS_CASHIER_REQUEST_INVALID` instead (TS zod-parses
+/// `input.method` and 422s — schema-error code parity is lead decision C4).
+fn pms_cashier_production_guard(method: &str) -> Result<(), BusinessError> {
+    if std::env::var("NODE_ENV").ok().as_deref() == Some("production") && method != "cash" {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PMS_BANK_VERIFICATION_REQUIRED",
+            "Hotel bank and card payments or refunds require verified evidence before posting",
+        ));
+    }
+    Ok(())
+}
+
+fn cashier_postings(effects: &PmsCashierEffectsOut) -> Vec<PmsPosting> {
+    effects
+        .postings
+        .iter()
+        .map(|posting| PmsPosting {
+            source: posting.source.clone(),
+            record_id: posting.record_id.clone(),
+            date: posting.date.clone(),
+            lines: posting
+                .lines
+                .iter()
+                .map(|line| PmsPostingLine {
+                    account: line.account.clone(),
+                    debit: line.debit,
+                    credit: line.credit,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Real Finance poster for staff-receipt effects (TS `post`/`document`/
+/// `effects`, application/pms.ts:1400-1431,1465-1495): journals via
+/// `post_pms_journals` (converted to the shared refund `PmsPosting` shape),
+/// then each receipt document (Finance party when the guest account has
+/// none, the Finance receipt payment against the entry's tender account,
+/// and the PMS document snapshot), then the allocation tail for the touched
+/// guest. Runs on the caller's connection after the repository is dropped,
+/// before commit, so any failure rolls back the PMS writes. Documents of
+/// any other kind fail closed instead of being dropped. Cloned from
+/// `post_booking_refund_effects` with kind `receipt` (TS `document()`
+/// receipt branch uses the same `PMS-R-` payment number as refunds).
+async fn post_cashier_receipt_effects<C: Clock + Send + Sync + 'static>(
+    connection: &mut PgConnection,
+    finance_actor: &FinanceActor,
+    clock: &C,
+    actor: &PmsBoardActor,
+    property: &PmsCashierProperty,
+    effects: &PmsCashierEffectsOut,
+) -> Result<(), BusinessError> {
+    let property = PmsRefundProperty {
+        id: property.id.clone(),
+        company_id: property.company_id.clone(),
+        branch_id: property.branch_id.clone(),
+        business_date: property.business_date.clone(),
+        config_json: property.config_json.clone(),
+    };
+    let postings = cashier_postings(effects);
+    post_pms_journals(
+        connection,
+        finance_actor,
+        clock,
+        actor,
+        &property,
+        &postings,
+    )
+    .await?;
+    let config: Value =
+        serde_json::from_str(&property.config_json).map_err(|_| refund_provider_unavailable())?;
+    let currency = config
+        .get("currency")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(refund_provider_unavailable)?
+        .to_owned();
+    let now = clock.now().get();
+    for document in &effects.documents {
+        if document.kind != "receipt" {
+            return Err(refund_provider_unavailable());
+        }
+        let load_record = |row: (String, String, i64, i64, String)| pms_record_tuple(row);
+        let account = sqlx::query_as::<_, (String, String, i64, i64, String)>(
+            "SELECT id,kind,version,updated_at,data_json FROM pms_records \
+             WHERE property_id=$1 AND id=$2 AND kind='guest_account'",
+        )
+        .bind(property.id.as_str())
+        .bind(&document.guest_account_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| refund_provider_unavailable())?
+        .ok_or_else(refund_provider_unavailable)?;
+        let account = load_record(account)?;
+        let guest_id = account
+            .data
+            .get("guestId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(refund_provider_unavailable)?
+            .to_owned();
+        let guest = sqlx::query_as::<_, (String, String, i64, i64, String)>(
+            "SELECT id,kind,version,updated_at,data_json FROM pms_records \
+             WHERE property_id=$1 AND id=$2 AND kind='guest'",
+        )
+        .bind(property.id.as_str())
+        .bind(&guest_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| refund_provider_unavailable())?
+        .ok_or_else(refund_provider_unavailable)?;
+        let guest = load_record(guest)?;
+        let party = match account
+            .data
+            .get("partyId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            Some(party) => party.to_owned(),
+            None => {
+                let party = format!("pms-guest-{guest_id}");
+                let name = guest
+                    .data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(refund_provider_unavailable)?;
+                sqlx::query(
+                    "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) \
+                     VALUES($1,$2,'customer',$3,$4,$5,'active',$6,$6)",
+                )
+                .bind(&party)
+                .bind(actor.company_id.as_str())
+                .bind(format!("PMS-{guest_id}"))
+                .bind(&currency)
+                .bind(now)
+                .execute(&mut *connection)
+                .await
+                .map_err(|_| refund_provider_unavailable())?;
+                party
+            }
+        };
+        let entry = sqlx::query_as::<_, (String, String, i64, i64, String)>(
+            "SELECT id,kind,version,updated_at,data_json FROM pms_records \
+             WHERE property_id=$1 AND id=$2 AND kind='entry'",
+        )
+        .bind(property.id.as_str())
+        .bind(&document.entry_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| refund_provider_unavailable())?
+        .ok_or_else(refund_provider_unavailable)?;
+        let entry = load_record(entry)?;
+        let method = entry
+            .data
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bank_account = pms_posting_account(
+            &config,
+            if method == "transfer" {
+                "bank"
+            } else if method == "cash" {
+                "cash"
+            } else {
+                "edc"
+            },
+        )
+        .ok_or_else(refund_provider_unavailable)?;
+        let journal_id: Option<String> = sqlx::query_scalar(
+            "SELECT journal_id FROM pms_postings WHERE property_id=$1 AND record_id=$2",
+        )
+        .bind(property.id.as_str())
+        .bind(&document.entry_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| refund_provider_unavailable())?;
+        sqlx::query(
+            "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,bank_account,status,journal_id,created_by,approved_by,created_at,updated_at) \
+             VALUES($1,$2,$3,'receipt',$4,$5,$6,$7,0,$8,'settled',$9,$10,$10,$11,$11)",
+        )
+        .bind(&document.id)
+        .bind(actor.company_id.as_str())
+        .bind(&party)
+        .bind(format!("PMS-R-{}", document.id))
+        .bind(&property.business_date)
+        .bind(&currency)
+        .bind(document.amount)
+        .bind(&bank_account)
+        .bind(journal_id)
+        .bind(actor.user_id.as_str())
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| refund_provider_unavailable())?;
+        let property_name: String =
+            sqlx::query_scalar("SELECT name FROM pms_properties WHERE id=$1")
+                .bind(property.id.as_str())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| refund_provider_unavailable())?
+                .ok_or_else(refund_provider_unavailable)?;
+        let snapshot = serde_json::json!({
+            "property": {
+                "name": property_name,
+                "country": config.get("country").cloned().unwrap_or(Value::Null),
+                "currency": currency,
+                "branchId": property.branch_id,
+            },
+            "guest": guest.data,
+            "guestAccount": account.data,
+            "entries": [{
+                "id": entry.id,
+                "kind": entry.kind,
+                "version": entry.version,
+                "updatedAt": entry.updated_at,
+                "data": entry.data,
+            }],
+            "amount": document.amount,
+            "businessDate": property.business_date,
+            "issuedBy": actor.user_id,
+            "accountingRevision": config.get("revision").cloned().unwrap_or(Value::Null),
+        });
+        sqlx::query(
+            "INSERT INTO pms_documents(id,property_id,guest_account_id,kind,finance_id,snapshot_json,created_at) \
+             VALUES($1,$2,$3,'receipt',$4,$5,$6)",
+        )
+        .bind(&document.id)
+        .bind(property.id.as_str())
+        .bind(&document.guest_account_id)
+        .bind(&document.id)
+        .bind(snapshot.to_string())
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| refund_provider_unavailable())?;
+    }
+    let has_effects = !effects.postings.is_empty() || !effects.documents.is_empty();
+    if has_effects && !effects.documents.is_empty() {
+        let guest_account_ids = vec![effects.documents[0].guest_account_id.clone()];
+        let facts = booking_allocation_facts(connection, &property, &guest_account_ids).await?;
+        sync_pms_allocations(connection, clock, actor, &property, &facts, has_effects).await?;
+    }
+    Ok(())
 }
 
 pub struct PmsService<C> {
@@ -6004,6 +6271,204 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             )
             .await
     }
+    /// Apply one native staff-receipt command (`payment.receive` /
+    /// `payment.deposit`) over PMS-owned rows (loopback subpath service).
+    /// Journal posting and receipt-document issuance run through
+    /// `post_cashier_receipt_effects` on this connection after the
+    /// repository is dropped, before commit — a poster failure rolls back
+    /// the PMS writes (booking-refund precedent). The production non-cash
+    /// guard fires at closure entry, before the permission require (closest
+    /// reachable point to the retained order; the authorizer's own
+    /// permission check may still run first — lead C4).
+    pub async fn cashier(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        selected_context: PmsCashierHttpContext,
+        key: CommandKey,
+        command: PmsCashierCommand,
+    ) -> Result<PmsCashierHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsCashierSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let selected_context = selected_context.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        pms_cashier_production_guard(command.input.method.as_str())?;
+                        current.require_permission(permission)?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        if selected_context.company_id != workspace.company_id.as_str()
+                            || selected_context.branch_slug.as_deref()
+                                != workspace.branch_slug.as_deref()
+                            || selected_context.department_slug.as_deref()
+                                != workspace.department_slug.as_deref()
+                            || selected_context.assignment_id != assignment.id.as_str()
+                            || selected_context.revision != selected.revision()
+                            || selected_context.assignment_version != assignment.version
+                        {
+                            return Err(Error::from(BusinessError::new(
+                                FailureKind::Conflict,
+                                "WORK_CONTEXT_CHANGED",
+                                "Your selected work context changed. Review the current workspace and role.",
+                            )));
+                        }
+                        let actor = PmsCashierActor {
+                            board: pms_actor(current)?,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsCashierRepository::new(connection);
+                        let now = clock.now().get();
+                        let outcome =
+                            pms_cashier(&actor, &key, &command, &mut repository, now).await?;
+                        drop(repository);
+                        if let Some(property) = &outcome.property {
+                            let finance_actor = FinanceActor {
+                                user_id: current.user_id().clone(),
+                                holding_id: current.holding_id().clone(),
+                                company_id: company.clone(),
+                                assignment_id: current.selection().assignment().id.clone(),
+                            };
+                            post_cashier_receipt_effects(
+                                connection,
+                                &finance_actor,
+                                clock.as_ref(),
+                                &actor.board,
+                                property,
+                                &outcome.effects,
+                            )
+                            .await?;
+                        }
+                        Ok(PmsCashierHttpResponse {
+                            data: serde_json::to_value(outcome.result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Bare-workspace variant of `cashier` (r65f04 shape): no
+    /// `selected_context` cross-check; branch-area and purchase gates run
+    /// inside the closure (permission → branch → purchases, retained order
+    /// minus TS purchase locks, r65f04 decision D3). The production guard
+    /// already fired in dispatch before permission.
+    pub async fn workspace_cashier(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsCashierCommand,
+    ) -> Result<PmsCashierHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsCashierSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            command.operation().as_str(),
+                            now,
+                        )
+                        .await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsCashierActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsCashierRepository::new(connection);
+                        let outcome =
+                            pms_cashier(&actor, &key, &command, &mut repository, now).await?;
+                        drop(repository);
+                        if let Some(property) = &outcome.property {
+                            let finance_actor = FinanceActor {
+                                user_id: current.user_id().clone(),
+                                holding_id: current.holding_id().clone(),
+                                company_id: company.clone(),
+                                assignment_id: current.selection().assignment().id.clone(),
+                            };
+                            post_cashier_receipt_effects(
+                                connection,
+                                &finance_actor,
+                                clock.as_ref(),
+                                &actor.board,
+                                property,
+                                &outcome.effects,
+                            )
+                            .await?;
+                        }
+                        Ok(PmsCashierHttpResponse {
+                            data: serde_json::to_value(outcome.result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
 }
 
 pub struct PmsBackend<C> {
@@ -6174,6 +6639,41 @@ impl<C: Clock + Send + Sync + 'static> PmsGuestAccountHttpBackend for PmsBackend
             });
             self.service
                 .guest_account(
+                    request.host,
+                    proof,
+                    selection,
+                    request.context,
+                    request.key,
+                    request.command,
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> PmsCashierHttpBackend for PmsBackend<C> {
+    fn command<'a>(
+        &'a self,
+        request: PmsCashierHttpCommandRequest<'a>,
+    ) -> PmsCashierHttpFuture<'a, PmsCashierHttpResponse> {
+        Box::pin(async move {
+            let (proof, mut selection) = self.context(request.headers)?;
+            selection.mutation = true;
+            selection.expected = Some(ExpectedWorkSelection {
+                revision: request.context.revision,
+                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
+                    .map_err(|_| {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your selected work context changed. Review the current workspace and role.",
+                        )
+                    })?,
+                assignment_version: request.context.assignment_version,
+            });
+            self.service
+                .cashier(
                     request.host,
                     proof,
                     selection,
@@ -6358,7 +6858,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         request.operation,
                     ))?;
                     debug_assert!(command.operation() != PmsGuestAccountOperation::ChargeImport);
-                    let reply = self.service
+                    let reply = self
+                        .service
                         .workspace_guest_account(request.host, proof, selection, key, command)
                         .await
                         .map_err(business)?;
@@ -6372,7 +6873,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         &request.command,
                         request.operation,
                     ))?;
-                    let reply = self.service
+                    let reply = self
+                        .service
                         .workspace_stay_room(request.host, proof, selection, key, command)
                         .await
                         .map_err(business)?;
@@ -6388,7 +6890,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         &request.command,
                         request.operation,
                     ))?;
-                    let reply = self.service
+                    let reply = self
+                        .service
                         .workspace_room_command(request.host, proof, selection, key, command)
                         .await
                         .map_err(business)?;
@@ -6405,7 +6908,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         &request.command,
                         request.operation,
                     ))?;
-                    let reply = self.service
+                    let reply = self
+                        .service
                         .workspace_night_audit(request.host, proof, selection, key, command)
                         .await
                         .map_err(business)?;
@@ -6416,15 +6920,43 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 "charge.reverse" => {
                     let reply = self
-                    .service
-                    .workspace_charge_reverse(request.host, proof, selection)
-                    .await
-                    .map_err(business)?;
+                        .service
+                        .workspace_charge_reverse(request.host, proof, selection)
+                        .await
+                        .map_err(business)?;
                     PmsHttpResponse {
                         data: reply.data,
                         context: reply.context,
                     }
-                },
+                }
+                "payment.receive" | "payment.deposit" => {
+                    // TS step 3 (application/pms.ts:1599): production
+                    // non-cash receipts need verified bank evidence
+                    // before permission. Missing method falls through
+                    // to the decoder. Attachment-bearing commands
+                    // already failed closed in the dispatch prologue
+                    // above (bind HUNK D), before this match.
+                    let method = request
+                        .command
+                        .get("input")
+                        .and_then(|input| input.get("method"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    pms_cashier_production_guard(method)?;
+                    let command = decode_cashier_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_cashier(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
                 _ => {
                     return Err(BusinessError::new(
                         FailureKind::Unavailable,

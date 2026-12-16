@@ -19,6 +19,7 @@ pub mod scheduled_legal;
 pub mod stripe_payment;
 pub mod stripe_refund;
 
+pub(crate) mod cashier;
 pub(crate) mod guest_account;
 pub(crate) mod night_audit;
 pub(crate) mod pms_command;
