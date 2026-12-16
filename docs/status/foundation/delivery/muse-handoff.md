@@ -1,5 +1,13 @@
 # Muse Code handoff for ERPX Foundation 1.5
 
+## Current entry point
+
+Use the [continuous goal](../../../../GOAL.md) and [live register](../queue.json). Read the newest dated evidence at the end of this file, [verification](verification.md) and [P03](p03.md) before interpreting older instructions. The first handoff was resumed. Its unpublished commit, dirty file counts, failing jobs and commands describe an earlier checkout. Never roll back to match it.
+
+At commit `c0d31e4e21` the first integration batch had landed on the Foundation branch. On 2026-12-16 the checkout subsequently showed edits in Identity Access, Files composition, catalog trust, Foundation UI and tests. Inspect current writers and diffs before assigning these areas. File presence alone proves neither completion nor ownership. Recheck CI for the current remote SHA. Append future handoffs below the latest entry.
+
+## Historical pause and initial recovery
+
 **Stopped at the owner's request on 2026-12-16, Asia/Bangkok.** This is a snapshot for the [master goal](../../../../GOAL.md). Use Muse Ember 1.1 for the lead and all subagents. No work has been assigned to the next session. The last running local Clippy command was interrupted deliberately. Its partial output is inconclusive.
 
 ## Recover this exact checkout first

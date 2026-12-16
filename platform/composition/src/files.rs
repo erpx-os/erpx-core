@@ -22,7 +22,7 @@ use erpx_files_server::public::attachment_http::{
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_content::{
     AttachmentContentAuthority, ContentFacts, ContentVariant, PgContentPorts,
-    read_private_attachment_source,
+    PrivateAttachmentReadSource, read_private_attachment_source,
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::{
@@ -212,6 +212,24 @@ impl HoldingWorkSourcePreparation for MessagingContentSources {
 
 #[cfg(feature = "existing-business")]
 #[derive(Clone, Copy)]
+struct TalentContentSources {
+    scheduled_release: bool,
+}
+
+#[cfg(feature = "existing-business")]
+impl HoldingWorkSourcePreparation for TalentContentSources {
+    fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            crate::talent_attachment_leases::lock_talent_attachment_sources(
+                connection, self.scheduled_release,
+            ).await?;
+            crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection).await
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
 struct IncidentContentSources {
     scheduled_release: bool,
 }
@@ -261,6 +279,7 @@ struct ContentByAttachmentSources {
     brand_scheduled_release: Option<bool>,
     messaging_scheduled_release: Option<bool>,
     supplier_bill_scheduled_release: Option<bool>,
+    talent_scheduled_release: Option<bool>,
 }
 
 #[cfg(feature = "existing-business")]
@@ -289,6 +308,11 @@ impl HoldingWorkSourcePreparation for ContentByAttachmentSources {
             }
             if let Some(scheduled_release) = self.supplier_bill_scheduled_release {
                 crate::supplier_bill_attachment_leases::lock_supplier_bill_attachment_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
+            if let Some(scheduled_release) = self.talent_scheduled_release {
+                crate::talent_attachment_leases::lock_talent_attachment_sources(
                     connection, scheduled_release,
                 ).await?;
             }
@@ -765,6 +789,8 @@ pub struct FilesService<C> {
     #[cfg(feature = "existing-business")]
     messaging_content: Option<crate::messaging_attachment_content::MessagingAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
+    talent_content: Option<crate::talent_attachment_content::TalentAttachmentContentConfiguration>,
+    #[cfg(feature = "existing-business")]
     incident_content: Option<crate::incident_attachment_content::IncidentAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
     brand_content: Option<crate::brand_attachment_content::BrandAttachmentContentConfiguration>,
@@ -819,6 +845,8 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             #[cfg(feature = "existing-business")]
             messaging_content: None,
             #[cfg(feature = "existing-business")]
+            talent_content: None,
+            #[cfg(feature = "existing-business")]
             incident_content: None,
             #[cfg(feature = "existing-business")]
             support_ticket_content: None,
@@ -868,6 +896,15 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         configuration: crate::messaging_attachment_content::MessagingAttachmentContentConfiguration,
     ) -> Self {
         self.messaging_content = Some(configuration);
+        self
+    }
+
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+    pub fn with_talent_content(
+        mut self,
+        configuration: crate::talent_attachment_content::TalentAttachmentContentConfiguration,
+    ) -> Self {
+        self.talent_content = Some(configuration);
         self
     }
 
@@ -2663,6 +2700,8 @@ fn generic_content_target(target_type: &str) -> bool {
                 | "expense_claim"
                 | "leave_request"
                 | "expense_payment"
+                | "talent_candidate"
+                | "talent_offer"
         )
 }
 
@@ -2795,6 +2834,49 @@ async fn read_generic_link_content<C: Clock>(
 }
 
 #[cfg(feature = "existing-business")]
+fn talent_route(
+    witness: &PrivateAttachmentReadSource,
+) -> Result<erpx_talent_server::public::attachment_lease::Route, Error> {
+    use erpx_talent_server::public::attachment_lease::TalentTarget;
+    let target = TalentTarget::from_type(&witness.target_type)
+        .ok_or_else(|| PgTransactionError::Business(attachment_read_changed()))?;
+    erpx_talent_server::public::attachment_lease::Route::new(
+        witness.set_id.clone(),
+        target,
+        witness.target_id.clone(),
+        witness.purpose_key.clone(),
+        witness.component_kind.clone(),
+        witness.component_ref.clone(),
+    )
+    .map_err(|_| PgTransactionError::Business(attachment_read_changed()))
+}
+
+#[cfg(feature = "existing-business")]
+async fn require_talent_expected_attachment(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    link_id: &str,
+    expected: Option<&RecordId>,
+) -> Result<(), Error> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let attachment_id: Option<String> = sqlx::query_scalar(
+        "SELECT l.attachment_id FROM attachment_links l \
+         JOIN attachment_sets s ON s.id=l.set_id \
+         WHERE l.id=$1 AND s.company_id=$2",
+    )
+    .bind(link_id)
+    .bind(company.as_str())
+    .fetch_optional(&mut *connection)
+    .await?;
+    if attachment_id.as_deref() != Some(expected.as_str()) {
+        return Err(attachment_read_changed().into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
 fn support_attachment_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -2830,6 +2912,9 @@ struct ByAttachmentArgs<'a, C: Clock> {
     messaging_config: Option<
         &'a crate::messaging_attachment_content::MessagingAttachmentContentConfiguration,
     >,
+    talent_config: Option<
+        &'a crate::talent_attachment_content::TalentAttachmentContentConfiguration,
+    >,
     supplier_bill_config: Option<
         &'a crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration,
     >,
@@ -2860,7 +2945,7 @@ struct ByAttachmentArgs<'a, C: Clock> {
 /// reader re-resolves the link by its project target inside the same unit
 /// and its verified bytes are re-hashed for the reply checksum.
 #[cfg(feature = "existing-business")]
-async fn read_attachment_content_by_attachment<C: Clock>(
+async fn read_attachment_content_by_attachment<C: Clock + Send + Sync>(
     args: ByAttachmentArgs<'_, C>,
 ) -> Result<Result<AttachmentContentHttpReply, BusinessError>, Error> {
     let ByAttachmentArgs {
@@ -2872,6 +2957,7 @@ async fn read_attachment_content_by_attachment<C: Clock>(
         incident_config,
         brand_config,
         messaging_config,
+        talent_config,
         supplier_bill_config,
         project_company,
         project_store,
@@ -2987,6 +3073,40 @@ async fn read_attachment_content_by_attachment<C: Clock>(
                             link_id: &link_id,
                             variant,
                             expected_attachment: Some(&expected),
+                        },
+                    )
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
+            "talent_candidate" | "talent_offer" => match talent_config {
+                Some(config) => {
+                    let selected = talent_route(&witness)?;
+                    require_talent_expected_attachment(
+                        &mut *connection,
+                        company,
+                        &link_id,
+                        Some(&expected),
+                    )
+                    .await?;
+                    match crate::talent_attachment_content::read_talent_link_content(
+                        crate::talent_attachment_content::TalentLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            selected: &selected,
                         },
                     )
                     .await?
@@ -4012,6 +4132,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let incident_config = self.service.incident_content.clone();
             let brand_config = self.service.brand_content.clone();
             let messaging_config = self.service.messaging_content.clone();
+            let talent_config = self.service.talent_content.clone();
             let supplier_bill_config = self.service.supplier_bill_content.clone();
             let project_company = self
                 .service
@@ -4029,6 +4150,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 && incident_config.is_none()
                 && brand_config.is_none()
                 && messaging_config.is_none()
+                && talent_config.is_none()
                 && supplier_bill_config.is_none()
                 && project_company.is_none()
                 && generic_store.is_none()
@@ -4050,6 +4172,9 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     .as_ref()
                     .map(|config| config.scheduled_release),
                 messaging_scheduled_release: messaging_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
+                talent_scheduled_release: talent_config
                     .as_ref()
                     .map(|config| config.scheduled_release),
                 supplier_bill_scheduled_release: supplier_bill_config
@@ -4076,6 +4201,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     let incident_config = incident_config.clone();
                     let brand_config = brand_config.clone();
                     let messaging_config = messaging_config.clone();
+                    let talent_config = talent_config.clone();
                     let supplier_bill_config = supplier_bill_config.clone();
                     let project_company = project_company.clone();
                     let project_store = project_store.clone();
@@ -4096,6 +4222,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                             incident_config: incident_config.as_ref(),
                             brand_config: brand_config.as_ref(),
                             messaging_config: messaging_config.as_ref(),
+                            talent_config: talent_config.as_ref(),
                             supplier_bill_config: supplier_bill_config.as_ref(),
                             project_company: project_company.as_ref(),
                             project_store: project_store.as_deref(),
@@ -4365,6 +4492,85 @@ impl<C: Clock + Send + Sync + 'static> LinkSetExecutor for GenericFilesLinkSetEx
 }
 
 impl<C: Clock + Send + Sync + 'static> FilesBackend<C> {
+    #[cfg(feature = "existing-business")]
+    pub fn shared_talent_content<'a>(
+        &'a self,
+        request: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async move {
+            use erpx_files_server::public::attachment_content::ContentVariant;
+            use erpx_identity_access_server::public::{
+                account_inbound_http::CapturedHoldingMutation,
+                effective_authority::WorkPermissionRequirement,
+            };
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let config = self.service.talent_content.clone().ok_or_else(unavailable)?;
+            let holding = self.service.configuration.holding.clone();
+            let clock = self.service.clock.clone();
+            let link_id = request.link_id.to_owned();
+            let expected_attachment = unique_request_header(
+                request.headers, "x-erpx-talent-attachment-id",
+            )?.map(crate::supplier_bill_attachment_content::decode_attachment_id).transpose()?;
+            let variant = ContentVariant::parse(request.variant)?;
+            self.service.authorizer.execute_with_sources_deferred(
+                request.host,
+                inbound.into_proof(),
+                move || selection.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "files".into(),
+                    api: true,
+                },
+                TalentContentSources { scheduled_release: config.scheduled_release },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let config = config.clone();
+                    let clock = clock.clone();
+                    let link_id = link_id.clone();
+                    let expected_attachment = expected_attachment.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let company = &current.selection().workspace().company_id;
+                        let id = RecordId::new(&link_id)?;
+                        let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {
+                            return Ok(Ok(None));
+                        };
+                        if !matches!(witness.target_type.as_str(), "talent_candidate" | "talent_offer") {
+                            return Ok(Ok(None));
+                        }
+                        let selected = talent_route(&witness)?;
+                        require_talent_expected_attachment(
+                            connection,
+                            company,
+                            &link_id,
+                            expected_attachment.as_ref(),
+                        ).await?;
+                        crate::talent_attachment_content::read_talent_link_content(
+                            crate::talent_attachment_content::TalentLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                selected: &selected,
+                            },
+                        ).await
+                    })
+                },
+            ).await.map_err(business)?
+        })
+    }
+
     #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn generic_link_set_executor(&self) -> GenericFilesLinkSetExecutor<C> {
         GenericFilesLinkSetExecutor::new(

@@ -359,3 +359,7 @@ path = "tests/member_directory.rs"
 [[test]]
 name = "collaboration_mention_principals"
 path = "tests/collaboration_mention_principals.rs"
+
+[[test]]
+name = "control_read_plan_revocation_http"
+path = "../../../tests/integration/identity_access/rust-control-read-plan-revocation-http.test.rs"

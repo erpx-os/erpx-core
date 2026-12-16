@@ -51,6 +51,33 @@ impl TrustedEntry {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrustSnapshot {
+    pub entries: Vec<TrustedEntry>,
+    pub issued_at_unix: u64,
+    pub max_age_secs: u64,
+}
+
+impl TrustSnapshot {
+    pub fn new(entries: Vec<TrustedEntry>, issued_at_unix: u64, max_age_secs: u64) -> Self {
+        Self {
+            entries,
+            issued_at_unix,
+            max_age_secs,
+        }
+    }
+
+    pub fn verify_fresh(&self, now_unix: u64) -> Result<(), TrustError> {
+        if now_unix < self.issued_at_unix {
+            return Err(TrustError::Expired);
+        }
+        if now_unix - self.issued_at_unix >= self.max_age_secs {
+            return Err(TrustError::Expired);
+        }
+        Ok(())
+    }
+}
+
 pub struct Ed25519Trust {
     entries: Vec<TrustedEntry>,
     now_unix: u64,
@@ -59,6 +86,26 @@ pub struct Ed25519Trust {
 impl Ed25519Trust {
     pub fn new(entries: Vec<TrustedEntry>, now_unix: u64) -> Self {
         Self { entries, now_unix }
+    }
+
+    pub fn from_snapshot(snapshot: TrustSnapshot, now_unix: u64) -> Result<Self, TrustError> {
+        snapshot.verify_fresh(now_unix)?;
+        Ok(Self {
+            entries: snapshot.entries,
+            now_unix,
+        })
+    }
+
+    pub fn new_with_snapshot(
+        entries: Vec<TrustedEntry>,
+        issued_at_unix: u64,
+        max_age_secs: u64,
+        now_unix: u64,
+    ) -> Result<Self, TrustError> {
+        Self::from_snapshot(
+            TrustSnapshot::new(entries, issued_at_unix, max_age_secs),
+            now_unix,
+        )
     }
 
     pub fn package(&self, bytes: &[u8]) -> PackageTrust<'_> {
@@ -105,16 +152,15 @@ impl Ed25519Trust {
         if pinned.is_empty() {
             return Err(unknown());
         }
+        if pinned.iter().any(|entry| entry.revoked) {
+            return Err(TrustError::Revoked);
+        }
         let live: Vec<&&TrustedEntry> = pinned
             .iter()
-            .filter(|entry| !entry.revoked && !expired(entry, self.now_unix))
+            .filter(|entry| !expired(entry, self.now_unix))
             .collect();
         if live.is_empty() {
-            return Err(if pinned.iter().any(|entry| entry.revoked) {
-                TrustError::Revoked
-            } else {
-                TrustError::Expired
-            });
+            return Err(TrustError::Expired);
         }
         for entry in &live {
             let key = UnparsedPublicKey::new(&ED25519, entry.public_key);

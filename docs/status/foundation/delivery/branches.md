@@ -3,13 +3,13 @@
 Register status: `P01-BRANCH` = `done` in [queue.json](../queue.json) means this design document was delivered; it does not confirm that the new runtime or a separate branch has started work.
 Document reference baseline: `codex/erpx-dioxus-foundation` baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` in [queue.json](../queue.json) and [README](../README.md) · Architecture principles in [architecture.md](../architecture.md) · `b0b7373957` in [boundaries.md](boundaries.md) was HEAD at drafting time, not the register baseline and not the default for a new grant.
 
-Decision authority for work on this branch has a single source: [queue.json](../queue.json), the Foundation section of [AGENTS.md](../../../../AGENTS.md), and a written grant from the Codex lead. · Integration into `codex/erpx-dioxus-foundation` is by lead fast-forward only. · The legacy Rust migration register is historical evidence only; never claim work, edit that register, or assert rights over this branch from it. · Where handoff steps in other documents conflict with a grant or queue.json, the grant and queue.json prevail.
+Decision authority for work on this branch has a single source: [queue.json](../queue.json), the Foundation section of [AGENTS.md](../../../../AGENTS.md), and a written grant from the Muse Ember 1.1 lead. · Integration into `codex/erpx-dioxus-foundation` is by lead fast-forward only. · The legacy Rust migration register is historical evidence only; never claim work, edit that register, or assert rights over this branch from it. · Where handoff steps in other documents conflict with a grant or queue.json, the grant and queue.json prevail.
 
 ## 1. Planned branch structure
 
 | Branch | Starts from | Owner | Permitted work |
 | --- | --- | --- | --- |
-| `codex/erpx-dioxus-foundation` | Full SHA in the grant (current HEAD confirmed by the lead, not automatically the old baseline) | Codex lead only | Lead fast-forward integration only, shared contracts, composition, root Cargo, CI |
+| `codex/erpx-dioxus-foundation` | Full SHA in the grant (current HEAD confirmed by the lead, not automatically the old baseline) | Muse Ember 1.1 lead only | Lead fast-forward integration only, shared contracts, composition, root Cargo, CI |
 | `codex/dioxus-<app>` | The single full SHA the foundation grant assigns to that app | App team holding a grant | Work in `modules/<owner>/`, `products/<id>/ui/`, `apps/<id>/` within the reserved scope |
 
 - Never create a branch by guessing a SHA; never merge, push, force-push, or edit the central register without a lead grant.

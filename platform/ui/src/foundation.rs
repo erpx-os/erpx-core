@@ -3,6 +3,10 @@ use dioxus::prelude::*;
 use crate::aurora::Aurora;
 
 const CSS: &str = include_str!("foundation.css");
+const REVIEW_ID: &str = "fx-review";
+const DRAWER_CLOSE_ID: &str = "fx-drawer-close";
+const DRAWER_CANCEL_ID: &str = "fx-drawer-cancel";
+const DRAWER_DONE_ID: &str = "fx-drawer-complete";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -69,6 +73,51 @@ fn step(rows: &[Row], selected: Option<u64>, forward: bool) -> Option<u64> {
     Some(rows[index].id)
 }
 
+fn row_id(id: u64) -> String {
+    format!("fx-row-{id}")
+}
+
+fn drawer_targets(done: bool) -> Vec<&'static str> {
+    let mut targets = vec![DRAWER_CLOSE_ID, DRAWER_CANCEL_ID];
+    if !done {
+        targets.push(DRAWER_DONE_ID);
+    }
+    targets
+}
+
+fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if reverse {
+        if current == 0 || current >= count {
+            count - 1
+        } else {
+            current - 1
+        }
+    } else if current + 1 >= count {
+        0
+    } else {
+        current + 1
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_id(_id: &str) {}
+
+fn close_drawer(mut drawer: Signal<bool>) {
+    let open = *drawer.read();
+    if open {
+        drawer.set(false);
+        focus_id(REVIEW_ID);
+    }
+}
+
 fn complete_task(
     mut inbox: Signal<erpx_client::Inbox>,
     id: u64,
@@ -85,6 +134,7 @@ fn complete_task(
     let result = { inbox.write().complete(id) };
     match result {
         Ok(()) => {
+            let was_open = *drawer.read();
             let rows = snapshot(&inbox.read());
             let next = rows
                 .iter()
@@ -94,6 +144,9 @@ fn complete_task(
                 .or_else(|| rows.first().map(|row| row.id));
             selected.set(next);
             drawer.set(false);
+            if was_open {
+                focus_id(REVIEW_ID);
+            }
             error.set(None);
             notice.set(Some(format!("Task completed · {title}")));
         }
@@ -111,6 +164,7 @@ pub fn FoundationScreen() -> Element {
     let mut filter = use_signal(|| Filter::Open);
     let mut query = use_signal(String::new);
     let mut drawer_open = use_signal(|| false);
+    let mut drawer_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
 
@@ -137,7 +191,7 @@ pub fn FoundationScreen() -> Element {
             class: "fx-root",
             onkeydown: move |evt| {
                 if evt.key() == Key::Named(NamedKey::Escape) {
-                    drawer_open.set(false);
+                    close_drawer(drawer_open);
                 }
             },
             style { "{CSS}" }
@@ -232,22 +286,36 @@ pub fn FoundationScreen() -> Element {
                                     evt.prevent_default();
                                     let rows_now = snapshot(&inbox.read());
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
-                                    let next = step(&vis_now, active_id, true); selected.set(next);
+                                    let next = step(&vis_now, active_id, true);
+                                    selected.set(next);
+                                    if let Some(id) = next {
+                                        focus_id(&row_id(id));
+                                    }
                                 }
                                 Key::Named(NamedKey::ArrowUp) => {
                                     evt.prevent_default();
                                     let rows_now = snapshot(&inbox.read());
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
-                                    let next = step(&vis_now, active_id, false); selected.set(next);
+                                    let next = step(&vis_now, active_id, false);
+                                    selected.set(next);
+                                    if let Some(id) = next {
+                                        focus_id(&row_id(id));
+                                    }
                                 }
                                 Key::Named(NamedKey::Home) => {
+                                    evt.prevent_default();
                                     if let Some(row) = shown_ids.first() {
-                                        selected.set(Some(*row));
+                                        let id = *row;
+                                        selected.set(Some(id));
+                                        focus_id(&row_id(id));
                                     }
                                 }
                                 Key::Named(NamedKey::End) => {
+                                    evt.prevent_default();
                                     if let Some(row) = shown_ids.last() {
-                                        selected.set(Some(*row));
+                                        let id = *row;
+                                        selected.set(Some(id));
+                                        focus_id(&row_id(id));
                                     }
                                 }
                                 _ => {}
@@ -256,6 +324,7 @@ pub fn FoundationScreen() -> Element {
                         for row in shown.clone() {
                             li { key: "{row.id}",
                                 button {
+                                    id: row_id(row.id),
                                     class: if Some(row.id) == active_id { "fx-row fx-row-selected" } else { "fx-row" },
                                     aria_current: if Some(row.id) == active_id { "true" } else { "false" },
                                     aria_label: "{row.title}",
@@ -309,11 +378,13 @@ pub fn FoundationScreen() -> Element {
                                 if active_done { "Completed" } else { "Complete task" }
                             }
                             button {
+                                id: REVIEW_ID,
                                 class: "fx-btn fx-btn-ghost",
                                 disabled: active_id.is_none(),
                                 onclick: move |_| {
                                     error.set(None);
                                     drawer_open.set(true);
+                                    drawer_focus.set(0);
                                 },
                                 "Review task"
                             }
@@ -325,7 +396,7 @@ pub fn FoundationScreen() -> Element {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
-                    onclick: move |_| drawer_open.set(false),
+                    onclick: move |_| close_drawer(drawer_open),
                 }
                 aside {
                     class: "fx-drawer",
@@ -334,7 +405,20 @@ pub fn FoundationScreen() -> Element {
                     aria_label: "Review task",
                     onkeydown: move |evt| {
                         if evt.key() == Key::Named(NamedKey::Escape) {
-                            drawer_open.set(false);
+                            close_drawer(drawer_open);
+                        }
+                        if evt.key() == Key::Named(NamedKey::Tab) {
+                            evt.prevent_default();
+                            let targets = drawer_targets(active_done);
+                            let next = trap_next(
+                                *drawer_focus.read(),
+                                targets.len(),
+                                evt.modifiers().contains(Modifiers::SHIFT),
+                            );
+                            drawer_focus.set(next);
+                            if let Some(id) = targets.get(next) {
+                                focus_id(id);
+                            }
                         }
                     },
                     div { class: "fx-drawer-head",
@@ -344,9 +428,11 @@ pub fn FoundationScreen() -> Element {
                         }
                         button {
                             class: "fx-close",
+                            id: DRAWER_CLOSE_ID,
                             aria_label: "Close review",
                             autofocus: true,
-                            onclick: move |_| drawer_open.set(false),
+                            onfocus: move |_| drawer_focus.set(0),
+                            onclick: move |_| close_drawer(drawer_open),
                             "×"
                         }
                     }
@@ -366,12 +452,16 @@ pub fn FoundationScreen() -> Element {
                     div { class: "fx-drawer-foot",
                         button {
                             class: "fx-btn fx-btn-ghost",
-                            onclick: move |_| drawer_open.set(false),
+                            id: DRAWER_CANCEL_ID,
+                            onfocus: move |_| drawer_focus.set(1),
+                            onclick: move |_| close_drawer(drawer_open),
                             "Cancel"
                         }
                         button {
                             class: "fx-btn fx-btn-primary",
+                            id: DRAWER_DONE_ID,
                             disabled: active_done,
+                            onfocus: move |_| drawer_focus.set(2),
                             onclick: move |_| {
                                 if let Some(id) = active_id {
                                     complete_task(inbox, id, selected, drawer_open, error, notice);
@@ -761,5 +851,70 @@ mod tests {
             restored.iter().map(|row| &row.title).collect::<Vec<_>>(),
             original.iter().map(|row| &row.title).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn row_id_names_the_row_element_for_its_task() {
+        assert_eq!(row_id(1), "fx-row-1");
+        assert_eq!(row_id(42), "fx-row-42");
+    }
+
+    #[test]
+    fn drawer_targets_include_complete_only_while_the_task_is_open() {
+        assert_eq!(
+            drawer_targets(false),
+            vec![DRAWER_CLOSE_ID, DRAWER_CANCEL_ID, DRAWER_DONE_ID]
+        );
+        assert_eq!(
+            drawer_targets(true),
+            vec![DRAWER_CLOSE_ID, DRAWER_CANCEL_ID]
+        );
+    }
+
+    #[test]
+    fn trap_next_moves_forward_and_wraps_from_the_last_target_to_the_first() {
+        assert_eq!(trap_next(0, 3, false), 1);
+        assert_eq!(trap_next(1, 3, false), 2);
+        assert_eq!(trap_next(2, 3, false), 0);
+    }
+
+    #[test]
+    fn trap_next_moves_backward_and_wraps_from_the_first_target_to_the_last() {
+        assert_eq!(trap_next(2, 3, true), 1);
+        assert_eq!(trap_next(1, 3, true), 0);
+        assert_eq!(trap_next(0, 3, true), 2);
+    }
+
+    #[test]
+    fn trap_next_stays_on_the_only_target_of_a_single_target_trap() {
+        assert_eq!(trap_next(0, 1, false), 0);
+        assert_eq!(trap_next(0, 1, true), 0);
+    }
+
+    #[test]
+    fn trap_next_with_no_targets_returns_zero_in_both_directions() {
+        assert_eq!(trap_next(0, 0, false), 0);
+        assert_eq!(trap_next(0, 0, true), 0);
+    }
+
+    #[test]
+    fn trap_next_with_a_stale_current_index_restarts_from_an_edge() {
+        assert_eq!(trap_next(9, 3, false), 0);
+        assert_eq!(trap_next(9, 3, true), 2);
+    }
+
+    #[test]
+    fn trap_next_cycles_through_every_drawer_target_and_back() {
+        let targets = drawer_targets(false);
+        let mut current = 0usize;
+
+        for expected in [1usize, 2, 0, 1] {
+            current = trap_next(current, targets.len(), false);
+            assert_eq!(current, expected);
+        }
+        for expected in [0usize, 2, 1, 0] {
+            current = trap_next(current, targets.len(), true);
+            assert_eq!(current, expected);
+        }
     }
 }

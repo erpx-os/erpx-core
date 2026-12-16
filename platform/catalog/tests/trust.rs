@@ -49,6 +49,19 @@ fn registry() -> Registry {
     registry
 }
 
+fn snapshot_trust(
+    entries: Vec<TrustedEntry>,
+    issued_at_unix: u64,
+    max_age_secs: u64,
+    now_unix: u64,
+) -> Result<Ed25519Trust, TrustError> {
+    Ed25519Trust::new_with_snapshot(entries, issued_at_unix, max_age_secs, now_unix)
+}
+
+fn fresh_trust(entries: Vec<TrustedEntry>) -> Ed25519Trust {
+    snapshot_trust(entries, NOW, 3600, NOW).unwrap()
+}
+
 #[test]
 fn valid_fixture_installs_and_opens() {
     let trust = trust(vec![entry()]);
@@ -180,5 +193,129 @@ fn package_digest_must_match_supplied_bytes() {
             .package(b"example-kitchen-package-v2")
             .verify(&manifest),
         Err(TrustError::DigestMismatch)
+    );
+}
+
+#[test]
+fn snapshot_age_below_max_age_verifies() {
+    let manifest = signed();
+    let at_issue = snapshot_trust(vec![entry()], NOW, 3600, NOW).unwrap();
+    assert_eq!(at_issue.verify(&manifest), Ok(PUBLISHER.to_string()));
+    let before_boundary = snapshot_trust(vec![entry()], NOW, 3600, NOW + 3599).unwrap();
+    assert_eq!(
+        before_boundary.verify(&manifest),
+        Ok(PUBLISHER.to_string())
+    );
+}
+
+#[test]
+fn snapshot_age_at_or_above_max_age_is_stale() {
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW, 3600, NOW + 3600),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW, 3600, NOW + 7200),
+        Err(TrustError::Expired)
+    ));
+}
+
+#[test]
+fn future_dated_snapshot_is_stale() {
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW + 1, 3600, NOW),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW + 3600, 3600, NOW),
+        Err(TrustError::Expired)
+    ));
+}
+
+#[test]
+fn zero_max_age_snapshot_is_always_stale() {
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW, 0, NOW),
+        Err(TrustError::Expired)
+    ));
+    assert!(matches!(
+        snapshot_trust(vec![entry()], NOW, 0, NOW + 1),
+        Err(TrustError::Expired)
+    ));
+}
+
+#[test]
+fn fresh_snapshot_keeps_key_expiry_boundary() {
+    let manifest = signed();
+    let before_key_expiry =
+        snapshot_trust(vec![entry().expires_at(NOW + 3600)], NOW, 7200, NOW + 3599).unwrap();
+    assert_eq!(
+        before_key_expiry.verify(&manifest),
+        Ok(PUBLISHER.to_string())
+    );
+    let at_key_expiry =
+        snapshot_trust(vec![entry().expires_at(NOW + 3600)], NOW, 7200, NOW + 3600).unwrap();
+    assert_eq!(at_key_expiry.verify(&manifest), Err(TrustError::Expired));
+}
+
+#[test]
+fn revoked_entry_wins_over_live_entry_for_same_identity() {
+    let manifest = signed();
+    assert_eq!(
+        trust(vec![entry().revoked(), entry()]).verify(&manifest),
+        Err(TrustError::Revoked)
+    );
+    assert_eq!(
+        trust(vec![entry(), entry().revoked()]).verify(&manifest),
+        Err(TrustError::Revoked)
+    );
+    let other_key_revoked = TrustedEntry::new(
+        PUBLISHER,
+        OWNER,
+        ProductId::new(PRODUCT).unwrap(),
+        OTHER_PUBLIC_KEY,
+    )
+    .unwrap()
+    .revoked();
+    assert_eq!(
+        trust(vec![entry(), other_key_revoked]).verify(&manifest),
+        Err(TrustError::Revoked)
+    );
+    assert_eq!(
+        trust(vec![entry().expires_at(NOW).revoked()]).verify(&manifest),
+        Err(TrustError::Revoked)
+    );
+    assert_eq!(
+        fresh_trust(vec![entry(), entry().revoked()]).verify(&manifest),
+        Err(TrustError::Revoked)
+    );
+}
+
+#[test]
+fn empty_snapshot_denies() {
+    let manifest = signed();
+    assert_eq!(
+        fresh_trust(vec![]).verify(&manifest),
+        Err(TrustError::UnknownSigner(PUBLISHER.to_string()))
+    );
+    assert_eq!(
+        trust(vec![]).verify(&manifest),
+        Err(TrustError::UnknownSigner(PUBLISHER.to_string()))
+    );
+}
+
+#[test]
+fn snapshot_without_matching_entry_denies() {
+    let manifest = signed();
+    let wrong_product = TrustedEntry::new(
+        PUBLISHER,
+        OWNER,
+        ProductId::new("external.example.other").unwrap(),
+        PUBLIC_KEY,
+    )
+    .unwrap();
+    assert_eq!(
+        fresh_trust(vec![wrong_product]).verify(&manifest),
+        Err(TrustError::UnknownSigner(PUBLISHER.to_string()))
     );
 }

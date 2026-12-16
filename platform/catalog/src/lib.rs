@@ -14,4 +14,6 @@ pub use store::FileStore;
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
 #[cfg(not(target_arch = "wasm32"))]
-pub use trust::{Ed25519Trust, PackageTrust, SIGNING_DOMAIN, TrustedEntry, signing_payload};
+pub use trust::{
+    Ed25519Trust, PackageTrust, SIGNING_DOMAIN, TrustSnapshot, TrustedEntry, signing_payload,
+};

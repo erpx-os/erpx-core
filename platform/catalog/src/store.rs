@@ -128,10 +128,10 @@ impl RegistryStore for FileStore {
             let _ = std::fs::remove_file(&temp);
         }
         result?;
-        if let Some(parent) = parent {
-            if let Ok(directory) = std::fs::File::open(parent) {
-                let _ = directory.sync_all();
-            }
+        if let Some(parent) = parent
+            && let Ok(directory) = std::fs::File::open(parent)
+        {
+            let _ = directory.sync_all();
         }
         Ok(())
     }

@@ -59,7 +59,7 @@ Registry, Git sources, build output, and sccache output are separate volumes. Bu
 
 Every volume name is `erpx-foundation-<ERPX_FOUNDATION_KEY>-rust1.99.1-<kind>`, so caches are segregated by checkout, architecture, and toolchain. `SCCACHE_DIR=/sccache` and `CARGO_INCREMENTAL=0` are set in both the Dockerfile and compose. Treat the incremental setting as a measurement variable: per `architecture.md`, verify sccache together with incremental compilation and the `dx` wrapper, and do not assume link-stage caching or any speedup. No tokens or credentials belong in these volumes, and Enterprise sources must never enter a public cache.
 
-## Measurement protocol (lead runs; no results yet)
+## Measurement protocol (lead runs; ARM64 results recorded 2026-12-16)
 
 Run from a clean copy of the baseline SHA, separately on ARM64 and AMD64, in a separate test checkout with initially empty volumes. Never clear the team `target/`. Record SHA, host OS, `uname -m`, and tool versions with every result set, and report backend-only, web, and service-inclusive sets separately (see `architecture.md`, Smallest-set criteria in P03-DEV).
 
@@ -87,11 +87,11 @@ Choose `<package>` as one backend crate whose `cargo tree` output avoids the lib
 
 | Set | Arch | Image size | Download to ready | First build | Repeat median | Cache + target on disk |
 | --- | --- | --- | --- | --- | --- | --- |
-| backend-only (this variant) | ARM64 | not measured | not measured | not measured | not measured | not measured |
-| backend-only (this variant) | AMD64 | not measured | not measured | not measured | not measured | not measured |
+| backend-only (this variant) | ARM64 | 580,760,386 B | 556,732,592 B (base image pull; foundation layers not separately measured) | 13.89s (no-cache, 79 crate downloads) | ≈0.115s Fresh (n=2) | target 579M, registry 107M, sccache 106M after cold+warm+test; 623M/121M after Clippy |
+| backend-only (this variant) | AMD64 | not measured (base only: 602,016,226 B) | 602,009,422 B (base image pull) | not measured | not measured | base unique disk 2.342 GB; foundation layers not measured |
 
-Fill only cells the lead actually measured, with the exact commands above. Until then, no MB figure, time, or percentage in this README is a result.
+Recorded 2026-12-16 at SHA `c0d31e4e21` on macOS 27.2.1 (Apple M3 Max), Colima profile `erpx-foundation` (aarch64, Docker 29.10.2) with a clean separate checkout and fresh volumes keyed `erpx-foundation-checkout-aarch64-rust1.99.1-*`. In-container tests passed 39/39 (Catalog, Client, Edge). Strict Clippy failed at that SHA on one `collapsible_if` in `platform/catalog/src/store.rs`; the fix is in the working tree and reverified by the lead's clippy gate. AMD64 figures are base-image pull/inspect only (qemu smoke `uname -m` = x86_64; timings invalid and not taken). Fill only cells actually measured, with the exact commands above.
 
 ## Limits
 
-The Compose build and 21 targeted tests passed on Linux ARM64 under Colima on macOS. See the [P03 record](../../docs/status/foundation/delivery/p03.md) for measurements. Clean fork setup, VS Code integration, AMD64 and WSL 2 remain unverified. Full-workspace builds that need libvips, Node/Bun, or the bundled services require the default `.devcontainer/` variant. Reopening with caches disabled must still build from source; if it does not, that failure is the finding to report, not a reason to restore stale output as evidence.
+The Compose build and targeted tests passed on Linux ARM64 under Colima on macOS from a clean separate checkout. See the [P03 record](../../docs/status/foundation/delivery/p03.md) for measurements. VS Code Dev Containers attach remains unverified (the extension is not installed on this host), as do native AMD64 timings and WSL 2. Full-workspace builds that need libvips, Node/Bun, or the bundled services require the default `.devcontainer/` variant. Reopening with caches disabled must still build from source; if it does not, that failure is the finding to report, not a reason to restore stale output as evidence.
