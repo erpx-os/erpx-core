@@ -2431,63 +2431,6 @@ impl erpx_commerce_server::public::order::CommerceOrderSaveRepository for Comman
         self.calls.push("save-readback-lines");
         Box::pin(async { Ok(vec![]) })
     }
-
-    fn save_linked_request_id<'a>(
-        &'a mut self,
-        _: &'a CompanyId,
-        _: &'a str,
-    ) -> CommerceOrderFuture<'a, Option<String>, Self::Error> {
-        self.calls.push("save-linked-request");
-        Box::pin(async { Ok(None) })
-    }
-
-    fn save_request_fact<'a>(
-        &'a mut self,
-        _: &'a CompanyId,
-        _: &'a str,
-    ) -> CommerceOrderFuture<
-        'a,
-        Option<erpx_commerce_server::public::order::SaveRequestFact>,
-        Self::Error,
-    > {
-        self.calls.push("save-request-fact");
-        Box::pin(async { Ok(None) })
-    }
-
-    fn prepare_save_handoffs<'a>(
-        &'a mut self,
-        _: &'a CommerceOrderActor,
-        _: &'a erpx_commerce_server::public::order::SaveOrderCommand,
-        _: &'a str,
-        _: bool,
-        _: Option<&'a erpx_commerce_server::public::order::SaveRequestFact>,
-        _: &'a str,
-        _: TimestampMillis,
-    ) -> CommerceOrderFuture<
-        'a,
-        erpx_commerce_server::public::order::SaveHandoffPreparation,
-        Self::Error,
-    > {
-        self.calls.push("save-prepare-handoffs");
-        Box::pin(async {
-            Ok(erpx_commerce_server::public::order::SaveHandoffPreparation {
-                request: None,
-                rfq_id: None,
-            })
-        })
-    }
-
-    fn apply_save_handoffs<'a>(
-        &'a mut self,
-        _: &'a CommerceOrderActor,
-        _: &'a erpx_commerce_server::public::order::SaveOrderCommand,
-        _: &'a str,
-        _: &'a erpx_commerce_server::public::order::SaveHandoffPreparation,
-        _: TimestampMillis,
-    ) -> CommerceOrderFuture<'a, (), Self::Error> {
-        self.calls.push("save-apply-handoffs");
-        Box::pin(async { Ok(()) })
-    }
 }
 
 #[test]
@@ -2522,7 +2465,6 @@ fn native_save_without_money_port_fails_closed_but_replay_and_retained_modes_do_
         },
     };
     let mut fresh = CommandProbe::ready(
-
         order("quote", "draft", 1, "creator"),
         order("quote", "draft", 1, "creator"),
     );
@@ -2735,7 +2677,6 @@ fn native_save_without_purchased_capability_fails_before_money_and_writes() {
         },
     };
     let mut probe = CommandProbe::ready(
-
         order("quote", "draft", 1, "creator"),
         order("quote", "draft", 1, "creator"),
     );
@@ -2794,7 +2735,6 @@ fn native_save_validates_warehouse_and_entire_price_list_before_product_reads() 
             lines: vec![
                 SaveOrderLineInput {
                     product_id: "first".into(),
-
                     quantity: "1".into(),
                     price: "100".into(),
                     tax_bps: 700,
@@ -2922,7 +2862,6 @@ fn native_save_kind_lock_precedes_stale_warehouse_and_pricing() {
             rfq_version: None,
             lines: vec![SaveOrderLineInput {
                 product_id: "first".into(),
-
                 quantity: "1".into(),
                 price: "100".into(),
                 tax_bps: 700,
@@ -2985,7 +2924,6 @@ fn native_save_kind_precedes_date_and_duplicate_semantics_without_weakening_shap
             rfq_id: None,
             rfq_version: None,
             lines: vec![line.clone()],
-
         },
     };
     for duplicate in [false, true] {
@@ -3335,7 +3273,6 @@ fn purchase_save_requires_purchase_snapshot_db_and_capability_before_writes() {
         },
     };
     let supply_new = PurchaseCapabilityScope {
-
         capability: "supply.purchasing",
         purpose: CommercePurchasePurpose::NewWork,
     };

@@ -20,9 +20,17 @@ pub type NotificationHttpFuture<'a, T> =
 
 #[derive(Clone, Debug)]
 pub enum NotificationHttpCommand {
-    Settings { input: UpdateSettings },
-    Queue { fulfillment_id: String, input: QueueNotification },
-    Retry { notification_id: String, input: RetryNotification },
+    Settings {
+        input: UpdateSettings,
+    },
+    Queue {
+        fulfillment_id: String,
+        input: QueueNotification,
+    },
+    Retry {
+        notification_id: String,
+        input: RetryNotification,
+    },
 }
 
 pub struct NotificationHttpRequest<'a> {
@@ -107,7 +115,10 @@ fn valid_origin(origin: &str) -> bool {
     })
 }
 
-fn text<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a str, BusinessError> {
+fn text<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, BusinessError> {
     object
         .get(key)
         .and_then(Value::as_str)
@@ -127,7 +138,7 @@ fn integer(
         .ok_or_else(request_invalid)
 }
 
-fn parse_settings(body: &[u8]) -> Result<UpdateSettings, BusinessError> {
+pub fn parse_settings(body: &[u8]) -> Result<UpdateSettings, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = value
         .as_object()
@@ -144,7 +155,7 @@ fn parse_settings(body: &[u8]) -> Result<UpdateSettings, BusinessError> {
     .validate()
 }
 
-fn parse_queue(body: &[u8]) -> Result<QueueNotification, BusinessError> {
+pub fn parse_queue(body: &[u8]) -> Result<QueueNotification, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = value
         .as_object()
@@ -161,7 +172,7 @@ fn parse_queue(body: &[u8]) -> Result<QueueNotification, BusinessError> {
     .validate()
 }
 
-fn parse_retry(body: &[u8]) -> Result<RetryNotification, BusinessError> {
+pub fn parse_retry(body: &[u8]) -> Result<RetryNotification, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = value
         .as_object()
@@ -179,13 +190,19 @@ fn valid_settings_receipt(value: &Value) -> bool {
             && object.contains_key("companyId")
             && object.contains_key("adapter")
             && object.contains_key("version")
-            && object.get("companyId").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+            && object
+                .get("companyId")
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
             && object
                 .get("adapter")
                 .and_then(Value::as_str)
                 .and_then(SettingsAdapter::parse)
                 .is_some()
-            && object.get("version").and_then(Value::as_i64).is_some_and(|v| v >= 1)
+            && object
+                .get("version")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v >= 1)
     })
 }
 
@@ -196,10 +213,19 @@ fn valid_notice_receipt(value: &Value) -> bool {
             && object.contains_key("orderId")
             && object.contains_key("status")
             && object.contains_key("version")
-            && object.get("id").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
-            && object.get("orderId").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+            && object
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+            && object
+                .get("orderId")
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
             && object.get("status").and_then(Value::as_str) == Some("pending")
-            && object.get("version").and_then(Value::as_i64).is_some_and(|v| v >= 1)
+            && object
+                .get("version")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| v >= 1)
     })
 }
 
@@ -380,18 +406,6 @@ pub fn sales_notification_commands_router(
         )
         .route(
             "/api/v1/holdings/{holding_slug}/customer-notifications/{notification_id}/retry",
-            post(retry_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{fulfillment_id}/notify",
-            post(queue_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/settings",
-            post(settings_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/retry",
             post(retry_handler),
         )
         .with_state(Arc::new(NotificationHttpState::new(targets)?)))

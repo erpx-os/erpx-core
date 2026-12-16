@@ -1,0 +1,476 @@
+//! Commerce overview/pricing read binds + Sales forwarding binds for
+//! the native commerce catch-all routers (`GET commerce`,
+//! `GET commerce/pricing`, pricing commands, customer notifications).
+//! Session/purchase facts reuse the finance posting-prerequisites
+//! binds exactly as `commerce_masters`/`commerce_invoicing` do (D1).
+use erpx_commerce_server::public::commerce_notifications_http::{
+    CommerceNotificationsHttpBackend, CommerceNotificationsHttpFuture,
+    CommerceNotificationsHttpRequest,
+};
+use erpx_commerce_server::public::commerce_overview_backend::{
+    CommerceOverviewActor, CommerceOverviewBackend, CommerceOverviewBackendFuture,
+    CommerceOverviewSessionPort,
+};
+use erpx_commerce_server::public::commerce_overview_http::CommerceOverviewHttpRequest;
+use erpx_commerce_server::public::commerce_pricing_backend::{
+    CommercePricingActor, CommercePricingBackend, CommercePricingBackendFuture,
+    CommercePricingMode, CommercePricingPurchase, CommercePricingSessionPort,
+};
+use erpx_commerce_server::public::commerce_pricing_commands_http::{
+    CommercePricingCommandsHttpBackend, CommercePricingCommandsHttpFuture,
+    CommercePricingCommandsHttpRequest,
+};
+use erpx_commerce_server::public::commerce_pricing_http::CommercePricingHttpRequest;
+use erpx_finance_server::public::document_history::FinanceEnforcementMode;
+use erpx_finance_server::public::native_r3_posting_prereq::{
+    PostingPrereqPurchasePort, PostingPrereqSessionPort,
+};
+use erpx_identity_access_server::public::AccountPolicy;
+use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, HoldingId};
+use erpx_sales_server::public::notification_commands::{
+    NotificationHttpBackend, NotificationHttpCommand, NotificationHttpRequest, parse_queue,
+    parse_retry, parse_settings,
+};
+use erpx_sales_server::public::sales_notification_reconciliation::{
+    ReconcileHttpBackend, ReconcileHttpRequest, parse_input,
+};
+use erpx_sales_server::public::sales_price_lists_http::{
+    PriceListHttpBackend, PriceListHttpCommand, PriceListHttpRequest, parse_create, parse_decision,
+    parse_update,
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Unavailable, code, message)
+}
+
+fn business(
+    error: PgTransactionError<BusinessError>,
+    code: &'static str,
+    message: &'static str,
+) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(code, message),
+    }
+}
+
+struct Reads {
+    sessions: Arc<dyn PostingPrereqSessionPort>,
+    purchases: Arc<dyn PostingPrereqPurchasePort>,
+    pool: DatabasePool,
+}
+
+impl Reads {
+    fn mode(&self) -> Result<FinanceEnforcementMode, BusinessError> {
+        crate::commerce_invoicing::finance_enforcement_mode()
+    }
+
+    async fn order_kinds(&self, company_id: &str) -> Result<Option<String>, BusinessError> {
+        let mode = self.mode()?;
+        if mode == FinanceEnforcementMode::Disabled {
+            return Ok(None);
+        }
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| {
+            unavailable(
+                "COMMERCE_OVERVIEW_UNAVAILABLE",
+                "The Commerce overview service is unavailable.",
+            )
+        })?;
+        let capabilities: [&'static str; 3] = ["sales.quotes", "sales.orders", "supply.purchasing"];
+        let accesses = self
+            .purchases
+            .read_purchased_accesses(&mut connection, mode, company_id, &capabilities)
+            .await
+            .map_err(|error| {
+                business(
+                    error,
+                    "COMMERCE_OVERVIEW_UNAVAILABLE",
+                    "The Commerce overview service is unavailable.",
+                )
+            })?;
+        let kinds: Vec<&str> = [("quote", "sales.quotes"), ("sales", "sales.orders"), ("purchase", "supply.purchasing")]
+            .into_iter()
+            .filter(|(_, capability)| {
+                accesses
+                    .get(*capability)
+                    .is_some_and(|access| access.history)
+            })
+            .map(|(kind, _)| kind)
+            .collect();
+        Ok(Some(kinds.join(",")))
+    }
+
+    async fn pricing_purchase(
+        &self,
+        company_id: &str,
+    ) -> Result<Option<CommercePricingPurchase>, BusinessError> {
+        let mode = self.mode()?;
+        if mode == FinanceEnforcementMode::Disabled {
+            return Ok(None);
+        }
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| {
+            unavailable(
+                "COMMERCE_PRICING_UNAVAILABLE",
+                "The Commerce pricing workspace service is unavailable.",
+            )
+        })?;
+        let accesses = self
+            .purchases
+            .read_purchased_accesses(&mut connection, mode, company_id, &["sales.orders"])
+            .await
+            .map_err(|error| {
+                business(
+                    error,
+                    "COMMERCE_PRICING_UNAVAILABLE",
+                    "The Commerce pricing workspace service is unavailable.",
+                )
+            })?;
+        let access = accesses.get("sales.orders").ok_or_else(|| {
+            unavailable("COMMERCE_PRICING_UNAVAILABLE", "The Commerce pricing workspace service is unavailable.")
+        })?;
+        Ok(Some(CommercePricingPurchase {
+            new_work: access.new_work,
+            settle_existing: access.settle_existing,
+            history: access.history,
+            revision: access.revision.clone(),
+        }))
+    }
+}
+
+struct OverviewSession {
+    reads: Reads,
+}
+
+impl CommerceOverviewSessionPort for OverviewSession {
+    fn resolve<'a>(
+        &'a self,
+        request: CommerceOverviewHttpRequest<'a>,
+    ) -> CommerceOverviewBackendFuture<'a, CommerceOverviewActor> {
+        Box::pin(async move {
+            let session = self
+                .reads
+                .sessions
+                .resolve(request.host, request.holding_slug, request.headers)
+                .await?;
+            let order_kinds = self.reads.order_kinds(&session.actor.company_id).await?;
+            Ok(CommerceOverviewActor {
+                company_id: session.actor.company_id.clone(),
+                branch_id: session.actor.branch_id.clone(),
+                department_id: session.actor.department_id.clone(),
+                commerce_read: session.has_permission("commerce.read"),
+                order_kinds,
+            })
+        })
+    }
+}
+
+struct PricingSession {
+    reads: Reads,
+}
+
+impl CommercePricingSessionPort for PricingSession {
+    fn resolve<'a>(
+        &'a self,
+        request: CommercePricingHttpRequest<'a>,
+    ) -> CommercePricingBackendFuture<'a, CommercePricingActor> {
+        Box::pin(async move {
+            let session = self
+                .reads
+                .sessions
+                .resolve(request.host, request.holding_slug, request.headers)
+                .await?;
+            let mode = match self.reads.mode()? {
+                FinanceEnforcementMode::Disabled => CommercePricingMode::Disabled,
+                FinanceEnforcementMode::Shadow => CommercePricingMode::Shadow,
+                FinanceEnforcementMode::Enforced => CommercePricingMode::Enforced,
+            };
+            let purchase = self
+                .reads
+                .pricing_purchase(&session.actor.company_id)
+                .await?;
+            Ok(CommercePricingActor {
+                company_id: session.actor.company_id.clone(),
+                branch_id: session.actor.branch_id.clone(),
+                department_id: session.actor.department_id.clone(),
+                commerce_read: session.has_permission("commerce.read"),
+                commerce_sales: session.has_permission("commerce.sales"),
+                can_approve: session.has_permission("commerce.approve"),
+                // Session resolution already requires the current assignment.
+                current: true,
+                mode,
+                purchase,
+            })
+        })
+    }
+}
+
+fn reads(
+    pool: DatabasePool,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    holding: HoldingId,
+) -> Reads {
+    Reads {
+        sessions: Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
+            authorizer, policy,
+        )),
+        purchases: Arc::new(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(
+            holding,
+        )),
+        pool,
+    }
+}
+
+pub(crate) fn commerce_overview_backend(
+    pool: DatabasePool,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    holding: HoldingId,
+) -> Arc<CommerceOverviewBackend> {
+    Arc::new(CommerceOverviewBackend::new(
+        pool.clone(),
+        Arc::new(OverviewSession {
+            reads: reads(pool, authorizer, policy, holding),
+        }),
+    ))
+}
+
+pub(crate) fn commerce_pricing_backend(
+    pool: DatabasePool,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    holding: HoldingId,
+) -> Arc<CommercePricingBackend> {
+    Arc::new(CommercePricingBackend::new(
+        pool.clone(),
+        Arc::new(PricingSession {
+            reads: reads(pool, authorizer, policy, holding),
+        }),
+    ))
+}
+
+fn bytes_of(body: Option<&Value>) -> Vec<u8> {
+    body.map(|value| serde_json::to_vec(value).unwrap_or_default())
+        .unwrap_or_default()
+}
+
+fn key_of(key: Option<&CommandKey>) -> Result<String, BusinessError> {
+    key.map(|key| key.as_str().to_owned()).ok_or_else(|| {
+        BusinessError::invalid(
+            "COMMAND_KEY_REQUIRED",
+            "Use a valid Idempotency-Key for this action.",
+        )
+    })
+}
+
+fn id_of(id: Option<&str>) -> Result<String, BusinessError> {
+    id.map(str::to_owned).ok_or_else(|| {
+        BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+    })
+}
+
+/// Forwards commerce pricing commands to the native Sales price-list
+/// backend (one `execute` entry) with the sales ingress parsers, so
+/// wire validation and error codes stay single-sourced in Sales.
+pub(crate) struct PricingCommandsBackend<C> {
+    sales: Arc<crate::sales::SalesBackend<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> PricingCommandsBackend<C> {
+    pub(crate) fn new(sales: Arc<crate::sales::SalesBackend<C>>) -> Self {
+        Self { sales }
+    }
+
+    async fn run(
+        &self,
+        host: &str,
+        holding_slug: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+        command: PriceListHttpCommand,
+    ) -> Result<Value, BusinessError> {
+        let reply = self
+            .sales
+            .execute(PriceListHttpRequest {
+                host,
+                holding_slug,
+                headers,
+                command,
+            })
+            .await?;
+        Ok(reply.data)
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> CommercePricingCommandsHttpBackend
+    for PricingCommandsBackend<C>
+{
+    fn create<'a>(
+        &'a self,
+        request: CommercePricingCommandsHttpRequest<'a>,
+    ) -> CommercePricingCommandsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let command = PriceListHttpCommand::Create {
+                idempotency_key: key_of(request.key)?,
+                input: parse_create(&bytes_of(request.body))?,
+            };
+            self.run(request.host, request.holding_slug, request.headers, command)
+                .await
+        })
+    }
+
+    fn update<'a>(
+        &'a self,
+        request: CommercePricingCommandsHttpRequest<'a>,
+    ) -> CommercePricingCommandsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let command = PriceListHttpCommand::Update {
+                price_list_id: id_of(request.id)?,
+                idempotency_key: key_of(request.key)?,
+                input: parse_update(&bytes_of(request.body))?,
+            };
+            self.run(request.host, request.holding_slug, request.headers, command)
+                .await
+        })
+    }
+
+    fn decide<'a>(
+        &'a self,
+        request: CommercePricingCommandsHttpRequest<'a>,
+    ) -> CommercePricingCommandsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let command = PriceListHttpCommand::Decide {
+                price_list_id: id_of(request.id)?,
+                idempotency_key: key_of(request.key)?,
+                input: parse_decision(&bytes_of(request.body))?,
+            };
+            self.run(request.host, request.holding_slug, request.headers, command)
+                .await
+        })
+    }
+}
+
+/// Forwards commerce customer-notification commands to the native
+/// Sales notification command/reconciliation backends with the sales
+/// ingress parsers (single-sourced wire validation and error codes).
+pub(crate) struct NotificationsBackend {
+    commands: Arc<dyn NotificationHttpBackend>,
+    reconcile: Arc<dyn ReconcileHttpBackend>,
+}
+
+impl NotificationsBackend {
+    pub(crate) fn new(
+        commands: Arc<dyn NotificationHttpBackend>,
+        reconcile: Arc<dyn ReconcileHttpBackend>,
+    ) -> Self {
+        Self {
+            commands,
+            reconcile,
+        }
+    }
+
+    async fn run(
+        &self,
+        host: &str,
+        holding_slug: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+        key: String,
+        command: NotificationHttpCommand,
+    ) -> Result<Value, BusinessError> {
+        let reply = self
+            .commands
+            .execute(NotificationHttpRequest {
+                host,
+                holding_slug,
+                headers,
+                idempotency_key: key,
+                command,
+            })
+            .await?;
+        Ok(reply.data)
+    }
+}
+
+impl CommerceNotificationsHttpBackend for NotificationsBackend {
+    fn notify<'a>(
+        &'a self,
+        request: CommerceNotificationsHttpRequest<'a>,
+    ) -> CommerceNotificationsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let command = NotificationHttpCommand::Queue {
+                fulfillment_id: id_of(request.id)?,
+                input: parse_queue(&bytes_of(request.body))?,
+            };
+            self.run(
+                request.host,
+                request.holding_slug,
+                request.headers,
+                key_of(request.key)?,
+                command,
+            )
+            .await
+        })
+    }
+
+    fn update_settings<'a>(
+        &'a self,
+        request: CommerceNotificationsHttpRequest<'a>,
+    ) -> CommerceNotificationsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let command = NotificationHttpCommand::Settings {
+                input: parse_settings(&bytes_of(request.body))?,
+            };
+            self.run(
+                request.host,
+                request.holding_slug,
+                request.headers,
+                key_of(request.key)?,
+                command,
+            )
+            .await
+        })
+    }
+
+    fn retry<'a>(
+        &'a self,
+        request: CommerceNotificationsHttpRequest<'a>,
+    ) -> CommerceNotificationsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let command = NotificationHttpCommand::Retry {
+                notification_id: id_of(request.id)?,
+                input: parse_retry(&bytes_of(request.body))?,
+            };
+            self.run(
+                request.host,
+                request.holding_slug,
+                request.headers,
+                key_of(request.key)?,
+                command,
+            )
+            .await
+        })
+    }
+
+    fn reconcile<'a>(
+        &'a self,
+        request: CommerceNotificationsHttpRequest<'a>,
+    ) -> CommerceNotificationsHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let reply = self
+                .reconcile
+                .execute(ReconcileHttpRequest {
+                    host: request.host,
+                    holding_slug: request.holding_slug,
+                    headers: request.headers,
+                    notification_id: id_of(request.id)?,
+                    idempotency_key: key_of(request.key)?,
+                    input: parse_input(&bytes_of(request.body))?,
+                })
+                .await?;
+            Ok(reply.data)
+        })
+    }
+}

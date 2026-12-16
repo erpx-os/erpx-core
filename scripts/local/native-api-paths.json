@@ -1304,6 +1304,26 @@
       "path": "commerce/orders/{id}/fulfill"
     },
     {
+      "method": "GET",
+      "path": "commerce"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/pricing"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/returns/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/returns/{id}/complete"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/purchase-orders/{id}/goods-receipts"
+    },
+    {
       "method": "POST",
       "path": "commerce/command-plan"
     },
@@ -1386,14 +1406,6 @@
     {
       "method": "POST",
       "path": "commerce/customer-notifications/{id}/reconcile"
-    },
-    {
-      "method": "GET",
-      "path": "commerce/pricing"
-    },
-    {
-      "method": "GET",
-      "path": "commerce"
     },
     {
       "method": "POST",

@@ -81,3 +81,5 @@ pub mod commerce_overview_backend;
 pub mod commerce_pricing;
 pub mod commerce_pricing_http;
 pub mod commerce_pricing_backend;
+pub mod commerce_pricing_commands_http;
+pub mod commerce_notifications_http;

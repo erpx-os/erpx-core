@@ -701,14 +701,6 @@ pub(crate) fn valid_identifier(value: &str) -> bool {
     RecordId::new(value).is_ok()
 }
 
-/// TS orderSchema handoff id bound: string length 1..180 (UTF-16 units).
-/// RecordId::new allows 200 units; the stricter TS bound wins.
-pub(crate) fn valid_handoff_id(value: &str) -> bool {
-    let units = value.encode_utf16().count();
-    (1..=180).contains(&units) && !value.chars().any(char::is_control)
-}
-
-
 /// ECMAScript `String.prototype.trim` whitespace: WhiteSpace plus
 /// LineTerminator. Rust's `str::trim` additionally strips U+0085 (White_Space
 /// in Unicode but not in JavaScript `trim`) and keeps U+FEFF, so the exact
@@ -1478,10 +1470,28 @@ pub struct SaveOrderInput {
     pub discount_reason: Option<String>,
     pub lines: Vec<SaveOrderLineInput>,
     pub expected_version: Option<i64>,
+    /// TS `orderSchema` purchase-handoff fields (`requestId`,
+    /// `requestVersion`, `rfqId`, `rfqVersion`). Carried on the input so
+    /// the wire contract and the idempotency identity match the retained
+    /// schema; execution stays behind the lead-owned composition port
+    /// (the application fails closed while any field is present).
     pub request_id: Option<String>,
     pub request_version: Option<i64>,
     pub rfq_id: Option<String>,
     pub rfq_version: Option<i64>,
+}
+
+impl SaveOrderInput {
+    /// True when any purchase-handoff field is present. Mirrors the TS
+    /// truthiness gate: a present `requestId` (or an order already linked
+    /// to an employee request) enters the handoff, and a present `rfqId`
+    /// enters the RFQ award preparation.
+    pub fn has_purchase_link(&self) -> bool {
+        self.request_id.is_some()
+            || self.request_version.is_some()
+            || self.rfq_id.is_some()
+            || self.rfq_version.is_some()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1685,33 +1695,6 @@ pub struct SaveOrderPlan {
     pub lines: Vec<SaveOrderLinePlan>,
 }
 
-/// Employee-request row facts the save handoff reads (TS `getEmployeeRequest`
-/// row). `branch_id`/`department_id` override the actor scope for the plan,
-/// mirroring TS saveOrder. `state` + `assignee_user_id` carry the TS
-/// link-order eligibility inputs (state in_progress + handler==assignee).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SaveRequestFact {
-    pub id: String,
-    pub branch_id: Option<String>,
-    pub department_id: Option<String>,
-    pub kind: String,
-    pub state: String,
-    pub assignee_user_id: Option<String>,
-    pub version: i64,
-    pub evidence_version: i64,
-    pub purchase_order_id: Option<String>,
-    pub title: String,
-    pub requester_user_id: String,
-    pub created_by: String,
-}
-
-/// Prepared handoff facts carried from prepare to apply within one save.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SaveHandoffPreparation {
-    pub request: Option<SaveRequestFact>,
-    pub rfq_id: Option<String>,
-}
-
 pub fn save_setup_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -1745,107 +1728,54 @@ pub fn order_kind_locked() -> BusinessError {
     BusinessError::invalid("ORDER_KIND_LOCKED", "The document type cannot change.")
 }
 
-pub fn invalid_dates() -> BusinessError {
-    BusinessError::invalid("INVALID_DATES", "Due date must be on or after order date.")
-}
-
+/// TS `saveOrder` gate: a linked employee request hands off to purchase
+/// orders only (`PURCHASE_REQUIRED`, 422).
 pub fn purchase_required() -> BusinessError {
-    // TS 422 PURCHASE_REQUIRED
     BusinessError::invalid(
         "PURCHASE_REQUIRED",
         "Resource requests hand off to purchase orders.",
     )
 }
 
-pub fn request_rfq_required() -> BusinessError {
-    // TS 409 REQUEST_RFQ_REQUIRED
-    BusinessError::new(
-        FailureKind::Conflict,
-        "REQUEST_RFQ_REQUIRED",
-        "Continue the active supplier quotation review before creating this request's purchase order.",
-    )
-}
-
-pub fn purchase_request_required() -> BusinessError {
-    // TS 403 PURCHASE_REQUEST_REQUIRED
-    BusinessError::new(
-        FailureKind::Forbidden,
-        "PURCHASE_REQUEST_REQUIRED",
-        "An approved purchase request assigned to you and in progress is required for this handoff.",
-    )
-}
-
-pub fn order_link_conflict() -> BusinessError {
-    // TS 409 ORDER_LINK_CONFLICT
-    BusinessError::new(
-        FailureKind::Conflict,
-        "ORDER_LINK_CONFLICT",
-        "This order is linked to another request.",
-    )
-}
-
-pub fn rfq_award_required() -> BusinessError {
-    // TS 409 RFQ_AWARD_REQUIRED (domain/rfqs.ts assertRfqOrder)
-    BusinessError::new(
-        FailureKind::Conflict,
-        "RFQ_AWARD_REQUIRED",
-        "An independently approved RFQ award is required.",
-    )
-}
-
-pub fn rfq_request_link_required() -> BusinessError {
-    // TS 409 RFQ_REQUEST_LINK_REQUIRED
-    BusinessError::new(
-        FailureKind::Conflict,
-        "RFQ_REQUEST_LINK_REQUIRED",
-        "The awarded PO must also hand off its approved requisition.",
-    )
-}
-
-pub fn rfq_award_mismatch() -> BusinessError {
-    // TS 409 RFQ_AWARD_MISMATCH
-    BusinessError::new(
-        FailureKind::Conflict,
-        "RFQ_AWARD_MISMATCH",
-        "Supplier, warehouse, required date, quantities, prices and taxes must match the approved award.",
-    )
-}
-
-pub fn rfq_quote_expired() -> BusinessError {
-    // TS 409 RFQ_QUOTE_EXPIRED
-    BusinessError::new(
-        FailureKind::Conflict,
-        "RFQ_QUOTE_EXPIRED",
-        "Obtain a new quote and independent award before ordering.",
-    )
-}
-
-pub fn rfq_currency_changed() -> BusinessError {
-    // TS 409 RFQ_CURRENCY_CHANGED (rfqs.ts handoff currency check)
-    BusinessError::new(
-        FailureKind::Conflict,
-        "RFQ_CURRENCY_CHANGED",
-        "Review the award after commerce currency changes.",
-    )
-}
-
-pub fn request_not_found() -> BusinessError {
-    // TS 404 REQUEST_NOT_FOUND (readEmployeeRequest null branch).
-    // Do NOT reuse not_found() (ORDER_NOT_FOUND, fc347 :610) here.
-    BusinessError::new(
-        FailureKind::NotFound,
-        "REQUEST_NOT_FOUND",
-        "Request not found.",
-    )
-}
-
-pub fn save_handoff_not_enabled() -> BusinessError {
-    // Fail-closed default for repositories without handoff ports.
+/// Fail-closed stand-in while the Records/Procurement handoff port is not
+/// yet wired in composition: a linked purchase save must never silently
+/// skip the request link, version guard or RFQ validation.
+pub fn purchase_handoff_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
-        "COMMERCE_SAVE_HANDOFF_NOT_ENABLED",
-        "The purchase handoff source is unavailable for this Holding.",
+        "COMMERCE_ORDER_HANDOFF_UNAVAILABLE",
+        "The purchase request handoff service is unavailable.",
     )
+}
+
+/// TS `orderSchema` link bounds: ids are 1..=180 code points, versions are
+/// positive safe integers.
+fn valid_link_shape(input: &SaveOrderInput) -> bool {
+    let id_ok = |value: &Option<String>| {
+        value
+            .as_deref()
+            .is_none_or(|v| (1..=180).contains(&cp_len(v)))
+    };
+    let version_ok =
+        |value: &Option<i64>| value.is_none_or(|v| (1..=MAX_SAFE_INTEGER as i64).contains(&v));
+    id_ok(&input.request_id)
+        && id_ok(&input.rfq_id)
+        && version_ok(&input.request_version)
+        && version_ok(&input.rfq_version)
+}
+
+/// TS `saveOrder` kind gate on the input-carried link. The linked-order
+/// half of the gate needs the Records port and stays fail-closed in the
+/// application layer.
+fn purchase_link_kind(input: &SaveOrderInput) -> Result<(), BusinessError> {
+    if input.request_id.is_some() && input.kind != OrderKind::Purchase {
+        return Err(purchase_required());
+    }
+    Ok(())
+}
+
+pub fn invalid_dates() -> BusinessError {
+    BusinessError::invalid("INVALID_DATES", "Due date must be on or after order date.")
 }
 
 pub fn duplicate_product() -> BusinessError {
@@ -1940,23 +1870,11 @@ impl SaveOrderCommand {
             || input
                 .expected_version
                 .is_some_and(|v| !(1..=MAX_SAFE_INTEGER as i64).contains(&v))
-            || input
-                .request_id
-                .as_deref()
-                .is_some_and(|v| !valid_handoff_id(v))
-            || input
-                .rfq_id
-                .as_deref()
-                .is_some_and(|v| !valid_handoff_id(v))
-            || input
-                .request_version
-                .is_some_and(|v| !(1..=MAX_SAFE_INTEGER as i64).contains(&v))
-            || input
-                .rfq_version
-                .is_some_and(|v| !(1..=MAX_SAFE_INTEGER as i64).contains(&v))
+            || !valid_link_shape(input)
         {
             return Err(request_invalid());
         }
+        purchase_link_kind(input)?;
         for line in &input.lines {
             if !valid_identifier(&line.product_id)
                 || !(0..=10_000).contains(&line.tax_bps)
@@ -2008,25 +1926,12 @@ impl SaveOrderCommand {
             || input
                 .expected_version
                 .is_some_and(|value| !(1..=MAX_SAFE_INTEGER as i64).contains(&value))
-            || input
-                .request_id
-                .as_deref()
-                .is_some_and(|value| !valid_handoff_id(value))
-            || input
-                .rfq_id
-                .as_deref()
-                .is_some_and(|value| !valid_handoff_id(value))
-            || input
-                .request_version
-                .is_some_and(|value| !(1..=MAX_SAFE_INTEGER as i64).contains(&value))
-            || input
-                .rfq_version
-                .is_some_and(|value| !(1..=MAX_SAFE_INTEGER as i64).contains(&value))
+            || !valid_link_shape(input)
         {
             return Err(request_invalid());
         }
+        purchase_link_kind(input)?;
         if input.due_date < input.order_date {
-
             return Err(invalid_dates());
         }
         let mut products = std::collections::BTreeSet::new();
@@ -2151,7 +2056,7 @@ pub fn purchase_order_number(key: &CommandKey) -> String {
 }
 
 pub fn save_identity(actor: &CommerceOrderActor, command: &SaveOrderCommand) -> String {
-    json!({
+    let mut identity = json!({
         "user": actor.user_id.as_str(),
         "assignment": actor.assignment_id.as_str(),
         "company": actor.company_id.as_str(),
@@ -2169,10 +2074,6 @@ pub fn save_identity(actor: &CommerceOrderActor, command: &SaveOrderCommand) -> 
             "priceListId": command.input.price_list_id,
             "discountReason": command.input.discount_reason.as_deref().map(js_trim),
             "expectedVersion": command.input.expected_version,
-            "requestId": command.input.request_id,
-            "requestVersion": command.input.request_version,
-            "rfqId": command.input.rfq_id,
-            "rfqVersion": command.input.rfq_version,
             "lines": command.input.lines.iter().map(|line| json!({
                 "productId": line.product_id,
                 "quantity": line.quantity,
@@ -2180,8 +2081,23 @@ pub fn save_identity(actor: &CommerceOrderActor, command: &SaveOrderCommand) -> 
                 "taxBps": line.tax_bps,
             })).collect::<Vec<_>>(),
         },
-    })
-    .to_string()
+    });
+    // Link keys join the identity only when present, so digests of
+    // link-less saves (every save before the handoff contract) are
+    // unchanged and stored receipts still replay. A linked save hashes
+    // like the TS replay input, which includes the four link fields.
+    if command.input.has_purchase_link() {
+        if let Some(input) = identity.get_mut("input").and_then(Value::as_object_mut) {
+            input.insert("requestId".into(), json!(command.input.request_id));
+            input.insert(
+                "requestVersion".into(),
+                json!(command.input.request_version),
+            );
+            input.insert("rfqId".into(), json!(command.input.rfq_id));
+            input.insert("rfqVersion".into(), json!(command.input.rfq_version));
+        }
+    }
+    identity.to_string()
 }
 
 #[derive(Debug)]
@@ -2966,5 +2882,156 @@ mod tests {
                 .code,
             "COMMERCE_ORDER_SOURCE_INVALID"
         );
+    }
+
+    fn link_command(
+        kind: OrderKind,
+        request_id: Option<String>,
+        request_version: Option<i64>,
+        rfq_id: Option<String>,
+        rfq_version: Option<i64>,
+    ) -> SaveOrderCommand {
+        SaveOrderCommand {
+            key: CommandKey::new("commerce-order-save-test-0001").unwrap(),
+            order_id: None,
+            input: SaveOrderInput {
+                kind,
+                party_id: "party-1".into(),
+                warehouse_id: None,
+                order_date: "2026-11-10".into(),
+                due_date: "2026-11-15".into(),
+                note: String::new(),
+                price_list_id: None,
+                discount_reason: None,
+                lines: vec![SaveOrderLineInput {
+                    product_id: "product-1".into(),
+                    quantity: "2".into(),
+                    price: "80".into(),
+                    tax_bps: 700,
+                }],
+                expected_version: None,
+                request_id,
+                request_version,
+                rfq_id,
+                rfq_version,
+            },
+        }
+    }
+
+    #[test]
+    fn purchase_link_kind_gate_matches_ts_save_order() {
+        let sales = link_command(
+            OrderKind::Sales,
+            Some("request-1".into()),
+            Some(2),
+            None,
+            None,
+        );
+        assert_eq!(sales.validate().unwrap_err().code, "PURCHASE_REQUIRED");
+        assert_eq!(
+            sales.validate_native_shape().unwrap_err().code,
+            "PURCHASE_REQUIRED"
+        );
+        let quote = link_command(OrderKind::Quote, Some("request-1".into()), None, None, None);
+        assert_eq!(quote.validate().unwrap_err().code, "PURCHASE_REQUIRED");
+        let purchase = link_command(
+            OrderKind::Purchase,
+            Some("request-1".into()),
+            Some(2),
+            Some("rfq-1".into()),
+            Some(3),
+        );
+        assert!(purchase.validate().is_ok());
+        assert!(purchase.validate_native_shape().is_ok());
+        assert!(purchase.input.has_purchase_link());
+        let plain = link_command(OrderKind::Sales, None, None, None, None);
+        assert!(plain.validate().is_ok());
+        assert!(!plain.input.has_purchase_link());
+    }
+
+    #[test]
+    fn purchase_link_bounds_match_ts_order_schema() {
+        let too_long = link_command(OrderKind::Purchase, Some("x".repeat(181)), None, None, None);
+        assert_eq!(
+            too_long.validate().unwrap_err().code,
+            "COMMERCE_ORDER_REQUEST_INVALID"
+        );
+        let astral_ok = link_command(
+            OrderKind::Purchase,
+            Some("\u{1F600}".repeat(180)),
+            None,
+            None,
+            None,
+        );
+        assert!(astral_ok.validate().is_ok());
+        let empty = link_command(OrderKind::Purchase, Some(String::new()), None, None, None);
+        assert!(empty.validate().is_err());
+        let zero_version = link_command(
+            OrderKind::Purchase,
+            Some("request-1".into()),
+            Some(0),
+            None,
+            None,
+        );
+        assert!(zero_version.validate().is_err());
+        let negative_rfq = link_command(
+            OrderKind::Purchase,
+            None,
+            None,
+            Some("rfq-1".into()),
+            Some(-1),
+        );
+        assert!(negative_rfq.validate().is_err());
+        let max_rfq = link_command(
+            OrderKind::Purchase,
+            None,
+            None,
+            Some("rfq-1".into()),
+            Some(9_007_199_254_740_991),
+        );
+        assert!(max_rfq.validate().is_ok());
+    }
+
+    #[test]
+    fn save_identity_covers_link_fields_only_when_present() {
+        let actor = CommerceOrderActor {
+            user_id: UserId::new("user").unwrap(),
+            person_user_ids: vec![],
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: Some(RecordId::new("branch").unwrap()),
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            role: None,
+            authority_revision: None,
+            assignment_version: None,
+            permissions: vec!["commerce.purchase".into()],
+            modules: vec!["supply".into()],
+            expires_at: i64::MAX,
+        };
+        let plain = link_command(OrderKind::Purchase, None, None, None, None);
+        let plain_identity = save_identity(&actor, &plain);
+        assert!(!plain_identity.contains("requestId"));
+        let linked = link_command(
+            OrderKind::Purchase,
+            Some("request-1".into()),
+            Some(2),
+            Some("rfq-1".into()),
+            Some(3),
+        );
+        let linked_identity = save_identity(&actor, &linked);
+        assert_ne!(plain_identity, linked_identity);
+        assert!(linked_identity.contains("\"requestId\":\"request-1\""));
+        assert!(linked_identity.contains("\"requestVersion\":2"));
+        assert!(linked_identity.contains("\"rfqId\":\"rfq-1\""));
+        assert!(linked_identity.contains("\"rfqVersion\":3"));
+        let other = link_command(
+            OrderKind::Purchase,
+            Some("request-2".into()),
+            Some(2),
+            Some("rfq-1".into()),
+            Some(3),
+        );
+        assert_ne!(linked_identity, save_identity(&actor, &other));
     }
 }

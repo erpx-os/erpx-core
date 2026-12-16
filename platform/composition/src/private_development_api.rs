@@ -7627,18 +7627,19 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut commerce_receipt_targets = Vec::new();
         #[cfg(feature = "existing-business")]
-        let mut commerce_fulfill_receipt_targets = Vec::new();
-        #[cfg(feature = "existing-business")]
         let mut commerce_returns_targets = Vec::new();
-        #[cfg(feature = "existing-business")]
-        let mut commerce_pricing_targets = Vec::new();
-        #[cfg(feature = "existing-business")]
-        let mut commerce_overview_targets = Vec::new();
-
         #[cfg(feature = "existing-business")]
         let mut commerce_invoicing_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut commerce_masters_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut commerce_overview_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut commerce_pricing_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut commerce_pricing_commands_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut commerce_notifications_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut customer_360_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -12178,6 +12179,79 @@ Arc::new(crate::legal::LegalService::new(
                         backend: sales_backend.clone(),
                     },
                 );
+                #[cfg(feature = "existing-business")]
+                commerce_overview_targets.push(
+                    erpx_commerce_server::public::commerce_overview_http::CommerceOverviewHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: crate::commerce_reads::commerce_overview_backend(
+                            pools[i + 1].clone(),
+                            authorizer.clone(),
+                            config.policy.clone(),
+                            holding.registration.holding_id.clone(),
+                        ),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                commerce_pricing_targets.push(
+                    erpx_commerce_server::public::commerce_pricing_http::CommercePricingHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: crate::commerce_reads::commerce_pricing_backend(
+                            pools[i + 1].clone(),
+                            authorizer.clone(),
+                            config.policy.clone(),
+                            holding.registration.holding_id.clone(),
+                        ),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                commerce_pricing_commands_targets.push(
+                    erpx_commerce_server::public::commerce_pricing_commands_http::CommercePricingCommandsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::commerce_reads::PricingCommandsBackend::new(
+                            sales_backend.clone(),
+                        )),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                commerce_notifications_targets.push(
+                    erpx_commerce_server::public::commerce_notifications_http::CommerceNotificationsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::commerce_reads::NotificationsBackend::new(
+                            Arc::new(crate::sales_notification_commands::SalesNotificationCommandBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                Arc::new(crate::sales_notification_commands::SalesNotificationCommandService::from_runtime(
+                                    authorizer.clone(),
+                                    crate::sales_notification_commands::SalesNotificationCommandConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )),
+                            )),
+                            Arc::new(crate::sales_notification_reconciliation::SalesNotificationReconciliationBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                Arc::new(crate::sales_notification_reconciliation::SalesNotificationReconciliationService::from_runtime(
+                                    authorizer.clone(),
+                                    crate::sales_notification_reconciliation::SalesNotificationReconciliationConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )),
+                            )),
+                        )),
+                    },
+                );
                 let records_configuration = crate::records::RecordsConfiguration::new(
                     holding.registration.holding_id.clone(),
                     company.clone(),
@@ -14924,42 +14998,6 @@ Arc::new(crate::legal::LegalService::new(
                     },
                 );
             }
-            commerce_pricing_targets.push(
-                erpx_commerce_server::public::commerce_pricing_http::CommercePricingHttpTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: Arc::new(
-                        erpx_commerce_server::public::commerce_pricing_backend::CommercePricingBackend::new(
-                            pools[i + 1].clone(),
-                            crate::commerce::commerce_pricing_session_adapter(
-                                authorizer.clone(),
-                                config.policy.clone(),
-                                holding.registration.holding_id.clone(),
-                                pools[i + 1].clone(),
-                            ),
-                        ),
-                    ),
-                },
-            );
-            commerce_overview_targets.push(
-                erpx_commerce_server::public::commerce_overview_http::CommerceOverviewHttpTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: Arc::new(
-                        erpx_commerce_server::public::commerce_overview_backend::CommerceOverviewBackend::new(
-                            pools[i + 1].clone(),
-                            crate::commerce::commerce_overview_session_adapter(
-                                authorizer.clone(),
-                                config.policy.clone(),
-                                holding.registration.holding_id.clone(),
-                                pools[i + 1].clone(),
-                            ),
-                        ),
-                    ),
-                },
-            );
             commerce_invoicing_targets.push(
                 erpx_commerce_server::public::commerce_invoicing_http::CommerceInvoicingHttpTarget {
                     host: holding.host.clone(),
@@ -15015,23 +15053,6 @@ Arc::new(crate::legal::LegalService::new(
                 )
                 .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
             );
-        }        #[cfg(feature = "existing-business")]
-        if !commerce_pricing_targets.is_empty() {
-            router = router.merge(
-                erpx_commerce_server::public::commerce_pricing_http::commerce_pricing_http_router(
-                    commerce_pricing_targets,
-                )
-                .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
-            );
-        }
-        #[cfg(feature = "existing-business")]
-        if !commerce_overview_targets.is_empty() {
-            router = router.merge(
-                erpx_commerce_server::public::commerce_overview_http::commerce_overview_http_router(
-                    commerce_overview_targets,
-                )
-                .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
-            );
         }
         #[cfg(feature = "existing-business")]
         if !commerce_invoicing_targets.is_empty() {
@@ -15049,6 +15070,42 @@ Arc::new(crate::legal::LegalService::new(
                     commerce_masters_targets,
                 )
                 .map_err(|_| "PRIVATE_API_COMMERCE_MASTERS_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !commerce_overview_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::commerce_overview_http::commerce_overview_http_router(
+                    commerce_overview_targets,
+                )
+                .map_err(|_| "PRIVATE_API_COMMERCE_OVERVIEW_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !commerce_pricing_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::commerce_pricing_http::commerce_pricing_http_router(
+                    commerce_pricing_targets,
+                )
+                .map_err(|_| "PRIVATE_API_COMMERCE_PRICING_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !commerce_pricing_commands_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::commerce_pricing_commands_http::commerce_pricing_commands_http_router(
+                    commerce_pricing_commands_targets,
+                )
+                .map_err(|_| "PRIVATE_API_COMMERCE_PRICING_COMMANDS_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !commerce_notifications_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::commerce_notifications_http::commerce_notifications_http_router(
+                    commerce_notifications_targets,
+                )
+                .map_err(|_| "PRIVATE_API_COMMERCE_NOTIFICATIONS_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
@@ -24396,49 +24453,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             ],
         ) if !slug.is_empty() && !order_id.is_empty() => state.policy.audience(host).is_some(),
         (
-            &axum::http::Method::POST,
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "commerce",
-                "orders",
-                order_id,
-                "fulfill",
-            ],
-        ) if !slug.is_empty() && !order_id.is_empty() => state.policy.audience(host).is_some(),
-        (
-            &axum::http::Method::POST,
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "commerce",
-                "invoices",
-                invoice_id,
-                "settle",
-            ],
-        ) if !slug.is_empty() && !invoice_id.is_empty() => state.policy.audience(host).is_some(),
-        (
-            &axum::http::Method::POST,
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "commerce",
-                "fulfillments",
-                fulfillment_id,
-                "returns",
-            ],
-        ) if !slug.is_empty() && !fulfillment_id.is_empty() => state.policy.audience(host).is_some(),
-        (
-            &axum::http::Method::POST,
+            &axum::http::Method::GET | &axum::http::Method::HEAD | &axum::http::Method::POST,
             [
                 "",
                 "api",
@@ -24499,11 +24514,13 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "fulfillments",
-                fulfillment_id,
-                "notify",
+                "sales-posting-setup",
+                "charts" | "accounts" | "periods" | "rates" | "defaults",
             ],
-        ) if !slug.is_empty() && !fulfillment_id.is_empty() => state.policy.audience(host).is_some(),
+        ) => state
+            .policy
+            .audience(host)
+            .is_some_and(|_| !slug.is_empty()),
         (
             &axum::http::Method::POST,
             [
@@ -24513,9 +24530,23 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "customer-notifications",
-                "settings",
+                "sales-posting-setup",
+                "defaults",
+                default_id,
+                "decide",
             ],
+        ) if !slug.is_empty() && !default_id.is_empty() => state.policy.audience(host).is_some(),
+        (
+            &axum::http::Method::GET | &axum::http::Method::HEAD,
+            ["", "api", "v1", "holdings", slug, "commerce"],
+        ) => state.policy.audience(host).is_some_and(|_| !slug.is_empty()),
+        (
+            &axum::http::Method::GET | &axum::http::Method::HEAD,
+            ["", "api", "v1", "holdings", slug, "commerce", "pricing"],
+        ) => state.policy.audience(host).is_some_and(|_| !slug.is_empty()),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "commerce", "pricing"],
         ) => state.policy.audience(host).is_some_and(|_| !slug.is_empty()),
         (
             &axum::http::Method::POST,
@@ -24526,11 +24557,11 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "customer-notifications",
-                notification_id,
-                "retry",
+                "pricing",
+                pricing_id,
+                "edit",
             ],
-        ) if !slug.is_empty() && !notification_id.is_empty() => state.policy.audience(host).is_some(),
+        ) if !slug.is_empty() && !pricing_id.is_empty() => state.policy.audience(host).is_some(),
         (
             &axum::http::Method::POST,
             [
@@ -24540,13 +24571,12 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "customer-notifications",
-                notification_id,
-                "reconcile",
+                "pricing",
+                pricing_id,
             ],
-        ) if !slug.is_empty() && !notification_id.is_empty() => state.policy.audience(host).is_some(),
+        ) if !slug.is_empty() && !pricing_id.is_empty() => state.policy.audience(host).is_some(),
         (
-            &axum::http::Method::GET | &axum::http::Method::HEAD | &axum::http::Method::POST,
+            &axum::http::Method::POST,
             [
                 "",
                 "api",
@@ -24584,12 +24614,13 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "sales-goods-posting-setup",
+                "fulfillments",
+                fulfillment_id,
+                "returns" | "notify",
             ],
-        ) => state
-            .policy
-            .audience(host)
-            .is_some_and(|_| !slug.is_empty()),
+        ) if !slug.is_empty() && !fulfillment_id.is_empty() => {
+            state.policy.audience(host).is_some()
+        }
         (
             &axum::http::Method::POST,
             [
@@ -24615,13 +24646,11 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "sales-posting-setup",
-                "charts" | "accounts" | "periods" | "rates" | "defaults",
+                "purchase-orders",
+                order_id,
+                "goods-receipts",
             ],
-        ) => state
-            .policy
-            .audience(host)
-            .is_some_and(|_| !slug.is_empty()),
+        ) if !slug.is_empty() && !order_id.is_empty() => state.policy.audience(host).is_some(),
         (
             &axum::http::Method::POST,
             [
@@ -24631,14 +24660,12 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "sales-posting-setup",
-                "defaults",
-                default_id,
-                "decide",
+                "customer-notifications",
+                "settings",
             ],
-        ) if !slug.is_empty() && !default_id.is_empty() => state.policy.audience(host).is_some(),
+        ) => state.policy.audience(host).is_some_and(|_| !slug.is_empty()),
         (
-            &axum::http::Method::GET | &axum::http::Method::HEAD,
+            &axum::http::Method::POST,
             [
                 "",
                 "api",
@@ -24646,19 +24673,13 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "holdings",
                 slug,
                 "commerce",
-                "pricing",
+                "customer-notifications",
+                notification_id,
+                "reconcile" | "retry",
             ],
-        ) => state
-            .policy
-            .audience(host)
-            .is_some_and(|_| !slug.is_empty()),
-        (
-            &axum::http::Method::GET | &axum::http::Method::HEAD,
-            ["", "api", "v1", "holdings", slug, "commerce"],
-        ) => state
-            .policy
-            .audience(host)
-            .is_some_and(|_| !slug.is_empty()),
+        ) if !slug.is_empty() && !notification_id.is_empty() => {
+            state.policy.audience(host).is_some()
+        }
         _ => false,
     };
     let pos_owner_write = match (

@@ -487,7 +487,7 @@ fn input(object: &serde_json::Map<String, Value>) -> Result<PriceListInput, Busi
     })
 }
 
-fn parse_create(body: &[u8]) -> Result<PriceListInput, BusinessError> {
+pub fn parse_create(body: &[u8]) -> Result<PriceListInput, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = object(
         &value,
@@ -504,7 +504,7 @@ fn parse_create(body: &[u8]) -> Result<PriceListInput, BusinessError> {
     input(object)
 }
 
-fn parse_update(body: &[u8]) -> Result<PriceListUpdate, BusinessError> {
+pub fn parse_update(body: &[u8]) -> Result<PriceListUpdate, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = object(
         &value,
@@ -525,7 +525,7 @@ fn parse_update(body: &[u8]) -> Result<PriceListUpdate, BusinessError> {
     })
 }
 
-fn parse_decision(body: &[u8]) -> Result<PriceListDecision, BusinessError> {
+pub fn parse_decision(body: &[u8]) -> Result<PriceListDecision, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = object(&value, &["expectedVersion", "action", "reason"])?;
     Ok(PriceListDecision {
@@ -600,18 +600,6 @@ pub fn sales_price_lists_router(
         )
         .route(
             "/api/v1/holdings/{holding_slug}/sales/pricing/{price_list_id}",
-            post(decide_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/pricing",
-            post(create_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}/edit",
-            post(update_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}",
             post(decide_handler),
         )
         .with_state(Arc::new(PriceListHttpState::new(targets)?)))

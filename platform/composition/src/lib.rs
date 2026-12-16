@@ -221,6 +221,8 @@ pub mod commerce_invoicing;
 #[cfg(feature = "existing-business")]
 pub mod commerce_masters;
 #[cfg(feature = "existing-business")]
+pub mod commerce_reads;
+#[cfg(feature = "existing-business")]
 pub mod commerce_request_linkage;
 pub mod commercial;
 #[cfg(feature = "existing-business")]

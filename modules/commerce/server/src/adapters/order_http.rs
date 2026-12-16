@@ -9,13 +9,11 @@
 use crate::adapters::receipt_http::{allowed, optional_date, optional_text, parse_milli};
 use crate::domain::fulfillment::ServiceCompletionLineInput;
 use crate::domain::order::{
-    LINES_LIMIT, OrderAction, OrderKind, ReservationInput, SAVE_LINES_LIMIT,
-    SaveOrderInput, SaveOrderLineInput, js_trim, parse_stock_reservation, request_invalid,
-    source_invalid, valid_date, valid_handoff_id,
+    LINES_LIMIT, OrderAction, OrderKind, ReservationInput, SAVE_LINES_LIMIT, SaveOrderInput,
+    SaveOrderLineInput, cp_len, parse_stock_reservation, request_invalid, source_invalid,
+    valid_date,
 };
-use crate::domain::receipt::{
-    MAX_SAFE, ReceiptAllocationCommand, ReceiptCommand, ReceiptDisposition, ReceiptLineCommand,
-};
+use crate::domain::receipt::MAX_SAFE;
 use crate::domain::sales_delivery::{
     SalesDeliveryAllocationCommand, SalesDeliveryCommand, SalesDeliveryDisposition,
     SalesDeliveryLineCommand, SalesDeliveryMode,
@@ -68,22 +66,6 @@ pub struct ServiceCompletionInput {
     pub evidence_note: String,
     pub expected_version: i64,
     pub lines: Vec<ServiceCompletionLineInput>,
-}
-
-/// Routing-only kind/state facts for fulfill dispatch (TS orderFacts
-/// preflight). Correctness re-validated by each branch backend under lock.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CommerceFulfillFacts {
-    pub kind: String,
-    pub state: String,
-}
-
-pub(crate) fn commerce_fulfill_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "NATIVE_COMMERCE_ORDER_UNAVAILABLE",
-        "The native Commerce order service is unavailable.",
-    )
 }
 
 /// Selection verification required of the composition backend. This is a
@@ -171,19 +153,6 @@ pub trait CommerceOrderHttpBackend: Send + Sync {
     ) -> CommerceOrderHttpFuture<'a, CommerceOrderHttpResponse> {
         Box::pin(async { Err(missing()) })
     }
-
-    /// Routing facts for the folded fulfill dispatch. The default fails
-    /// closed with the TS unavailable code (not missing()): a backend
-    /// without the facts read cannot dispatch goods/mixed fulfill at all.
-    /// Composition overrides this with the rendered-read facts query.
-    fn fulfill_facts<'a>(
-        &'a self,
-        _host: &'a str,
-        _headers: &'a HeaderMap,
-        _order_id: &'a str,
-    ) -> CommerceOrderHttpFuture<'a, CommerceFulfillFacts> {
-        Box::pin(async { Err(commerce_fulfill_unavailable()) })
-    }
 }
 
 /// Exact decoded stock-reservation request for
@@ -238,39 +207,11 @@ pub struct CommerceSalesDeliveryHttpTarget {
     pub backend: Arc<dyn CommerceSalesDeliveryHttpBackend>,
 }
 
-/// Exact decoded purchase-receipt request for the folded fulfill branch.
-/// Same ReceiptCommand the goods-receipts route builds (receipt_http parse_receipt).
-pub struct CommercePurchaseReceiptHttpRequest<'a> {
-    pub host: &'a str,
-    pub holding_slug: &'a str,
-    pub headers: &'a HeaderMap,
-    pub order_id: String,
-    pub idempotency_key: String,
-    pub command: ReceiptCommand,
-}
-
-pub trait CommercePurchaseReceiptHttpBackend: Send + Sync {
-    fn receive_purchase<'a>(
-        &'a self,
-        request: CommercePurchaseReceiptHttpRequest<'a>,
-    ) -> CommerceOrderHttpFuture<'a, CommerceOrderHttpResponse>;
-}
-
-pub struct CommercePurchaseReceiptHttpTarget {
-    pub host: String,
-    pub holding_slug: String,
-    pub origin: String,
-    pub backend: Arc<dyn CommercePurchaseReceiptHttpBackend>,
-}
-
-
 pub struct CommerceOrderHttpState {
     targets: BTreeMap<(String, String), CommerceOrderHttpTarget>,
     delivery: BTreeMap<(String, String), CommerceSalesDeliveryHttpTarget>,
-    receipt: BTreeMap<(String, String), CommercePurchaseReceiptHttpTarget>,
     policy: CommerceOriginPolicy,
 }
-
 
 struct ParsedTarget<'a> {
     target: &'a CommerceOrderHttpTarget,
@@ -373,10 +314,8 @@ impl CommerceOrderHttpState {
         Ok(Self {
             targets: configured,
             delivery: BTreeMap::new(),
-            receipt: BTreeMap::new(),
             policy,
         })
-
     }
 
     /// Mount the native sales goods/mixed delivery backend on the existing
@@ -411,39 +350,6 @@ impl CommerceOrderHttpState {
         Ok(self)
     }
 
-    /// Mount the purchase-receipt backend on the existing fulfill route for
-    /// purchase goods fulfill. Existing callers keep the sales-delivery
-    /// behavior; a purchase goods request fails closed until this backend
-    /// is provided.
-    pub fn with_purchase_receipt(
-        mut self,
-        targets: Vec<CommercePurchaseReceiptHttpTarget>,
-    ) -> Result<Self, BusinessError> {
-        let mut configured = BTreeMap::new();
-        for target in targets {
-            if target.host.is_empty()
-                || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
-                || !target.holding_slug.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'_' | b'-')
-                })
-                || !valid_origin(&target.origin, &target.host, self.policy)
-                || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
-                    .is_some()
-            {
-                return Err(BusinessError::invalid(
-                    "COMMERCE_RECEIPT_HTTP_CONFIGURATION_INVALID",
-                    "Use exact distinct registered Holding receipt targets.",
-                ));
-            }
-        }
-        self.receipt = configured;
-        Ok(self)
-    }
-
     fn delivery_target<'a>(
         &'a self,
         host: &str,
@@ -452,16 +358,6 @@ impl CommerceOrderHttpState {
         self.delivery
             .get(&(host.to_owned(), holding_slug.to_owned()))
     }
-
-    fn receipt_target<'a>(
-        &'a self,
-        host: &str,
-        holding_slug: &str,
-    ) -> Option<&'a CommercePurchaseReceiptHttpTarget> {
-        self.receipt
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-    }
-
 
     fn target<'a>(
         &'a self,
@@ -920,53 +816,11 @@ impl CommerceOrderHttpState {
             }
             return Ok(response.value());
         }
-        let order_record = RecordId::new(&order_id).map_err(|_| request_invalid())?;
-        let union = parse_fulfill_union(&value)?;
-        let facts = match target
-            .target
-            .backend
-            .fulfill_facts(target.host, headers, &order_id)
-            .await
-        {
-            Ok(facts) => facts,
-            Err(error) if error.kind == FailureKind::NotFound => {
-                return Err(commerce_fulfill_unavailable());
-            }
-            Err(error) => return Err(error),
-        };
-        let state_ok = matches!(facts.state.as_str(), "confirmed" | "partially_fulfilled");
-        if !state_ok || !matches!(facts.kind.as_str(), "purchase" | "sales") {
-            return Err(commerce_fulfill_unavailable());
-        }
-        if union.mode == SalesDeliveryMode::Goods && facts.kind == "purchase" {
-            let command = union_to_receipt_command(union, key, order_record)?;
-            let order_id = command.order_id.as_str().to_owned();
-            let idempotency_key = command.key.as_str().to_owned();
-            let Some(receipt) = self.receipt_target(target.host, &target.target.holding_slug)
-            else {
-                return Err(commerce_fulfill_unavailable());
-            };
-            let response = receipt
-                .backend
-                .receive_purchase(CommercePurchaseReceiptHttpRequest {
-                    host: target.host,
-                    holding_slug: &receipt.holding_slug,
-                    headers,
-                    order_id,
-                    idempotency_key,
-                    command,
-                })
-                .await?;
-            if !valid_fulfillment_receipt(&response.data) || !response.context.is_object() {
-                return Err(source_invalid());
-            }
-            return Ok(response.value());
-        }
-        if facts.kind != "sales" {
-            // Mixed + purchase: TS receipt skipped, sales delivery 503s. Mirror.
-            return Err(commerce_fulfill_unavailable());
-        }
-        let command = union_to_sales_delivery(union, key, order_record)?;
+        let command = parse_sales_delivery(
+            &value,
+            key,
+            RecordId::new(&order_id).map_err(|_| request_invalid())?,
+        )?;
         let order_id = command.order_id.as_str().to_owned();
         let idempotency_key = command.key.as_str().to_owned();
         let Some(delivery) = self.delivery_target(target.host, &target.target.holding_slug) else {
@@ -1093,22 +947,18 @@ fn parse_service_completion(value: &Value) -> Result<ServiceCompletionInput, Bus
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
     };
-    const KEYS: [&str; 7] = [
+    const KEYS: [&str; 5] = [
         "completionMode",
         "expectedVersion",
         "date",
         "evidenceNote",
         "lines",
-        "attachmentSetIds",
-        "evidenceIds",
     ];
     if object.keys().any(|key| !KEYS.contains(&key.as_str()))
         || object.get("completionMode").and_then(Value::as_str) != Some("service")
     {
         return Err(request_invalid());
     }
-    evidence_id_list(object, "attachmentSetIds")?;
-    evidence_id_list(object, "evidenceIds")?;
     let expected_version = object
         .get("expectedVersion")
         .and_then(Value::as_i64)
@@ -1168,139 +1018,21 @@ fn delivery_quantity(object: &Map<String, Value>) -> Result<i64, BusinessError> 
         .ok_or_else(request_invalid)
 }
 
-/// Retained union allocation facts for the folded fulfill route. Branch
-/// mappers trim per mode (TS route.ts fulfill arm): sales drops
-/// manufactured/expiry dates, purchase drops lotId.
-struct FulfillUnionAllocation {
-    lot_id: Option<String>,
-    lot_code: Option<String>,
-    serial_number: Option<String>,
-    quantity_milli: i64,
-    disposition: Option<String>,
-    quarantine_reason: Option<String>,
-    quarantine_due_date: Option<String>,
-    manufactured_date: Option<String>,
-    expiry_date: Option<String>,
-}
-
-struct FulfillUnionLine {
-    line_id: String,
-    quantity_milli: i64,
-    allocations: Vec<FulfillUnionAllocation>,
-}
-
-struct FulfillUnion {
-    mode: SalesDeliveryMode,
-    expected_version: i64,
-    date: String,
-    reason: Option<String>,
-    lines: Vec<FulfillUnionLine>,
-}
-
-fn evidence_id_list(object: &Map<String, Value>, key: &str) -> Result<(), BusinessError> {
-    // TS: z.array(z.string().min(1)).max(10); validate shape, value unused.
-    match object.get(key) {
-        None => Ok(()),
-        Some(Value::Array(values)) if values.len() <= 10
-            && values
-                .iter()
-                .all(|v| v.as_str().is_some_and(|s| !s.is_empty())) =>
-        {
-            Ok(())
+fn parse_delivery_disposition(
+    value: Option<&Value>,
+) -> Result<SalesDeliveryDisposition, BusinessError> {
+    match value {
+        None => Ok(SalesDeliveryDisposition::Available),
+        Some(Value::String(value)) => {
+            SalesDeliveryDisposition::parse(value).ok_or_else(request_invalid)
         }
         _ => Err(request_invalid()),
     }
 }
 
-fn union_sales_disposition(
-    raw: &Option<String>,
-) -> Result<SalesDeliveryDisposition, BusinessError> {
-    match raw {
-        None => Ok(SalesDeliveryDisposition::Available),
-        Some(value) => SalesDeliveryDisposition::parse(value).ok_or_else(request_invalid),
-    }
-}
-
-fn union_to_sales_delivery(
-    union: FulfillUnion,
-    key: CommandKey,
-    order_id: RecordId,
-) -> Result<SalesDeliveryCommand, BusinessError> {
-    let mut lines = Vec::with_capacity(union.lines.len());
-    for line in union.lines {
-        let mut allocations = Vec::with_capacity(line.allocations.len());
-        for allocation in line.allocations {
-            allocations.push(SalesDeliveryAllocationCommand {
-                lot_id: allocation.lot_id,
-                lot_code: allocation.lot_code,
-                serial_number: allocation.serial_number,
-                quantity_milli: allocation.quantity_milli,
-                disposition: union_sales_disposition(&allocation.disposition)?,
-                quarantine_reason: allocation.quarantine_reason,
-                quarantine_due_date: allocation.quarantine_due_date,
-            });
-        }
-        lines.push(SalesDeliveryLineCommand {
-            line_id: line.line_id,
-            quantity_milli: line.quantity_milli,
-            allocations,
-        });
-    }
-    let command = SalesDeliveryCommand {
-        key,
-        order_id,
-        mode: union.mode,
-        expected_version: union.expected_version,
-        date: union.date,
-        reason: union.reason,
-        lines,
-    };
-    command.validate()?;
-    Ok(command)
-}
-
-fn union_to_receipt_command(
-    union: FulfillUnion,
-    key: CommandKey,
-    order_id: RecordId,
-) -> Result<ReceiptCommand, BusinessError> {
-    let mut lines = Vec::with_capacity(union.lines.len());
-    for line in union.lines {
-        let mut allocations = Vec::with_capacity(line.allocations.len());
-        for allocation in line.allocations {
-            let disposition = match union_sales_disposition(&allocation.disposition)? {
-                SalesDeliveryDisposition::Available => ReceiptDisposition::Available,
-                SalesDeliveryDisposition::Quarantine => ReceiptDisposition::Quarantine,
-            };
-            allocations.push(ReceiptAllocationCommand {
-                lot_code: allocation.lot_code,
-                serial_number: allocation.serial_number,
-                quantity_milli: allocation.quantity_milli,
-                disposition,
-                quarantine_reason: allocation.quarantine_reason,
-                quarantine_due_date: allocation.quarantine_due_date,
-                manufactured_date: allocation.manufactured_date,
-                expiry_date: allocation.expiry_date,
-            });
-        }
-        lines.push(ReceiptLineCommand {
-            line_id: line.line_id,
-            quantity_milli: line.quantity_milli,
-            allocations,
-        });
-    }
-    let command = ReceiptCommand {
-        key,
-        order_id,
-        expected_version: union.expected_version,
-        date: union.date,
-        lines,
-    };
-    command.validate()?;
-    Ok(command)
-}
-
-fn parse_union_allocation(value: &Value) -> Result<FulfillUnionAllocation, BusinessError> {
+fn parse_delivery_allocation(
+    value: &Value,
+) -> Result<SalesDeliveryAllocationCommand, BusinessError> {
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
     };
@@ -1311,8 +1043,6 @@ fn parse_union_allocation(value: &Value) -> Result<FulfillUnionAllocation, Busin
             "lotCode",
             "serialNumber",
             "quantity",
-            "manufacturedDate",
-            "expiryDate",
             "disposition",
             "quarantineReason",
             "quarantineDueDate",
@@ -1320,25 +1050,18 @@ fn parse_union_allocation(value: &Value) -> Result<FulfillUnionAllocation, Busin
     ) {
         return Err(request_invalid());
     }
-    let disposition = match object.get("disposition") {
-        None => None,
-        Some(Value::String(value)) => Some(value.clone()),
-        _ => return Err(request_invalid()),
-    };
-    Ok(FulfillUnionAllocation {
+    Ok(SalesDeliveryAllocationCommand {
         lot_id: optional_text(object, "lotId")?,
         lot_code: optional_text(object, "lotCode")?,
         serial_number: optional_text(object, "serialNumber")?,
         quantity_milli: delivery_quantity(object)?,
-        disposition,
+        disposition: parse_delivery_disposition(object.get("disposition"))?,
         quarantine_reason: optional_text(object, "quarantineReason")?,
         quarantine_due_date: optional_date(object, "quarantineDueDate")?,
-        manufactured_date: optional_date(object, "manufacturedDate")?,
-        expiry_date: optional_date(object, "expiryDate")?,
     })
 }
 
-fn parse_union_line(value: &Value) -> Result<FulfillUnionLine, BusinessError> {
+fn parse_delivery_line(value: &Value) -> Result<SalesDeliveryLineCommand, BusinessError> {
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
     };
@@ -1355,23 +1078,24 @@ fn parse_union_line(value: &Value) -> Result<FulfillUnionLine, BusinessError> {
         None => Vec::new(),
         Some(Value::Array(values)) if values.len() <= DELIVERY_ALLOCATIONS_LIMIT => values
             .iter()
-            .map(parse_union_allocation)
+            .map(parse_delivery_allocation)
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err(request_invalid()),
     };
-    Ok(FulfillUnionLine {
+    Ok(SalesDeliveryLineCommand {
         line_id,
         quantity_milli: delivery_quantity(object)?,
         allocations,
     })
 }
 
-/// Decode the folded goods/mixed fulfill body. Superset allowlist mirrors TS
-/// fulfillmentSchema; per-mode trimming happens in the branch mappers (A6a).
-/// Evidence fields are validated to TS bounds then dropped (public parity:
-/// the folded path accepts and strips what the receipt ingress rejects).
-/// `service` never reaches here: fulfill_inner branches on the raw mode first.
-fn parse_fulfill_union(value: &Value) -> Result<FulfillUnion, BusinessError> {
+/// Decode the retained fulfill body for a goods or mixed delivery. Service
+/// completions keep their own parser and backend path.
+fn parse_sales_delivery(
+    value: &Value,
+    key: CommandKey,
+    order_id: RecordId,
+) -> Result<SalesDeliveryCommand, BusinessError> {
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
     };
@@ -1383,22 +1107,9 @@ fn parse_fulfill_union(value: &Value) -> Result<FulfillUnion, BusinessError> {
             "date",
             "reason",
             "lines",
-            "attachmentSetIds",
-            "evidenceIds",
-            "evidenceNote",
         ],
     ) {
         return Err(request_invalid());
-    }
-    evidence_id_list(object, "attachmentSetIds")?;
-    evidence_id_list(object, "evidenceIds")?;
-    if let Some(note) = object.get("evidenceNote") {
-        let Some(note) = note.as_str() else {
-            return Err(request_invalid());
-        };
-        if js_trim(note).encode_utf16().count() > 1000 {
-            return Err(request_invalid());
-        }
     }
     let mode = match object.get("completionMode") {
         None => SalesDeliveryMode::Goods,
@@ -1433,15 +1144,19 @@ fn parse_fulfill_union(value: &Value) -> Result<FulfillUnion, BusinessError> {
     }
     let lines = lines
         .iter()
-        .map(parse_union_line)
+        .map(parse_delivery_line)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(FulfillUnion {
+    let command = SalesDeliveryCommand {
+        key,
+        order_id,
         mode,
         expected_version,
         date,
         reason,
         lines,
-    })
+    };
+    command.validate()?;
+    Ok(command)
 }
 
 fn sales_delivery_unmounted() -> BusinessError {
@@ -1482,25 +1197,6 @@ fn valid_fulfillment_receipt(value: &Value) -> bool {
                 Some("partially_fulfilled" | "fulfilled")
             )
     })
-}
-
-fn handoff_id(value: Option<&Value>) -> Result<Option<String>, BusinessError> {
-    match value {
-        None => Ok(None),
-        Some(Value::String(text)) if valid_handoff_id(text) => Ok(Some(text.clone())),
-        _ => Err(request_invalid()),
-    }
-}
-
-fn handoff_version(value: Option<&Value>) -> Result<Option<i64>, BusinessError> {
-    match value {
-        None => Ok(None),
-        Some(value) => value
-            .as_i64()
-            .filter(|v| (1..=9_007_199_254_740_991).contains(v))
-            .map(Some)
-            .ok_or_else(request_invalid),
-    }
 }
 
 fn parse_save(body: &[u8]) -> Result<SaveOrderInput, BusinessError> {
@@ -1578,12 +1274,33 @@ fn parse_save(body: &[u8]) -> Result<SaveOrderInput, BusinessError> {
                 .ok_or_else(request_invalid)?,
         ),
     };
-    let request_id = handoff_id(object.get("requestId"))?;
-    let rfq_id = handoff_id(object.get("rfqId"))?;
-    let request_version = handoff_version(object.get("requestVersion"))?;
-    let rfq_version = handoff_version(object.get("rfqVersion"))?;
+    // TS `orderSchema` purchase-handoff fields: ids 1..=180 code points,
+    // versions positive safe integers. Execution fails closed in the
+    // application layer until the composition handoff port lands.
+    let link_id = |key: &str| -> Result<Option<String>, BusinessError> {
+        match object.get(key) {
+            None => Ok(None),
+            Some(Value::String(value)) if (1..=180).contains(&cp_len(value)) => {
+                Ok(Some(value.clone()))
+            }
+            _ => Err(request_invalid()),
+        }
+    };
+    let link_version = |key: &str| -> Result<Option<i64>, BusinessError> {
+        match object.get(key) {
+            None => Ok(None),
+            Some(value) => value
+                .as_i64()
+                .filter(|value| (1..=9_007_199_254_740_991).contains(value))
+                .map(Some)
+                .ok_or_else(request_invalid),
+        }
+    };
+    let request_id = link_id("requestId")?;
+    let request_version = link_version("requestVersion")?;
+    let rfq_id = link_id("rfqId")?;
+    let rfq_version = link_version("rfqVersion")?;
     let Some(lines) = object.get("lines").and_then(Value::as_array) else {
-
         return Err(request_invalid());
     };
     if lines.is_empty() || lines.len() > SAVE_LINES_LIMIT {
@@ -1712,20 +1429,8 @@ pub fn commerce_order_http_router_with_origin_policy_and_sales_delivery(
     policy: CommerceOriginPolicy,
     delivery: Vec<CommerceSalesDeliveryHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    commerce_order_http_router_with_origin_policy_and_sales_delivery_and_receipt(
-        targets, policy, delivery, Vec::new(),
-    )
-}
-
-pub fn commerce_order_http_router_with_origin_policy_and_sales_delivery_and_receipt(
-    targets: Vec<CommerceOrderHttpTarget>,
-    policy: CommerceOriginPolicy,
-    delivery: Vec<CommerceSalesDeliveryHttpTarget>,
-    receipt: Vec<CommercePurchaseReceiptHttpTarget>,
-) -> Result<Router, BusinessError> {
     let state = CommerceOrderHttpState::new_with_origin_policy(targets, policy)?
-        .with_sales_delivery(delivery)?
-        .with_purchase_receipt(receipt)?;
+        .with_sales_delivery(delivery)?;
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/commerce/orders",
@@ -1943,9 +1648,7 @@ mod tests {
         seen: Arc<Mutex<Vec<String>>>,
         fail: Option<BusinessError>,
         bad: bool,
-        facts: Result<CommerceFulfillFacts, BusinessError>,
     }
-
 
     impl CommerceOrderHttpBackend for Probe {
         fn execute<'a>(
@@ -2027,15 +1730,6 @@ mod tests {
             })
         }
 
-        fn fulfill_facts<'a>(
-            &'a self,
-            _host: &'a str,
-            _headers: &'a HeaderMap,
-            _order_id: &'a str,
-        ) -> CommerceOrderHttpFuture<'a, CommerceFulfillFacts> {
-            Box::pin(async move { self.facts.clone() })
-        }
-
         fn pending_quotation_count<'a>(
             &'a self,
             _host: &'a str,
@@ -2043,7 +1737,6 @@ mod tests {
         ) -> CommerceOrderHttpFuture<'a, i64> {
             Box::pin(async move { Ok(7) })
         }
-
 
         fn editor_options<'a>(
             &'a self,
@@ -2159,34 +1852,7 @@ mod tests {
             host: host.into(),
             holding_slug: slug.into(),
             origin: format!("https://{host}"),
-            backend: Arc::new(Probe {
-                seen,
-                fail,
-                bad,
-                facts: Ok(CommerceFulfillFacts {
-                    kind: "sales".into(),
-                    state: "confirmed".into(),
-                }),
-            }),
-        }
-    }
-
-    fn target_with_facts(
-        host: &str,
-        slug: &str,
-        seen: Arc<Mutex<Vec<String>>>,
-        facts: Result<CommerceFulfillFacts, BusinessError>,
-    ) -> CommerceOrderHttpTarget {
-        CommerceOrderHttpTarget {
-            host: host.into(),
-            holding_slug: slug.into(),
-            origin: format!("https://{host}"),
-            backend: Arc::new(Probe {
-                seen,
-                fail: None,
-                bad: false,
-                facts,
-            }),
+            backend: Arc::new(Probe { seen, fail, bad }),
         }
     }
 
@@ -2209,62 +1875,7 @@ mod tests {
         }
     }
 
-    struct ReceiptProbe {
-        seen: Arc<Mutex<Vec<String>>>,
-        fail: Option<BusinessError>,
-        bad: bool,
-    }
-
-    impl CommercePurchaseReceiptHttpBackend for ReceiptProbe {
-        fn receive_purchase<'a>(
-            &'a self,
-            request: CommercePurchaseReceiptHttpRequest<'a>,
-        ) -> CommerceOrderHttpFuture<'a, CommerceOrderHttpResponse> {
-            Box::pin(async move {
-                self.seen.lock().unwrap().push(format!(
-                    "receive|{}|{}|{}|{}|{}",
-                    request.host,
-                    request.holding_slug,
-                    request.order_id,
-                    request.idempotency_key,
-                    request.command.lines.len()
-                ));
-                if let Some(error) = self.fail.clone() {
-                    return Err(error);
-                }
-                Ok(CommerceOrderHttpResponse {
-                    data: if self.bad {
-                        serde_json::json!({"id": request.order_id})
-                    } else {
-                        serde_json::json!({"id": request.order_id, "fulfillmentId": "delivery-1", "version": 2, "state": "fulfilled"})
-                    },
-                    context: serde_json::json!({"userId": "user"}),
-                })
-            })
-        }
-    }
-
-    fn receipt_target(host: &str, slug: &str, seen: Arc<Mutex<Vec<String>>>) -> CommercePurchaseReceiptHttpTarget {
-        receipt_target_with(host, slug, seen, None, false)
-    }
-
-    fn receipt_target_with(
-        host: &str,
-        slug: &str,
-        seen: Arc<Mutex<Vec<String>>>,
-        fail: Option<BusinessError>,
-        bad: bool,
-    ) -> CommercePurchaseReceiptHttpTarget {
-        CommercePurchaseReceiptHttpTarget {
-            host: host.into(),
-            holding_slug: slug.into(),
-            origin: format!("https://{host}"),
-            backend: Arc::new(ReceiptProbe { seen, fail, bad }),
-        }
-    }
-
     async fn server(router: Router) -> std::net::SocketAddr {
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -2303,128 +1914,9 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn fulfill_dispatch_facts_gates_and_purchase_receipt() {
-        const UNAVAILABLE: &str = r#"{"error":{"code":"NATIVE_COMMERCE_ORDER_UNAVAILABLE","message":"The native Commerce order service is unavailable."}}"#;
-        // Purchase goods reaches the receipt backend (manufactured/expiry
-        // kept, lotId dropped by the mapper); sales probe untouched.
-        // Valid evidence lists are accepted and stripped on this branch.
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let delivered = Arc::new(Mutex::new(Vec::new()));
-        let received = Arc::new(Mutex::new(Vec::new()));
-        let router = commerce_order_http_router_with_origin_policy_and_sales_delivery_and_receipt(
-            vec![target_with_facts(
-                "acme.example.test",
-                "acme",
-                seen.clone(),
-                Ok(CommerceFulfillFacts {
-                    kind: "purchase".into(),
-                    state: "confirmed".into(),
-                }),
-            )],
-            CommerceOriginPolicy::Production,
-            vec![delivery_target("acme.example.test", "acme", delivered.clone())],
-            vec![receipt_target("acme.example.test", "acme", received.clone())],
-        )
-        .unwrap();
-        let addr = server(router).await;
-        let base = "/api/v1/holdings/acme/commerce";
-        let (status, body, _) = http(
-            addr,
-            post(
-                &format!("{base}/orders/order-1/fulfill"),
-                "acme.example.test",
-                None,
-                Some("commerce-fulfill-2001"),
-                r#"{"completionMode":"goods","expectedVersion":3,"date":"2026-11-12","attachmentSetIds":["set-1"],"evidenceIds":["ev-1"],"evidenceNote":"ok","lines":[{"lineId":"line-1","quantity":"1","allocations":[{"lotId":"lot-9","lotCode":"LOT-9","quantity":"1","manufacturedDate":"2026-01-01","expiryDate":"2027-01-01"}]}]}"#,
-            ),
-        )
-        .await;
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(received.lock().unwrap().len(), 1);
-        assert!(delivered.lock().unwrap().is_empty());
-        assert!(seen.lock().unwrap().is_empty());
-        // Purchase + mixed mirrors TS: receipt skipped, sales 503s.
-        let (status, body, _) = http(
-            addr,
-            post(
-                &format!("{base}/orders/order-1/fulfill"),
-                "acme.example.test",
-                None,
-                Some("commerce-fulfill-2002"),
-                r#"{"completionMode":"mixed","expectedVersion":3,"date":"2026-11-12","lines":[{"lineId":"line-1","quantity":"1"}]}"#,
-            ),
-        )
-        .await;
-        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
-        assert_eq!(received.lock().unwrap().len(), 1);
-        // Service + valid evidence lists still succeed (lists stripped).
-        let (status, body, _) = http(
-            addr,
-            post(
-                &format!("{base}/orders/order-1/fulfill"),
-                "acme.example.test",
-                None,
-                Some("commerce-fulfill-2003"),
-                r#"{"completionMode":"service","expectedVersion":3,"date":"2026-11-12","evidenceNote":"x","evidenceIds":["ev-1"],"lines":[{"lineId":"line-1","quantity":"1"}]}"#,
-            ),
-        )
-        .await;
-        assert_eq!(status, 200, "{body}");
-        // Quote facts and facts-NotFound both gate to the same 503 before
-        // either backend; sales + manufacturedDate is pinned by T4b below.
-        for facts in [
-            Ok(CommerceFulfillFacts {
-                kind: "quote".into(),
-                state: "confirmed".into(),
-            }),
-            Err(missing()),
-        ] {
-            let gated_seen = Arc::new(Mutex::new(Vec::new()));
-            let gated_delivered = Arc::new(Mutex::new(Vec::new()));
-            let gated_received = Arc::new(Mutex::new(Vec::new()));
-            let router = commerce_order_http_router_with_origin_policy_and_sales_delivery_and_receipt(
-                vec![target_with_facts(
-                    "acme.example.test",
-                    "acme",
-                    gated_seen.clone(),
-                    facts,
-                )],
-                CommerceOriginPolicy::Production,
-                vec![delivery_target(
-                    "acme.example.test",
-                    "acme",
-                    gated_delivered.clone(),
-                )],
-                vec![receipt_target(
-                    "acme.example.test",
-                    "acme",
-                    gated_received.clone(),
-                )],
-            )
-            .unwrap();
-            let gated_addr = server(router).await;
-            let (status, body, _) = http(
-                gated_addr,
-                post(
-                    &format!("{base}/orders/order-1/fulfill"),
-                    "acme.example.test",
-                    None,
-                    Some("commerce-fulfill-2004"),
-                    GOODS_BODY,
-                ),
-            )
-            .await;
-            assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
-            assert!(gated_delivered.lock().unwrap().is_empty());
-            assert!(gated_received.lock().unwrap().is_empty());
-        }
-    }
-
     fn exact(value: Value) -> String {
         serde_json::to_string(&value).unwrap()
     }
-
 
     const SAVE_BODY: &str = r#"{"kind":"quote","partyId":"party-1","warehouseId":"","orderDate":"2026-11-10","dueDate":"2026-11-15","note":"","priceListId":"list-1","discountReason":"Reviewed","lines":[{"productId":"product-1","quantity":"1","price":"80","taxBps":700}]}"#;
     const SERVICE_BODY: &str = r#"{"completionMode":"service","expectedVersion":3,"date":"2026-11-12","evidenceNote":"Customer accepted","lines":[{"lineId":"line-1","quantity":"1"}]}"#;
@@ -2589,7 +2081,7 @@ mod tests {
 
         let (status, body, _) = http(
             addr,
-            post(&format!("{base}/orders/order-1/fulfill"), "acme.example.test", None, Some("commerce-fulfill-0001"), r#"{"completionMode":"service","expectedVersion":3,"date":"2026-11-12","evidenceNote":"x","evidenceIds":["e1","e2","e3","e4","e5","e6","e7","e8","e9","e10","e11"],"lines":[{"lineId":"line-1","quantity":"1"}]}"#),
+            post(&format!("{base}/orders/order-1/fulfill"), "acme.example.test", None, Some("commerce-fulfill-0001"), r#"{"completionMode":"service","expectedVersion":3,"date":"2026-11-12","evidenceNote":"x","evidenceIds":[],"lines":[{"lineId":"line-1","quantity":"1"}]}"#),
         )
         .await;
         assert_eq!((status, body.as_str()), (422, REQUEST_INVALID));
@@ -2749,7 +2241,7 @@ mod tests {
             ),
             (
                 Some("commerce-deliver-0016"),
-                (200, RECEIPT),
+                (422, REQUEST_INVALID),
                 r#"{"completionMode":"goods","expectedVersion":3,"date":"2026-11-12","lines":[{"lineId":"line-1","quantity":"1","allocations":[{"lotId":"lot-1","quantity":"1","manufacturedDate":"2026-10-01"}]}]}"#,
             ),
             (
@@ -2779,7 +2271,6 @@ mod tests {
             [
                 "deliver|acme.example.test|acme|order-1|commerce-deliver-0010|mixed|1|Customer signed|1",
                 "deliver|acme.example.test|acme|order-1|commerce-deliver-0011|goods|1||1",
-                "deliver|acme.example.test|acme|order-1|commerce-deliver-0016|goods|1||1",
             ]
         );
         assert!(seen.lock().unwrap().is_empty());
@@ -3057,5 +2548,73 @@ mod tests {
             (status, body.as_str()),
             (404, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#)
         );
+    }
+
+    #[test]
+    fn parse_save_accepts_purchase_link_fields_with_ts_bounds() {
+        const BASE: &str = r#"{"kind":"purchase","partyId":"party-1","orderDate":"2026-11-10","dueDate":"2026-11-15","lines":[{"productId":"product-1","quantity":"2","price":"80","taxBps":700}]"#;
+        let plain = parse_save(format!("{BASE}}}").as_bytes()).expect("plain save");
+        assert!(!plain.has_purchase_link());
+        assert_eq!(
+            (
+                plain.request_id.as_deref(),
+                plain.request_version,
+                plain.rfq_id.as_deref(),
+                plain.rfq_version
+            ),
+            (None, None, None, None)
+        );
+
+        let linked = parse_save(
+            format!(
+                "{BASE},\"requestId\":\"request-1\",\"requestVersion\":2,\"rfqId\":\"rfq-1\",\"rfqVersion\":3}}"
+            )
+            .as_bytes(),
+        )
+        .expect("linked save");
+        assert!(linked.has_purchase_link());
+        assert_eq!(linked.request_id.as_deref(), Some("request-1"));
+        assert_eq!(linked.request_version, Some(2));
+        assert_eq!(linked.rfq_id.as_deref(), Some("rfq-1"));
+        assert_eq!(linked.rfq_version, Some(3));
+
+        // The kind gate is domain/application, not transport: a sales
+        // save carrying a link parses and is rejected by validation.
+        let sales_linked = parse_save(
+            format!("{BASE},\"requestId\":\"request-1\"}}")
+                .replace("\"kind\":\"purchase\"", "\"kind\":\"sales\"")
+                .as_bytes(),
+        )
+        .expect("sales save with link parses");
+        assert_eq!(sales_linked.kind, OrderKind::Sales);
+        assert!(sales_linked.has_purchase_link());
+    }
+
+    #[test]
+    fn parse_save_rejects_out_of_bounds_purchase_link_fields() {
+        const BASE: &str = r#"{"kind":"purchase","partyId":"party-1","orderDate":"2026-11-10","dueDate":"2026-11-15","lines":[{"productId":"product-1","quantity":"2","price":"80","taxBps":700}]"#;
+        for bad in [
+            format!("{BASE},\"requestId\":\"\"}}"),
+            format!("{BASE},\"requestId\":\"{}\"}}", "x".repeat(181)),
+            format!("{BASE},\"rfqId\":7}}"),
+            format!("{BASE},\"requestVersion\":0}}"),
+            format!("{BASE},\"requestVersion\":-1}}"),
+            format!("{BASE},\"requestVersion\":1.5}}"),
+            format!("{BASE},\"rfqVersion\":\"3\"}}"),
+            format!("{BASE},\"requestId\":\"request-1\",\"bogus\":1}}"),
+        ] {
+            assert_eq!(
+                parse_save(bad.as_bytes()).unwrap_err().code,
+                "COMMERCE_ORDER_REQUEST_INVALID",
+                "{bad}"
+            );
+        }
+        let max_ok = parse_save(format!("{BASE},\"requestVersion\":9007199254740991}}").as_bytes())
+            .expect("max safe version");
+        assert_eq!(max_ok.request_version, Some(9_007_199_254_740_991));
+        let astral_ok =
+            parse_save(format!("{BASE},\"rfqId\":\"{}\"}}", "\u{1F600}".repeat(180)).as_bytes())
+                .expect("180 code points");
+        assert!(astral_ok.rfq_id.is_some());
     }
 }

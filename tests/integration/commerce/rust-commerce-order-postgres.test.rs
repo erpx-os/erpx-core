@@ -839,7 +839,6 @@ fn save_command(
             rfq_id: None,
             rfq_version: None,
         },
-
     }
 }
 
@@ -1724,7 +1723,6 @@ async fn purchase_order_save_uses_supplier_guard_and_po_number_and_transitions_r
             },
         };
         // A sales-only actor cannot save a purchase order natively.
-
         assert_eq!(
             run_save_error(&pool, creator(), purchase.clone()).await.code,
             "COMMERCE_PERMISSION_REQUIRED"
@@ -1763,7 +1761,6 @@ async fn purchase_order_save_uses_supplier_guard_and_po_number_and_transitions_r
                 request_version: None,
                 rfq_id: None,
                 rfq_version: None,
-
             },
         };
         assert_eq!(
@@ -1793,7 +1790,6 @@ async fn purchase_order_save_uses_supplier_guard_and_po_number_and_transitions_r
                 request_version: None,
                 rfq_id: None,
                 rfq_version: None,
-
             },
         };
         assert_eq!(

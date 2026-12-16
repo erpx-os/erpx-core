@@ -5,7 +5,9 @@
 //! normal Account session, current Company approver authority, purchase
 //! settlement and serializable owner unit remain composition responsibilities
 //! supplied through the backend trait.
-use crate::domain::sales_notification_reconciliation::{ReconcileInput, request_invalid, source_changed};
+use crate::domain::sales_notification_reconciliation::{
+    ReconcileInput, request_invalid, source_changed,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, post, serde_json,
@@ -110,14 +112,22 @@ fn valid_origin(origin: &str) -> bool {
     })
 }
 
-fn text<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a str, BusinessError> {
+fn text<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, BusinessError> {
     object
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(request_invalid)
 }
 
-fn integer(object: &serde_json::Map<String, Value>, key: &str, min: i64, max: i64) -> Result<i64, BusinessError> {
+fn integer(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    min: i64,
+    max: i64,
+) -> Result<i64, BusinessError> {
     let value = object
         .get(key)
         .and_then(Value::as_i64)
@@ -126,7 +136,7 @@ fn integer(object: &serde_json::Map<String, Value>, key: &str, min: i64, max: i6
     Ok(value)
 }
 
-fn parse_input(body: &[u8]) -> Result<ReconcileInput, BusinessError> {
+pub fn parse_input(body: &[u8]) -> Result<ReconcileInput, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let object = value
         .as_object()
@@ -346,10 +356,6 @@ pub fn sales_notification_reconciliation_router(
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/customer-notifications/{notification_id}/reconcile",
-            post(reconcile_handler),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/reconcile",
             post(reconcile_handler),
         )
         .with_state(Arc::new(ReconcileHttpState::new(targets)?)))

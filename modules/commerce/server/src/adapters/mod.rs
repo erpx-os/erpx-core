@@ -80,3 +80,5 @@ pub(crate) mod commerce_overview_backend;
 pub(crate) mod commerce_pricing;
 pub(crate) mod commerce_pricing_http;
 pub(crate) mod commerce_pricing_backend;
+pub(crate) mod commerce_pricing_commands_http;
+pub(crate) mod commerce_notifications_http;
