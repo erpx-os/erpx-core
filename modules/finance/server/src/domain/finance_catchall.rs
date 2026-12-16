@@ -1176,7 +1176,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "book-adjustments" && n == 1 {
-        return Ok(classified(Action::BookAdjustmentPrepare, DUE));
+        return Ok(classified(Action::BookAdjustmentPrepare, PINNED));
     }
     if s0 == "book-adjustments" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["post", "reject"]) {
@@ -1185,7 +1185,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "reverse" {
@@ -1193,7 +1193,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::BookAdjustmentReverse {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -3006,6 +3006,50 @@ mod tests {
         assert_eq!(c.disposition, Disposition::NativePinned);
         assert_eq!(c.action.success_status(), 201);
         assert_eq!(c.action.service(), "prepareBusinessBilling");
+    }
+
+    #[test]
+    fn book_adjustment_posts_are_native_pinned() {
+        let c = post(&["book-adjustments"]).unwrap();
+        assert_eq!(c.action, Action::BookAdjustmentPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBookAdjustment");
+        for action in ["post", "reject"] {
+            let c = post(&["book-adjustments", "adjustment-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::BookAdjustmentDecide {
+                    id: "adjustment-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideBookAdjustment");
+        }
+        let c = post(&["book-adjustments", "adjustment-1", "reverse"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::BookAdjustmentReverse {
+                id: "adjustment-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 200);
+        assert_eq!(c.action.service(), "reverseBookAdjustment");
+        assert_eq!(
+            post(&["book-adjustments", "adjustment-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["book-adjustments", "adjustment-1"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["book-adjustments", "adjustment-1", "approve"]).unwrap_err(),
+            not_found()
+        );
     }
 
     #[test]

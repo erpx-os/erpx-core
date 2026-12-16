@@ -7264,6 +7264,7 @@ async fn assemble_checked(
         let mut finance_asset_policy_workspace_targets: Vec<erpx_finance_server::public::finance_asset_policy_workspace_http::FinanceAssetPolicyWorkspaceHttpTarget> = Vec::new();
         let mut finance_asset_policy_command_targets: Vec<erpx_finance_server::public::finance_asset_policy_command_http::FinanceAssetPolicyCommandHttpTarget> = Vec::new();
         let mut finance_book_adjustment_workspace_targets: Vec<erpx_finance_server::public::finance_book_adjustment_workspace_http::FinanceBookAdjustmentWorkspaceHttpTarget> = Vec::new();
+        let mut finance_book_adjustment_command_targets: Vec<erpx_finance_server::public::finance_book_adjustment_command_http::FinanceBookAdjustmentCommandHttpTarget> = Vec::new();
         let mut finance_business_contract_workspace_targets: Vec<erpx_finance_server::public::finance_business_contract_workspace_http::FinanceBusinessContractWorkspaceHttpTarget> = Vec::new();
         let mut finance_business_contract_command_targets: Vec<erpx_finance_server::public::finance_business_contract_command_http::FinanceBusinessContractCommandHttpTarget> = Vec::new();
         let mut finance_company_tools_list_targets: Vec<erpx_finance_server::public::company_tools_list_http::FinanceCompanyToolsListHttpTarget> = Vec::new();
@@ -12886,6 +12887,22 @@ Arc::new(crate::legal::LegalService::new(
                         }),
                     },
                 );
+                finance_book_adjustment_command_targets.push(
+                    erpx_finance_server::public::finance_book_adjustment_command_http::FinanceBookAdjustmentCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::finance_book_adjustment_command::FinanceBookAdjustmentCommandBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding.registration.holding_id.clone(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SystemAccountClock),
+                            purchase_mode: finance_package_mode,
+                        }),
+                    },
+                );
                 finance_business_contract_workspace_targets.push(
                     erpx_finance_server::public::finance_business_contract_workspace_http::FinanceBusinessContractWorkspaceHttpTarget {
                         host: holding.host.clone(),
@@ -13395,6 +13412,19 @@ Arc::new(crate::legal::LegalService::new(
                     finance_asset_policy_workspace_targets,
                     origin_policy,
                 ).map_err(|_| "PRIVATE_API_FINANCE_ASSET_POLICY_WORKSPACE_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !finance_book_adjustment_command_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::finance_book_adjustment_workspace_http::FinanceBookAdjustmentWorkspaceOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::finance_book_adjustment_workspace_http::FinanceBookAdjustmentWorkspaceOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::finance_book_adjustment_command_http::finance_book_adjustment_command_http_router_with_origin_policy(
+                    finance_book_adjustment_command_targets,
+                    origin_policy,
+                ).map_err(|_| "PRIVATE_API_FINANCE_BOOK_ADJUSTMENT_COMMAND_CONFIGURATION_INVALID")?,
             );
         }
         if !finance_book_adjustment_workspace_targets.is_empty() {

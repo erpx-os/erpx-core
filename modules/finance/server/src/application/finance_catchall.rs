@@ -276,7 +276,7 @@ mod tests {
         }
         let rust = classify_get(&["planning"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&rust), None);
-        let ts = classify_post(&["book-adjustments"]).unwrap();
+        let ts = classify_post(&["business-bills", "bill-1", "corrections"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
         // C5b: the business-contract POSTs flipped TsOnly ->
@@ -374,6 +374,26 @@ mod tests {
         assert!(route_requires_key(&keyed.classification.action));
         let e = resolve_post(&["company-tools"], false, false).unwrap_err();
         assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        // C5a: the book-adjustments POSTs flipped TsOnly -> PINNED
+        // (gateway-pinned, served by their PDA-mounted router, so
+        // the TS catch-all reports them unserved like any other
+        // pin). The route-level key gate and actor requirement
+        // are unchanged. The TsOnly example above moved to the
+        // next DUE arm (business-bills corrections, C5c).
+        for segments in [
+            &["book-adjustments"][..],
+            &["book-adjustments", "adjustment-1", "post"][..],
+            &["book-adjustments", "adjustment-1", "reject"][..],
+            &["book-adjustments", "adjustment-1", "reverse"][..],
+        ] {
+            let pinned_c5a = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_c5a), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed C5a post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         let moved = classify_post(&["expenses"]).unwrap();
         let e = unserved_error(&moved).expect("410");
         assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));

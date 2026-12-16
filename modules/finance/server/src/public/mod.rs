@@ -153,6 +153,8 @@ pub mod finance_asset_policy_command;
 pub mod finance_asset_policy_command_http;
 pub mod finance_book_adjustment_workspace;
 pub mod finance_book_adjustment_workspace_http;
+pub mod finance_book_adjustment_command;
+pub mod finance_book_adjustment_command_http;
 pub mod finance_business_contract_workspace;
 pub mod finance_business_contract_workspace_http;
 pub mod finance_business_contract_command;
