@@ -7,17 +7,17 @@
 //! with serializable Postgres ports reusing the `collab_asset_*` owner-write
 //! plans.
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::application::assets_accounting::{
-    AssetAccountIds, AssetAccountingActor, AssetAccountingPorts, AssetPermission,
-    AssetPortFuture, AssetWork, CommitActivate, CommitCancel, CommitCreate, CommitDepreciation,
-    CommitDisposal, CommitEdit, CommitPrepareDisposal, DepreciationHistoryRow, DisposalAction,
+    AssetAccountIds, AssetAccountingActor, AssetAccountingPorts, AssetPermission, AssetPortFuture,
+    AssetWork, CommitActivate, CommitCancel, CommitCreate, CommitDepreciation, CommitDisposal,
+    CommitEdit, CommitPrepareDisposal, DepreciationHistoryRow, DisposalAction,
     JournalPreparationInput, MoneySnapshotInput, PolicyDisposalStatus, PreparedJournal,
 };
 use crate::domain::assets_accounting::{
@@ -143,11 +143,7 @@ impl InMemoryAssetAccountingPorts {
             .insert(asset_id.to_owned());
     }
 
-    pub fn set_depreciation_history(
-        &self,
-        asset_id: &str,
-        rows: Vec<DepreciationHistoryRow>,
-    ) {
+    pub fn set_depreciation_history(&self, asset_id: &str, rows: Vec<DepreciationHistoryRow>) {
         self.inner
             .lock()
             .unwrap()
@@ -221,7 +217,10 @@ impl InMemoryAssetAccountingPorts {
     ) {
         inner.replay.insert(
             (key.to_owned(), operation.to_owned(), record_id.to_owned()),
-            (fingerprint(key, operation, record_id, input), result.clone()),
+            (
+                fingerprint(key, operation, record_id, input),
+                result.clone(),
+            ),
         );
     }
 
@@ -291,11 +290,7 @@ impl AssetAccountingPorts for InMemoryAssetAccountingPorts {
     ) -> AssetPortFuture<'a, Option<Value>> {
         Box::pin(async move {
             let inner = self.inner.lock().unwrap();
-            let lookup = (
-                key.to_owned(),
-                operation.to_owned(),
-                record_id.to_owned(),
-            );
+            let lookup = (key.to_owned(), operation.to_owned(), record_id.to_owned());
             match inner.replay.get(&lookup) {
                 None => Ok(None),
                 Some((stored, result))
@@ -326,7 +321,11 @@ impl AssetAccountingPorts for InMemoryAssetAccountingPorts {
     ) -> AssetPortFuture<'a, Vec<AssetAccount>> {
         Box::pin(async move {
             let inner = self.inner.lock().unwrap();
-            let wanted = [Some(ids.cost.as_str()), ids.accumulated.as_deref(), ids.expense.as_deref()];
+            let wanted = [
+                Some(ids.cost.as_str()),
+                ids.accumulated.as_deref(),
+                ids.expense.as_deref(),
+            ];
             Ok(wanted
                 .into_iter()
                 .flatten()
@@ -652,10 +651,7 @@ impl AssetAccountingPorts for InMemoryAssetAccountingPorts {
         })
     }
 
-    fn commit_depreciation<'a>(
-        &'a self,
-        facts: CommitDepreciation,
-    ) -> AssetPortFuture<'a, Value> {
+    fn commit_depreciation<'a>(&'a self, facts: CommitDepreciation) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
             let mut inner = self.inner.lock().unwrap();
             Self::guard_asset(&inner, &facts.asset)?;
@@ -671,10 +667,9 @@ impl AssetAccountingPorts for InMemoryAssetAccountingPorts {
                     ordinal: facts.index + 1,
                     amount_minor: facts.amount_minor,
                 });
-            inner.latest_depreciation.insert(
-                facts.id.clone(),
-                facts.input.entry_date.clone(),
-            );
+            inner
+                .latest_depreciation
+                .insert(facts.id.clone(), facts.input.entry_date.clone());
             let input = serde_json::to_value(&facts.input).unwrap_or(Value::Null);
             Self::record_replay(
                 &mut inner,
@@ -751,10 +746,9 @@ impl AssetAccountingPorts for InMemoryAssetAccountingPorts {
                 current.status = "retired".to_owned();
                 current.version += 1;
             }
-            inner.decisions.push((
-                facts.decision_id.clone(),
-                facts.action.as_str().to_owned(),
-            ));
+            inner
+                .decisions
+                .push((facts.decision_id.clone(), facts.action.as_str().to_owned()));
             let input = serde_json::to_value(&facts.input).unwrap_or(Value::Null);
             Self::record_replay(
                 &mut inner,

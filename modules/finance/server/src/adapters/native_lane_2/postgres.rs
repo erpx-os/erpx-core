@@ -11,8 +11,8 @@ use crate::adapters::{
     finance_invoice_read::{InvoicePageQuery, read_invoice_aging, read_invoice_page},
     native_lane_2::{
         application::{
-            AgingFuture, CompanyToolsFuture, CompanyToolsQuery, InvoicePageFuture, InvoiceReadQuery,
-            OverviewCountsFuture, OverviewCountsQuery,
+            AgingFuture, CompanyToolsFuture, CompanyToolsQuery, InvoicePageFuture,
+            InvoiceReadQuery, OverviewCountsFuture, OverviewCountsQuery,
         },
         domain::{
             AgingRequest, CompanyTool, InvoicePageRequest, InvoicePageWire, OverviewCounts,
@@ -188,11 +188,7 @@ impl InvoiceReadQuery for PgInvoiceReadQuery {
         })
     }
 
-    fn aging<'a>(
-        &'a self,
-        company_id: &'a str,
-        request: &'a AgingRequest,
-    ) -> AgingFuture<'a> {
+    fn aging<'a>(&'a self, company_id: &'a str, request: &'a AgingRequest) -> AgingFuture<'a> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let company_id = company_id.to_owned();
         let kind = request.kind.clone();
@@ -261,8 +257,7 @@ mod tests {
         "6838b422a683a0cd6edb276ad1cd9526c3c2385ac51ace4017c5c506692096c6";
     const NATIVE_SQL_SHA256: &str =
         "f7d0f294516f35b635bc3a64833382c2442bfd2473fd25760eac2699cb57b583";
-    const RESULT_SHA256: &str =
-        "fb11782c1575f339f56e957b8b65596daef63876a8c2e7f377351e2ac518177c";
+    const RESULT_SHA256: &str = "fb11782c1575f339f56e957b8b65596daef63876a8c2e7f377351e2ac518177c";
 
     fn hash(value: &str) -> String {
         use sha2::{Digest, Sha256};

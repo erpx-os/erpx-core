@@ -199,16 +199,33 @@ pub mod finance_collection_command;
 pub mod finance_configuration_command;
 pub mod finance_configuration_command_http;
 pub mod finance_payment_export_stub_http;
+pub mod finance_invoice_command;
+pub mod finance_invoice_command_http;
+pub mod finance_payment_command;
+pub mod finance_payment_command_http;
+pub mod finance_thai_document_command;
+pub mod finance_thai_document_command_http;
+pub mod finance_withholding_command;
+pub mod finance_withholding_command_http;
+pub mod finance_tax_register_command;
+pub mod finance_tax_register_command_http;
+pub mod finance_expense_setup_command;
+pub mod finance_expense_setup_command_http;
+pub mod finance_ai_command;
+pub mod finance_ai_command_http;
+pub mod finance_expense_mapping_command;
+pub mod finance_expense_mapping_command_http;
+pub mod finance_ai_loop;
 
 pub mod finance_collection_command_http;
 
 pub mod finance_report_http;
 
 pub mod finance_money_http;
+pub mod front_finance;
 
 pub mod finance_chart_accounts_backend;
 pub mod finance_chart_accounts_http;
-pub mod native_finance_lock_sql;
 pub mod native_r3_posting_prereq;
 
 /// Finance owner WHERE port for the native Records Search read. Composition
@@ -221,13 +238,13 @@ pub mod sales_invoice_list;
 
 pub mod sales_invoice_create;
 
+pub mod finance_expansion_work;
+pub mod other_flow_work;
+pub mod refund_work;
+pub mod supplier_batch_work;
 pub mod supplier_bill;
 pub mod supplier_bill_attachment_source;
-pub mod finance_expansion_work;
-pub mod refund_work;
 pub mod supplier_bill_work;
-pub mod other_flow_work;
-pub mod supplier_batch_work;
 
 pub mod sales_defaults;
 
@@ -243,14 +260,15 @@ pub mod sales_workspace_http;
 
 pub mod sales_invoice_edit;
 
-pub mod finance_invoice_read;
-pub mod invoice_flow;
-pub mod invoice_evidence_guard;
-pub mod invoice_payment_owner;
-pub mod document_history;
-pub mod attachment_purchase_scopes;
 pub mod attachment_command_boundary;
+pub mod attachment_purchase_scopes;
+pub mod document_history;
+pub mod finance_invoice_read;
+pub mod invoice_evidence_guard;
+pub mod invoice_flow;
 pub mod invoice_payment_flow;
+pub mod invoice_payment_owner;
+pub mod flow_verdict;
 pub mod journal_flow_guard;
 
 pub mod finance_setup;
@@ -268,8 +286,8 @@ pub mod downstream_reads;
 
 pub mod company_money;
 pub mod company_money_http;
-pub mod expense_settlement;
 pub mod expansion_close_http;
+pub mod expense_settlement;
 pub mod period_close;
 
 pub mod pos_journal;
@@ -281,10 +299,10 @@ pub mod supplier_batch;
 
 pub mod commerce_reservation_party;
 
-pub mod pms_import_opening;
-pub mod pms_entry_money;
-pub mod pms_money_capture;
 pub mod finance_deferred_effects;
+pub mod pms_entry_money;
+pub mod pms_import_opening;
+pub mod pms_money_capture;
 pub mod portal_commerce_locks;
 
 /// Consolidated finance catch-all contract: exhaustive branch
@@ -306,8 +324,9 @@ pub mod finance_owner_write_adapter;
 pub mod finance_owner_write_application;
 pub mod finance_owner_write_http;
 pub mod finance_owner_write_postgres;
-pub mod hospitality_tax_documents;
 pub mod finance_root_aggregate;
+pub mod hospitality_tax_documents;
+pub mod native_finance_lock_sql;
 pub mod native_finance_read;
 pub mod native_lane_1;
 pub mod native_lane_2;

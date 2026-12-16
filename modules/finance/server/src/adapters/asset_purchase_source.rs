@@ -208,10 +208,7 @@ mod tests {
         };
         assert_eq!(source.company(), &company);
         assert_eq!(source.id(), Some("linked"));
-        assert_eq!(
-            source.image(),
-            Some(r#"{"id":"linked","name":"Original"}"#)
-        );
+        assert_eq!(source.image(), Some(r#"{"id":"linked","name":"Original"}"#));
     }
 
     /// Legacy scoped LEFT JOIN absence: missing id, foreign Company and no

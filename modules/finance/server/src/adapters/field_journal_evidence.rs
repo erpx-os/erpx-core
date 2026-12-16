@@ -52,9 +52,7 @@ fn next_version(before: &Value, expected: i64, now: i64) -> Option<i64> {
     {
         return None;
     }
-    expected
-        .checked_add(1)
-        .filter(|n| *n <= MAX_SAFE_INTEGER)
+    expected.checked_add(1).filter(|n| *n <= MAX_SAFE_INTEGER)
 }
 fn after_image(before: &Value, version: i64, now: i64) -> Value {
     let mut after = before.clone();
@@ -162,7 +160,10 @@ mod tests {
         let error = changed();
         assert_eq!(error.kind, FailureKind::Conflict);
         assert_eq!(error.code, "ATTACHMENT_TARGET_CHANGED");
-        assert_eq!(error.message, "The journal changed before evidence was bound.");
+        assert_eq!(
+            error.message,
+            "The journal changed before evidence was bound."
+        );
     }
 
     #[test]
@@ -182,12 +183,18 @@ mod tests {
         let fractional = journal(json!("field_service_parts"), json!(3.5));
         assert_eq!(next_version(&fractional, 3, 222), None);
         // Expected versions start at 1; timestamps stay in the safe range.
-        assert_eq!(next_version(&journal(json!("field_service_parts"), json!(0)), 0, 222), None);
+        assert_eq!(
+            next_version(&journal(json!("field_service_parts"), json!(0)), 0, 222),
+            None
+        );
         assert_eq!(next_version(&before, 3, -1), None);
         assert_eq!(next_version(&before, 3, MAX_SAFE_INTEGER + 1), None);
         // The successor itself must stay inside the safe range.
         let last = journal(json!("field_service_parts"), json!(MAX_SAFE_INTEGER - 1));
-        assert_eq!(next_version(&last, MAX_SAFE_INTEGER - 1, 222), Some(MAX_SAFE_INTEGER));
+        assert_eq!(
+            next_version(&last, MAX_SAFE_INTEGER - 1, 222),
+            Some(MAX_SAFE_INTEGER)
+        );
         let at_limit = journal(json!("field_service_parts"), json!(MAX_SAFE_INTEGER));
         assert_eq!(next_version(&at_limit, MAX_SAFE_INTEGER, 222), None);
     }
@@ -208,10 +215,25 @@ mod tests {
     #[test]
     fn field_journal_evidence_same_actor_requires_every_field() {
         let base = actor("user-1", "holding-1", "company", "assignment-1");
-        assert!(same_actor(&base, &actor("user-1", "holding-1", "company", "assignment-1")));
-        assert!(!same_actor(&base, &actor("user-2", "holding-1", "company", "assignment-1")));
-        assert!(!same_actor(&base, &actor("user-1", "holding-2", "company", "assignment-1")));
-        assert!(!same_actor(&base, &actor("user-1", "holding-1", "other", "assignment-1")));
-        assert!(!same_actor(&base, &actor("user-1", "holding-1", "company", "assignment-2")));
+        assert!(same_actor(
+            &base,
+            &actor("user-1", "holding-1", "company", "assignment-1")
+        ));
+        assert!(!same_actor(
+            &base,
+            &actor("user-2", "holding-1", "company", "assignment-1")
+        ));
+        assert!(!same_actor(
+            &base,
+            &actor("user-1", "holding-2", "company", "assignment-1")
+        ));
+        assert!(!same_actor(
+            &base,
+            &actor("user-1", "holding-1", "other", "assignment-1")
+        ));
+        assert!(!same_actor(
+            &base,
+            &actor("user-1", "holding-1", "company", "assignment-2")
+        ));
     }
 }

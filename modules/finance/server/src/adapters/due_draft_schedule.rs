@@ -103,7 +103,11 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 fn hash(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn string(value: &str) -> String {
@@ -245,11 +249,9 @@ async fn delegated_assignment_version(
 /// command-side transaction discipline of the sibling Finance writers.
 pub async fn lock_due_draft_schedule_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
-    sqlx::query(
-        "LOCK TABLE finance_due_drafts,command_receipts IN ROW EXCLUSIVE MODE",
-    )
-    .execute(&mut *c)
-    .await?;
+    sqlx::query("LOCK TABLE finance_due_drafts,command_receipts IN ROW EXCLUSIVE MODE")
+        .execute(&mut *c)
+        .await?;
     Ok(())
 }
 
@@ -377,7 +379,8 @@ pub async fn schedule_due_draft(
     if !edition.active {
         return Err(refusal(source_mismatch()));
     }
-    let expected = resolve_expected_version(&input.payload_json, edition.version).map_err(refusal)?;
+    let expected =
+        resolve_expected_version(&input.payload_json, edition.version).map_err(refusal)?;
     if expected != edition.version {
         return Err(refusal(source_mismatch()));
     }
@@ -464,7 +467,8 @@ pub async fn decide_due_draft(
     }
     let input = validate_decision(action, expected_version, reason).map_err(refusal)?;
     let operation = input.action.operation();
-    let input_json = json!({"expectedVersion": input.expected_version, "reason": input.reason}).to_string();
+    let input_json =
+        json!({"expectedVersion": input.expected_version, "reason": input.reason}).to_string();
     let request_hash = fingerprint(actor, operation, id, &input_json);
     let existing = sqlx::query(
         "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
@@ -498,19 +502,21 @@ pub async fn decide_due_draft(
     let next_version = input.expected_version + 1;
     let next_status = input.action.status();
     sqlx::query(DECIDE_DUE_DRAFT_SQL)
-    .bind(next_status)
-    .bind(next_version)
-    .bind(now)
-    .bind(id)
-    .bind(&actor.company_id)
-    .execute(&mut *c)
-    .await?;
+        .bind(next_status)
+        .bind(next_version)
+        .bind(now)
+        .bind(id)
+        .bind(&actor.company_id)
+        .execute(&mut *c)
+        .await?;
     // Authority document pins the current delegation when the grant is
     // still live (0 when it lapsed). Unlike schedule, the retained decide
     // path performs no delegation gate — the TypeScript commit replays under
     // the JWT-time authority — so a lapsed grant does not fail the decision
     // here; execution still rechecks authority at drain time.
-    let assignment_version = delegated_assignment_version(c, actor, now).await?.unwrap_or(0);
+    let assignment_version = delegated_assignment_version(c, actor, now)
+        .await?
+        .unwrap_or(0);
     let result = DueDraftScheduleResult {
         id: id.to_owned(),
         status: next_status.to_owned(),
@@ -551,7 +557,10 @@ mod tests {
     #[test]
     fn record_id_derives_from_the_idempotency_key() {
         let key = CommandKey::new("key-abc-123").unwrap();
-        assert_eq!(format!("finance-due-{}", key.as_str()), "finance-due-key-abc-123");
+        assert_eq!(
+            format!("finance-due-{}", key.as_str()),
+            "finance-due-key-abc-123"
+        );
     }
 
     #[test]
@@ -563,13 +572,21 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert_ne!(
             first,
-            fingerprint(&actor, "finance.due-draft.schedule", "finance-due-k", r#"{"a":1}"#)
+            fingerprint(
+                &actor,
+                "finance.due-draft.schedule",
+                "finance-due-k",
+                r#"{"a":1}"#
+            )
         );
     }
 
     #[test]
     fn capability_names_follow_the_retained_purchase_boundary() {
-        assert_eq!(DueDraftKind::InstrumentPayment.capability(), "finance.advanced");
+        assert_eq!(
+            DueDraftKind::InstrumentPayment.capability(),
+            "finance.advanced"
+        );
         assert_eq!(DueDraftKind::Billing.capability(), "finance.accounting");
         assert_eq!(DueDraftKind::Recognition.capability(), "finance.accounting");
         assert_eq!(
@@ -592,17 +609,42 @@ mod tests {
 
     #[test]
     fn fingerprint_covers_every_retained_authority_field() {
-        let base = fingerprint(&actor(), "finance.due-draft.schedule", "finance-due-k", "{}");
+        let base = fingerprint(
+            &actor(),
+            "finance.due-draft.schedule",
+            "finance-due-k",
+            "{}",
+        );
         let mutations: Vec<DueDraftCommandActor> = vec![
-            DueDraftCommandActor { user_id: "user-2".into(), ..actor() },
-            DueDraftCommandActor { assignment_id: "grant-2".into(), ..actor() },
-            DueDraftCommandActor { role: "viewer".into(), ..actor() },
-            DueDraftCommandActor { company_id: "co-2".into(), ..actor() },
-            DueDraftCommandActor { holding_id: "holding-2".into(), ..actor() },
+            DueDraftCommandActor {
+                user_id: "user-2".into(),
+                ..actor()
+            },
+            DueDraftCommandActor {
+                assignment_id: "grant-2".into(),
+                ..actor()
+            },
+            DueDraftCommandActor {
+                role: "viewer".into(),
+                ..actor()
+            },
+            DueDraftCommandActor {
+                company_id: "co-2".into(),
+                ..actor()
+            },
+            DueDraftCommandActor {
+                holding_id: "holding-2".into(),
+                ..actor()
+            },
         ];
         for mutated in mutations {
             assert_ne!(
-                fingerprint(&mutated, "finance.due-draft.schedule", "finance-due-k", "{}"),
+                fingerprint(
+                    &mutated,
+                    "finance.due-draft.schedule",
+                    "finance-due-k",
+                    "{}"
+                ),
                 base
             );
         }
@@ -611,7 +653,12 @@ mod tests {
             base
         );
         assert_ne!(
-            fingerprint(&actor(), "finance.due-draft.schedule", "finance-due-other", "{}"),
+            fingerprint(
+                &actor(),
+                "finance.due-draft.schedule",
+                "finance-due-other",
+                "{}"
+            ),
             base
         );
     }

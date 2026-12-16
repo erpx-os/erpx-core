@@ -901,11 +901,7 @@ pub struct ConfirmRateInput {
 
 impl PostingRateInput {
     pub fn into_setup(self) -> Result<ConfirmRateInput, BusinessError> {
-        if self.currency.len() != 3
-            || !self
-                .currency
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase())
+        if self.currency.len() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         {
             return Err(validation_failed("Use a current ISO 4217 code."));
         }
@@ -1390,15 +1386,17 @@ mod tests {
         assert_eq!(error.code, "COMMERCE_POSTING_HISTORY_REQUIRES_REVIEW");
 
         // Period creation is not history-guarded.
-        assert!(supply_require_command(
-            PostingKind::Period,
-            PurchaseVerdict::granted(),
-            true,
-            true,
-            KEY,
-            KEY
-        )
-        .is_ok());
+        assert!(
+            supply_require_command(
+                PostingKind::Period,
+                PurchaseVerdict::granted(),
+                true,
+                true,
+                KEY,
+                KEY
+            )
+            .is_ok()
+        );
 
         let error = supply_require_command(
             PostingKind::Period,
@@ -1549,18 +1547,40 @@ mod tests {
 
         for (label, input) in [
             // No uppercase transform for manual rates.
-            ("lowercase", r#"{"currency":"thb","effectiveDate":"2026-01-02","currencyPerUsd":"36.5"}"#),
-            ("usd", r#"{"currency":"USD","effectiveDate":"2026-01-02","currencyPerUsd":"1"}"#),
-            ("unknown-iso", r#"{"currency":"ZZZ","effectiveDate":"2026-01-02","currencyPerUsd":"36.5"}"#),
-            ("bad-date", r#"{"currency":"THB","effectiveDate":"2023-02-29","currencyPerUsd":"36.5"}"#),
-            ("bad-quote", r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"36.5.1"}"#),
-            ("quote-too-many-whole", r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"123456789012345678901"}"#),
-            ("quote-too-many-decimals", r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"1.1234567890123456789"}"#),
-            ("negative", r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"-1"}"#),
+            (
+                "lowercase",
+                r#"{"currency":"thb","effectiveDate":"2026-01-02","currencyPerUsd":"36.5"}"#,
+            ),
+            (
+                "usd",
+                r#"{"currency":"USD","effectiveDate":"2026-01-02","currencyPerUsd":"1"}"#,
+            ),
+            (
+                "unknown-iso",
+                r#"{"currency":"ZZZ","effectiveDate":"2026-01-02","currencyPerUsd":"36.5"}"#,
+            ),
+            (
+                "bad-date",
+                r#"{"currency":"THB","effectiveDate":"2023-02-29","currencyPerUsd":"36.5"}"#,
+            ),
+            (
+                "bad-quote",
+                r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"36.5.1"}"#,
+            ),
+            (
+                "quote-too-many-whole",
+                r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"123456789012345678901"}"#,
+            ),
+            (
+                "quote-too-many-decimals",
+                r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"1.1234567890123456789"}"#,
+            ),
+            (
+                "negative",
+                r#"{"currency":"THB","effectiveDate":"2026-01-02","currencyPerUsd":"-1"}"#,
+            ),
         ] {
-            let body = format!(
-                r#"{{"expectedVersion":0,"contextKey":"{KEY}","input":{input}}}"#
-            );
+            let body = format!(r#"{{"expectedVersion":0,"contextKey":"{KEY}","input":{input}}}"#);
             let error = match parse_posting_envelope::<PostingRateInput>(body.as_bytes()) {
                 Ok(envelope) => envelope.input.into_setup().unwrap_err(),
                 Err(error) => error,
@@ -1590,9 +1610,7 @@ mod tests {
             r#"{"chartId":"c1","currency":"THB","receivableAccountId":"a1","revenueAccountId":"a2","taxAccountId":"","reason":"Primary sales ledger"}"#,
             r#"{"chartId":"c1","currency":"THB","receivableAccountId":"a1","revenueAccountId":"a2","reason":"short"}"#,
         ] {
-            let body = format!(
-                r#"{{"expectedVersion":0,"contextKey":"{KEY}","input":{input}}}"#
-            );
+            let body = format!(r#"{{"expectedVersion":0,"contextKey":"{KEY}","input":{input}}}"#);
             let envelope: PostingEnvelope<PostingSalesDefaultsInput> =
                 parse_posting_envelope(body.as_bytes()).unwrap();
             assert_eq!(
@@ -1634,12 +1652,12 @@ mod tests {
                 r#"{{"contextKey":"{KEY}","input":{{"expectedVersion":1,"action":"reject","reason":"Reviewed and rejected","bogus":1}}}}"#
             ),
         ] {
-            let error = match parse_posting_decision_envelope::<PostingSalesDecisionInput>(
-                body.as_bytes(),
-            ) {
-                Ok(envelope) => envelope.input.into_setup().unwrap_err(),
-                Err(error) => error,
-            };
+            let error =
+                match parse_posting_decision_envelope::<PostingSalesDecisionInput>(body.as_bytes())
+                {
+                    Ok(envelope) => envelope.input.into_setup().unwrap_err(),
+                    Err(error) => error,
+                };
             assert_eq!(error.kind, FailureKind::InvalidInput, "{body}");
             let expected = if body == "{" {
                 "INVALID_JSON"
@@ -1655,15 +1673,17 @@ mod tests {
         // Rate/decide are not initial-setup kinds: configured+history only
         // fails on the context image, never the history code.
         let other = "b".repeat(64);
-        assert!(supply_require_command(
-            PostingKind::Rate,
-            PurchaseVerdict::granted(),
-            true,
-            true,
-            KEY,
-            KEY,
-        )
-        .is_ok());
+        assert!(
+            supply_require_command(
+                PostingKind::Rate,
+                PurchaseVerdict::granted(),
+                true,
+                true,
+                KEY,
+                KEY,
+            )
+            .is_ok()
+        );
         let error = supply_require_command(
             PostingKind::Rate,
             PurchaseVerdict::granted(),
@@ -1674,20 +1694,14 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "COMMERCE_POSTING_CONTEXT_CHANGED");
-        assert!(sales_require_command(
-            PostingKind::Decision,
-            PurchaseVerdict::granted(),
-            KEY,
-            KEY,
-        )
-        .is_ok());
-        assert!(sales_require_command(
-            PostingKind::Defaults,
-            PurchaseVerdict::granted(),
-            KEY,
-            KEY,
-        )
-        .is_ok());
+        assert!(
+            sales_require_command(PostingKind::Decision, PurchaseVerdict::granted(), KEY, KEY,)
+                .is_ok()
+        );
+        assert!(
+            sales_require_command(PostingKind::Defaults, PurchaseVerdict::granted(), KEY, KEY,)
+                .is_ok()
+        );
         let error = sales_require_command(
             PostingKind::Defaults,
             PurchaseVerdict::denied("PACKAGE_INACTIVE"),

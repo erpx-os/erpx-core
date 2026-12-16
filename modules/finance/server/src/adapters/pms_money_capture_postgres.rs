@@ -37,10 +37,9 @@ impl<'c, C> PgFinancePmsMoneyCapture<'c, C> {
     /// once.
     fn require_transaction(&self) -> Result<(), Error> {
         if !self.connection.is_in_transaction() {
-            return Err(PersistenceError::new(
-                "FINANCE_PMS_MONEY_CAPTURE_TRANSACTION_REQUIRED",
-            )
-            .into());
+            return Err(
+                PersistenceError::new("FINANCE_PMS_MONEY_CAPTURE_TRANSACTION_REQUIRED").into(),
+            );
         }
         Ok(())
     }

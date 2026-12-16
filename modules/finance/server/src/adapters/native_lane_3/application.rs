@@ -57,7 +57,10 @@ mod tests {
 
     #[tokio::test]
     async fn handler_returns_owner_projection() {
-        let reader = Fake { lines: fixture(), reject: false };
+        let reader = Fake {
+            lines: fixture(),
+            reject: false,
+        };
         let request = InvoiceLineRequest {
             company_id: "company-1".into(),
             invoice_id: "inv-1".into(),
@@ -73,7 +76,10 @@ mod tests {
 
     #[tokio::test]
     async fn handler_rejects_before_delegation() {
-        let reader = Fake { lines: fixture(), reject: false };
+        let reader = Fake {
+            lines: fixture(),
+            reject: false,
+        };
         let request = InvoiceLineRequest {
             company_id: "company/1".into(),
             invoice_id: "inv-1".into(),
@@ -90,7 +96,10 @@ mod tests {
 
     #[tokio::test]
     async fn handler_surfaces_owner_failure_closed() {
-        let reader: Arc<dyn InvoiceLineRead> = Arc::new(Fake { lines: fixture(), reject: true });
+        let reader: Arc<dyn InvoiceLineRead> = Arc::new(Fake {
+            lines: fixture(),
+            reject: true,
+        });
         let request = InvoiceLineRequest {
             company_id: "company-1".into(),
             invoice_id: "inv-1".into(),

@@ -198,14 +198,31 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(data.len(), 2);
-        assert!(data[0] == ServiceJournalStatus { id: "j2".into(), status: "posted".into() });
-        assert!(data[1] == ServiceJournalStatus { id: "j1".into(), status: "draft".into() });
+        assert!(
+            data[0]
+                == ServiceJournalStatus {
+                    id: "j2".into(),
+                    status: "posted".into()
+                }
+        );
+        assert!(
+            data[1]
+                == ServiceJournalStatus {
+                    id: "j1".into(),
+                    status: "draft".into()
+                }
+        );
         assert!(decode_journals(Some("[]".into())).unwrap().is_empty());
         // Extra source fields are ignored; the narrow shape is id+status.
         let extra =
             decode_journals(Some(r#"[{"id":"j1","status":"posted","total":5}]"#.into())).unwrap();
-        assert!(extra[0]
-            == ServiceJournalStatus { id: "j1".into(), status: "posted".into() });
+        assert!(
+            extra[0]
+                == ServiceJournalStatus {
+                    id: "j1".into(),
+                    status: "posted".into()
+                }
+        );
         // Malformed or misshapen payloads collapse to the same refusal.
         for raw in [
             "not json",
@@ -234,7 +251,10 @@ mod tests {
     #[test]
     fn field_service_detail_bounded_id_limit_is_inclusive_bytes() {
         assert_unavailable(bounded_id(None).unwrap_err());
-        assert_eq!(bounded_id(Some("field-invoice-k".into())).unwrap(), "field-invoice-k");
+        assert_eq!(
+            bounded_id(Some("field-invoice-k".into())).unwrap(),
+            "field-invoice-k"
+        );
         let at_limit = "x".repeat(DETAIL_LIMIT_BYTES);
         assert_eq!(bounded_id(Some(at_limit.clone())).unwrap(), at_limit);
         assert_unavailable(bounded_id(Some("x".repeat(DETAIL_LIMIT_BYTES + 1))).unwrap_err());
@@ -246,12 +266,20 @@ mod tests {
             company: CompanyId::new("company").unwrap(),
             ids: vec!["j1".into()],
             unit: ("db".into(), 1, "10".into(), "start".into()),
-            data: vec![ServiceJournalStatus { id: "j1".into(), status: "posted".into() }],
+            data: vec![ServiceJournalStatus {
+                id: "j1".into(),
+                status: "posted".into(),
+            }],
             digest: "d".into(),
         };
         assert_eq!(journals.data().len(), 1);
-        assert!(journals.data()[0]
-            == ServiceJournalStatus { id: "j1".into(), status: "posted".into() });
+        assert!(
+            journals.data()[0]
+                == ServiceJournalStatus {
+                    id: "j1".into(),
+                    status: "posted".into()
+                }
+        );
         assert_eq!(journals.digest, "d");
 
         let request = ServiceInvoiceLinkRequest {

@@ -145,9 +145,15 @@ pub fn validate_page_request(request: &InvoicePageRequest) -> Result<(), Busines
     if !matches!(kind, "" | "receivable" | "payable")
         || !matches!(queue, "" | "open")
         || request.q.as_deref().is_some_and(|value| value.len() > 200)
-        || request.status.as_deref().is_some_and(|value| value.len() > 40)
+        || request
+            .status
+            .as_deref()
+            .is_some_and(|value| value.len() > 40)
         || !bounded_optional(&request.chart_id, 200)
-        || request.cursor.as_deref().is_some_and(|value| value.is_empty() || value.len() > 4096)
+        || request
+            .cursor
+            .as_deref()
+            .is_some_and(|value| value.is_empty() || value.len() > 4096)
     {
         return Err(invalid());
     }
@@ -175,7 +181,16 @@ pub fn valid_calendar_date(value: &str) -> bool {
     let days = [
         31,
         if leap { 29 } else { 28 },
-        31, 30, 31, 30, 31, 31, 30, 31, 30, 31,
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
     ];
     (1..=12).contains(&month) && day >= 1 && day <= days[month - 1]
 }
@@ -241,12 +256,20 @@ mod tests {
             validate_page_request(&bad_page).unwrap_err().code,
             "FINANCE_NATIVE_LANE_2_INVOICE_QUERY_INVALID"
         );
-        let aging = AgingRequest { kind: "receivable".into(), as_of: "2026-02-01".into(), chart_id: None };
+        let aging = AgingRequest {
+            kind: "receivable".into(),
+            as_of: "2026-02-01".into(),
+            chart_id: None,
+        };
         assert_eq!(validate_aging_request(&aging), Ok(()));
         assert!(valid_calendar_date("2024-02-29"));
         assert!(!valid_calendar_date("2026-02-29"));
         assert!(!valid_calendar_date("2026-13-01"));
-        let bad_aging = AgingRequest { kind: "receivable".into(), as_of: "2026-02-30".into(), chart_id: None };
+        let bad_aging = AgingRequest {
+            kind: "receivable".into(),
+            as_of: "2026-02-30".into(),
+            chart_id: None,
+        };
         assert_eq!(
             validate_aging_request(&bad_aging).unwrap_err().code,
             "FINANCE_NATIVE_LANE_2_AGING_QUERY_INVALID"

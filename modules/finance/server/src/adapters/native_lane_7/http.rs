@@ -190,18 +190,12 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_7::{
-        application::InvoiceListFuture, domain::unavailable,
-    };
+    use crate::adapters::native_lane_7::{application::InvoiceListFuture, domain::unavailable};
 
     struct FakeReader;
 
     impl InvoiceListRead for FakeReader {
-        fn invoice_list<'a>(
-            &'a self,
-            _company_id: &'a str,
-            _limit: i64,
-        ) -> InvoiceListFuture<'a> {
+        fn invoice_list<'a>(&'a self, _company_id: &'a str, _limit: i64) -> InvoiceListFuture<'a> {
             Box::pin(async {
                 Ok(vec![serde_json::json!({
                     "id": "i1",
@@ -231,8 +225,10 @@ mod tests {
             Some(query) => format!(
                 "http://acme.example.com/api/v1/holdings/acme/finance/native-lane-7/invoice-list?{query}"
             ),
-            None => "http://acme.example.com/api/v1/holdings/acme/finance/native-lane-7/invoice-list"
-                .to_owned(),
+            None => {
+                "http://acme.example.com/api/v1/holdings/acme/finance/native-lane-7/invoice-list"
+                    .to_owned()
+            }
         };
         Request::builder().uri(uri).body(Body::empty()).unwrap()
     }
@@ -241,15 +237,19 @@ mod tests {
     fn native_lane_7_router_requires_distinct_registered_targets() {
         let reader: Arc<dyn InvoiceListRead> = Arc::new(FakeReader);
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(reader.clone(), vec![target("acme.example.com", "acme")]).is_ok());
-        assert!(router_with_reader(
-            reader.clone(),
-            vec![
-                target("acme.example.com", "acme"),
-                target("acme.example.com", "acme")
-            ]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(reader.clone(), vec![target("acme.example.com", "acme")]).is_ok()
+        );
+        assert!(
+            router_with_reader(
+                reader.clone(),
+                vec![
+                    target("acme.example.com", "acme"),
+                    target("acme.example.com", "acme")
+                ]
+            )
+            .is_err()
+        );
         assert!(router_with_reader(reader, vec![target("", "acme")]).is_err());
     }
 

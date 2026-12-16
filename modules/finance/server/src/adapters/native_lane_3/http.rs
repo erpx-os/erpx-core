@@ -4,14 +4,14 @@
 //! Holding/company isolation, validation and error mapping; it carries no SQL
 //! and accepts no caller-supplied predicate.
 
-use super::application::{current_invoice_lines, InvoiceLineRead};
+use super::application::{InvoiceLineRead, current_invoice_lines};
 use super::domain::{
-    configuration_invalid, invalid, valid_id, InvoiceLineRequest, InvoiceLinesResponse,
+    InvoiceLineRequest, InvoiceLinesResponse, configuration_invalid, invalid, valid_id,
 };
 use super::postgres::PgInvoiceLineRead;
 use erpx_platform_runtime_server::public::http_support::{
-    body, header, serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode, get,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body, get, header, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -115,7 +115,9 @@ fn build_state(
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Arc::new(Lane3State { targets: configured }))
+    Ok(Arc::new(Lane3State {
+        targets: configured,
+    }))
 }
 
 fn into_router(state: Arc<Lane3State>) -> Router {
@@ -185,8 +187,7 @@ async fn current(
         let bytes = body::to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid())?;
-        let payload: InvoiceLineBody =
-            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let payload: InvoiceLineBody = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let lines = current_invoice_lines(
             reader.as_ref(),
             &InvoiceLineRequest {
@@ -209,7 +210,7 @@ async fn current(
 mod tests {
     use super::*;
     use crate::adapters::native_lane_3::application::{InvoiceLineRead, InvoiceLineReadFuture};
-    use crate::adapters::native_lane_3::domain::{fixture, InvoiceLine, InvoiceLineRequest};
+    use crate::adapters::native_lane_3::domain::{InvoiceLine, InvoiceLineRequest, fixture};
 
     struct Fake;
     impl InvoiceLineRead for Fake {
@@ -223,7 +224,10 @@ mod tests {
     }
 
     fn target(host: &str, slug: &str) -> LaneTarget {
-        LaneTarget { host: host.into(), holding_slug: slug.into() }
+        LaneTarget {
+            host: host.into(),
+            holding_slug: slug.into(),
+        }
     }
 
     #[test]
@@ -280,7 +284,10 @@ mod tests {
         let state = Arc::new(Lane3State {
             targets: BTreeMap::from([
                 (("acme.example.com".into(), "acme".into()), acme.clone()),
-                (("northstar.example.com".into(), "northstar".into()), northstar.clone()),
+                (
+                    ("northstar.example.com".into(), "northstar".into()),
+                    northstar.clone(),
+                ),
             ]),
         });
         let body = serde_json::to_vec(&serde_json::json!({"invoiceId":"inv-1","revision":3}))
@@ -288,22 +295,38 @@ mod tests {
         let request = |host: &str, slug: &str| {
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/holdings/{slug}/finance/lane3/invoice-lines"))
+                .uri(format!(
+                    "/api/v1/holdings/{slug}/finance/lane3/invoice-lines"
+                ))
                 .header("host", host)
                 .header("x-erpx-native-host", host)
                 .header("x-erpx-context-company", "company-1")
                 .body(body::Body::from(body.clone()))
                 .expect("request")
         };
-        let response = current(State(state.clone()), Path("acme".into()), request("acme.example.com", "acme")).await;
+        let response = current(
+            State(state.clone()),
+            Path("acme".into()),
+            request("acme.example.com", "acme"),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.expect("body");
+        let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["data"]["lines"][0]["id"], "acme-line");
 
-        let response = current(State(state), Path("northstar".into()), request("northstar.example.com", "northstar")).await;
+        let response = current(
+            State(state),
+            Path("northstar".into()),
+            request("northstar.example.com", "northstar"),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.expect("body");
+        let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["data"]["lines"][0]["id"], "northstar-line");
     }
@@ -312,26 +335,51 @@ mod tests {
     async fn unavailable_maps_to_503_without_leaking_details() {
         let response = error_response(super::super::domain::unavailable());
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = body::to_bytes(response.into_body(), 1024).await.expect("body");
+        let bytes = body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["error"]["code"], "LANE3_INVOICE_LINES_UNAVAILABLE");
-        assert_eq!(value["error"]["message"], "The native Finance invoice-line service is unavailable.");
+        assert_eq!(
+            value["error"]["message"],
+            "The native Finance invoice-line service is unavailable."
+        );
     }
 
     #[tokio::test]
     async fn success_adds_private_no_store_headers() {
         let response = bounded(InvoiceLinesResponse::new(vec![InvoiceLine {
-            id: "x".into(), company_id: "company-1".into(), invoice_id: "i".into(), source_version: 1, ordinal: 0,
-            description: "d".into(), quantity_millis: None, unit_price_minor: None, tax_bps: None,
-            subtotal_minor: 0, tax_minor: 0, total_minor: 0, account_id: "a".into(),
-            tax_account_id: None, source_snapshot_json: "{}".into(), currency: "THB".into(),
+            id: "x".into(),
+            company_id: "company-1".into(),
+            invoice_id: "i".into(),
+            source_version: 1,
+            ordinal: 0,
+            description: "d".into(),
+            quantity_millis: None,
+            unit_price_minor: None,
+            tax_bps: None,
+            subtotal_minor: 0,
+            tax_minor: 0,
+            total_minor: 0,
+            account_id: "a".into(),
+            tax_account_id: None,
+            source_snapshot_json: "{}".into(),
+            currency: "THB".into(),
             origin_kind: "native_line".into(),
         }]));
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
-        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-        let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.expect("body");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["data"]["lines"][0]["id"], "x");
     }

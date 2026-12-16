@@ -66,7 +66,7 @@ fn read_sql() -> &'static str {
     "SELECT encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(j) ORDER BY j.id),'[]'::jsonb)::text,'UTF8')),'hex') digest,coalesce(bool_and(j.status='posted'),true) posted FROM finance_journals j WHERE j.id=ANY($1)"
 }
 async fn read(c: &mut PgConnection, ids: &[String]) -> Result<(String, bool), Error> {
-    let r=sqlx::query(read_sql()).bind(ids).fetch_one(c).await?;
+    let r = sqlx::query(read_sql()).bind(ids).fetch_one(c).await?;
     Ok((r.try_get("digest")?, r.try_get("posted")?))
 }
 fn require_serializable(isolation: Option<&str>) -> Result<(), Error> {
@@ -150,10 +150,25 @@ mod tests {
         let unit = sample_unit();
         assert!(require_same_unit(&unit, &unit.clone()).is_ok());
         for drifted in [
-            ("other-db".to_owned(), 1, "xact".to_owned(), "start".to_owned()),
+            (
+                "other-db".to_owned(),
+                1,
+                "xact".to_owned(),
+                "start".to_owned(),
+            ),
             ("db".to_owned(), 2, "xact".to_owned(), "start".to_owned()),
-            ("db".to_owned(), 1, "other-xact".to_owned(), "start".to_owned()),
-            ("db".to_owned(), 1, "xact".to_owned(), "other-start".to_owned()),
+            (
+                "db".to_owned(),
+                1,
+                "other-xact".to_owned(),
+                "start".to_owned(),
+            ),
+            (
+                "db".to_owned(),
+                1,
+                "xact".to_owned(),
+                "other-start".to_owned(),
+            ),
         ] {
             assert_eq!(
                 business_error(&require_same_unit(&drifted, &unit).unwrap_err()),

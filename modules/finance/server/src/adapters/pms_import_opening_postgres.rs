@@ -10,11 +10,11 @@
 //! lock statements therefore keep their retained lock effects on that
 //! unit, and this adapter never opens a transaction or writes anything.
 use crate::adapters::native_finance_lock_sql::{
-    lock_statement, FINANCE_LOCK_INVOICES_ROWS, FINANCE_LOCK_JOURNALS_ROWS,
-    FINANCE_LOCK_PARTIES_ROWS,
+    FINANCE_LOCK_INVOICES_ROWS, FINANCE_LOCK_JOURNALS_ROWS, FINANCE_LOCK_PARTIES_ROWS,
+    lock_statement,
 };
 use crate::adapters::native_finance_read_sql::{
-    read_statement, FINANCE_RD_PMS_IMPORT_ACCOUNT_BALANCE, FINANCE_RD_PMS_IMPORT_RECEIVABLE_COUNT,
+    FINANCE_RD_PMS_IMPORT_ACCOUNT_BALANCE, FINANCE_RD_PMS_IMPORT_RECEIVABLE_COUNT, read_statement,
 };
 use crate::application::pms_import_opening::{
     FinancePmsImportOpeningFactsRepository, FinancePmsImportOpeningFuture,

@@ -2,7 +2,7 @@
 //! the bind order and the row projection; there is no TypeScript SQL fallback.
 
 use super::application::{InvoiceLineRead, InvoiceLineReadFuture};
-use super::domain::{unavailable, InvoiceLine, InvoiceLineRequest};
+use super::domain::{InvoiceLine, InvoiceLineRequest, unavailable};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -86,7 +86,7 @@ impl InvoiceLineRead for PgInvoiceLineRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_3::domain::{sql_oracle, INVOICE_LINES_SQL};
+    use crate::adapters::native_lane_3::domain::{INVOICE_LINES_SQL, sql_oracle};
 
     #[test]
     fn statement_bytes_match_the_retired_typescript_reader() {
@@ -95,7 +95,10 @@ mod tests {
             "SELECT * FROM finance_invoice_line_versions WHERE invoice_id=? AND company_id=? AND source_version=? ORDER BY ordinal"
         );
         assert_eq!(
-            POSTGRES_INVOICE_LINES_SQL.replace("$1", "?").replace("$2", "?").replace("$3", "?"),
+            POSTGRES_INVOICE_LINES_SQL
+                .replace("$1", "?")
+                .replace("$2", "?")
+                .replace("$3", "?"),
             INVOICE_LINES_SQL
         );
         assert_eq!(

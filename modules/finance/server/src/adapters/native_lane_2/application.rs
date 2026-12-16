@@ -4,8 +4,8 @@
 //! handlers only enforce the Company boundary and validate inputs/results.
 
 use crate::adapters::native_lane_2::domain::{
-    AgingRequest, CompanyTool, InvoicePageRequest, InvoicePageWire, OverviewCounts, invalid_request,
-    valid_company_id, validate_aging_request, validate_page_request,
+    AgingRequest, CompanyTool, InvoicePageRequest, InvoicePageWire, OverviewCounts,
+    invalid_request, valid_company_id, validate_aging_request, validate_page_request,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -63,11 +63,7 @@ pub trait InvoiceReadQuery: Send + Sync {
         company_id: &'a str,
         request: &'a InvoicePageRequest,
     ) -> InvoicePageFuture<'a>;
-    fn aging<'a>(
-        &'a self,
-        company_id: &'a str,
-        request: &'a AgingRequest,
-    ) -> AgingFuture<'a>;
+    fn aging<'a>(&'a self, company_id: &'a str, request: &'a AgingRequest) -> AgingFuture<'a>;
 }
 
 /// Validate before the owner executes the page query.
@@ -122,18 +118,16 @@ mod tests {
                 })
             })
         }
-        fn aging<'a>(
-            &'a self,
-            company_id: &'a str,
-            _request: &'a AgingRequest,
-        ) -> AgingFuture<'a> {
+        fn aging<'a>(&'a self, company_id: &'a str, _request: &'a AgingRequest) -> AgingFuture<'a> {
             let company_id = company_id.to_owned();
             let fail = self.0;
             Box::pin(async move {
                 if fail || company_id != "acme:co" {
                     return Err(unavailable());
                 }
-                Ok(vec![serde_json::json!({"id": "i1", "due_date": "2026-01-01"})])
+                Ok(vec![
+                    serde_json::json!({"id": "i1", "due_date": "2026-01-01"}),
+                ])
             })
         }
     }
@@ -149,11 +143,18 @@ mod tests {
         let aging = load_aging(
             &stub,
             "acme:co",
-            &AgingRequest { kind: "receivable".into(), as_of: "2026-02-01".into(), chart_id: None },
+            &AgingRequest {
+                kind: "receivable".into(),
+                as_of: "2026-02-01".into(),
+                chart_id: None,
+            },
         )
         .await
         .expect("aging");
-        assert_eq!(aging, vec![serde_json::json!({"id": "i1", "due_date": "2026-01-01"})]);
+        assert_eq!(
+            aging,
+            vec![serde_json::json!({"id": "i1", "due_date": "2026-01-01"})]
+        );
     }
 
     #[tokio::test]
@@ -165,18 +166,29 @@ mod tests {
                 .unwrap_err(),
             invalid_request()
         );
-        let bad = InvoicePageRequest { kind: Some("all".into()), ..Default::default() };
+        let bad = InvoicePageRequest {
+            kind: Some("all".into()),
+            ..Default::default()
+        };
         assert_ne!(
             load_page(&stub, "acme:co", &bad).await.unwrap_err(),
             invalid_request()
         );
         assert_eq!(
-            load_page(&InvoiceStub(true), "acme:co", &InvoicePageRequest::default())
-                .await
-                .unwrap_err(),
+            load_page(
+                &InvoiceStub(true),
+                "acme:co",
+                &InvoicePageRequest::default()
+            )
+            .await
+            .unwrap_err(),
             unavailable()
         );
-        let bad_age = AgingRequest { kind: "all".into(), as_of: "2026-02-01".into(), chart_id: None };
+        let bad_age = AgingRequest {
+            kind: "all".into(),
+            as_of: "2026-02-01".into(),
+            chart_id: None,
+        };
         assert_ne!(
             load_aging(&stub, "acme:co", &bad_age).await.unwrap_err(),
             invalid_request()
@@ -192,20 +204,36 @@ mod tests {
                 if fail || company_id != "acme:co" {
                     return Err(unavailable());
                 }
-                Ok(vec![CompanyTool { tool: "planning".into(), enabled: 1, version: 2 }])
+                Ok(vec![CompanyTool {
+                    tool: "planning".into(),
+                    enabled: 1,
+                    version: 2,
+                }])
             })
         }
     }
 
     #[tokio::test]
     async fn company_tools_validate_and_project() {
-        let tools = load_tools(&ToolsStub(false), "acme:co").await.expect("tools");
+        let tools = load_tools(&ToolsStub(false), "acme:co")
+            .await
+            .expect("tools");
         assert_eq!(
             tools,
-            vec![CompanyTool { tool: "planning".into(), enabled: 1, version: 2 }]
+            vec![CompanyTool {
+                tool: "planning".into(),
+                enabled: 1,
+                version: 2
+            }]
         );
-        assert_eq!(load_tools(&ToolsStub(false), "bad/id").await.unwrap_err(), invalid_request());
-        assert_eq!(load_tools(&ToolsStub(true), "acme:co").await.unwrap_err(), unavailable());
+        assert_eq!(
+            load_tools(&ToolsStub(false), "bad/id").await.unwrap_err(),
+            invalid_request()
+        );
+        assert_eq!(
+            load_tools(&ToolsStub(true), "acme:co").await.unwrap_err(),
+            unavailable()
+        );
     }
 
     struct Stub(bool);
@@ -257,6 +285,9 @@ mod tests {
 
     #[tokio::test]
     async fn load_fails_closed_when_owner_read_fails() {
-        assert_eq!(load(&Stub(true), "acme:co").await.unwrap_err(), unavailable());
+        assert_eq!(
+            load(&Stub(true), "acme:co").await.unwrap_err(),
+            unavailable()
+        );
     }
 }

@@ -10,60 +10,56 @@ use crate::adapters::finance_owner_write::statement_sql;
 use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteRepository};
 use crate::domain::finance_owner_write::{OwnerWriteEnvelope, unavailable, validate};
 use erpx_collaboration_server::public::notification_statement::{
-    NotificationStatement, NotificationStatementInput,
-    finance_accounting_profile_create_statement, finance_accounting_profile_decide_statement,
-    asset_activate_statement, asset_depreciation_insert_statement,
-    asset_depreciation_update_statement, asset_disposal_decision_statement,
-    asset_disposal_insert_statement, asset_disposal_retire_statement, asset_event_insert_statement,
-    asset_insert_statement, asset_retire_statement, asset_update_statement,
-    bank_csv_mapping_insert_statement, bank_import_file_insert_statement,
-    bank_match_allocation_insert_statement, bank_match_group_decision_statement,
-    bank_match_group_insert_statement, bank_match_target_delete_statement,
-    bank_match_target_insert_statement, bank_txn_match_statement, bank_txn_unmatch_statement,
-    billing_correction_insert_statement, billing_correction_post_statement,
-    billing_correction_reject_statement, billing_invoice_paid_statement,
-    billing_refund_obligation_statement,
+    NotificationStatement, NotificationStatementInput, asset_activate_statement,
+    asset_depreciation_insert_statement, asset_depreciation_update_statement,
+    asset_disposal_decision_statement, asset_disposal_insert_statement,
+    asset_disposal_retire_statement, asset_event_insert_statement, asset_insert_statement,
+    asset_retire_statement, asset_update_statement, bank_csv_mapping_insert_statement,
+    bank_import_file_insert_statement, bank_match_allocation_insert_statement,
+    bank_match_group_decision_statement, bank_match_group_insert_statement,
+    bank_match_target_delete_statement, bank_match_target_insert_statement,
+    bank_txn_match_statement, bank_txn_unmatch_statement, billing_correction_insert_statement,
+    billing_correction_post_statement, billing_correction_reject_statement,
+    billing_invoice_paid_statement, billing_refund_obligation_statement,
     books_account_mapping_statement, books_dimension_definition_statement,
-    finance_accrual_event_created_statement, finance_accrual_event_decision_statement,
-    finance_accrual_event_run_statement, finance_accrual_journal_insert_statement,
-    finance_accrual_journal_lines_insert_statement, finance_accrual_journal_post_statement,
-    finance_accrual_run_insert_statement, finance_accrual_run_post_statement,
-    finance_accrual_schedule_decision_statement, finance_accrual_schedule_insert_statement,
-    finance_accrual_schedule_post_statement,
-    books_dimension_value_statement, books_rule_prepare_statement,
+    books_dimension_value_statement, books_rule_prepare_statement, calc_run_approve_statement,
+    calc_run_insert_statement, finance_accounting_profile_create_statement,
+    finance_accounting_profile_decide_statement, finance_accrual_event_created_statement,
+    finance_accrual_event_decision_statement, finance_accrual_event_run_statement,
+    finance_accrual_journal_insert_statement, finance_accrual_journal_lines_insert_statement,
+    finance_accrual_journal_post_statement, finance_accrual_run_insert_statement,
+    finance_accrual_run_post_statement, finance_accrual_schedule_decision_statement,
+    finance_accrual_schedule_insert_statement, finance_accrual_schedule_post_statement,
     finance_calc_event_decide_statement, finance_calc_event_prepare_statement,
     finance_calc_run_decide_statement, finance_calc_run_prepare_statement,
     finance_collection_decide_statement, finance_collection_delivery_statement,
     finance_collection_prepare_statement, finance_collection_revise_statement,
     finance_collection_supersede_statement, finance_company_tool_set_statement,
     finance_group_entity_statement, finance_intercompany_claim_statement,
-    finance_plan_edition_create_statement, finance_plan_edition_review_statement,
-    finance_report_snapshot_statement,
     finance_intercompany_claims_clear_statement, finance_intercompany_event_statement,
     finance_intercompany_pair_create_statement, finance_intercompany_pair_decide_statement,
     finance_intercompany_status_statement, finance_intercompany_transaction_statement,
-    finance_tax_identity_decide_statement, instrument_edition_insert_statement,
-    instrument_bank_unmatch_statement, instrument_edition_activate_statement,
-    instrument_edition_decision_statement, instrument_run_decision_statement,
+    finance_plan_edition_create_statement, finance_plan_edition_review_statement,
+    finance_refund_notification_statement, finance_report_snapshot_statement,
+    finance_statement_event_decision_statement, finance_statement_event_prepared_statement,
+    finance_statement_package_decision_statement, finance_statement_package_insert_statement,
+    finance_tax_identity_decide_statement, finance_tax_identity_supersede_statement,
+    finance_tax_identity_upsert_statement, finance_year_closing_decision_statement,
+    finance_year_closing_insert_statement, hospitality_tax_doc_decide_statement,
+    hospitality_tax_doc_record_statement, instrument_bank_unmatch_statement,
+    instrument_edition_activate_statement, instrument_edition_decision_statement,
+    instrument_edition_insert_statement, instrument_run_decision_statement,
     instrument_run_insert_statement, instrument_run_reverse_statement,
-    thai_doc_change_insert_statement,
-    finance_refund_notification_statement, finance_statement_event_decision_statement,
-    finance_statement_event_prepared_statement, finance_statement_package_decision_statement,
-    finance_statement_package_insert_statement, finance_tax_identity_supersede_statement,
-    finance_year_closing_decision_statement, finance_year_closing_insert_statement,
-    finance_tax_identity_upsert_statement, hospitality_tax_doc_decide_statement,
-    hospitality_tax_doc_record_statement, refund_instruction_export_statement,
-    refund_instruction_insert_statement, refund_instruction_resolve_statement,
-    refund_obligation_approve_statement, refund_obligation_bump2_statement,
-    refund_obligation_bump_statement,
-    calc_run_approve_statement, calc_run_insert_statement, statutory_package_approve_statement,
-    statutory_package_export_statement, statutory_package_file_statement,
-    statutory_package_insert_statement, statutory_package_supersede_statement,
-    tax_entry_correction_decision_statement, tax_entry_decision_statement,
-    tax_entry_insert_statement, tax_package_event_statement,
-    vat_correction_decision_statement, vat_correction_insert_statement,
-    wh_assessment_decision_statement, wh_assessment_insert_statement,
-    wh_income_line_insert_statement, wh_package_decision_statement,
+    refund_instruction_export_statement, refund_instruction_insert_statement,
+    refund_instruction_resolve_statement, refund_obligation_approve_statement,
+    refund_obligation_bump_statement, refund_obligation_bump2_statement,
+    statutory_package_approve_statement, statutory_package_export_statement,
+    statutory_package_file_statement, statutory_package_insert_statement,
+    statutory_package_supersede_statement, tax_entry_correction_decision_statement,
+    tax_entry_decision_statement, tax_entry_insert_statement, tax_package_event_statement,
+    thai_doc_change_insert_statement, vat_correction_decision_statement,
+    vat_correction_insert_statement, wh_assessment_decision_statement,
+    wh_assessment_insert_statement, wh_income_line_insert_statement, wh_package_decision_statement,
     wh_package_insert_statement, wh_payment_withholding_statement,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
@@ -215,8 +211,12 @@ async fn collaboration_statements(
     let mut built = Vec::new();
     match kind {
         "collab_finance_company_tool_set" => built.push(
-            finance_company_tool_set_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            finance_company_tool_set_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_finance_accounting_profile_create" => built.push(
             finance_accounting_profile_create_statement(
@@ -235,8 +235,12 @@ async fn collaboration_statements(
             .await,
         ),
         "collab_hospitality_tax_doc_record" => built.push(
-            hospitality_tax_doc_record_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            hospitality_tax_doc_record_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_hospitality_tax_doc_decide_verified" => built.push(
             hospitality_tax_doc_decide_statement(
@@ -270,8 +274,12 @@ async fn collaboration_statements(
             )
         }
         "collab_finance_tax_identity_decide" => built.push(
-            finance_tax_identity_decide_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            finance_tax_identity_decide_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_finance_tax_identity_approve" => {
             if count != 12 {
@@ -316,8 +324,12 @@ async fn collaboration_statements(
             );
         }
         "collab_finance_collection_decide" => built.push(
-            finance_collection_decide_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            finance_collection_decide_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_finance_collection_deliver" => {
             if count != 13 {
@@ -432,10 +444,9 @@ async fn collaboration_statements(
             if rows > 1000 || count != 16 + rows * 8 {
                 return Err(unavailable());
             }
-            for (kind, start, end, arity) in [
-                ("finance_stmt_41", 0, 3, 3),
-                ("finance_stmt_42", 3, 15, 12),
-            ] {
+            for (kind, start, end, arity) in
+                [("finance_stmt_41", 0, 3, 3), ("finance_stmt_42", 3, 15, 12)]
+            {
                 let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
                 built.push(Ok(NotificationStatement {
                     sql,
@@ -487,10 +498,7 @@ async fn collaboration_statements(
             if count != 19 {
                 return Err(unavailable());
             }
-            for (kind, start, end, arity) in [
-                ("ai_stmt_4", 0, 11, 11),
-                ("ai_stmt_1", 11, 19, 8),
-            ] {
+            for (kind, start, end, arity) in [("ai_stmt_4", 0, 11, 11), ("ai_stmt_1", 11, 19, 8)] {
                 let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
                 built.push(Ok(NotificationStatement {
                     sql,
@@ -502,10 +510,7 @@ async fn collaboration_statements(
             if count != 10 {
                 return Err(unavailable());
             }
-            for (kind, start, end, arity) in [
-                ("ai_stmt_13", 0, 2, 2),
-                ("ai_stmt_1", 2, 10, 8),
-            ] {
+            for (kind, start, end, arity) in [("ai_stmt_13", 0, 2, 2), ("ai_stmt_1", 2, 10, 8)] {
                 let sql = statement_sql(kind, arity).ok_or_else(unavailable)?;
                 built.push(Ok(NotificationStatement {
                     sql,
@@ -514,8 +519,7 @@ async fn collaboration_statements(
             }
         }
         "collab_wh_package_insert" => built.push(
-            wh_package_insert_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            wh_package_insert_statement(connection, company, &statement(values, None, None)?).await,
         ),
         "collab_wh_package_decision" => built.push(
             wh_package_decision_statement(connection, company, &statement(values, None, None)?)
@@ -538,12 +542,20 @@ async fn collaboration_statements(
             }
         }
         "collab_plan_edition_create" => built.push(
-            finance_plan_edition_create_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            finance_plan_edition_create_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_plan_edition_review" => built.push(
-            finance_plan_edition_review_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            finance_plan_edition_review_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_plan_snapshot" => built.push(
             finance_report_snapshot_statement(connection, company, &statement(values, None, None)?)
@@ -670,8 +682,12 @@ async fn collaboration_statements(
                 return Err(unavailable());
             }
             built.push(
-                billing_invoice_paid_statement(connection, company, &statement(&values[..2], None, None)?)
-                    .await,
+                billing_invoice_paid_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
             );
             built.push(
                 billing_correction_post_statement(
@@ -687,8 +703,12 @@ async fn collaboration_statements(
                 return Err(unavailable());
             }
             built.push(
-                billing_invoice_paid_statement(connection, company, &statement(&values[..2], None, None)?)
-                    .await,
+                billing_invoice_paid_statement(
+                    connection,
+                    company,
+                    &statement(&values[..2], None, None)?,
+                )
+                .await,
             );
             built.push(
                 billing_correction_post_statement(
@@ -778,12 +798,20 @@ async fn collaboration_statements(
             }
         }
         "collab_billing_correction_prepare" => built.push(
-            billing_correction_insert_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            billing_correction_insert_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_billing_correction_reject" => built.push(
-            billing_correction_reject_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            billing_correction_reject_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_calc_run_prepare" => {
             if count != 21 {
@@ -837,12 +865,20 @@ async fn collaboration_statements(
                 return Err(unavailable());
             }
             built.push(
-                asset_activate_statement(connection, company, &statement(&values[..5], None, None)?)
-                    .await,
+                asset_activate_statement(
+                    connection,
+                    company,
+                    &statement(&values[..5], None, None)?,
+                )
+                .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[5..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_asset_depreciate" => {
@@ -866,8 +902,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[16..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[16..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_asset_disposal_decide" => {
@@ -891,8 +931,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[8..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[8..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_asset_create" => {
@@ -904,8 +948,12 @@ async fn collaboration_statements(
                     .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[15..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[15..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_asset_edit" => {
@@ -917,8 +965,12 @@ async fn collaboration_statements(
                     .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[13..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[13..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_refund_prepare" => {
@@ -951,8 +1003,12 @@ async fn collaboration_statements(
                     .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[3..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[3..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_asset_disposal_prepare" => {
@@ -968,8 +1024,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                asset_event_insert_statement(connection, company, &statement(&values[15..], None, None)?)
-                    .await,
+                asset_event_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[15..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_refund_approve" => {
@@ -1030,7 +1090,11 @@ async fn collaboration_statements(
                     key,
                     "Refund bank exception updated: review source evidence before retrying",
                     actor,
-                    if outcome == "unknown" { "review" } else { "treasury" },
+                    if outcome == "unknown" {
+                        "review"
+                    } else {
+                        "treasury"
+                    },
                 )
                 .await,
             );
@@ -1067,8 +1131,12 @@ async fn collaboration_statements(
             }
         }
         "collab_instrument_edition_decision" => built.push(
-            instrument_edition_decision_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            instrument_edition_decision_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_instrument_run_decision" => built.push(
             instrument_run_decision_statement(connection, company, &statement(values, None, None)?)
@@ -1079,21 +1147,37 @@ async fn collaboration_statements(
                 return Err(unavailable());
             }
             built.push(
-                instrument_bank_unmatch_statement(connection, company, &statement(&values[..1], None, None)?)
-                    .await,
+                instrument_bank_unmatch_statement(
+                    connection,
+                    company,
+                    &statement(&values[..1], None, None)?,
+                )
+                .await,
             );
             built.push(
-                instrument_run_reverse_statement(connection, company, &statement(&values[1..4], None, None)?)
-                    .await,
+                instrument_run_reverse_statement(
+                    connection,
+                    company,
+                    &statement(&values[1..4], None, None)?,
+                )
+                .await,
             );
             built.push(
-                instrument_edition_activate_statement(connection, company, &statement(&values[4..], None, None)?)
-                    .await,
+                instrument_edition_activate_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_instrument_edition_insert" => built.push(
-            instrument_edition_insert_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            instrument_edition_insert_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_instrument_run_insert" => built.push(
             instrument_run_insert_statement(connection, company, &statement(values, None, None)?)
@@ -1235,8 +1319,12 @@ async fn collaboration_statements(
                 .await,
         ),
         "collab_finance_collection_prepare" => built.push(
-            finance_collection_prepare_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            finance_collection_prepare_statement(
+                connection,
+                company,
+                &statement(values, None, None)?,
+            )
+            .await,
         ),
         "collab_intercompany_pair_create" => {
             if count != 24 {
@@ -1344,8 +1432,12 @@ async fn collaboration_statements(
                 return Err(unavailable());
             }
             built.push(
-                calc_run_insert_statement(connection, company, &statement(&values[..10], None, None)?)
-                    .await,
+                calc_run_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..10], None, None)?,
+                )
+                .await,
             );
             built.push(
                 statutory_package_insert_statement(
@@ -1356,8 +1448,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                tax_package_event_statement(connection, company, &statement(&values[24..], None, None)?)
-                    .await,
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[24..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_tax_package_approve" => {
@@ -1373,8 +1469,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                calc_run_approve_statement(connection, company, &statement(&values[5..], None, None)?)
-                    .await,
+                calc_run_approve_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_tax_package_export" => {
@@ -1390,8 +1490,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                tax_package_event_statement(connection, company, &statement(&values[4..], None, None)?)
-                    .await,
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[4..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_tax_package_file" => {
@@ -1407,8 +1511,12 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                tax_package_event_statement(connection, company, &statement(&values[5..], None, None)?)
-                    .await,
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[5..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_tax_package_supersede" => {
@@ -1424,13 +1532,16 @@ async fn collaboration_statements(
                 .await,
             );
             built.push(
-                tax_package_event_statement(connection, company, &statement(&values[2..], None, None)?)
-                    .await,
+                tax_package_event_statement(
+                    connection,
+                    company,
+                    &statement(&values[2..], None, None)?,
+                )
+                .await,
             );
         }
         "collab_tax_entry_insert" => built.push(
-            tax_entry_insert_statement(connection, company, &statement(values, None, None)?)
-                .await,
+            tax_entry_insert_statement(connection, company, &statement(values, None, None)?).await,
         ),
         "collab_tax_entry_decision" => built.push(
             tax_entry_decision_statement(connection, company, &statement(values, None, None)?)
@@ -1465,12 +1576,8 @@ async fn collaboration_statements(
             }
         }
         "collab_wh_assessment_decision" => built.push(
-            wh_assessment_decision_statement(
-                connection,
-                company,
-                &statement(values, None, None)?,
-            )
-            .await,
+            wh_assessment_decision_statement(connection, company, &statement(values, None, None)?)
+                .await,
         ),
         "collab_wh_assessment_approve" => {
             if count != 10 {
@@ -1527,9 +1634,15 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
                 ));
             }
             validate(kind, &values)?;
-            let collaboration =
-                collaboration_statements(&mut *self.connection, &self.company, kind, key, now, &values)
-                    .await?;
+            let collaboration = collaboration_statements(
+                &mut *self.connection,
+                &self.company,
+                kind,
+                key,
+                now,
+                &values,
+            )
+            .await?;
             let statements = match collaboration {
                 Some(statements) => statements,
                 None => {
@@ -1576,7 +1689,9 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             let result_text = envelope
                 .result
                 .map(|value| value.to_string())
-                .unwrap_or_else(|| serde_json::json!({"ok":true,"kind":kind,"rows":rows}).to_string());
+                .unwrap_or_else(|| {
+                    serde_json::json!({"ok":true,"kind":kind,"rows":rows}).to_string()
+                });
             let authority_text = envelope
                 .authority
                 .map(|value| value.to_string())

@@ -19,8 +19,8 @@ pub use application::{
 };
 pub use domain::{
     CustomerPage, CustomerReadRequest, CustomerReadResponse, LaneTarget, RecordFactsRequest,
-    SALES_INVOICES_SQL, SALES_INVOICE_SCOPE_SQL, SALES_RECEIPTS_SQL, SW_KIND_INVOICES,
-    SW_KIND_RECEIPTS, SalesListRequest, scope_hash, sales_scope_hash,
+    SALES_INVOICE_SCOPE_SQL, SALES_INVOICES_SQL, SALES_RECEIPTS_SQL, SW_KIND_INVOICES,
+    SW_KIND_RECEIPTS, SalesListRequest, sales_scope_hash, scope_hash,
 };
 pub use http::{
     customer_read_router, record_facts_router_for_holdings, router_for_holdings,

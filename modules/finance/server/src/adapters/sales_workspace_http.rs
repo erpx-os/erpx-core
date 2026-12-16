@@ -8,8 +8,8 @@
 //! router never mints a session, actor, Company scope or permission.
 use crate::adapters::sales_workspace::{SalesWorkspace, SalesWorkspaceQuery};
 use erpx_platform_runtime_server::public::http_support::{
-    get, header, serde_json, HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response,
-    Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -460,8 +460,7 @@ mod tests {
             request: FinanceSalesWorkspaceHttpRequest<'a>,
         ) -> FinanceSalesWorkspaceHttpFuture<'a, SalesWorkspace> {
             Box::pin(async move {
-                let commerce_denied =
-                    matches!(request.query.tab.as_str(), "quotations" | "orders");
+                let commerce_denied = matches!(request.query.tab.as_str(), "quotations" | "orders");
                 Ok(SalesWorkspace {
                     query: request.query,
                     summary: vec![serde_json::json!({
@@ -566,12 +565,9 @@ mod tests {
     #[tokio::test]
     async fn transport_and_backend_errors_pin_exact_status_and_body() {
         let state = state_with(Arc::new(RejectingBackend));
-        let good = || {
-            request_headers(Some("acme.example.com"), Some("https://acme.example.com"))
-        };
+        let good = || request_headers(Some("acme.example.com"), Some("https://acme.example.com"));
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
-        let query_invalid =
-            r#"{"error":{"code":"FINANCE_SALES_QUERY_INVALID","message":"Use the sales workspace filters."}}"#;
+        let query_invalid = r#"{"error":{"code":"FINANCE_SALES_QUERY_INVALID","message":"Use the sales workspace filters."}}"#;
         let cases: Vec<(HeaderMap, &str, Option<&str>, StatusCode, &str)> = vec![
             // Unregistered Host.
             (
@@ -644,16 +640,18 @@ mod tests {
         assert!(
             finance_sales_workspace_http_router(vec![target("https://acme.example.com")]).is_ok()
         );
-        let error = match finance_sales_workspace_http_router(vec![target(
-            "https://other.example.com",
-        )]) {
-            Ok(_) => panic!("mismatched origin must be rejected"),
-            Err(error) => error,
-        };
+        let error =
+            match finance_sales_workspace_http_router(vec![target("https://other.example.com")]) {
+                Ok(_) => panic!("mismatched origin must be rejected"),
+                Err(error) => error,
+            };
         assert_eq!(
             error.code,
             "FINANCE_SALES_WORKSPACE_HTTP_CONFIGURATION_INVALID"
         );
-        assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+        assert_eq!(
+            error.message,
+            "Use exact distinct registered Holding targets."
+        );
     }
 }

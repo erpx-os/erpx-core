@@ -15,6 +15,9 @@
 //! renders the TS `image(rows)` preimage part. The retained
 //! command-path receipt probe literal is carried beside the reader
 //! ([`RECEIPT_SQL`]) for the composition command slice.
+use crate::application::pos_startup_prerequisites::{
+    PosStartupFuture, PosStartupReferencesFacts, PosStartupReferencesPort,
+};
 use crate::domain::pos_startup_prerequisites::{
     AccountRef, ChartRef, PeriodRef, RateRef, data_unavailable,
 };
@@ -358,6 +361,39 @@ impl PgPosStartupPrerequisitesReader {
             });
         }
         Ok(refs)
+    }
+}
+
+/// Production references-port binding for the application
+/// orchestration: delegates to [`PgPosStartupPrerequisitesReader`]
+/// on the caller's Holding transaction connection.
+pub struct PgPosStartupReferences<'c> {
+    connection: &'c mut PgConnection,
+}
+
+impl<'c> PgPosStartupReferences<'c> {
+    pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self { connection }
+    }
+}
+
+impl PosStartupReferencesPort for PgPosStartupReferences<'_> {
+    fn load_references<'a>(
+        &'a mut self,
+        company_id: &'a str,
+    ) -> PosStartupFuture<'a, PosStartupReferencesFacts> {
+        Box::pin(async move {
+            let refs = PgPosStartupPrerequisitesReader::new()
+                .load(&mut *self.connection, company_id)
+                .await?;
+            Ok(PosStartupReferencesFacts {
+                image: refs.image(),
+                charts: refs.chart_refs(),
+                accounts: refs.account_refs(),
+                periods: refs.period_refs(),
+                rates: refs.rate_refs(),
+            })
+        })
     }
 }
 

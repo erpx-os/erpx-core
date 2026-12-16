@@ -48,9 +48,7 @@
 //! transaction; no transaction is opened or committed here, and no
 //! statement text is retyped (the fence and journal reads execute
 //! the registered plans in `invoice_flow`).
-use crate::adapters::invoice_flow::{
-    read_workflow_journal_posted_by, require_invoice_flow_read,
-};
+use crate::adapters::invoice_flow::{read_workflow_journal_posted_by, require_invoice_flow_read};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use erpx_workflow_server::public::flow_resolution::{
@@ -464,15 +462,10 @@ mod tests {
 
             // Terminal invoices: no current step, no blocker.
             for id in ["invoice-zero", "invoice-paid"] {
-                let outcome = resolve_invoice_payment_flow(
-                    &mut transaction,
-                    &mgr,
-                    id,
-                    now(),
-                    &external,
-                )
-                .await
-                .unwrap();
+                let outcome =
+                    resolve_invoice_payment_flow(&mut transaction, &mgr, id, now(), &external)
+                        .await
+                        .unwrap();
                 assert!(!outcome.can_act, "{id}: {outcome:?}");
                 assert!(!outcome.has_current, "{id}: {outcome:?}");
                 assert_eq!(outcome.blocker, None, "{id}: {outcome:?}");

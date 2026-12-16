@@ -47,7 +47,11 @@ async fn image(
     company: &CompanyId,
     id: &str,
 ) -> Result<Option<Image>, Error> {
-    let row=sqlx::query(IMAGE_SQL).bind(company.as_str()).bind(id).fetch_optional(c).await?;
+    let row = sqlx::query(IMAGE_SQL)
+        .bind(company.as_str())
+        .bind(id)
+        .fetch_optional(c)
+        .await?;
     let Some(row) = row else { return Ok(None) };
     if !row.try_get::<bool, _>("bounded")? || !row.try_get::<bool, _>("ordinary")? {
         return Err(changed());
@@ -72,12 +76,8 @@ pub async fn lock_agreement_money_sources(c: &mut PgConnection) -> Result<(), Er
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FINANCE_OWNER_TRANSACTION_REQUIRED").into());
     }
-    sqlx::query(LOCK_SCALE_SOURCES_SQL)
-        .execute(&mut *c)
-        .await?;
-    sqlx::query(LOCK_SNAPSHOT_WRITE_SQL)
-        .execute(c)
-        .await?;
+    sqlx::query(LOCK_SCALE_SOURCES_SQL).execute(&mut *c).await?;
+    sqlx::query(LOCK_SNAPSHOT_WRITE_SQL).execute(c).await?;
     Ok(())
 }
 /// Historical readback freezes only the immutable Money source, not today's FX quote.
@@ -85,9 +85,7 @@ pub async fn lock_agreement_money_read_sources(c: &mut PgConnection) -> Result<(
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FINANCE_OWNER_TRANSACTION_REQUIRED").into());
     }
-    sqlx::query(LOCK_SNAPSHOT_READ_SQL)
-        .execute(c)
-        .await?;
+    sqlx::query(LOCK_SNAPSHOT_READ_SQL).execute(c).await?;
     Ok(())
 }
 pub struct PreparedAgreementMoney {
@@ -116,9 +114,29 @@ impl PreparedAgreementMoney {
         // Compare the entire inserted physical row to the planned image, including
         // captured time and null provenance; a trigger must not become authority.
         let expected: String = sqlx::query_scalar(EXPECTED_DIGEST_SQL)
-            .bind(self.company.as_str()).bind(&self.id).bind(&self.evidence.transaction_date).bind(&self.evidence.currency).bind(&self.evidence.amount_units).bind(&self.evidence.usd_units).bind(&self.evidence.fx_rate_id).bind(self.evidence.used_latest_fallback).bind(self.captured_at).fetch_one(&mut *c).await?;
+            .bind(self.company.as_str())
+            .bind(&self.id)
+            .bind(&self.evidence.transaction_date)
+            .bind(&self.evidence.currency)
+            .bind(&self.evidence.amount_units)
+            .bind(&self.evidence.usd_units)
+            .bind(&self.evidence.fx_rate_id)
+            .bind(self.evidence.used_latest_fallback)
+            .bind(self.captured_at)
+            .fetch_one(&mut *c)
+            .await?;
         sqlx::query(INSERT_SQL)
-            .bind(self.company.as_str()).bind(&self.id).bind(&self.evidence.transaction_date).bind(&self.evidence.currency).bind(&self.evidence.amount_units).bind(&self.evidence.usd_units).bind(&self.evidence.fx_rate_id).bind(self.evidence.used_latest_fallback).bind(self.captured_at).execute(&mut *c).await?;
+            .bind(self.company.as_str())
+            .bind(&self.id)
+            .bind(&self.evidence.transaction_date)
+            .bind(&self.evidence.currency)
+            .bind(&self.evidence.amount_units)
+            .bind(&self.evidence.usd_units)
+            .bind(&self.evidence.fx_rate_id)
+            .bind(self.evidence.used_latest_fallback)
+            .bind(self.captured_at)
+            .execute(&mut *c)
+            .await?;
         let captured = image(c, &self.company, &self.id)
             .await?
             .ok_or_else(changed)?;
@@ -316,7 +334,10 @@ mod tests {
         };
         assert_eq!(error.kind, FailureKind::Conflict);
         assert_eq!(error.code, "FIELD_SERVICE_MONEY_CHANGED");
-        assert_eq!(error.message, "The original Agreement Money source changed.");
+        assert_eq!(
+            error.message,
+            "The original Agreement Money source changed."
+        );
     }
 
     #[test]

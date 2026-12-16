@@ -85,7 +85,9 @@ async fn read_value(
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
     let kind = ReferenceKind::parse(kind).ok_or_else(invalid)?;
-    let company = company.filter(|value| valid_id(value)).ok_or_else(invalid)?;
+    let company = company
+        .filter(|value| valid_id(value))
+        .ok_or_else(invalid)?;
     read_reference(reader.as_ref(), kind, company).await
 }
 
@@ -107,7 +109,9 @@ async fn read_guard_value(
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
     let kind = GuardKind::parse(kind).ok_or_else(invalid)?;
-    let company = company.filter(|value| valid_id(value)).ok_or_else(invalid)?;
+    let company = company
+        .filter(|value| valid_id(value))
+        .ok_or_else(invalid)?;
     let id = id.filter(|value| valid_id(value)).ok_or_else(invalid)?;
     let currency = currency
         .filter(|value| {
@@ -147,7 +151,9 @@ fn configure_entries(
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Arc::new(LaneState { targets: configured }))
+    Ok(Arc::new(LaneState {
+        targets: configured,
+    }))
 }
 
 fn into_router(state: Arc<LaneState>) -> Router {
@@ -232,7 +238,8 @@ async fn posting_guard(
         let id = unique_header(request.headers(), CONTEXT_ID)?;
         let chart = unique_header(request.headers(), CONTEXT_CHART)?;
         let currency = unique_header(request.headers(), CONTEXT_CURRENCY)?;
-        let data = read_guard_value(&state, host, &slug, kind, company, id, chart, currency).await?;
+        let data =
+            read_guard_value(&state, host, &slug, kind, company, id, chart, currency).await?;
         Ok::<_, BusinessError>(data)
     }
     .await;
@@ -275,7 +282,8 @@ mod tests {
             id: &'a str,
             _chart: Option<&'a str>,
             _currency: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<GuardRow>, BusinessError>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<Option<GuardRow>, BusinessError>> + Send + 'a>>
+        {
             let id = id.to_owned();
             Box::pin(async move { Ok(Some(GuardRow { id })) })
         }
@@ -334,21 +342,39 @@ mod tests {
             }])
         );
         assert_eq!(
-            read_value(&state, Some("wrong.example"), "acme", "accounts", Some("company-1"))
-                .await
-                .unwrap_err(),
+            read_value(
+                &state,
+                Some("wrong.example"),
+                "acme",
+                "accounts",
+                Some("company-1")
+            )
+            .await
+            .unwrap_err(),
             missing()
         );
         assert_eq!(
-            read_value(&state, Some("acme.jesadakorn.com"), "acme", "SELECT 1", Some("company-1"))
-                .await
-                .unwrap_err(),
+            read_value(
+                &state,
+                Some("acme.jesadakorn.com"),
+                "acme",
+                "SELECT 1",
+                Some("company-1")
+            )
+            .await
+            .unwrap_err(),
             invalid()
         );
         assert_eq!(
-            read_value(&state, Some("acme.jesadakorn.com"), "acme", "accounts", Some("bad/id"))
-                .await
-                .unwrap_err(),
+            read_value(
+                &state,
+                Some("acme.jesadakorn.com"),
+                "acme",
+                "accounts",
+                Some("bad/id")
+            )
+            .await
+            .unwrap_err(),
             invalid()
         );
         assert_eq!(
@@ -450,7 +476,10 @@ mod tests {
             .unwrap();
         let northstar = state
             .targets
-            .get(&("northstar.jesadakorn.com".to_owned(), "northstar".to_owned()))
+            .get(&(
+                "northstar.jesadakorn.com".to_owned(),
+                "northstar".to_owned(),
+            ))
             .unwrap();
         assert!(!Arc::ptr_eq(acme, northstar));
 
@@ -532,21 +561,29 @@ mod tests {
             router_with_reader(Arc::new(FakeReader), duplicate),
             Err(error) if error == configuration_invalid()
         ));
-        assert!(router_with_reader(
-            Arc::new(FakeReader),
-            vec![LaneTarget {
-                host: "acme.jesadakorn.com".to_owned(),
-                holding_slug: "acme".to_owned()
-            }]
-        )
-        .is_ok());
+        assert!(
+            router_with_reader(
+                Arc::new(FakeReader),
+                vec![LaneTarget {
+                    host: "acme.jesadakorn.com".to_owned(),
+                    holding_slug: "acme".to_owned()
+                }]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn error_mapping_is_fail_closed() {
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]

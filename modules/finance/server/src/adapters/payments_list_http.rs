@@ -10,8 +10,8 @@
 //! through the backend trait; the router never mints a session, actor,
 //! Company scope or permission.
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, get, header, serde_json, to_bytes,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    get, header, serde_json, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -84,10 +84,7 @@ fn query_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: &str,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -148,9 +145,7 @@ fn bounded(body: impl serde::Serialize) -> Response {
 }
 
 impl FinancePaymentsListHttpState {
-    pub fn new(
-        targets: Vec<FinancePaymentsListHttpTarget>,
-    ) -> Result<Self, BusinessError> {
+    pub fn new(targets: Vec<FinancePaymentsListHttpTarget>) -> Result<Self, BusinessError> {
         Self::new_with_origin_policy(targets, FinancePaymentsOriginPolicy::Production)
     }
 
@@ -212,7 +207,10 @@ impl FinancePaymentsListHttpState {
         holding_slug: &str,
         query_raw: Option<&str>,
     ) -> Response {
-        match self.payments_list_inner(headers, holding_slug, query_raw).await {
+        match self
+            .payments_list_inner(headers, holding_slug, query_raw)
+            .await
+        {
             Ok(data) => bounded(serde_json::json!({"data": data})),
             Err(error) => error_response(error),
         }
@@ -308,7 +306,10 @@ mod tests {
             Ok(_) => panic!("duplicate target accepted"),
             Err(error) => error,
         };
-        assert_eq!(duplicate.code, "FINANCE_PAYMENTS_HTTP_CONFIGURATION_INVALID");
+        assert_eq!(
+            duplicate.code,
+            "FINANCE_PAYMENTS_HTTP_CONFIGURATION_INVALID"
+        );
         let mut misorigined = target();
         misorigined.origin = "https://other.example.com".to_owned();
         let error = match FinancePaymentsListHttpState::new(vec![misorigined]) {
@@ -419,9 +420,21 @@ mod tests {
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         let cases: Vec<(HeaderMap, &str, Option<&str>, StatusCode, &str)> = vec![
             // Unknown Holding slug.
-            (headers(GOOD_HOST, GOOD_ORIGIN), "other", None, StatusCode::NOT_FOUND, not_found),
+            (
+                headers(GOOD_HOST, GOOD_ORIGIN),
+                "other",
+                None,
+                StatusCode::NOT_FOUND,
+                not_found,
+            ),
             // Missing Host header.
-            (headers(None, GOOD_ORIGIN), "acme", None, StatusCode::NOT_FOUND, not_found),
+            (
+                headers(None, GOOD_ORIGIN),
+                "acme",
+                None,
+                StatusCode::NOT_FOUND,
+                not_found,
+            ),
             // Unregistered Host.
             (
                 headers(Some("other.jesadakorn.com"), GOOD_ORIGIN),
@@ -448,10 +461,8 @@ mod tests {
             ),
         ];
         for (request_headers, slug, query, want_status, want_body) in cases {
-            let (status, _headers, body) = body_text(
-                state.payments_list(&request_headers, slug, query).await,
-            )
-            .await;
+            let (status, _headers, body) =
+                body_text(state.payments_list(&request_headers, slug, query).await).await;
             assert_eq!(status, want_status, "{body}");
             assert_eq!(body, want_body);
         }
@@ -469,13 +480,13 @@ mod tests {
 
     #[tokio::test]
     async fn backend_errors_pass_through_with_kind_status_mapping() {
-        let cases: Vec<(
-            (FailureKind, &'static str, &'static str),
-            StatusCode,
-            &str,
-        )> = vec![
+        let cases: Vec<((FailureKind, &'static str, &'static str), StatusCode, &str)> = vec![
             (
-                (FailureKind::InvalidInput, "BACKEND_INVALID", "Backend invalid."),
+                (
+                    FailureKind::InvalidInput,
+                    "BACKEND_INVALID",
+                    "Backend invalid.",
+                ),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 r#"{"error":{"code":"BACKEND_INVALID","message":"Backend invalid."}}"#,
             ),
@@ -512,7 +523,11 @@ mod tests {
                 r#"{"error":{"code":"NOT_FOUND","message":"Backend missing."}}"#,
             ),
             (
-                (FailureKind::Conflict, "BACKEND_CONFLICT", "Backend conflict."),
+                (
+                    FailureKind::Conflict,
+                    "BACKEND_CONFLICT",
+                    "Backend conflict.",
+                ),
                 StatusCode::CONFLICT,
                 r#"{"error":{"code":"BACKEND_CONFLICT","message":"Backend conflict."}}"#,
             ),

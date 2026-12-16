@@ -351,19 +351,19 @@ mod tests {
     fn native_lane_5_router_requires_distinct_registered_targets() {
         let reader: Arc<dyn CustomerRead> = Arc::new(NoopReader);
         assert!(customer_read_router(reader.clone(), vec![]).is_err());
-        assert!(customer_read_router(
-            reader.clone(),
-            vec![target("acme.example.com", "acme")]
-        )
-        .is_ok());
-        assert!(customer_read_router(
-            reader.clone(),
-            vec![
-                target("acme.example.com", "acme"),
-                target("acme.example.com", "acme"),
-            ]
-        )
-        .is_err());
+        assert!(
+            customer_read_router(reader.clone(), vec![target("acme.example.com", "acme")]).is_ok()
+        );
+        assert!(
+            customer_read_router(
+                reader.clone(),
+                vec![
+                    target("acme.example.com", "acme"),
+                    target("acme.example.com", "acme"),
+                ]
+            )
+            .is_err()
+        );
         assert!(customer_read_router(reader, vec![target("", "acme")]).is_err());
     }
 
@@ -413,7 +413,10 @@ mod tests {
         assert!(record_facts_state_from(Vec::new()).is_err());
         let state = record_facts_state_from([
             (target("acme.example.com", "acme"), acme.clone()),
-            (target("northstar.example.com", "northstar"), northstar.clone()),
+            (
+                target("northstar.example.com", "northstar"),
+                northstar.clone(),
+            ),
         ])
         .unwrap();
         let routed_acme = state
@@ -427,11 +430,13 @@ mod tests {
         assert!(Arc::ptr_eq(routed_acme, &acme));
         assert!(Arc::ptr_eq(routed_northstar, &northstar));
         assert!(!Arc::ptr_eq(routed_acme, routed_northstar));
-        assert!(record_facts_state_from([
-            (target("acme.example.com", "acme"), acme),
-            (target("acme.example.com", "acme"), northstar),
-        ])
-        .is_err());
+        assert!(
+            record_facts_state_from([
+                (target("acme.example.com", "acme"), acme),
+                (target("acme.example.com", "acme"), northstar),
+            ])
+            .is_err()
+        );
         let invalid: Arc<dyn RecordFactsRead> = Arc::new(FactsReader);
         assert!(record_facts_state_from([(target("", "acme"), invalid)]).is_err());
     }
@@ -445,7 +450,9 @@ mod tests {
             _request: &'a SalesListRequest,
         ) -> super::super::application::CustomerReadFuture<'a, serde_json::Value> {
             Box::pin(async {
-                Ok(serde_json::json!({"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false}))
+                Ok(
+                    serde_json::json!({"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false}),
+                )
             })
         }
     }
@@ -475,11 +482,13 @@ mod tests {
         assert!(Arc::ptr_eq(routed_acme, &acme));
         assert!(Arc::ptr_eq(routed_northstar, &northstar));
         assert!(!Arc::ptr_eq(routed_acme, routed_northstar));
-        assert!(sales_list_state_from([
-            (target("acme.example.com", "acme"), acme),
-            (target("acme.example.com", "acme"), northstar),
-        ])
-        .is_err());
+        assert!(
+            sales_list_state_from([
+                (target("acme.example.com", "acme"), acme),
+                (target("acme.example.com", "acme"), northstar),
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -501,7 +510,10 @@ mod tests {
             "private, no-store"
         );
         assert_eq!(
-            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
             "nosniff"
         );
     }

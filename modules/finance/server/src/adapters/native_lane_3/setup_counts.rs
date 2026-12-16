@@ -8,8 +8,8 @@
 use super::domain::valid_id;
 use super::http::LaneTarget;
 use erpx_platform_runtime_server::public::http_support::{
-    body, header, serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode, post,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body, header, post, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -59,7 +59,9 @@ pub struct SetupData {
 
 impl SetupResponse {
     pub fn new(setup: SetupCounts) -> Self {
-        Self { data: SetupData { setup } }
+        Self {
+            data: SetupData { setup },
+        }
     }
 }
 
@@ -81,7 +83,10 @@ pub async fn read_setup(
 }
 
 fn invalid() -> BusinessError {
-    BusinessError::invalid("LANE3_SETUP_COUNTS_INPUT_INVALID", "Use one bounded Company.")
+    BusinessError::invalid(
+        "LANE3_SETUP_COUNTS_INPUT_INVALID",
+        "Use one bounded Company.",
+    )
 }
 
 fn configuration_invalid() -> BusinessError {
@@ -212,7 +217,9 @@ fn bounded(body: impl Serialize) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -253,7 +260,9 @@ fn build_state(
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Arc::new(SetupState { targets: configured }))
+    Ok(Arc::new(SetupState {
+        targets: configured,
+    }))
 }
 
 fn into_router(state: Arc<SetupState>) -> Router {
@@ -351,7 +360,10 @@ mod tests {
     }
 
     fn target(host: &str, slug: &str) -> LaneTarget {
-        LaneTarget { host: host.into(), holding_slug: slug.into() }
+        LaneTarget {
+            host: host.into(),
+            holding_slug: slug.into(),
+        }
     }
 
     struct Fake(SetupCounts);
@@ -374,18 +386,36 @@ mod tests {
 
     #[test]
     fn statement_bytes_and_oracles_are_stable() {
-        assert_eq!(sql_oracles(), [
-            hex(SQL_ACCOUNT_COUNT),
-            hex(SQL_PERIOD_COUNT),
-            hex(SQL_TAX_COUNT),
-            hex(SQL_BANK_COUNT),
-            hex(SQL_FIRST_CURRENCY),
-        ]);
-        assert_eq!(SQL_ACCOUNT_COUNT, "SELECT count(*) count FROM finance_accounts WHERE company_id=? AND status='active'");
-        assert_eq!(SQL_PERIOD_COUNT, "SELECT count(*) count FROM finance_periods WHERE company_id=?");
-        assert_eq!(SQL_TAX_COUNT, "SELECT count(*) count FROM finance_tax_codes WHERE company_id=? AND status='active'");
-        assert_eq!(SQL_BANK_COUNT, "SELECT count(DISTINCT bank_account) count FROM finance_bank_statements WHERE company_id=?");
-        assert_eq!(SQL_FIRST_CURRENCY, "SELECT base_currency FROM finance_charts WHERE company_id=? ORDER BY created_at LIMIT 1");
+        assert_eq!(
+            sql_oracles(),
+            [
+                hex(SQL_ACCOUNT_COUNT),
+                hex(SQL_PERIOD_COUNT),
+                hex(SQL_TAX_COUNT),
+                hex(SQL_BANK_COUNT),
+                hex(SQL_FIRST_CURRENCY),
+            ]
+        );
+        assert_eq!(
+            SQL_ACCOUNT_COUNT,
+            "SELECT count(*) count FROM finance_accounts WHERE company_id=? AND status='active'"
+        );
+        assert_eq!(
+            SQL_PERIOD_COUNT,
+            "SELECT count(*) count FROM finance_periods WHERE company_id=?"
+        );
+        assert_eq!(
+            SQL_TAX_COUNT,
+            "SELECT count(*) count FROM finance_tax_codes WHERE company_id=? AND status='active'"
+        );
+        assert_eq!(
+            SQL_BANK_COUNT,
+            "SELECT count(DISTINCT bank_account) count FROM finance_bank_statements WHERE company_id=?"
+        );
+        assert_eq!(
+            SQL_FIRST_CURRENCY,
+            "SELECT base_currency FROM finance_charts WHERE company_id=? ORDER BY created_at LIMIT 1"
+        );
     }
 
     #[test]
@@ -443,7 +473,9 @@ mod tests {
         let request = |host: &str, slug: &str| {
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/holdings/{slug}/finance/lane3/setup-counts"))
+                .uri(format!(
+                    "/api/v1/holdings/{slug}/finance/lane3/setup-counts"
+                ))
                 .header("host", host)
                 .header("x-erpx-native-host", host)
                 .header("x-erpx-context-company", "company-1")
@@ -456,7 +488,9 @@ mod tests {
         ] {
             let response = read(State(state.clone()), Path(slug.into()), request(host, slug)).await;
             assert_eq!(response.status(), StatusCode::OK);
-            let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.expect("body");
+            let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+                .await
+                .expect("body");
             let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
             assert_eq!(value["data"]["setup"]["accountCount"], expected);
         }
@@ -466,7 +500,9 @@ mod tests {
     async fn unavailable_maps_to_503() {
         let response = error_response(unavailable());
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = body::to_bytes(response.into_body(), 1024).await.expect("body");
+        let bytes = body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["error"]["code"], "LANE3_SETUP_COUNTS_UNAVAILABLE");
     }

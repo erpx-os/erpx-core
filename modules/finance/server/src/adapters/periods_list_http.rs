@@ -8,8 +8,8 @@
 //! through the backend trait; the router never mints a session, actor,
 //! Company scope or permission.
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, get, header, serde_json, to_bytes,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    get, header, serde_json, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -81,10 +81,7 @@ fn query_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: &str,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -145,9 +142,7 @@ fn bounded(body: impl serde::Serialize) -> Response {
 }
 
 impl FinancePeriodsListHttpState {
-    pub fn new(
-        targets: Vec<FinancePeriodsListHttpTarget>,
-    ) -> Result<Self, BusinessError> {
+    pub fn new(targets: Vec<FinancePeriodsListHttpTarget>) -> Result<Self, BusinessError> {
         Self::new_with_origin_policy(targets, FinancePeriodsOriginPolicy::Production)
     }
 
@@ -209,7 +204,10 @@ impl FinancePeriodsListHttpState {
         holding_slug: &str,
         query_raw: Option<&str>,
     ) -> Response {
-        match self.periods_list_inner(headers, holding_slug, query_raw).await {
+        match self
+            .periods_list_inner(headers, holding_slug, query_raw)
+            .await
+        {
             Ok(data) => bounded(serde_json::json!({"data": data})),
             Err(error) => error_response(error),
         }
@@ -438,8 +436,20 @@ mod tests {
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         let query_invalid = r#"{"error":{"code":"FINANCE_PERIODS_QUERY_INVALID","message":"The periods list uses the current Company without a query selector."}}"#;
         let cases: Vec<(HeaderMap, &str, Option<&str>, StatusCode, &str)> = vec![
-            (headers(GOOD_HOST, GOOD_ORIGIN), "other", None, StatusCode::NOT_FOUND, not_found),
-            (headers(None, GOOD_ORIGIN), "acme", None, StatusCode::NOT_FOUND, not_found),
+            (
+                headers(GOOD_HOST, GOOD_ORIGIN),
+                "other",
+                None,
+                StatusCode::NOT_FOUND,
+                not_found,
+            ),
+            (
+                headers(None, GOOD_ORIGIN),
+                "acme",
+                None,
+                StatusCode::NOT_FOUND,
+                not_found,
+            ),
             (
                 headers(Some("other.jesadakorn.com"), GOOD_ORIGIN),
                 "acme",
@@ -463,10 +473,8 @@ mod tests {
             ),
         ];
         for (request_headers, slug, query, want_status, want_body) in cases {
-            let (status, _headers, body) = body_text(
-                state.periods_list(&request_headers, slug, query).await,
-            )
-            .await;
+            let (status, _headers, body) =
+                body_text(state.periods_list(&request_headers, slug, query).await).await;
             assert_eq!(status, want_status, "{body}");
             assert_eq!(body, want_body);
         }
@@ -480,11 +488,13 @@ mod tests {
 
     #[tokio::test]
     async fn backend_errors_pass_through_with_kind_status_mapping() {
-        let cases: Vec<
-            ((FailureKind, &'static str, &'static str), StatusCode, &str),
-        > = vec![
+        let cases: Vec<((FailureKind, &'static str, &'static str), StatusCode, &str)> = vec![
             (
-                (FailureKind::InvalidInput, "BACKEND_INVALID", "Backend invalid."),
+                (
+                    FailureKind::InvalidInput,
+                    "BACKEND_INVALID",
+                    "Backend invalid.",
+                ),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 r#"{"error":{"code":"BACKEND_INVALID","message":"Backend invalid."}}"#,
             ),
@@ -512,7 +522,11 @@ mod tests {
                 r#"{"error":{"code":"NOT_FOUND","message":"Backend missing."}}"#,
             ),
             (
-                (FailureKind::Conflict, "BACKEND_CONFLICT", "Backend conflict."),
+                (
+                    FailureKind::Conflict,
+                    "BACKEND_CONFLICT",
+                    "Backend conflict.",
+                ),
                 StatusCode::CONFLICT,
                 r#"{"error":{"code":"BACKEND_CONFLICT","message":"Backend conflict."}}"#,
             ),

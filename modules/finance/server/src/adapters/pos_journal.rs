@@ -14,8 +14,8 @@ use crate::public::{
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind};
 use num_bigint::BigInt;
-use sqlx::{Connection, PgConnection};
 use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -307,20 +307,20 @@ pub async fn insert_pos_receipt(
 /// charge. Finance validates totals and captures its own account/party facts.
 #[derive(Clone, Debug)]
 pub struct PosInvoiceLineRecord {
-    pub source_line_id:String,
-    pub description:String,
-    pub quantity_milli:i64,
-    pub unit_price_minor:i64,
-    pub tax_bps:i64,
-    pub subtotal_minor:i64,
-    pub tax_minor:i64,
-    pub account_id:String,
-    pub source_snapshot:Value,
+    pub source_line_id: String,
+    pub description: String,
+    pub quantity_milli: i64,
+    pub unit_price_minor: i64,
+    pub tax_bps: i64,
+    pub subtotal_minor: i64,
+    pub tax_minor: i64,
+    pub account_id: String,
+    pub source_snapshot: Value,
 }
 /// Exact Finance invoice facts supplied by the authorized POS completion.
 #[derive(Clone, Debug)]
 pub struct PosInvoiceRecord {
-    pub lines:Vec<PosInvoiceLineRecord>,
+    pub lines: Vec<PosInvoiceLineRecord>,
     pub invoice_id: String,
     pub company_id: String,
     pub party_id: Option<String>,
@@ -366,17 +366,45 @@ pub async fn insert_pos_invoice(
             "The POS invoice facts are invalid.",
         ));
     }
-    const SAFE:i64=9_007_199_254_740_991;
-    let mut net=0i128;let mut tax=0i128;
-    if invoice.lines.is_empty()||invoice.lines.len()>201 {return Err(invalid("POS_FINANCE_INVOICE_LINES_INVALID","The POS invoice must contain its captured lines."));}
-    let mut identities=std::collections::BTreeSet::new();
-    for line in &invoice.lines {
-        if line.source_line_id.is_empty()||!identities.insert(&line.source_line_id)||line.description.trim().is_empty()||line.description.len()>2000||!(1..=SAFE).contains(&line.quantity_milli)||!(0..=SAFE).contains(&line.unit_price_minor)||!(0..=10000).contains(&line.tax_bps)||!(0..=SAFE).contains(&line.subtotal_minor)||!(0..=SAFE).contains(&line.tax_minor)||!line.source_snapshot.is_object() {
-            return Err(invalid("POS_FINANCE_INVOICE_LINES_INVALID","The captured POS invoice lines are invalid."));
-        }
-        net+=i128::from(line.subtotal_minor);tax+=i128::from(line.tax_minor);
+    const SAFE: i64 = 9_007_199_254_740_991;
+    let mut net = 0i128;
+    let mut tax = 0i128;
+    if invoice.lines.is_empty() || invoice.lines.len() > 201 {
+        return Err(invalid(
+            "POS_FINANCE_INVOICE_LINES_INVALID",
+            "The POS invoice must contain its captured lines.",
+        ));
     }
-    if net!=i128::from(invoice.subtotal_minor)||tax!=i128::from(invoice.tax_minor)||i128::from(invoice.total_minor)>i128::from(SAFE) {return Err(invalid("POS_FINANCE_INVOICE_LINES_INVALID","The captured POS invoice lines do not balance."));}
+    let mut identities = std::collections::BTreeSet::new();
+    for line in &invoice.lines {
+        if line.source_line_id.is_empty()
+            || !identities.insert(&line.source_line_id)
+            || line.description.trim().is_empty()
+            || line.description.len() > 2000
+            || !(1..=SAFE).contains(&line.quantity_milli)
+            || !(0..=SAFE).contains(&line.unit_price_minor)
+            || !(0..=10000).contains(&line.tax_bps)
+            || !(0..=SAFE).contains(&line.subtotal_minor)
+            || !(0..=SAFE).contains(&line.tax_minor)
+            || !line.source_snapshot.is_object()
+        {
+            return Err(invalid(
+                "POS_FINANCE_INVOICE_LINES_INVALID",
+                "The captured POS invoice lines are invalid.",
+            ));
+        }
+        net += i128::from(line.subtotal_minor);
+        tax += i128::from(line.tax_minor);
+    }
+    if net != i128::from(invoice.subtotal_minor)
+        || tax != i128::from(invoice.tax_minor)
+        || i128::from(invoice.total_minor) > i128::from(SAFE)
+    {
+        return Err(invalid(
+            "POS_FINANCE_INVOICE_LINES_INVALID",
+            "The captured POS invoice lines do not balance.",
+        ));
+    }
     let party = match invoice
         .party_id
         .as_deref()
@@ -421,18 +449,32 @@ pub async fn insert_pos_invoice(
     .bind(invoice.now)
     .execute(&mut *c)
     .await?;
-    sqlx::query("UPDATE finance_invoices SET line_mode='native_lines' WHERE id=$1 AND company_id=$2").bind(&invoice.invoice_id).bind(&invoice.company_id).execute(&mut *c).await?;
+    sqlx::query(
+        "UPDATE finance_invoices SET line_mode='native_lines' WHERE id=$1 AND company_id=$2",
+    )
+    .bind(&invoice.invoice_id)
+    .bind(&invoice.company_id)
+    .execute(&mut *c)
+    .await?;
     let party_value:Value=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,code,name,kind,currency,tax_registration,version,status FROM finance_parties WHERE id=$1 AND company_id=$2 AND kind IN ('customer','both')) r").bind(&party).bind(&invoice.company_id).fetch_optional(&mut *c).await?.ok_or_else(||invalid("POS_FINANCE_PARTY_INVALID","The invoice customer must belong to this Company."))?;
-    let account_value=async |c:&mut PgConnection,id:&str|->Result<Value,Error>{
+    let account_value = async |c: &mut PgConnection, id: &str| -> Result<Value, Error> {
         sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,chart_id,code,name,category,currency,version,status FROM finance_accounts WHERE id=$1 AND company_id=$2 AND status='active' AND (currency IS NULL OR currency=$3)) r").bind(id).bind(&invoice.company_id).bind(&invoice.currency).fetch_optional(c).await?.ok_or_else(||invalid("POS_FINANCE_ACCOUNT_INVALID","The invoice account must be active in this Company and currency."))
     };
-    let control=account_value(&mut *c,&invoice.receivable_account_id).await?;
-    let tax_account=account_value(&mut *c,&invoice.tax_account_id).await?;
-    for (ordinal,line) in invoice.lines.iter().enumerate(){
-        let account=account_value(&mut *c,&line.account_id).await?;
-        if account["category"]!="revenue"||account["chart_id"]!=control["chart_id"]||tax_account["chart_id"]!=control["chart_id"] {return Err(invalid("POS_FINANCE_ACCOUNT_INVALID","POS invoice accounts must use the same reviewed chart."));}
-        let snapshot=json!({"schema":"finance.invoice.line.v1","companyId":invoice.company_id,"invoiceDate":invoice.invoice_date,"invoiceNumber":invoice.number,"kind":"receivable","taxCode":null,"party":party_value,"netAccount":account,"taxAccount":tax_account,"controlAccount":control,"posSourceId":invoice.source_id,"posLineId":line.source_line_id,"posSource":line.source_snapshot});
-        let native=line.unit_price_minor>0;
+    let control = account_value(&mut *c, &invoice.receivable_account_id).await?;
+    let tax_account = account_value(&mut *c, &invoice.tax_account_id).await?;
+    for (ordinal, line) in invoice.lines.iter().enumerate() {
+        let account = account_value(&mut *c, &line.account_id).await?;
+        if account["category"] != "revenue"
+            || account["chart_id"] != control["chart_id"]
+            || tax_account["chart_id"] != control["chart_id"]
+        {
+            return Err(invalid(
+                "POS_FINANCE_ACCOUNT_INVALID",
+                "POS invoice accounts must use the same reviewed chart.",
+            ));
+        }
+        let snapshot = json!({"schema":"finance.invoice.line.v1","companyId":invoice.company_id,"invoiceDate":invoice.invoice_date,"invoiceNumber":invoice.number,"kind":"receivable","taxCode":null,"party":party_value,"netAccount":account,"taxAccount":tax_account,"controlAccount":control,"posSourceId":invoice.source_id,"posLineId":line.source_line_id,"posSource":line.source_snapshot});
+        let native = line.unit_price_minor > 0;
         sqlx::query("INSERT INTO finance_invoice_line_versions(id,company_id,invoice_id,source_version,ordinal,description,quantity_millis,unit_price_minor,tax_bps,subtotal_minor,tax_minor,total_minor,currency,account_id,tax_account_id,source_snapshot_json,origin_kind,created_by,created_at) VALUES($1,$2,$3,1,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)")
             .bind(format!("{}:v1:{ordinal}",invoice.invoice_id)).bind(&invoice.company_id).bind(&invoice.invoice_id).bind(i32::try_from(ordinal).map_err(|_|invalid("POS_FINANCE_INVOICE_LINES_INVALID","Too many invoice lines."))?).bind(&line.description).bind(line.quantity_milli).bind(if native{Some(line.unit_price_minor)}else{None}).bind(i32::try_from(line.tax_bps).map_err(|_|invalid("POS_FINANCE_INVOICE_LINES_INVALID","Invalid invoice tax."))?).bind(line.subtotal_minor).bind(line.tax_minor).bind(line.subtotal_minor+line.tax_minor).bind(&invoice.currency).bind(&line.account_id).bind(&invoice.tax_account_id).bind(snapshot.to_string()).bind(if native{"native_line"}else{"whole_document"}).bind(&invoice.actor_id).bind(invoice.now).execute(&mut *c).await?;
     }

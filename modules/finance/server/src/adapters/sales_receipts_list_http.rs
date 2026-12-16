@@ -10,8 +10,8 @@ use crate::adapters::sales_receipts_list::{
     SalesReceiptsList, SalesReceiptsListPage, SalesReceiptsListQuery,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, get, header, serde_json, to_bytes,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    get, header, serde_json, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,10 +83,7 @@ fn query_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: &str,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -209,9 +206,7 @@ fn bounded(body: impl serde::Serialize) -> Response {
 }
 
 impl FinanceSalesReceiptsListHttpState {
-    pub fn new(
-        targets: Vec<FinanceSalesReceiptsListHttpTarget>,
-    ) -> Result<Self, BusinessError> {
+    pub fn new(targets: Vec<FinanceSalesReceiptsListHttpTarget>) -> Result<Self, BusinessError> {
         Self::new_with_origin_policy(targets, FinanceSalesOriginPolicy::Production)
     }
 
@@ -273,7 +268,10 @@ impl FinanceSalesReceiptsListHttpState {
         holding_slug: &str,
         query_raw: Option<&str>,
     ) -> Response {
-        match self.receipts_list_inner(headers, holding_slug, query_raw).await {
+        match self
+            .receipts_list_inner(headers, holding_slug, query_raw)
+            .await
+        {
             Ok(data) => bounded(serde_json::json!({"data": data})),
             Err(error) => error_response(error),
         }
@@ -353,7 +351,8 @@ mod tests {
 
     #[test]
     fn parse_query_decodes_and_passes_tab_to_adapter() {
-        let query = parse_query(Some("tab=invoices&startDate=2026-01-01&note=a+b%20c")).unwrap_err();
+        let query =
+            parse_query(Some("tab=invoices&startDate=2026-01-01&note=a+b%20c")).unwrap_err();
         assert_eq!(query.code, "FINANCE_SALES_QUERY_INVALID");
         let query = parse_query(Some("tab=invoices&startDate=2026-01-01")).unwrap();
         assert_eq!(query.tab, "invoices");
@@ -473,8 +472,7 @@ mod tests {
     const GOOD_HOST: Option<&str> = Some("acme.jesadakorn.com");
     const GOOD_ORIGIN: Option<&str> = Some("https://acme.jesadakorn.com");
     const NOT_FOUND_BODY: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
-    const QUERY_INVALID_BODY: &str =
-        r#"{"error":{"code":"FINANCE_SALES_QUERY_INVALID","message":"Use the sales receipts list filters."}}"#;
+    const QUERY_INVALID_BODY: &str = r#"{"error":{"code":"FINANCE_SALES_QUERY_INVALID","message":"Use the sales receipts list filters."}}"#;
 
     #[tokio::test]
     async fn success_pins_exact_body_and_no_store_headers() {
@@ -573,31 +571,23 @@ mod tests {
             ),
         ];
         for (request_headers, slug, query, want_status, want_body) in cases {
-            let (status, _headers, body) = body_text(
-                state.receipts_list(&request_headers, slug, query).await,
-            )
-            .await;
+            let (status, _headers, body) =
+                body_text(state.receipts_list(&request_headers, slug, query).await).await;
             assert_eq!(status, want_status, "{body}");
             assert_eq!(body, want_body);
         }
         // Duplicate Host header is rejected like a bad query.
         let mut duplicate = headers(GOOD_HOST, GOOD_ORIGIN);
         duplicate.append("host", HeaderValue::from_static("acme.jesadakorn.com"));
-        let (status, _headers, body) = body_text(
-            state.receipts_list(&duplicate, "acme", None).await,
-        )
-        .await;
+        let (status, _headers, body) =
+            body_text(state.receipts_list(&duplicate, "acme", None).await).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body, QUERY_INVALID_BODY);
     }
 
     #[tokio::test]
     async fn backend_errors_pass_through_with_kind_status_mapping() {
-        let cases: Vec<(
-            (FailureKind, &'static str, &'static str),
-            StatusCode,
-            &str,
-        )> = vec![
+        let cases: Vec<((FailureKind, &'static str, &'static str), StatusCode, &str)> = vec![
             (
                 (
                     FailureKind::InvalidInput,

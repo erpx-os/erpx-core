@@ -131,10 +131,7 @@ fn query_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: &str,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -195,9 +192,7 @@ fn bounded(status: StatusCode, body: impl serde::Serialize) -> Response {
 }
 
 impl FinanceChartAccountsHttpState {
-    pub fn new(
-        targets: Vec<FinanceChartAccountsHttpTarget>,
-    ) -> Result<Self, BusinessError> {
+    pub fn new(targets: Vec<FinanceChartAccountsHttpTarget>) -> Result<Self, BusinessError> {
         Self::new_with_origin_policy(targets, FinanceChartAccountsOriginPolicy::Production)
     }
 
@@ -310,10 +305,10 @@ async fn create_account_handler(
         };
         parse_query(request.uri().query())?;
         let key = unique_header(request.headers(), "idempotency-key")
-        .map_err(|_| key_required())?
-        .filter(|value| !value.is_empty())
-        .ok_or_else(key_required)
-        .and_then(|value| CommandKey::new(value).map_err(|_| key_required()))?;
+            .map_err(|_| key_required())?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(key_required)
+            .and_then(|value| CommandKey::new(value).map_err(|_| key_required()))?;
         if !valid_chart_id(&chart_id) {
             return Err(missing());
         }
@@ -555,12 +550,7 @@ mod tests {
             .unwrap()
     }
 
-    fn post_request(
-        origin: Option<&str>,
-        key: Option<&str>,
-        uri: &str,
-        body: &str,
-    ) -> Request {
+    fn post_request(origin: Option<&str>, key: Option<&str>, uri: &str, body: &str) -> Request {
         let mut builder = Request::builder()
             .method("POST")
             .uri(uri)
@@ -573,9 +563,11 @@ mod tests {
             builder = builder.header("idempotency-key", key);
         }
         builder
-            .body(erpx_platform_runtime_server::public::http_support::body::Body::from(
-                body.to_owned(),
-            ))
+            .body(
+                erpx_platform_runtime_server::public::http_support::body::Body::from(
+                    body.to_owned(),
+                ),
+            )
             .unwrap()
     }
 
@@ -673,8 +665,7 @@ mod tests {
         for (mode, origin, uri, path, status, code) in cases {
             let (_backend, state) = fake_state(mode);
             let response =
-                chart_accounts_handler(State(state), Path(path), get_request(origin, uri))
-                    .await;
+                chart_accounts_handler(State(state), Path(path), get_request(origin, uri)).await;
             let (actual, value) = payload(response).await;
             assert_eq!(actual, status, "{code}");
             assert_eq!(value["error"]["code"], code);
@@ -795,8 +786,16 @@ mod tests {
     #[tokio::test]
     async fn post_backend_errors_map_to_status_and_code() {
         for (mode, status, code) in [
-            (FakeMode::CodeExists, StatusCode::CONFLICT, "ACCOUNT_CODE_EXISTS"),
-            (FakeMode::ChartNotFound, StatusCode::NOT_FOUND, "CHART_NOT_FOUND"),
+            (
+                FakeMode::CodeExists,
+                StatusCode::CONFLICT,
+                "ACCOUNT_CODE_EXISTS",
+            ),
+            (
+                FakeMode::ChartNotFound,
+                StatusCode::NOT_FOUND,
+                "CHART_NOT_FOUND",
+            ),
         ] {
             let (_backend, state) = fake_state(mode);
             let response = create_account_handler(
@@ -877,20 +876,59 @@ mod tests {
             "The chart accounts read uses the chart in the path without a query selector.",
         );
         const CHART_GONE: (&str, &str) = ("CHART_NOT_FOUND", "Ledger not found in this Company.");
-        const KEY: (&str, &str) = (
-            "IDEMPOTENCY_KEY_REQUIRED",
-            "Idempotency-Key is required.",
-        );
+        const KEY: (&str, &str) = ("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key is required.");
         const CREATE_INVALID: (&str, &str) = (
             "FINANCE_CHART_ACCOUNT_CREATE_INVALID",
             "Use an account code, name, category and control kind in the path chart.",
         );
-        let get_cases: Vec<(FakeMode, Option<&str>, &str, (String, String), StatusCode, (&str, &str))> = vec![
-            (FakeMode::Ok, GOOD_ORIGIN, GOOD_URI, ("other".to_owned(), "chart-1".to_owned()), StatusCode::NOT_FOUND, NOT_FOUND),
-            (FakeMode::Ok, Some("https://evil.example.com"), GOOD_URI, ("acme".to_owned(), "chart-1".to_owned()), StatusCode::FORBIDDEN, ORIGIN),
-            (FakeMode::Ok, GOOD_ORIGIN, "/api/v1/holdings/acme/finance/charts/chart-1/accounts?view=setup", ("acme".to_owned(), "chart-1".to_owned()), StatusCode::UNPROCESSABLE_ENTITY, QUERY),
-            (FakeMode::Ok, GOOD_ORIGIN, GOOD_URI, ("acme".to_owned(), String::new()), StatusCode::NOT_FOUND, NOT_FOUND),
-            (FakeMode::ChartNotFound, GOOD_ORIGIN, GOOD_URI, ("acme".to_owned(), "chart-404".to_owned()), StatusCode::NOT_FOUND, CHART_GONE),
+        let get_cases: Vec<(
+            FakeMode,
+            Option<&str>,
+            &str,
+            (String, String),
+            StatusCode,
+            (&str, &str),
+        )> = vec![
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                GOOD_URI,
+                ("other".to_owned(), "chart-1".to_owned()),
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+            ),
+            (
+                FakeMode::Ok,
+                Some("https://evil.example.com"),
+                GOOD_URI,
+                ("acme".to_owned(), "chart-1".to_owned()),
+                StatusCode::FORBIDDEN,
+                ORIGIN,
+            ),
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                "/api/v1/holdings/acme/finance/charts/chart-1/accounts?view=setup",
+                ("acme".to_owned(), "chart-1".to_owned()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                QUERY,
+            ),
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                GOOD_URI,
+                ("acme".to_owned(), String::new()),
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+            ),
+            (
+                FakeMode::ChartNotFound,
+                GOOD_ORIGIN,
+                GOOD_URI,
+                ("acme".to_owned(), "chart-404".to_owned()),
+                StatusCode::NOT_FOUND,
+                CHART_GONE,
+            ),
         ];
         for (mode, origin, uri, path, status, (code, message)) in get_cases {
             let (_backend, state) = fake_state(mode);
@@ -904,15 +942,90 @@ mod tests {
                 "{code}"
             );
         }
-        let post_cases: Vec<(FakeMode, Option<&str>, Option<&str>, &str, &str, StatusCode, (&str, &str))> = vec![
-            (FakeMode::Ok, GOOD_ORIGIN, None, GOOD_URI, GOOD_BODY, StatusCode::UNPROCESSABLE_ENTITY, KEY),
-            (FakeMode::Ok, GOOD_ORIGIN, GOOD_KEY, GOOD_URI, "{not json", StatusCode::UNPROCESSABLE_ENTITY, CREATE_INVALID),
-            (FakeMode::Ok, GOOD_ORIGIN, GOOD_KEY, GOOD_URI, r#"{"chartId":"chart-1","code":"1000","name":"Cash","category":"asset","bogus":1}"#, StatusCode::UNPROCESSABLE_ENTITY, CREATE_INVALID),
-            (FakeMode::Ok, GOOD_ORIGIN, GOOD_KEY, GOOD_URI, r#"{"code":"1000","name":"Cash","category":"asset"}"#, StatusCode::UNPROCESSABLE_ENTITY, CREATE_INVALID),
-            (FakeMode::Ok, Some("https://evil.example.com"), GOOD_KEY, GOOD_URI, GOOD_BODY, StatusCode::FORBIDDEN, ORIGIN),
-            (FakeMode::Ok, GOOD_ORIGIN, GOOD_KEY, "/api/v1/holdings/acme/finance/charts/chart-1/accounts?view=setup", GOOD_BODY, StatusCode::UNPROCESSABLE_ENTITY, QUERY),
-            (FakeMode::CodeExists, GOOD_ORIGIN, GOOD_KEY, GOOD_URI, GOOD_BODY, StatusCode::CONFLICT, ("ACCOUNT_CODE_EXISTS", "This account code already exists in the chart.")),
-            (FakeMode::ChartNotFound, GOOD_ORIGIN, GOOD_KEY, GOOD_URI, GOOD_BODY, StatusCode::NOT_FOUND, CHART_GONE),
+        let post_cases: Vec<(
+            FakeMode,
+            Option<&str>,
+            Option<&str>,
+            &str,
+            &str,
+            StatusCode,
+            (&str, &str),
+        )> = vec![
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                None,
+                GOOD_URI,
+                GOOD_BODY,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                KEY,
+            ),
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                GOOD_KEY,
+                GOOD_URI,
+                "{not json",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                CREATE_INVALID,
+            ),
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                GOOD_KEY,
+                GOOD_URI,
+                r#"{"chartId":"chart-1","code":"1000","name":"Cash","category":"asset","bogus":1}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                CREATE_INVALID,
+            ),
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                GOOD_KEY,
+                GOOD_URI,
+                r#"{"code":"1000","name":"Cash","category":"asset"}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                CREATE_INVALID,
+            ),
+            (
+                FakeMode::Ok,
+                Some("https://evil.example.com"),
+                GOOD_KEY,
+                GOOD_URI,
+                GOOD_BODY,
+                StatusCode::FORBIDDEN,
+                ORIGIN,
+            ),
+            (
+                FakeMode::Ok,
+                GOOD_ORIGIN,
+                GOOD_KEY,
+                "/api/v1/holdings/acme/finance/charts/chart-1/accounts?view=setup",
+                GOOD_BODY,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                QUERY,
+            ),
+            (
+                FakeMode::CodeExists,
+                GOOD_ORIGIN,
+                GOOD_KEY,
+                GOOD_URI,
+                GOOD_BODY,
+                StatusCode::CONFLICT,
+                (
+                    "ACCOUNT_CODE_EXISTS",
+                    "This account code already exists in the chart.",
+                ),
+            ),
+            (
+                FakeMode::ChartNotFound,
+                GOOD_ORIGIN,
+                GOOD_KEY,
+                GOOD_URI,
+                GOOD_BODY,
+                StatusCode::NOT_FOUND,
+                CHART_GONE,
+            ),
         ];
         for (mode, origin, key, uri, body, status, (code, message)) in post_cases {
             let (_backend, state) = fake_state(mode);

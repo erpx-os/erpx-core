@@ -69,7 +69,12 @@ pub const FINANCE_EXPANSION_WORK_DUE_OPEN_KIND: &str = RD_EXPANSION_WORK_DUE_OPE
 /// `finance.close` history axis (bind count 2: company, today).
 pub const FINANCE_EXPANSION_CLOSE_PERIODS_KIND: &str = FINANCE_RD_EXPANSION_WORK_CLOSE_PERIODS;
 
-const GROUP_KINDS: [&str; 4] = ["group-edition", "ownership", "acquisition", "intercompany-pair"];
+const GROUP_KINDS: [&str; 4] = [
+    "group-edition",
+    "ownership",
+    "acquisition",
+    "intercompany-pair",
+];
 
 /// The actor facts the retained owner functions read, projected by the
 /// binding from its authorized work context. `scope_kind` carries the
@@ -246,7 +251,10 @@ pub struct FinanceExpansionWorkItem {
 
 /// Owner-side deny-to-empty gate, in retained order: no `finance.read`,
 /// or a resolved fact with no `finance.accounting` history.
-fn denied(actor: &FinanceExpansionWorkActor, access: Option<&FinanceExpansionWorkPurchaseAccess>) -> bool {
+fn denied(
+    actor: &FinanceExpansionWorkActor,
+    access: Option<&FinanceExpansionWorkPurchaseAccess>,
+) -> bool {
     !actor.has_finance_read || access.is_some_and(|access| !access.accounting.history)
 }
 
@@ -268,7 +276,9 @@ fn invalid_actor() -> BusinessError {
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
 fn valid_date(value: &str) -> bool {
@@ -312,7 +322,11 @@ pub fn date_millis(value: &str) -> i64 {
     let day = parse(8..10);
     // Days-from-civil (Howard Hinnant), epoch 1970-01-01.
     let shifted_year = if month <= 2 { year - 1 } else { year };
-    let era = if shifted_year >= 0 { shifted_year } else { shifted_year - 399 } / 400;
+    let era = if shifted_year >= 0 {
+        shifted_year
+    } else {
+        shifted_year - 399
+    } / 400;
     let year_of_era = shifted_year - era * 400;
     let month_prime = (month + 9) % 12;
     let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
@@ -325,7 +339,10 @@ fn encode_uri_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for &byte in value.as_bytes() {
         let unreserved = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
         if unreserved {
             out.push(byte as char);
         } else {
@@ -338,7 +355,9 @@ fn encode_uri_component(value: &str) -> String {
 /// The retained draft-rows plan for a resolved access fact: the
 /// purchase-filtered enforced plan under enforced mode, the open plan
 /// in shadow mode and when enforcement is disabled (`None`).
-pub fn finance_expansion_work_plan_kind(access: Option<&FinanceExpansionWorkPurchaseAccess>) -> &'static str {
+pub fn finance_expansion_work_plan_kind(
+    access: Option<&FinanceExpansionWorkPurchaseAccess>,
+) -> &'static str {
     match access {
         Some(access) if access.enforced => FINANCE_EXPANSION_WORK_ROWS_KIND,
         _ => FINANCE_EXPANSION_WORK_ROWS_OPEN_KIND,
@@ -347,7 +366,9 @@ pub fn finance_expansion_work_plan_kind(access: Option<&FinanceExpansionWorkPurc
 
 /// The retained due-draft plan for a resolved access fact, selected
 /// exactly like [`finance_expansion_work_plan_kind`].
-pub fn finance_expansion_due_plan_kind(access: Option<&FinanceExpansionWorkPurchaseAccess>) -> &'static str {
+pub fn finance_expansion_due_plan_kind(
+    access: Option<&FinanceExpansionWorkPurchaseAccess>,
+) -> &'static str {
     match access {
         Some(access) if access.enforced => FINANCE_EXPANSION_WORK_DUE_KIND,
         _ => FINANCE_EXPANSION_WORK_DUE_OPEN_KIND,
@@ -399,7 +420,14 @@ pub fn finance_expansion_work_href(kind: &str, chart_id: Option<&str>) -> String
         "/finance/asset-policies".to_owned()
     } else if kind == "book-adjustment" {
         "/finance/book-adjustments".to_owned()
-    } else if ["contract", "recognition", "zero-usage", "billing-correction"].contains(&kind) {
+    } else if [
+        "contract",
+        "recognition",
+        "zero-usage",
+        "billing-correction",
+    ]
+    .contains(&kind)
+    {
         "/finance/contracts".to_owned()
     } else if kind == "book" {
         "/finance/setup?step=books".to_owned()
@@ -408,7 +436,10 @@ pub fn finance_expansion_work_href(kind: &str, chart_id: Option<&str>) -> String
     } else if kind == "collection" {
         "/finance/collections".to_owned()
     } else {
-        format!("/finance/reports?chart={}", encode_uri_component(chart_id.unwrap_or("")))
+        format!(
+            "/finance/reports?chart={}",
+            encode_uri_component(chart_id.unwrap_or(""))
+        )
     }
 }
 
@@ -502,9 +533,10 @@ pub fn finance_expansion_due_work_item(
         kind: FINANCE_EXPANSION_WORK_TYPE,
         action_kind: FinanceExpansionWorkActionKind::Work,
         title: format!("Scheduled {} draft", row.kind.replace('_', " ")),
-        detail: row.last_message.clone().unwrap_or_else(|| {
-            format!("Prepare on {} with retained source evidence", row.run_on)
-        }),
+        detail: row
+            .last_message
+            .clone()
+            .unwrap_or_else(|| format!("Prepare on {} with retained source evidence", row.run_on)),
         href: "/finance/due-drafts".to_owned(),
         status: row.status.clone(),
         updated_at: row.updated_at,
@@ -591,7 +623,9 @@ pub fn finance_expansion_work_items(
             };
             for pending in &by_period.pending {
                 if pending.kind.starts_with("due ") {
-                    items.push(finance_expansion_omitted_work_item(period, pending, actor, access));
+                    items.push(finance_expansion_omitted_work_item(
+                        period, pending, actor, access,
+                    ));
                 }
             }
         }
@@ -609,7 +643,8 @@ pub fn finance_expansion_work_items(
 }
 
 fn plan_sql(kind: &str) -> String {
-    let statement = read_statement(kind).expect("finance expansion work read statement must be registered");
+    let statement =
+        read_statement(kind).expect("finance expansion work read statement must be registered");
     assert_eq!(
         statement.sql.matches('?').count(),
         statement.bind_count,
@@ -664,7 +699,9 @@ pub async fn read_finance_expansion_work_bundle(
     }
 
     // Retained rows read: company id bound once per union branch (18).
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(plan_sql(finance_expansion_work_plan_kind(access))));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(plan_sql(
+        finance_expansion_work_plan_kind(access),
+    )));
     for _ in 0..18 {
         query = query.bind(&actor.company_id);
     }
@@ -687,10 +724,12 @@ pub async fn read_finance_expansion_work_bundle(
     let mut pending_by_period = Vec::new();
     if holding {
         // Retained due read (holding-only in the application mapper).
-        let due_rows = sqlx::query(sqlx::AssertSqlSafe(plan_sql(finance_expansion_due_plan_kind(access))))
-            .bind(&actor.company_id)
-            .fetch_all(&mut *connection)
-            .await?;
+        let due_rows = sqlx::query(sqlx::AssertSqlSafe(plan_sql(
+            finance_expansion_due_plan_kind(access),
+        )))
+        .bind(&actor.company_id)
+        .fetch_all(&mut *connection)
+        .await?;
         for row in due_rows {
             due.push(FinanceExpansionDueWorkRow {
                 id: row.try_get("id")?,
@@ -706,12 +745,13 @@ pub async fn read_finance_expansion_work_bundle(
         // retained per-period pending read with its owner-side
         // financing filter (`finance.advanced` history).
         if close_history(access) {
-            let period_rows =
-                sqlx::query(sqlx::AssertSqlSafe(plan_sql(FINANCE_EXPANSION_CLOSE_PERIODS_KIND)))
-                    .bind(&actor.company_id)
-                    .bind(today)
-                    .fetch_all(&mut *connection)
-                    .await?;
+            let period_rows = sqlx::query(sqlx::AssertSqlSafe(plan_sql(
+                FINANCE_EXPANSION_CLOSE_PERIODS_KIND,
+            )))
+            .bind(&actor.company_id)
+            .bind(today)
+            .fetch_all(&mut *connection)
+            .await?;
             for row in period_rows {
                 periods.push(FinanceExpansionClosePeriod {
                     id: row.try_get("id")?,
@@ -804,7 +844,10 @@ mod tests {
         assert_eq!(item.kind, "finance_review");
         assert_eq!(item.action_kind, FinanceExpansionWorkActionKind::Approval);
         assert_eq!(item.title, "Title calculation");
-        assert_eq!(item.detail, "Review calculation source evidence before approval");
+        assert_eq!(
+            item.detail,
+            "Review calculation source evidence before approval"
+        );
         assert_eq!(item.href, "/finance/engines");
         assert_eq!(item.status, "reviewed");
         assert_eq!(item.updated_at, 42);
@@ -841,7 +884,10 @@ mod tests {
         let item = finance_expansion_work_item(&row("contract", "draft"), &own, None);
         assert!(!item.can_act);
         assert_eq!(item.queue, FinanceExpansionWorkQueue::Waiting);
-        assert_eq!(item.next_action, "Waiting for an independent Finance approver");
+        assert_eq!(
+            item.next_action,
+            "Waiting for an independent Finance approver"
+        );
         assert_eq!(item.relationships, ["requested", "team"]);
 
         // Alias membership is the retained same-person rule.
@@ -877,7 +923,10 @@ mod tests {
         // A draft (not approved) collection is an ordinary approval row.
         let draft = finance_expansion_work_item(&row("collection", "draft"), &actor(), None);
         assert_eq!(draft.action_kind, FinanceExpansionWorkActionKind::Approval);
-        assert_eq!(draft.detail, "Review collection source evidence before approval");
+        assert_eq!(
+            draft.detail,
+            "Review collection source evidence before approval"
+        );
     }
 
     #[test]
@@ -919,12 +968,21 @@ mod tests {
             "financing payment",
             "due financing payment",
         ] {
-            assert!(!finance_expansion_action_allowed(kind, Some(&access)), "{kind}");
+            assert!(
+                !finance_expansion_action_allowed(kind, Some(&access)),
+                "{kind}"
+            );
         }
-        assert!(!finance_expansion_action_allowed("collection", Some(&access)));
+        assert!(!finance_expansion_action_allowed(
+            "collection",
+            Some(&access)
+        ));
         assert!(!finance_expansion_action_allowed("bank", Some(&access)));
         for kind in ["contract", "book", "asset-policy", "recognition"] {
-            assert!(finance_expansion_action_allowed(kind, Some(&access)), "{kind}");
+            assert!(
+                finance_expansion_action_allowed(kind, Some(&access)),
+                "{kind}"
+            );
         }
         // Disabled enforcement admits everything.
         assert!(finance_expansion_action_allowed("instrument", None));
@@ -954,14 +1012,24 @@ mod tests {
             ("budget", "/finance/reports?chart=chart-1"),
         ];
         for (kind, href) in cases {
-            assert_eq!(finance_expansion_work_href(kind, Some("chart-1")), href, "{kind}");
+            assert_eq!(
+                finance_expansion_work_href(kind, Some("chart-1")),
+                href,
+                "{kind}"
+            );
         }
         // Retained quirk: book-adjustment hits its own branch before
         // the instrument/asset prefixes can claim other kinds.
-        assert_eq!(finance_expansion_work_href("book-adjustment", None), "/finance/book-adjustments");
+        assert_eq!(
+            finance_expansion_work_href("book-adjustment", None),
+            "/finance/book-adjustments"
+        );
         // Reports href encodes a missing chart as empty and escapes
         // reserved chart characters like encodeURIComponent.
-        assert_eq!(finance_expansion_work_href("budget", None), "/finance/reports?chart=");
+        assert_eq!(
+            finance_expansion_work_href("budget", None),
+            "/finance/reports?chart="
+        );
         assert_eq!(
             finance_expansion_work_href("budget", Some("a b/c")),
             "/finance/reports?chart=a%20b%2Fc"
@@ -1006,7 +1074,10 @@ mod tests {
         assert_eq!(item.kind, "finance_review");
         assert_eq!(item.action_kind, FinanceExpansionWorkActionKind::Work);
         assert_eq!(item.title, "Scheduled instrument payment draft");
-        assert_eq!(item.detail, "Prepare on 2026-11-30 with retained source evidence");
+        assert_eq!(
+            item.detail,
+            "Prepare on 2026-11-30 with retained source evidence"
+        );
         assert_eq!(item.href, "/finance/due-drafts");
         assert_eq!(item.queue, FinanceExpansionWorkQueue::Todo);
         assert!(item.can_act);
@@ -1046,7 +1117,10 @@ mod tests {
             id: "asset-1".into(),
         };
         let item = finance_expansion_omitted_work_item(&period, &pending, &actor(), None);
-        assert_eq!(item.id, "finance-due-source:period-1:due asset depreciation:asset-1");
+        assert_eq!(
+            item.id,
+            "finance-due-source:period-1:due asset depreciation:asset-1"
+        );
         assert_eq!(item.title, "Prepare asset depreciation");
         assert_eq!(
             item.detail,
@@ -1175,9 +1249,18 @@ mod tests {
             finance_expansion_due_plan_kind(Some(&enforced)),
             FINANCE_EXPANSION_WORK_DUE_KIND
         );
-        assert_eq!(finance_expansion_work_plan_kind(Some(&admitted())), FINANCE_EXPANSION_WORK_ROWS_OPEN_KIND);
-        assert_eq!(finance_expansion_work_plan_kind(None), FINANCE_EXPANSION_WORK_ROWS_OPEN_KIND);
-        assert_eq!(finance_expansion_due_plan_kind(None), FINANCE_EXPANSION_WORK_DUE_OPEN_KIND);
+        assert_eq!(
+            finance_expansion_work_plan_kind(Some(&admitted())),
+            FINANCE_EXPANSION_WORK_ROWS_OPEN_KIND
+        );
+        assert_eq!(
+            finance_expansion_work_plan_kind(None),
+            FINANCE_EXPANSION_WORK_ROWS_OPEN_KIND
+        );
+        assert_eq!(
+            finance_expansion_due_plan_kind(None),
+            FINANCE_EXPANSION_WORK_DUE_OPEN_KIND
+        );
 
         let expectations = [
             (FINANCE_EXPANSION_WORK_ROWS_KIND, 18),
@@ -1287,13 +1370,21 @@ mod tests {
             // (updated_at DESC), holding due drafts, the one elapsed
             // close period, and its pending list (contract billing +
             // financing sources).
-            let bundle = read_finance_expansion_work_bundle(&mut transaction, &holding, None, "2026-02-01")
-                .await
-                .unwrap();
+            let bundle =
+                read_finance_expansion_work_bundle(&mut transaction, &holding, None, "2026-02-01")
+                    .await
+                    .unwrap();
             let row_ids: Vec<&str> = bundle.rows.iter().map(|row| row.id.as_str()).collect();
             assert_eq!(
                 row_ids,
-                ["calc-1", "coll-1", "plan-1", "contract-draft", "group-1", "inst-1"]
+                [
+                    "calc-1",
+                    "coll-1",
+                    "plan-1",
+                    "contract-draft",
+                    "group-1",
+                    "inst-1"
+                ]
             );
             let calc = bundle.rows.iter().find(|row| row.id == "calc-1").unwrap();
             assert_eq!(calc.kind, "calculation");
@@ -1313,17 +1404,21 @@ mod tests {
                 .iter()
                 .map(|row| row.kind.as_str())
                 .collect();
-            assert!(pending_kinds.contains(&"due contract billing"), "{pending_kinds:?}");
-            assert!(pending_kinds.contains(&"due financing payment"), "{pending_kinds:?}");
+            assert!(
+                pending_kinds.contains(&"due contract billing"),
+                "{pending_kinds:?}"
+            );
+            assert!(
+                pending_kinds.contains(&"due financing payment"),
+                "{pending_kinds:?}"
+            );
 
             // Compose: omitted first (contract billing + financing),
             // then due, then rows in plan order.
             let items = finance_expansion_work_items(&bundle, &holding, None);
             assert_eq!(items[0].status, "source_missing");
             assert!(
-                items[0]
-                    .id
-                    .starts_with("finance-due-source:period-1:due "),
+                items[0].id.starts_with("finance-due-source:period-1:due "),
                 "{}",
                 items[0].id
             );
@@ -1391,7 +1486,10 @@ mod tests {
                 .iter()
                 .map(|row| row.kind.as_str())
                 .collect();
-            assert!(pending_kinds.contains(&"due contract billing"), "{pending_kinds:?}");
+            assert!(
+                pending_kinds.contains(&"due contract billing"),
+                "{pending_kinds:?}"
+            );
             assert!(
                 pending_kinds.iter().all(|kind| !kind.contains("financing")),
                 "{pending_kinds:?}"
@@ -1401,9 +1499,10 @@ mod tests {
             // is present in the bundle but filtered at compose.
             let mut branch = holding.clone();
             branch.scope_kind = "branch".into();
-            let bundle = read_finance_expansion_work_bundle(&mut transaction, &branch, None, "2026-02-01")
-                .await
-                .unwrap();
+            let bundle =
+                read_finance_expansion_work_bundle(&mut transaction, &branch, None, "2026-02-01")
+                    .await
+                    .unwrap();
             assert_eq!(bundle.rows.len(), 6);
             assert!(bundle.due.is_empty());
             assert!(bundle.periods.is_empty());
@@ -1415,18 +1514,23 @@ mod tests {
             // Company isolation.
             let mut foreign = holding.clone();
             foreign.company_id = "another-company".into();
-            let bundle = read_finance_expansion_work_bundle(&mut transaction, &foreign, None, "2026-02-01")
-                .await
-                .unwrap();
+            let bundle =
+                read_finance_expansion_work_bundle(&mut transaction, &foreign, None, "2026-02-01")
+                    .await
+                    .unwrap();
             assert_eq!(bundle, FinanceExpansionWorkBundle::default());
 
             // Deny-to-empty owner gates: no rows and no error.
             let mut unreadable = holding.clone();
             unreadable.has_finance_read = false;
-            let bundle =
-                read_finance_expansion_work_bundle(&mut transaction, &unreadable, None, "2026-02-01")
-                    .await
-                    .unwrap();
+            let bundle = read_finance_expansion_work_bundle(
+                &mut transaction,
+                &unreadable,
+                None,
+                "2026-02-01",
+            )
+            .await
+            .unwrap();
             assert_eq!(bundle, FinanceExpansionWorkBundle::default());
 
             let mut accountingless = admitted();
@@ -1444,9 +1548,14 @@ mod tests {
             // A malformed company fails closed instead of reaching SQL.
             let mut malformed = holding.clone();
             malformed.company_id = "bad company".into();
-            match read_finance_expansion_work_bundle(&mut transaction, &malformed, None, "2026-02-01")
-                .await
-                .unwrap_err()
+            match read_finance_expansion_work_bundle(
+                &mut transaction,
+                &malformed,
+                None,
+                "2026-02-01",
+            )
+            .await
+            .unwrap_err()
             {
                 PgTransactionError::Business(error) => {
                     assert_eq!(error.kind, FailureKind::InvalidInput);

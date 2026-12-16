@@ -215,7 +215,9 @@ async fn read(
     let line_history=rows(c,"SELECT jsonb_build_object('source_version',l.source_version,'origin_kind',l.origin_kind,'line_count',count(*),'subtotal_minor',sum(l.subtotal_minor),'tax_minor',sum(l.tax_minor),'created_at',min(l.created_at))::text FROM finance_invoice_line_versions l WHERE l.company_id=$1 AND l.invoice_id=$2 GROUP BY l.source_version,l.origin_kind ORDER BY l.source_version LIMIT 10001",company,id,&mut budget).await?;
     let thai_documents=rows(c,"SELECT jsonb_build_object('id',d.id,'document_number',d.document_number,'document_kind',d.document_kind,'edition',d.edition,'issue_date',d.issue_date)::text FROM finance_issued_thai_documents d WHERE d.company_id=$1 AND d.invoice_id=$2 ORDER BY d.edition LIMIT 10001 FOR SHARE OF d",company,id,&mut budget).await?;
     let customer_receipts=rows(c,"SELECT jsonb_build_object('id',r.id,'document_number',r.document_number,'currency',r.currency,'amount_minor',a.amount_minor,'payment_status',p.status)::text FROM finance_customer_receipts r JOIN finance_payments p ON p.id=r.payment_id AND p.company_id=r.company_id JOIN finance_allocations a ON a.payment_id=p.id AND a.company_id=p.company_id JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=a.company_id WHERE i.id=$2 AND i.company_id=$1 ORDER BY r.issued_at,r.id FOR SHARE OF r,p,a,i",company,id,&mut budget).await?;
-    let posting_preview = match terminal_posting_preview(invoice.get("status").and_then(|v| v.as_str())) {
+    let posting_preview = match terminal_posting_preview(
+        invoice.get("status").and_then(|v| v.as_str()),
+    ) {
         Some(preview) => preview,
         None => {
             let posted = invoice.get("journal_id").and_then(|v| v.as_str());
@@ -518,8 +520,6 @@ mod tests {
         assert_eq!(error.code, "PAYABLE_REQUIRED");
         assert_eq!(error.message, "Payment slips belong to supplier bills.");
         assert!(workspace("payable").require_payment_evidence().is_ok());
-        assert!(workspace("Receivable")
-            .require_payment_evidence()
-            .is_err());
+        assert!(workspace("Receivable").require_payment_evidence().is_err());
     }
 }

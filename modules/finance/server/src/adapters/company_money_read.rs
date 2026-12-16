@@ -3,7 +3,9 @@
 //! TypeScript clients carry no SQL and offer no fallback.
 use std::collections::BTreeMap;
 
-use crate::domain::company_money::{CurrencyDefinition, CurrencyRules, CurrencyView, ManualRate, rate_decimal_units};
+use crate::domain::company_money::{
+    CurrencyDefinition, CurrencyRules, CurrencyView, ManualRate, rate_decimal_units,
+};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Deserialize;
@@ -264,8 +266,16 @@ mod tests {
     #[test]
     fn embedded_catalogue_views_validate_and_carry_names() {
         let views = super::money_currency_views().unwrap();
-        assert!(views.iter().any(|view| view.code == "USD" && view.scale == Some(2)));
-        assert!(views.iter().any(|view| view.code == "XAU" && view.scale.is_none()));
+        assert!(
+            views
+                .iter()
+                .any(|view| view.code == "USD" && view.scale == Some(2))
+        );
+        assert!(
+            views
+                .iter()
+                .any(|view| view.code == "XAU" && view.scale.is_none())
+        );
         assert!(views.iter().all(|view| !view.name.is_empty()));
     }
 }

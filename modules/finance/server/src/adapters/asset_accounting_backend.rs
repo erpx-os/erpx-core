@@ -12,9 +12,8 @@
 use std::sync::Arc;
 
 use erpx_assets_server::public::asset_accounting_http::{
-    AccountingCommand, AssetAccountingBackend, AssetAccountingCommandRequest,
-    AssetAccountingFuture, DisposalDecision, ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
-    ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+    ASSETS_ACCOUNTING_UNAVAILABLE_CODE, ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE, AccountingCommand,
+    AssetAccountingBackend, AssetAccountingCommandRequest, AssetAccountingFuture, DisposalDecision,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::de::DeserializeOwned;
@@ -25,13 +24,11 @@ use crate::application::assets_accounting::{
     AssetAccountingService, AssetPortFuture, AssetPostingPrerequisitePort, DisposalAction,
 };
 use crate::domain::assets_accounting::{
-    AssetActivationInput, AssetDecisionInput, AssetDisposalInput, AssetEditInput,
-    AssetInput, invalid_input, validate_activation_input, validate_asset_edit_input,
-    validate_asset_input, validate_decision_input, validate_disposal_input,
+    AssetActivationInput, AssetDecisionInput, AssetDisposalInput, AssetEditInput, AssetInput,
+    invalid_input, validate_activation_input, validate_asset_edit_input, validate_asset_input,
+    validate_decision_input, validate_disposal_input,
 };
-use crate::domain::assets_posting_setup::{
-    AssetPostingSetupKind, validate_setup_request,
-};
+use crate::domain::assets_posting_setup::{AssetPostingSetupKind, validate_setup_request};
 
 pub fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -457,12 +454,10 @@ mod tests {
     use super::*;
     use crate::adapters::asset_accounting_memory::InMemoryAssetAccountingPorts;
     use crate::application::assets_accounting::{
-        AssetAccountingAuthorityPort, AssetPermission, AssetPortFuture,
-        DepreciationHistoryRow,
+        AssetAccountingAuthorityPort, AssetPermission, AssetPortFuture, DepreciationHistoryRow,
     };
     use crate::domain::assets_accounting::{
-        Asset, AssetAccount, AssetDepreciationInput, AssetPolicyDisposal, Disposal,
-        DisposalAccount,
+        Asset, AssetAccount, AssetDepreciationInput, AssetPolicyDisposal, Disposal, DisposalAccount,
     };
     use crate::domain::assets_posting_setup::AssetPostingSetupRequest;
     use erpx_platform_runtime_server::public::http_support::HeaderMap;
@@ -531,9 +526,18 @@ mod tests {
             memory.add_account(row);
         }
         for row in [
-            DisposalAccount { id: "bank-acct".into(), category: "asset".into() },
-            DisposalAccount { id: "gain-acct".into(), category: "revenue".into() },
-            DisposalAccount { id: "loss-acct".into(), category: "expense".into() },
+            DisposalAccount {
+                id: "bank-acct".into(),
+                category: "asset".into(),
+            },
+            DisposalAccount {
+                id: "gain-acct".into(),
+                category: "revenue".into(),
+            },
+            DisposalAccount {
+                id: "loss-acct".into(),
+                category: "expense".into(),
+            },
         ] {
             memory.add_disposal_account(row);
         }
@@ -550,7 +554,9 @@ mod tests {
     ) -> FinanceAssetAccountingBackend {
         let ports: Arc<dyn AssetAccountingPorts> = memory.clone();
         FinanceAssetAccountingBackend::new(
-            Arc::new(StaticAuthority { actor: actor(user_id) }),
+            Arc::new(StaticAuthority {
+                actor: actor(user_id),
+            }),
             ports,
             Arc::new(RecordingPrerequisites::default()),
         )
@@ -625,17 +631,27 @@ mod tests {
         let reviewer = backend(&memory, "user-reviewer");
         let create_body_str = create_body().to_string();
 
-        let created = call(&creator, &AccountingCommand::Create, &create_body_str, "key-000001")
-            .await
-            .unwrap();
+        let created = call(
+            &creator,
+            &AccountingCommand::Create,
+            &create_body_str,
+            "key-000001",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             created,
             json!({"id": "asset-key-000001", "status": "draft", "version": 1, "cost": "1200.00"})
         );
         // Exact replay returns the stored result without a second asset.
-        let replayed = call(&creator, &AccountingCommand::Create, &create_body_str, "key-000001")
-            .await
-            .unwrap();
+        let replayed = call(
+            &creator,
+            &AccountingCommand::Create,
+            &create_body_str,
+            "key-000001",
+        )
+        .await
+        .unwrap();
         assert_eq!(replayed, created);
         assert_eq!(memory.asset("asset-key-000001").unwrap().version, 1);
         // Same key, different request: idempotency conflict.
@@ -845,7 +861,13 @@ mod tests {
         let lines: Vec<(String, String, String)> = disposal_journal
             .lines
             .iter()
-            .map(|line| (line.account_id.clone(), line.debit.clone(), line.credit.clone()))
+            .map(|line| {
+                (
+                    line.account_id.clone(),
+                    line.debit.clone(),
+                    line.credit.clone(),
+                )
+            })
             .collect();
         assert_eq!(
             lines,
@@ -874,25 +896,40 @@ mod tests {
         body["accountId"] = json!("exp-acct");
         body["depreciationAccountId"] = Value::Null;
         body["depreciationExpenseAccountId"] = Value::Null;
-        let error = call(&creator, &AccountingCommand::Create, &body.to_string(), "key-100001")
-            .await
-            .unwrap_err();
+        let error = call(
+            &creator,
+            &AccountingCommand::Create,
+            &body.to_string(),
+            "key-100001",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ACCOUNT_INVALID");
 
         // Accumulated account must differ from cost.
         let mut body = create_body();
         body["depreciationAccountId"] = json!("cost-acct");
-        let error = call(&creator, &AccountingCommand::Create, &body.to_string(), "key-100002")
-            .await
-            .unwrap_err();
+        let error = call(
+            &creator,
+            &AccountingCommand::Create,
+            &body.to_string(),
+            "key-100002",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ASSET_ACCUMULATED_ACCOUNT_REQUIRED");
 
         // Expense account must be a separate expense account.
         let mut body = create_body();
         body["depreciationExpenseAccountId"] = json!("cost-acct");
-        let error = call(&creator, &AccountingCommand::Create, &body.to_string(), "key-100003")
-            .await
-            .unwrap_err();
+        let error = call(
+            &creator,
+            &AccountingCommand::Create,
+            &body.to_string(),
+            "key-100003",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ASSET_EXPENSE_ACCOUNT_REQUIRED");
 
         // Secondary chart books cannot originate the primary asset.
@@ -912,17 +949,27 @@ mod tests {
         let creator = backend(&memory, "user-creator");
         let mut body = create_body();
         body["cost"] = json!("0");
-        let error = call(&creator, &AccountingCommand::Create, &body.to_string(), "key-100005")
-            .await
-            .unwrap_err();
+        let error = call(
+            &creator,
+            &AccountingCommand::Create,
+            &body.to_string(),
+            "key-100005",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ASSET_VALUE_INVALID");
 
         // Strict body: unknown field and malformed JSON are input errors.
         let mut body = create_body();
         body["surprise"] = json!(true);
-        let error = call(&creator, &AccountingCommand::Create, &body.to_string(), "key-100006")
-            .await
-            .unwrap_err();
+        let error = call(
+            &creator,
+            &AccountingCommand::Create,
+            &body.to_string(),
+            "key-100006",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ASSET_INPUT_INVALID");
         let error = call(&creator, &AccountingCommand::Create, "{nope", "key-100007")
             .await
@@ -1042,7 +1089,10 @@ mod tests {
         memory.add_asset(seeded_asset("asset-live", "in_service", "user-creator", 2));
         memory.set_depreciation_history(
             "asset-live",
-            vec![DepreciationHistoryRow { ordinal: 1, amount_minor: 10_000 }],
+            vec![DepreciationHistoryRow {
+                ordinal: 1,
+                amount_minor: 10_000,
+            }],
         );
         let error = service
             .depreciate_asset(&actor, "asset-live", &input("2026-02-01", 2), "key-300002")
@@ -1174,9 +1224,14 @@ mod tests {
         let command = AccountingCommand::PrepareDisposal("asset-live".to_owned());
 
         // Positive proceeds need a destination account.
-        let error = call(&creator, &command, &prepare("2026-03-01", "10.00", None), "key-500001")
-            .await
-            .unwrap_err();
+        let error = call(
+            &creator,
+            &command,
+            &prepare("2026-03-01", "10.00", None),
+            "key-500001",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ASSET_PROCEEDS_INVALID");
 
         // Disposal cannot precede posted depreciation.
@@ -1211,7 +1266,9 @@ mod tests {
         let prerequisites = Arc::new(RecordingPrerequisites::default());
         let ports: Arc<dyn AssetAccountingPorts> = memory.clone();
         let backend = FinanceAssetAccountingBackend::new(
-            Arc::new(StaticAuthority { actor: actor("user-creator") }),
+            Arc::new(StaticAuthority {
+                actor: actor("user-creator"),
+            }),
             ports,
             prerequisites.clone(),
         );
@@ -1240,19 +1297,27 @@ mod tests {
             assert_eq!(seen[0].input["accountingBasis"], json!("IFRS"));
         }
         // Step-up expectedVersion is rejected before the port runs.
-        let mut bad: Value = serde_json::from_str(&wrap(json!({"name": "Main", "baseCurrency": "THB"}))).unwrap();
+        let mut bad: Value =
+            serde_json::from_str(&wrap(json!({"name": "Main", "baseCurrency": "THB"}))).unwrap();
         bad["expectedVersion"] = json!(1);
-        let error = call(&backend, &AccountingCommand::CreateChart, &bad.to_string(), "key-600002")
-            .await
-            .unwrap_err();
+        let error = call(
+            &backend,
+            &AccountingCommand::CreateChart,
+            &bad.to_string(),
+            "key-600002",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "ASSET_INPUT_INVALID");
         assert_eq!(prerequisites.seen.lock().unwrap().len(), 1);
 
         // Fail-closed backend: every command kind reports unavailable.
         let closed = FinanceAssetAccountingBackend::fail_closed();
         let setup_body = wrap(json!({"name": "Main", "baseCurrency": "THB"}));
-        let period_body = wrap(json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"}));
-        let rate_body = wrap(json!({"currency": "THB", "effectiveDate": "2026-01-01", "currencyPerUsd": "35"}));
+        let period_body =
+            wrap(json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"}));
+        let rate_body =
+            wrap(json!({"currency": "THB", "effectiveDate": "2026-01-01", "currencyPerUsd": "35"}));
         for (index, (command, body)) in [
             (AccountingCommand::Create, create_body().to_string()),
             (AccountingCommand::CreateChart, setup_body.clone()),

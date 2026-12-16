@@ -3,9 +3,7 @@
 //! The handler validates the Company scope, delegates SQL execution to the
 //! owner adapter and pins the complete response shape. It contains no SQL.
 
-use crate::adapters::native_lane_6::domain::{
-    chart_list_wire, invalid_request, valid_company_id,
-};
+use crate::adapters::native_lane_6::domain::{chart_list_wire, invalid_request, valid_company_id};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
@@ -19,10 +17,7 @@ pub trait ChartListRead: Send + Sync {
 }
 
 /// Validate, read and project the complete chart list for one Company.
-pub async fn handle(
-    reader: &dyn ChartListRead,
-    company_id: &str,
-) -> Result<Value, BusinessError> {
+pub async fn handle(reader: &dyn ChartListRead, company_id: &str) -> Result<Value, BusinessError> {
     if !valid_company_id(company_id) {
         return Err(invalid_request());
     }
@@ -38,7 +33,11 @@ mod tests {
 
     impl ChartListRead for FakeReader {
         fn chart_list<'a>(&'a self, _company_id: &'a str) -> ChartListFuture<'a> {
-            Box::pin(async { Ok(vec![serde_json::json!({"id": "c1", "name": "Operations ledger"})]) })
+            Box::pin(async {
+                Ok(vec![
+                    serde_json::json!({"id": "c1", "name": "Operations ledger"}),
+                ])
+            })
         }
     }
 

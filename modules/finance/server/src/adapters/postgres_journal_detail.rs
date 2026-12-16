@@ -218,11 +218,7 @@ pub async fn require_journal_exists_on(
     .bind(id.as_str())
     .fetch_one(&mut *connection)
     .await?;
-    if exists {
-        Ok(())
-    } else {
-        Err(denied())
-    }
+    if exists { Ok(()) } else { Err(denied()) }
 }
 pub async fn read_journal_detail(
     c: &mut PgConnection,
@@ -573,13 +569,9 @@ mod tests {
             // Manual and non-manual roots both exist: the detail
             // ancestry fence denies the latter, existence must not.
             for id in ["journal-manual", "journal-nonmanual"] {
-                require_journal_exists_on(
-                    &mut transaction,
-                    &actor,
-                    &RecordId::new(id).unwrap(),
-                )
-                .await
-                .unwrap();
+                require_journal_exists_on(&mut transaction, &actor, &RecordId::new(id).unwrap())
+                    .await
+                    .unwrap();
             }
             for id in ["journal-missing", "journal-foreign"] {
                 let error = require_journal_exists_on(
@@ -595,7 +587,9 @@ mod tests {
                         assert_eq!(error.code, "JOURNAL_NOT_FOUND");
                         assert_eq!(error.message, "Journal not found.");
                     }
-                    PgTransactionError::Persistence(_) => panic!("business error must stay business"),
+                    PgTransactionError::Persistence(_) => {
+                        panic!("business error must stay business")
+                    }
                 }
             }
             transaction.rollback().await.unwrap();

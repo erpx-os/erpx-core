@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Byte-identical statement inherited from the retired TypeScript reader.
-pub const INVOICE_LINES_SQL: &str =
-    "SELECT * FROM finance_invoice_line_versions WHERE invoice_id=? AND company_id=? AND source_version=? ORDER BY ordinal";
+pub const INVOICE_LINES_SQL: &str = "SELECT * FROM finance_invoice_line_versions WHERE invoice_id=? AND company_id=? AND source_version=? ORDER BY ordinal";
 
 /// One persisted invoice line. Field names and nullability mirror
 /// `PersistedInvoiceLine` in `domain/invoice-line-revision.ts`.
@@ -124,30 +123,32 @@ pub fn result_oracle(lines: &[InvoiceLine]) -> String {
 
 #[cfg(test)]
 pub fn fixture() -> Vec<InvoiceLine> {
-    let line = |ordinal: i32,
-                description: &str,
-                subtotal_minor: i64,
-                tax_minor: i64,
-                total_minor: i64| InvoiceLine {
-        id: format!("line-{ordinal}"),
-        company_id: "company-1".to_owned(),
-        invoice_id: "inv-1".to_owned(),
-        source_version: 3,
-        ordinal,
-        description: description.to_owned(),
-        quantity_millis: Some(1000),
-        unit_price_minor: Some(5000),
-        tax_bps: Some(700),
-        subtotal_minor,
-        tax_minor,
-        total_minor,
-        account_id: "acc-1".to_owned(),
-        tax_account_id: None,
-        source_snapshot_json: "{}".to_owned(),
-        currency: "THB".to_owned(),
-        origin_kind: "native_line".to_owned(),
-    };
-    vec![line(1, "alpha", 5000, 350, 5350), line(2, "beta", 10000, 700, 10700)]
+    let line =
+        |ordinal: i32, description: &str, subtotal_minor: i64, tax_minor: i64, total_minor: i64| {
+            InvoiceLine {
+                id: format!("line-{ordinal}"),
+                company_id: "company-1".to_owned(),
+                invoice_id: "inv-1".to_owned(),
+                source_version: 3,
+                ordinal,
+                description: description.to_owned(),
+                quantity_millis: Some(1000),
+                unit_price_minor: Some(5000),
+                tax_bps: Some(700),
+                subtotal_minor,
+                tax_minor,
+                total_minor,
+                account_id: "acc-1".to_owned(),
+                tax_account_id: None,
+                source_snapshot_json: "{}".to_owned(),
+                currency: "THB".to_owned(),
+                origin_kind: "native_line".to_owned(),
+            }
+        };
+    vec![
+        line(1, "alpha", 5000, 350, 5350),
+        line(2, "beta", 10000, 700, 10700),
+    ]
 }
 
 #[cfg(test)]
@@ -174,13 +175,15 @@ mod tests {
     fn validation_accepts_bounded_identities() {
         assert!(valid_id("inv-1"));
         assert!(valid_id("company_01"));
-        assert!(InvoiceLineRequest {
-            company_id: "company-1".to_owned(),
-            invoice_id: "inv:1".to_owned(),
-            revision: 3,
-        }
-        .validate()
-        .is_ok());
+        assert!(
+            InvoiceLineRequest {
+                company_id: "company-1".to_owned(),
+                invoice_id: "inv:1".to_owned(),
+                revision: 3,
+            }
+            .validate()
+            .is_ok()
+        );
     }
 
     #[test]
@@ -189,9 +192,21 @@ mod tests {
             assert!(!valid_id(id), "accepted {id}");
         }
         for request in [
-            InvoiceLineRequest { company_id: "c".into(), invoice_id: "i".into(), revision: 0 },
-            InvoiceLineRequest { company_id: "c".into(), invoice_id: "i/../j".into(), revision: 1 },
-            InvoiceLineRequest { company_id: "c/1".into(), invoice_id: "i".into(), revision: 1 },
+            InvoiceLineRequest {
+                company_id: "c".into(),
+                invoice_id: "i".into(),
+                revision: 0,
+            },
+            InvoiceLineRequest {
+                company_id: "c".into(),
+                invoice_id: "i/../j".into(),
+                revision: 1,
+            },
+            InvoiceLineRequest {
+                company_id: "c/1".into(),
+                invoice_id: "i".into(),
+                revision: 1,
+            },
         ] {
             assert_eq!(request.validate(), Err(invalid()));
         }
@@ -203,6 +218,9 @@ mod tests {
         let value = serde_json::to_value(&response).expect("serializes");
         assert_eq!(value["data"]["lines"][0]["origin_kind"], "native_line");
         assert_eq!(value["data"]["lines"][1]["total_minor"], 10700);
-        assert_eq!(value["data"]["lines"][0]["tax_account_id"], serde_json::Value::Null);
+        assert_eq!(
+            value["data"]["lines"][0]["tax_account_id"],
+            serde_json::Value::Null
+        );
     }
 }

@@ -146,7 +146,10 @@ fn render_guard(
         "INSERT INTO command_assertions(command_id,step,ok) VALUES($1,$2,CASE WHEN ({}) THEN 1 ELSE 0 END)",
         renumber(condition, 2)
     );
-    let mut values = vec![Value::String(key.to_owned()), Value::String(step.to_owned())];
+    let mut values = vec![
+        Value::String(key.to_owned()),
+        Value::String(step.to_owned()),
+    ];
     values.extend(binds);
     PlannedGuardAssertion {
         kind,
@@ -159,7 +162,10 @@ fn render_guard(
 /// Retained `invoiceEvidenceGuard(db, actor, id, key)` port:
 /// snapshot first, editable invoice owner second, then the two
 /// planned guards in retained order. Errors propagate unchanged.
-pub async fn invoice_evidence_guard<P: InvoicePaymentOwnerPorts, A: InvoiceEvidenceAuthorityPort>(
+pub async fn invoice_evidence_guard<
+    P: InvoicePaymentOwnerPorts,
+    A: InvoiceEvidenceAuthorityPort,
+>(
     c: &mut PgConnection,
     owner_ports: &P,
     authority: &A,
@@ -359,7 +365,10 @@ mod tests {
         );
         assert_eq!(guard.values.len(), 5);
         assert_eq!(guard.values[0], Value::String("key-1".into()));
-        assert_eq!(guard.values[1], Value::String(INVOICE_PAYMENT_VERSION_STEP.into()));
+        assert_eq!(
+            guard.values[1],
+            Value::String(INVOICE_PAYMENT_VERSION_STEP.into())
+        );
     }
 
     async fn setup(pool: &DatabasePool) {
@@ -432,7 +441,12 @@ mod tests {
             assert_eq!(guard.guards[1].values.len(), 5);
             for planned in &guard.guards {
                 execute_guard(&mut tx, planned).await;
-                assert_eq!(assertion_ok(&mut tx, "guard-key-1", planned.step).await, 1, "{}", planned.step);
+                assert_eq!(
+                    assertion_ok(&mut tx, "guard-key-1", planned.step).await,
+                    1,
+                    "{}",
+                    planned.step
+                );
             }
 
             tx.rollback().await.unwrap();

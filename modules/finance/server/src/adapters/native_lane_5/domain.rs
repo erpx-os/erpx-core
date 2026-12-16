@@ -47,7 +47,8 @@ pub const SALES_RECEIPTS_SQL: &str = "SELECT p.id, r.id receipt_id,COALESCE(r.do
 /// Byte-identical heads of the four retired record-supplement statements.
 pub const RF_PARTY_SQL: &str = "SELECT * FROM finance_parties WHERE id=? AND company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL";
 pub const RF_ACCOUNT_SQL: &str = "SELECT a.*,c.base_currency FROM finance_accounts a JOIN finance_charts c ON c.id=a.chart_id WHERE a.id=? AND a.company_id=?";
-pub const RF_PERIOD_SQL: &str = "SELECT start_date,end_date FROM finance_periods WHERE id=? AND company_id=?";
+pub const RF_PERIOD_SQL: &str =
+    "SELECT start_date,end_date FROM finance_periods WHERE id=? AND company_id=?";
 pub const RF_ROWS_SQL: &str = "SELECT l.*,j.id journal_id,j.journal_number,j.entry_date,j.currency,j.status FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE l.account_id=? AND j.company_id=? AND j.chart_id=? AND j.status IN ('posted','reversed') AND (?='0' OR NOT (j.source_type='fiscal_close' OR (j.source_type='book_projection' AND EXISTS (SELECT 1 FROM finance_journals fiscal_origin WHERE fiscal_origin.id=j.source_id AND fiscal_origin.company_id=j.company_id AND fiscal_origin.source_type='fiscal_close')))) AND (?::text IS NULL OR j.entry_date>=?) AND (?::text IS NULL OR j.entry_date<=?) ORDER BY j.entry_date DESC,j.id,l.ordinal LIMIT 31 OFFSET ?";
 
 /// Default `listPageSize(undefined)` from the work-projection cursor contract.
@@ -267,7 +268,11 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
             if !matches!(request.value.as_deref(), Some("0") | Some("1")) {
                 return Err(invalid());
             }
-            if request.chart_id.as_deref().is_some_and(|id| id.is_empty() || id.len() > 200) {
+            if request
+                .chart_id
+                .as_deref()
+                .is_some_and(|id| id.is_empty() || id.len() > 200)
+            {
                 return Err(invalid());
             }
             for bound in [
@@ -280,7 +285,10 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
                     return Err(invalid());
                 }
             }
-            if request.offset.is_none_or(|offset| offset < 0 || offset > 1_000_000) {
+            if request
+                .offset
+                .is_none_or(|offset| offset < 0 || offset > 1_000_000)
+            {
                 return Err(invalid());
             }
         }
@@ -344,9 +352,11 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
     {
         return Err(invalid());
     }
-    if request.queue.as_deref().is_some_and(|queue| {
-        !matches!(queue, "awaiting" | "overdue" | "received")
-    }) {
+    if request
+        .queue
+        .as_deref()
+        .is_some_and(|queue| !matches!(queue, "awaiting" | "overdue" | "received"))
+    {
         return Err(invalid());
     }
     if request
@@ -436,7 +446,12 @@ pub fn scope_hash(company: &str, branch: &str, search: &str, status: &str) -> St
     hash(&raw)
 }
 
-pub fn encode_cursor(key: &str, id: &str, reverse: bool, scope: &str) -> Result<String, BusinessError> {
+pub fn encode_cursor(
+    key: &str,
+    id: &str,
+    reverse: bool,
+    scope: &str,
+) -> Result<String, BusinessError> {
     if key.is_empty() || id.is_empty() || key.len() > 4096 || id.len() > 4096 {
         return Err(invalid_cursor());
     }
@@ -473,7 +488,7 @@ pub fn decode_cursor(raw: Option<&str>, scope: &str) -> Result<Option<Cursor>, B
 /// Public accessors so the SQL/result oracle tests can exercise the cursor
 /// contract without reaching into private fields.
 pub mod cursor {
-    pub use super::{decode_cursor, encode_cursor, scope_hash, Cursor};
+    pub use super::{Cursor, decode_cursor, encode_cursor, scope_hash};
 }
 
 #[cfg(test)]
@@ -534,11 +549,31 @@ mod tests {
     #[test]
     fn native_lane_5_sql_oracles_are_byte_identical() {
         let oracle = [
-            ("pricingCustomers", PRICING_CUSTOMERS_SQL, "e1476d8f12e47f331c5ce8dfe50ce29cc4552657d4975c4d3f23c6fbd0481df6"),
-            ("pricingCustomerValid", PRICING_CUSTOMER_VALID_SQL, "04bbf6a2022aaf69a2d88424e831430d6308263d9b56890fda9942a0f206d391"),
-            ("customerProfile", CUSTOMER_PROFILE_SQL, "cdde093d36fa76d24922ecac74dc6e2a6993aba8d42c72b7b30b9c71dbffff78"),
-            ("customerDirectory", CUSTOMER_DIRECTORY_SQL, "047b48e0be125e3704d0990121ade0773b4aff840d83e1fb830a86733e9732a0"),
-            ("noteCustomer", NOTE_CUSTOMER_SQL, "b7d66bcfdf8b5941db80ff2509a369f2d9d644ca0b3a98d0387cb77a527451c0"),
+            (
+                "pricingCustomers",
+                PRICING_CUSTOMERS_SQL,
+                "e1476d8f12e47f331c5ce8dfe50ce29cc4552657d4975c4d3f23c6fbd0481df6",
+            ),
+            (
+                "pricingCustomerValid",
+                PRICING_CUSTOMER_VALID_SQL,
+                "04bbf6a2022aaf69a2d88424e831430d6308263d9b56890fda9942a0f206d391",
+            ),
+            (
+                "customerProfile",
+                CUSTOMER_PROFILE_SQL,
+                "cdde093d36fa76d24922ecac74dc6e2a6993aba8d42c72b7b30b9c71dbffff78",
+            ),
+            (
+                "customerDirectory",
+                CUSTOMER_DIRECTORY_SQL,
+                "047b48e0be125e3704d0990121ade0773b4aff840d83e1fb830a86733e9732a0",
+            ),
+            (
+                "noteCustomer",
+                NOTE_CUSTOMER_SQL,
+                "b7d66bcfdf8b5941db80ff2509a369f2d9d644ca0b3a98d0387cb77a527451c0",
+            ),
         ];
         for (kind, sql, expected) in oracle {
             assert!(sql.starts_with("SELECT "), "{kind}");
@@ -605,10 +640,26 @@ mod tests {
     #[test]
     fn native_lane_5_record_facts_sql_oracles_are_byte_identical() {
         let oracle = [
-            ("recordFactsParty", RF_PARTY_SQL, "79689b31d9cfbff8f1bda82066aac43ad5bb25e894c5409433976e4e8c62a797"),
-            ("recordFactsAccount", RF_ACCOUNT_SQL, "96f24f09d9e1b31101e112a94f6c4e4fa53df19c6e2d7463aecdc7c9e64ee6ee"),
-            ("recordFactsPeriod", RF_PERIOD_SQL, "d447a713437d5c3dc293c50cdb1835d31131b3b3c1f2f181d36e3d1b0bbece3b"),
-            ("recordFactsRows", RF_ROWS_SQL, "cb40a97c5a78297b84e46acb663e5a0687dd09c99b63fed75e47439f05c1cefc"),
+            (
+                "recordFactsParty",
+                RF_PARTY_SQL,
+                "79689b31d9cfbff8f1bda82066aac43ad5bb25e894c5409433976e4e8c62a797",
+            ),
+            (
+                "recordFactsAccount",
+                RF_ACCOUNT_SQL,
+                "96f24f09d9e1b31101e112a94f6c4e4fa53df19c6e2d7463aecdc7c9e64ee6ee",
+            ),
+            (
+                "recordFactsPeriod",
+                RF_PERIOD_SQL,
+                "d447a713437d5c3dc293c50cdb1835d31131b3b3c1f2f181d36e3d1b0bbece3b",
+            ),
+            (
+                "recordFactsRows",
+                RF_ROWS_SQL,
+                "cb40a97c5a78297b84e46acb663e5a0687dd09c99b63fed75e47439f05c1cefc",
+            ),
         ];
         for (kind, sql, expected) in oracle {
             assert!(sql.starts_with("SELECT "), "{kind}");
@@ -644,7 +695,10 @@ mod tests {
         r.queue = Some("overdue".into());
         assert!(validate_sales_list(&r).is_ok());
         r.branch_id = Some(String::new());
-        assert!(validate_sales_list(&r).is_err(), "empty branch must not widen scope");
+        assert!(
+            validate_sales_list(&r).is_err(),
+            "empty branch must not widen scope"
+        );
         r.branch_id = Some("branch 1".into());
         assert!(validate_sales_list(&r).is_err());
         r = sales(SW_KIND_INVOICES);

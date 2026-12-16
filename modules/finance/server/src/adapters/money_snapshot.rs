@@ -1018,10 +1018,12 @@ mod tests {
     /// dated (not a fallback), and no rows resolve to no rate.
     #[test]
     fn rate_selection_on_the_effective_date_is_dated_and_empty_selects_none() {
-        assert!(MoneyRateSelector::new()
-            .unwrap()
-            .select("THB", "2026-07-15")
-            .is_none());
+        assert!(
+            MoneyRateSelector::new()
+                .unwrap()
+                .select("THB", "2026-07-15")
+                .is_none()
+        );
         let mut selector = MoneyRateSelector::new().unwrap();
         selector.observe(candidate("boundary", "2026-07-15", "35", 10), "2026-07-15");
         let selected = selector.select("THB", "2026-07-15").unwrap();

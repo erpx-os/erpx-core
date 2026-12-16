@@ -6,9 +6,8 @@ pub use crate::adapters::company_money_read::{
     money_currency_views,
 };
 pub use crate::domain::company_money::{
-    ConversionInput, ConversionQuote, CurrencyScaleInput, CurrencyView, ManualRateInput,
-    MoneyContext, PreferenceInput, PreferenceResult, ScaleResult, money_preference_fingerprint,
-    money_preference_record_id, money_rate_fingerprint, money_scale_fingerprint,
-    money_scale_record_id, quote_money_conversion, MONEY_PREFERENCE_OPERATION,
-    MONEY_RATE_OPERATION, MONEY_SCALE_OPERATION,
+    ConversionInput, ConversionQuote, CurrencyScaleInput, CurrencyView, MONEY_PREFERENCE_OPERATION,
+    MONEY_RATE_OPERATION, MONEY_SCALE_OPERATION, ManualRateInput, MoneyContext, PreferenceInput,
+    PreferenceResult, ScaleResult, money_preference_fingerprint, money_preference_record_id,
+    money_rate_fingerprint, money_scale_fingerprint, money_scale_record_id, quote_money_conversion,
 };

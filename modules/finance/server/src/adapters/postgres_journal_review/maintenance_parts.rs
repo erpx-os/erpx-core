@@ -143,7 +143,9 @@ async fn capture(
         company_id: actor.company_id.clone(),
         journal_id: RecordId::new(&source.journal.id)?,
         consumption_id: RecordId::new(consumption)?,
-        creator_user_id: erpx_platform_shared_server::public::UserId::new(&source.journal.created_by)?,
+        creator_user_id: erpx_platform_shared_server::public::UserId::new(
+            &source.journal.created_by,
+        )?,
         currency: source.journal.currency,
         debit_total: debit.to_string(),
         credit_total: credit.to_string(),

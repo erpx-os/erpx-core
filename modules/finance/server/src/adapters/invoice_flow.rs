@@ -68,8 +68,7 @@ pub struct WorkflowInvoiceRecord {
 }
 
 fn plan_sql(kind: &str) -> String {
-    let statement =
-        read_statement(kind).expect("invoice flow read statement must be registered");
+    let statement = read_statement(kind).expect("invoice flow read statement must be registered");
     assert_eq!(
         statement.sql.matches('?').count(),
         statement.bind_count,
@@ -119,15 +118,14 @@ pub async fn require_invoice_flow_read(
     company_id: &str,
     id: &str,
 ) -> TxResult<()> {
-    let source_type: Option<String> =
-        sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(plan_sql(
-            RD_DOCUMENT_SOURCE_TYPE,
-        )))
-        .bind(id)
-        .bind(company_id)
-        .fetch_optional(&mut *connection)
-        .await?
-        .flatten();
+    let source_type: Option<String> = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(
+        plan_sql(RD_DOCUMENT_SOURCE_TYPE),
+    ))
+    .bind(id)
+    .bind(company_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .flatten();
     if source_type.as_deref() == Some("field_service") {
         return Err(BusinessError::new(
             FailureKind::Unavailable,
@@ -147,14 +145,16 @@ pub async fn read_workflow_journal_posted_by(
     company_id: &str,
     journal_id: &str,
 ) -> TxResult<Option<String>> {
-    Ok(sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(plan_sql(
-        FINANCE_RD_WORKFLOW_JOURNAL_POSTED_BY,
-    )))
-    .bind(journal_id)
-    .bind(company_id)
-    .fetch_optional(&mut *connection)
-    .await?
-    .flatten())
+    Ok(
+        sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(plan_sql(
+            FINANCE_RD_WORKFLOW_JOURNAL_POSTED_BY,
+        )))
+        .bind(journal_id)
+        .bind(company_id)
+        .fetch_optional(&mut *connection)
+        .await?
+        .flatten(),
+    )
 }
 
 /// Retained `readWorkflowJournals(companyId)`: every non-native
@@ -339,11 +339,10 @@ mod tests {
             );
 
             // Invoice record projection.
-            let record =
-                read_workflow_invoice_record(&mut transaction, "company", "invoice-sales")
-                    .await
-                    .unwrap()
-                    .expect("sales invoice");
+            let record = read_workflow_invoice_record(&mut transaction, "company", "invoice-sales")
+                .await
+                .unwrap()
+                .expect("sales invoice");
             assert_eq!(record.kind, "receivable");
             assert_eq!(record.journal_id, "journal-manual");
             assert_eq!(record.source_type, "commerce_order");

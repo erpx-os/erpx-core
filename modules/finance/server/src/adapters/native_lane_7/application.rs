@@ -5,7 +5,7 @@
 //! SQL and no caller predicate.
 
 use crate::adapters::native_lane_7::domain::{
-    bound_limit, invoice_list_wire, invalid_request, valid_company_id,
+    bound_limit, invalid_request, invoice_list_wire, valid_company_id,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -16,11 +16,7 @@ pub type InvoiceListFuture<'a> =
 
 /// Owner read port implemented by the Postgres adapter only.
 pub trait InvoiceListRead: Send + Sync {
-    fn invoice_list<'a>(
-        &'a self,
-        company_id: &'a str,
-        limit: i64,
-    ) -> InvoiceListFuture<'a>;
+    fn invoice_list<'a>(&'a self, company_id: &'a str, limit: i64) -> InvoiceListFuture<'a>;
 }
 
 /// Validate, read and project the complete invoice list for one Company.
@@ -43,11 +39,7 @@ mod tests {
     struct FakeReader;
 
     impl InvoiceListRead for FakeReader {
-        fn invoice_list<'a>(
-            &'a self,
-            _company_id: &'a str,
-            _limit: i64,
-        ) -> InvoiceListFuture<'a> {
+        fn invoice_list<'a>(&'a self, _company_id: &'a str, _limit: i64) -> InvoiceListFuture<'a> {
             Box::pin(async {
                 Ok(vec![serde_json::json!({
                     "id": "i1",

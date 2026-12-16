@@ -6,9 +6,7 @@
 //! owner's explicit error envelope so the TypeScript client fails closed.
 
 use crate::adapters::native_lane_2::{
-    application::{
-        InvoiceReadQuery, OverviewCountsQuery, load, load_aging, load_page,
-    },
+    application::{InvoiceReadQuery, OverviewCountsQuery, load, load_aging, load_page},
     domain::{
         AgingRequest, InvoicePageRequest, configuration_invalid, invalid_request, missing,
         unavailable, valid_company_id, valid_slug,
@@ -126,7 +124,8 @@ fn state_for_readers(
 ) -> Result<Arc<LaneState>, BusinessError> {
     let targets: Vec<LaneTarget> = overview.iter().map(|(target, _)| target.clone()).collect();
     validate_targets(&targets)?;
-    let mut overview_map: BTreeMap<(String, String), Arc<dyn OverviewCountsQuery>> = BTreeMap::new();
+    let mut overview_map: BTreeMap<(String, String), Arc<dyn OverviewCountsQuery>> =
+        BTreeMap::new();
     for (target, reader) in overview {
         overview_map.insert((target.host, target.holding_slug), reader);
     }
@@ -134,7 +133,10 @@ fn state_for_readers(
     for (target, reader) in invoices {
         invoice_map.insert((target.host, target.holding_slug), reader);
     }
-    Ok(Arc::new(LaneState { overview: overview_map, invoices: invoice_map }))
+    Ok(Arc::new(LaneState {
+        overview: overview_map,
+        invoices: invoice_map,
+    }))
 }
 
 fn mounted(state: Arc<LaneState>) -> Router {
@@ -176,8 +178,15 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
     let overview: Arc<dyn OverviewCountsQuery> = Arc::new(PgOverviewCountsQuery::new(pool.clone()));
     let invoices: Arc<dyn InvoiceReadQuery> = Arc::new(PgInvoiceReadQuery::new(pool));
     let state = state_for_readers(
-        targets.iter().cloned().map(|target| (target, overview.clone())).collect(),
-        targets.into_iter().map(|target| (target, invoices.clone())).collect(),
+        targets
+            .iter()
+            .cloned()
+            .map(|target| (target, overview.clone()))
+            .collect(),
+        targets
+            .into_iter()
+            .map(|target| (target, invoices.clone()))
+            .collect(),
     )?;
     Ok(mounted(state))
 }
@@ -325,16 +334,25 @@ mod tests {
         let b: Arc<dyn OverviewCountsQuery> = Arc::new(FixedCounts(22));
         assert!(!Arc::ptr_eq(&a, &b));
 
-        let state = state_for_readers(vec![
-            (
-                LaneTarget { host: "a.example.com".into(), holding_slug: "acme".into() },
-                a.clone(),
-            ),
-            (
-                LaneTarget { host: "b.example.com".into(), holding_slug: "northstar".into() },
-                b.clone(),
-            ),
-        ], Vec::new())
+        let state = state_for_readers(
+            vec![
+                (
+                    LaneTarget {
+                        host: "a.example.com".into(),
+                        holding_slug: "acme".into(),
+                    },
+                    a.clone(),
+                ),
+                (
+                    LaneTarget {
+                        host: "b.example.com".into(),
+                        holding_slug: "northstar".into(),
+                    },
+                    b.clone(),
+                ),
+            ],
+            Vec::new(),
+        )
         .expect("two-target state");
 
         let from_a = body_json(get(state.clone(), "a.example.com", "acme").await).await;
@@ -351,8 +369,14 @@ mod tests {
         let shared = router_with_reader(
             a,
             vec![
-                LaneTarget { host: "a.example.com".into(), holding_slug: "acme".into() },
-                LaneTarget { host: "b.example.com".into(), holding_slug: "northstar".into() },
+                LaneTarget {
+                    host: "a.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                LaneTarget {
+                    host: "b.example.com".into(),
+                    holding_slug: "northstar".into(),
+                },
             ],
         );
         assert!(shared.is_ok());
@@ -372,18 +396,16 @@ mod tests {
                     return Err(unavailable());
                 }
                 Ok(InvoicePageWire {
-                    items: vec![serde_json::json!({"id": format!("i-{n}"), "page_key": "2026-01-01:INV"})],
+                    items: vec![
+                        serde_json::json!({"id": format!("i-{n}"), "page_key": "2026-01-01:INV"}),
+                    ],
                     next_cursor: None,
                     previous_cursor: None,
                     has_more: false,
                 })
             })
         }
-        fn aging<'a>(
-            &'a self,
-            company_id: &'a str,
-            _request: &'a AgingRequest,
-        ) -> AgingFuture<'a> {
+        fn aging<'a>(&'a self, company_id: &'a str, _request: &'a AgingRequest) -> AgingFuture<'a> {
             let n = self.0;
             let company_id = company_id.to_owned();
             Box::pin(async move {
@@ -415,12 +437,36 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &b));
         let state = state_for_readers(
             vec![
-                (LaneTarget { host: "a.example.com".into(), holding_slug: "acme".into() }, Arc::new(FixedCounts(0)) as Arc<dyn OverviewCountsQuery>),
-                (LaneTarget { host: "b.example.com".into(), holding_slug: "northstar".into() }, Arc::new(FixedCounts(0)) as Arc<dyn OverviewCountsQuery>),
+                (
+                    LaneTarget {
+                        host: "a.example.com".into(),
+                        holding_slug: "acme".into(),
+                    },
+                    Arc::new(FixedCounts(0)) as Arc<dyn OverviewCountsQuery>,
+                ),
+                (
+                    LaneTarget {
+                        host: "b.example.com".into(),
+                        holding_slug: "northstar".into(),
+                    },
+                    Arc::new(FixedCounts(0)) as Arc<dyn OverviewCountsQuery>,
+                ),
             ],
             vec![
-                (LaneTarget { host: "a.example.com".into(), holding_slug: "acme".into() }, a),
-                (LaneTarget { host: "b.example.com".into(), holding_slug: "northstar".into() }, b),
+                (
+                    LaneTarget {
+                        host: "a.example.com".into(),
+                        holding_slug: "acme".into(),
+                    },
+                    a,
+                ),
+                (
+                    LaneTarget {
+                        host: "b.example.com".into(),
+                        holding_slug: "northstar".into(),
+                    },
+                    b,
+                ),
             ],
         )
         .expect("invoice state");
@@ -447,7 +493,11 @@ mod tests {
             aging(
                 State(state),
                 Path("northstar".into()),
-                Query(AgingRequest { kind: "receivable".into(), as_of: "2026-02-01".into(), chart_id: None }),
+                Query(AgingRequest {
+                    kind: "receivable".into(),
+                    as_of: "2026-02-01".into(),
+                    chart_id: None,
+                }),
                 headers_b,
             )
             .await,
@@ -476,11 +526,23 @@ mod tests {
         // A pool is not needed to reject invalid configuration.
         let invalid = [
             vec![],
-            vec![LaneTarget { host: "h".into(), holding_slug: "A".into() }],
-            vec![LaneTarget { host: "".into(), holding_slug: "a".into() }],
+            vec![LaneTarget {
+                host: "h".into(),
+                holding_slug: "A".into(),
+            }],
+            vec![LaneTarget {
+                host: "".into(),
+                holding_slug: "a".into(),
+            }],
             vec![
-                LaneTarget { host: "h".into(), holding_slug: "a".into() },
-                LaneTarget { host: "h".into(), holding_slug: "a".into() },
+                LaneTarget {
+                    host: "h".into(),
+                    holding_slug: "a".into(),
+                },
+                LaneTarget {
+                    host: "h".into(),
+                    holding_slug: "a".into(),
+                },
             ],
         ];
         for targets in invalid {
@@ -497,12 +559,21 @@ mod tests {
 
     #[test]
     fn maps_all_failure_kinds_to_the_owner_statuses() {
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(status(FailureKind::Unauthenticated), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(FailureKind::Unauthenticated),
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(status(FailureKind::Forbidden), StatusCode::FORBIDDEN);
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
         assert_eq!(status(FailureKind::Conflict), StatusCode::CONFLICT);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]

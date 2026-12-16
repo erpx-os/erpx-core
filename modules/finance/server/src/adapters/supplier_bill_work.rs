@@ -203,7 +203,8 @@ fn invalid_actor() -> BusinessError {
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && id.bytes()
+        && id
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
@@ -219,9 +220,7 @@ fn valid_date(value: &str) -> bool {
         }
         part.parse::<u32>().ok()
     };
-    let (Some(year), Some(month), Some(day)) =
-        (digits(0, 4), digits(5, 7), digits(8, 10))
-    else {
+    let (Some(year), Some(month), Some(day)) = (digits(0, 4), digits(5, 7), digits(8, 10)) else {
         return false;
     };
     if month < 1 || month > 12 || day < 1 {
@@ -338,7 +337,11 @@ pub fn supplier_bill_work_item(
             },
         )
     };
-    let action_kind = if review && can_act { "approval" } else { "work" };
+    let action_kind = if review && can_act {
+        "approval"
+    } else {
+        "work"
+    };
     let relationships = vec![if can_act { "assigned" } else { "team" }];
     // Retained adapter post-map: a drained settle-existing axis closes
     // actionability without rewriting actionKind or relationships.
@@ -496,11 +499,10 @@ pub async fn read_supplier_bill_work_rows(
                 .await?;
             row.eligible_reviewers = Some(eligible.unwrap_or(0));
         } else if row.status == "returned" {
-            let latest: Option<(String, String)> =
-                sqlx::query_as(sqlx::AssertSqlSafe(LATEST_SQL))
-                    .bind(&row.fulfillment_id)
-                    .fetch_optional(&mut *connection)
-                    .await?;
+            let latest: Option<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(LATEST_SQL))
+                .bind(&row.fulfillment_id)
+                .fetch_optional(&mut *connection)
+                .await?;
             if let Some((id, status)) = latest {
                 row.latest_bill_id = Some(id);
                 row.latest_bill_status = Some(status);
@@ -582,7 +584,10 @@ mod tests {
         assert_eq!(item.due_at, 1_794_268_800_000);
         assert_eq!(item.blocker, None);
         assert_eq!(item.responsible_queue, "Independent Finance reviewer");
-        assert_eq!(item.next_action, "Review invoice and purchase price variance");
+        assert_eq!(
+            item.next_action,
+            "Review invoice and purchase price variance"
+        );
         assert_eq!(item.relationships, ["assigned"]);
     }
 
@@ -626,15 +631,27 @@ mod tests {
         // Alias membership is the retained same-person rule.
         let mut aliased = actor();
         aliased.person_user_ids = vec!["creator-a".into()];
-        assert!(!supplier_bill_work_item(&review, &aliased, None).unwrap().can_act);
+        assert!(
+            !supplier_bill_work_item(&review, &aliased, None)
+                .unwrap()
+                .can_act
+        );
 
         let mut preparer = actor();
         preparer.has_finance_approve = false;
-        assert!(!supplier_bill_work_item(&review, &preparer, None).unwrap().can_act);
+        assert!(
+            !supplier_bill_work_item(&review, &preparer, None)
+                .unwrap()
+                .can_act
+        );
 
         let mut readonly = actor();
         readonly.has_finance_write = false;
-        assert!(!supplier_bill_work_item(&review, &readonly, None).unwrap().can_act);
+        assert!(
+            !supplier_bill_work_item(&review, &readonly, None)
+                .unwrap()
+                .can_act
+        );
     }
 
     #[test]
@@ -725,7 +742,11 @@ mod tests {
 
         let mut admitted = row("review");
         admitted.purchase_settle_existing = Some(true);
-        assert!(supplier_bill_work_item(&admitted, &actor(), None).unwrap().can_act);
+        assert!(
+            supplier_bill_work_item(&admitted, &actor(), None)
+                .unwrap()
+                .can_act
+        );
     }
 
     #[test]

@@ -13,33 +13,21 @@ use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
 
-pub const TS_ACCOUNTS_SQL: &str =
-    "SELECT id,name,code,chart_id,category FROM finance_accounts WHERE company_id=? AND status='active' AND currency='THB' ORDER BY code";
-pub const TS_CHARTS_SQL: &str =
-    "SELECT id,name FROM finance_charts WHERE company_id=? AND base_currency='THB' AND status='active'";
-pub const TS_PARTIES_SQL: &str =
-    "SELECT id,name FROM finance_parties WHERE company_id=? AND kind='customer' AND status='active' AND currency='THB' AND person_id IS NULL";
+pub const TS_ACCOUNTS_SQL: &str = "SELECT id,name,code,chart_id,category FROM finance_accounts WHERE company_id=? AND status='active' AND currency='THB' ORDER BY code";
+pub const TS_CHARTS_SQL: &str = "SELECT id,name FROM finance_charts WHERE company_id=? AND base_currency='THB' AND status='active'";
+pub const TS_PARTIES_SQL: &str = "SELECT id,name FROM finance_parties WHERE company_id=? AND kind='customer' AND status='active' AND currency='THB' AND person_id IS NULL";
 
-pub const PG_ACCOUNTS_SQL: &str =
-    "SELECT id,name,code,chart_id,category FROM finance_accounts WHERE company_id=$1 AND status='active' AND currency='THB' ORDER BY code";
-pub const PG_CHARTS_SQL: &str =
-    "SELECT id,name FROM finance_charts WHERE company_id=$1 AND base_currency='THB' AND status='active'";
-pub const PG_PARTIES_SQL: &str =
-    "SELECT id,name FROM finance_parties WHERE company_id=$1 AND kind='customer' AND status='active' AND currency='THB' AND person_id IS NULL";
+pub const PG_ACCOUNTS_SQL: &str = "SELECT id,name,code,chart_id,category FROM finance_accounts WHERE company_id=$1 AND status='active' AND currency='THB' ORDER BY code";
+pub const PG_CHARTS_SQL: &str = "SELECT id,name FROM finance_charts WHERE company_id=$1 AND base_currency='THB' AND status='active'";
+pub const PG_PARTIES_SQL: &str = "SELECT id,name FROM finance_parties WHERE company_id=$1 AND kind='customer' AND status='active' AND currency='THB' AND person_id IS NULL";
 
-pub const TS_CHART_ACTIVE_SQL: &str =
-    "SELECT id FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency=?";
-pub const TS_ACCOUNT_LIABILITY_SQL: &str =
-    "SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND currency=? AND category='liability' AND status='active'";
-pub const TS_PARTY_CUSTOMER_SQL: &str =
-    "SELECT 1 FROM finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active' AND currency=? AND person_id IS NULL";
+pub const TS_CHART_ACTIVE_SQL: &str = "SELECT id FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency=?";
+pub const TS_ACCOUNT_LIABILITY_SQL: &str = "SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND currency=? AND category='liability' AND status='active'";
+pub const TS_PARTY_CUSTOMER_SQL: &str = "SELECT 1 FROM finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active' AND currency=? AND person_id IS NULL";
 
-pub const PG_CHART_ACTIVE_SQL: &str =
-    "SELECT id FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' AND base_currency=$3";
-pub const PG_ACCOUNT_LIABILITY_SQL: &str =
-    "SELECT id FROM finance_accounts WHERE id=$1 AND company_id=$2 AND chart_id=$3 AND currency=$4 AND category='liability' AND status='active'";
-pub const PG_PARTY_CUSTOMER_SQL: &str =
-    "SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2 AND kind='customer' AND status='active' AND currency=$3 AND person_id IS NULL";
+pub const PG_CHART_ACTIVE_SQL: &str = "SELECT id FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' AND base_currency=$3";
+pub const PG_ACCOUNT_LIABILITY_SQL: &str = "SELECT id FROM finance_accounts WHERE id=$1 AND company_id=$2 AND chart_id=$3 AND currency=$4 AND category='liability' AND status='active'";
+pub const PG_PARTY_CUSTOMER_SQL: &str = "SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2 AND kind='customer' AND status='active' AND currency=$3 AND person_id IS NULL";
 
 /// The owner reader. It never sees a caller-supplied statement; each registered
 /// kind resolves to exactly one constant above.
@@ -91,27 +79,21 @@ impl FinanceReferenceRead for PgFinanceReferenceRead {
         let company = company.to_owned();
         Box::pin(async move {
             let rows = match kind {
-                ReferenceKind::Accounts => {
-                    sqlx::query(PG_ACCOUNTS_SQL)
-                        .bind(company.as_str())
-                        .fetch_all(pool.raw())
-                        .await
-                        .map_err(|_| unavailable())?
-                }
-                ReferenceKind::Charts => {
-                    sqlx::query(PG_CHARTS_SQL)
-                        .bind(company.as_str())
-                        .fetch_all(pool.raw())
-                        .await
-                        .map_err(|_| unavailable())?
-                }
-                ReferenceKind::Parties => {
-                    sqlx::query(PG_PARTIES_SQL)
-                        .bind(company.as_str())
-                        .fetch_all(pool.raw())
-                        .await
-                        .map_err(|_| unavailable())?
-                }
+                ReferenceKind::Accounts => sqlx::query(PG_ACCOUNTS_SQL)
+                    .bind(company.as_str())
+                    .fetch_all(pool.raw())
+                    .await
+                    .map_err(|_| unavailable())?,
+                ReferenceKind::Charts => sqlx::query(PG_CHARTS_SQL)
+                    .bind(company.as_str())
+                    .fetch_all(pool.raw())
+                    .await
+                    .map_err(|_| unavailable())?,
+                ReferenceKind::Parties => sqlx::query(PG_PARTIES_SQL)
+                    .bind(company.as_str())
+                    .fetch_all(pool.raw())
+                    .await
+                    .map_err(|_| unavailable())?,
             };
             let project = match kind {
                 ReferenceKind::Accounts => accounts_row,
@@ -266,9 +248,18 @@ mod tests {
             assert!(!ts.contains("FOR SHARE"));
         }
         let expected = [
-            (GuardKind::ChartActive, "e0d6087cb00a7d070006fbe0e3d60af1a171f69dc789c3377a6769f2b204f50e"),
-            (GuardKind::AccountLiability, "58f166cb8e98ac1f60a648e149316ea01e6910645b3af0e4cd80f33bb5c6a061"),
-            (GuardKind::PartyCustomer, "7d208210d860c9156ed05c89e3ff05384688efddfece5419eb0cb54ca93e046e"),
+            (
+                GuardKind::ChartActive,
+                "e0d6087cb00a7d070006fbe0e3d60af1a171f69dc789c3377a6769f2b204f50e",
+            ),
+            (
+                GuardKind::AccountLiability,
+                "58f166cb8e98ac1f60a648e149316ea01e6910645b3af0e4cd80f33bb5c6a061",
+            ),
+            (
+                GuardKind::PartyCustomer,
+                "7d208210d860c9156ed05c89e3ff05384688efddfece5419eb0cb54ca93e046e",
+            ),
         ];
         for (kind, digest) in expected {
             assert_eq!(sha256(rendered_guard_sql(kind)), digest, "{kind:?}");
@@ -303,7 +294,8 @@ mod tests {
             chart_id: Some("chart-1".to_owned()),
             category: Some("asset".to_owned()),
         };
-        let result = json!([super::super::domain::project(ReferenceKind::Accounts, &row).unwrap()]).to_string();
+        let result = json!([super::super::domain::project(ReferenceKind::Accounts, &row).unwrap()])
+            .to_string();
         assert_eq!(
             sha256(&result),
             "603f1efb79efc13158e69910dba1850f76377aafec03ee83b5fc8808be23fa13"

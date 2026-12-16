@@ -4,15 +4,15 @@
 //! statement filtered by journal id alone.
 
 use super::application::{DocPreviewFuture, DocPreviewReader};
+#[cfg(test)]
+use super::domain::DocPreviewKind;
 use super::domain::{PreviewAccountRow, PreviewJournalLineRow, PreviewStockConfigurationRow};
 use crate::adapters::native_lane_1::domain::CompanyScope;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use sqlx::Row;
-#[cfg(test)]
-use super::domain::DocPreviewKind;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
+use sqlx::Row;
 
 pub const SQL_DOC_ACCOUNTS: &str =
     "SELECT id,code,name,status FROM finance_accounts WHERE company_id=?";

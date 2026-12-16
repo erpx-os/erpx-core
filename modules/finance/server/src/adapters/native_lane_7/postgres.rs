@@ -27,11 +27,7 @@ impl PgInvoiceListRead {
 }
 
 impl InvoiceListRead for PgInvoiceListRead {
-    fn invoice_list<'a>(
-        &'a self,
-        company_id: &'a str,
-        limit: i64,
-    ) -> InvoiceListFuture<'a> {
+    fn invoice_list<'a>(&'a self, company_id: &'a str, limit: i64) -> InvoiceListFuture<'a> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let company_id = company_id.to_owned();
         Box::pin(async move {
@@ -69,9 +65,10 @@ mod tests {
 
     #[test]
     fn native_lane_7_owner_statement_keeps_the_retired_head() {
-        assert!(PG_INVOICE_LIST_SQL.contains(
-            "FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id"
-        ));
+        assert!(
+            PG_INVOICE_LIST_SQL
+                .contains("FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id")
+        );
         assert!(PG_INVOICE_LIST_SQL.contains("i.company_id=$1"));
         assert!(PG_INVOICE_LIST_SQL.ends_with("LIMIT $2) listed"));
         assert_eq!(TS_INVOICE_LIST_SQL.matches('?').count(), 2);

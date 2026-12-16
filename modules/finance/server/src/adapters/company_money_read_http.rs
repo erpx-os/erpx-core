@@ -41,11 +41,7 @@ pub struct CompanyMoneyScaleResponse {
 /// mints a Company and never accepts caller SQL.
 pub trait CompanyMoneyHttpBackend: Send + Sync {
     fn rates<'a>(&'a self, company_id: &'a str) -> CompanyMoneyRatesFuture<'a>;
-    fn scale<'a>(
-        &'a self,
-        company_id: &'a str,
-        currency: &'a str,
-    ) -> CompanyMoneyScaleFuture<'a>;
+    fn scale<'a>(&'a self, company_id: &'a str, currency: &'a str) -> CompanyMoneyScaleFuture<'a>;
 }
 
 fn to_business(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -193,9 +189,7 @@ async fn rates(
     request: Request,
 ) -> Response {
     let result = async move {
-        if !valid_identifier(&company_id)
-            || !matches!(request.uri().query(), None | Some(""))
-        {
+        if !valid_identifier(&company_id) || !matches!(request.uri().query(), None | Some("")) {
             return Err(invalid());
         }
         let rows = state.backend.rates(&company_id).await?;
@@ -297,8 +291,7 @@ mod tests {
         (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
-    const INVALID_BODY: &str =
-        r#"{"error":{"code":"COMPANY_MONEY_READ_INVALID","message":"Use a bounded Company and ISO 4217 currency."}}"#;
+    const INVALID_BODY: &str = r#"{"error":{"code":"COMPANY_MONEY_READ_INVALID","message":"Use a bounded Company and ISO 4217 currency."}}"#;
 
     fn sample_rate() -> ManualRate {
         ManualRate {
@@ -355,9 +348,18 @@ mod tests {
         assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"data":[]}"#));
 
         for (company_id, uri) in [
-            ("co-1", "/api/v1/companies/co-1/finance/company-money/rates?bogus=1"),
-            ("co/1", "/api/v1/companies/co%2F1/finance/company-money/rates"),
-            ("co\u{1}", "/api/v1/companies/co-1/finance/company-money/rates"),
+            (
+                "co-1",
+                "/api/v1/companies/co-1/finance/company-money/rates?bogus=1",
+            ),
+            (
+                "co/1",
+                "/api/v1/companies/co%2F1/finance/company-money/rates",
+            ),
+            (
+                "co\u{1}",
+                "/api/v1/companies/co-1/finance/company-money/rates",
+            ),
         ] {
             let (status, _headers, body) = body_text(
                 rates(
@@ -372,7 +374,11 @@ mod tests {
                 .await,
             )
             .await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{company_id} {uri}");
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{company_id} {uri}"
+            );
             assert_eq!(body, INVALID_BODY);
         }
     }
@@ -388,9 +394,7 @@ mod tests {
                         error: None,
                     }),
                     Path("co-1".to_owned()),
-                    request(
-                        "/api/v1/companies/co-1/finance/company-money/scale?currency=USD",
-                    ),
+                    request("/api/v1/companies/co-1/finance/company-money/scale?currency=USD"),
                 )
                 .await,
             )
@@ -493,9 +497,7 @@ mod tests {
                     )),
                 }),
                 Path("co-1".to_owned()),
-                request(
-                    "/api/v1/companies/co-1/finance/company-money/scale?currency=USD",
-                ),
+                request("/api/v1/companies/co-1/finance/company-money/scale?currency=USD"),
             )
             .await,
         )
@@ -534,10 +536,8 @@ mod tests {
         let query: CompanyMoneyScaleQuery = serde_json::from_str(r#"{"currency":"USD"}"#).unwrap();
         assert_eq!(query.currency, "USD");
         assert!(
-            serde_json::from_str::<CompanyMoneyScaleQuery>(
-                r#"{"currency":"USD","bogus":1}"#
-            )
-            .is_err()
+            serde_json::from_str::<CompanyMoneyScaleQuery>(r#"{"currency":"USD","bogus":1}"#)
+                .is_err()
         );
     }
 }

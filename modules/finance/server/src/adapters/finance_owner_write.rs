@@ -311,11 +311,13 @@ mod tests {
              AND no_charge_status='draft' AND NOT EXISTS(SELECT 1 FROM finance_business_billing_runs child WHERE child.parent_run_id=finance_business_billing_runs.id)"
         );
         assert!(statement_sql(&no_updated, 3).is_none());
-        assert!(statement_sql(
-            &format!("{}finance_unknown", ATTACHMENT_VERSION_STEP_PREFIX),
-            3
-        )
-        .is_none());
+        assert!(
+            statement_sql(
+                &format!("{}finance_unknown", ATTACHMENT_VERSION_STEP_PREFIX),
+                3
+            )
+            .is_none()
+        );
     }
 
     #[test]

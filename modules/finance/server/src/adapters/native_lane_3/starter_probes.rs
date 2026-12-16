@@ -8,8 +8,8 @@
 use super::domain::valid_id;
 use super::http::LaneTarget;
 use erpx_platform_runtime_server::public::http_support::{
-    body, header, serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode, post,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body, header, post, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -49,7 +49,9 @@ pub struct ProbesData {
 
 impl ProbesResponse {
     pub fn new(probes: StarterProbes) -> Self {
-        Self { data: ProbesData { probes } }
+        Self {
+            data: ProbesData { probes },
+        }
     }
 }
 
@@ -67,9 +69,9 @@ impl ProbeRequest {
             v.len() == 10
                 && v.as_bytes()[4] == b'-'
                 && v.as_bytes()[7] == b'-'
-                && v.bytes().enumerate().all(|(i, b)| {
-                    i == 4 || i == 7 || b.is_ascii_digit()
-                })
+                && v.bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
         };
         if !iso(&self.start) || !iso(&self.end) || self.start > self.end {
             return Err(invalid());
@@ -182,7 +184,10 @@ impl StarterProbeRead for PgStarterProbeRead {
                         .fetch_optional(&mut *connection)
                         .await?
                         .is_some();
-                    Ok(StarterProbes { existing_chart, overlapping_period })
+                    Ok(StarterProbes {
+                        existing_chart,
+                        overlapping_period,
+                    })
                 })
             })
             .await
@@ -224,7 +229,9 @@ fn bounded(body: impl Serialize) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -265,7 +272,9 @@ fn build_state(
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Arc::new(ProbeState { targets: configured }))
+    Ok(Arc::new(ProbeState {
+        targets: configured,
+    }))
 }
 
 fn into_router(state: Arc<ProbeState>) -> Router {
@@ -277,7 +286,10 @@ fn into_router(state: Arc<ProbeState>) -> Router {
         .with_state(state)
 }
 
-pub fn starter_router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
+pub fn starter_router(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+) -> Result<Router, BusinessError> {
     let reader: Arc<dyn StarterProbeRead> = Arc::new(PgStarterProbeRead::new(pool));
     let injected = targets
         .into_iter()
@@ -348,11 +360,17 @@ mod tests {
     use super::*;
 
     fn fixture() -> StarterProbes {
-        StarterProbes { existing_chart: true, overlapping_period: false }
+        StarterProbes {
+            existing_chart: true,
+            overlapping_period: false,
+        }
     }
 
     fn target(host: &str, slug: &str) -> LaneTarget {
-        LaneTarget { host: host.into(), holding_slug: slug.into() }
+        LaneTarget {
+            host: host.into(),
+            holding_slug: slug.into(),
+        }
     }
 
     struct Fake(StarterProbes);
@@ -380,23 +398,35 @@ mod tests {
 
     #[test]
     fn statement_bytes_and_oracles_are_stable() {
-        assert_eq!(SQL_EXISTING_CHART, "SELECT 1 FROM finance_charts WHERE company_id=?");
+        assert_eq!(
+            SQL_EXISTING_CHART,
+            "SELECT 1 FROM finance_charts WHERE company_id=?"
+        );
         assert_eq!(
             SQL_OVERLAPPING_PERIOD,
             "SELECT 1 FROM finance_periods WHERE company_id=? AND start_date<=? AND end_date>=?"
         );
-        assert_eq!(sql_oracles(), [hex(SQL_EXISTING_CHART), hex(SQL_OVERLAPPING_PERIOD)]);
+        assert_eq!(
+            sql_oracles(),
+            [hex(SQL_EXISTING_CHART), hex(SQL_OVERLAPPING_PERIOD)]
+        );
     }
 
     #[test]
     fn result_oracle_is_stable() {
-        assert_eq!(result_oracle(&fixture()), "3479f16cfe2b1389cb0bc790bc8e3ef7d9068459fb420a7d2d934d2c159e4d67");
+        assert_eq!(
+            result_oracle(&fixture()),
+            "3479f16cfe2b1389cb0bc790bc8e3ef7d9068459fb420a7d2d934d2c159e4d67"
+        );
     }
 
     #[test]
     fn router_rejects_empty_duplicate_and_invalid_targets() {
         assert_eq!(
-            starter_router_with_reader(vec![]).err().expect("empty").code,
+            starter_router_with_reader(vec![])
+                .err()
+                .expect("empty")
+                .code,
             "LANE3_STARTER_PROBES_CONFIG_INVALID"
         );
         assert_eq!(
@@ -413,21 +443,42 @@ mod tests {
 
     #[test]
     fn date_bounds_are_validated() {
-        assert!(ProbeRequest { start: "2026-01-01".into(), end: "2026-12-31".into() }
+        assert!(
+            ProbeRequest {
+                start: "2026-01-01".into(),
+                end: "2026-12-31".into()
+            }
             .validate()
-            .is_ok());
-        assert!(ProbeRequest { start: "2026-12-31".into(), end: "2026-01-01".into() }
+            .is_ok()
+        );
+        assert!(
+            ProbeRequest {
+                start: "2026-12-31".into(),
+                end: "2026-01-01".into()
+            }
             .validate()
-            .is_err());
-        assert!(ProbeRequest { start: "2026/01/01".into(), end: "2026-12-31".into() }
+            .is_err()
+        );
+        assert!(
+            ProbeRequest {
+                start: "2026/01/01".into(),
+                end: "2026-12-31".into()
+            }
             .validate()
-            .is_err());
+            .is_err()
+        );
     }
 
     #[tokio::test]
     async fn two_targets_route_to_two_distinct_readers() {
-        let a: Arc<dyn StarterProbeRead> = Arc::new(Fake(StarterProbes { existing_chart: true, overlapping_period: false }));
-        let b: Arc<dyn StarterProbeRead> = Arc::new(Fake(StarterProbes { existing_chart: false, overlapping_period: true }));
+        let a: Arc<dyn StarterProbeRead> = Arc::new(Fake(StarterProbes {
+            existing_chart: true,
+            overlapping_period: false,
+        }));
+        let b: Arc<dyn StarterProbeRead> = Arc::new(Fake(StarterProbes {
+            existing_chart: false,
+            overlapping_period: true,
+        }));
         assert!(!Arc::ptr_eq(&a, &b));
         let state = Arc::new(ProbeState {
             targets: BTreeMap::from([
@@ -438,13 +489,17 @@ mod tests {
         let request = |host: &str, slug: &str| {
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/holdings/{slug}/finance/lane3/starter-probes"))
+                .uri(format!(
+                    "/api/v1/holdings/{slug}/finance/lane3/starter-probes"
+                ))
                 .header("host", host)
                 .header("x-erpx-native-host", host)
                 .header("x-erpx-context-company", "company-1")
                 .body(body::Body::from(
-                    serde_json::to_vec(&serde_json::json!({"start":"2026-01-01","end":"2026-12-31"}))
-                        .expect("body"),
+                    serde_json::to_vec(
+                        &serde_json::json!({"start":"2026-01-01","end":"2026-12-31"}),
+                    )
+                    .expect("body"),
                 ))
                 .expect("request")
         };
@@ -454,7 +509,9 @@ mod tests {
         ] {
             let response = read(State(state.clone()), Path(slug.into()), request(host, slug)).await;
             assert_eq!(response.status(), StatusCode::OK);
-            let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.expect("body");
+            let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+                .await
+                .expect("body");
             let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
             assert_eq!(value["data"]["probes"]["existingChart"], expected);
         }
@@ -464,7 +521,9 @@ mod tests {
     async fn unavailable_maps_to_503() {
         let response = error_response(unavailable());
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = body::to_bytes(response.into_body(), 1024).await.expect("body");
+        let bytes = body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["error"]["code"], "LANE3_STARTER_PROBES_UNAVAILABLE");
     }

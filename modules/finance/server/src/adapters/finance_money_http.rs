@@ -17,8 +17,10 @@ use crate::domain::company_money::{
 };
 use crate::domain::money::js_trim;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, get, header, json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode,
+    body::to_bytes,
+    get, header, json,
     serde_json::{self, Value},
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -258,9 +260,7 @@ fn configuration_invalid() -> BusinessError {
 }
 
 impl FinanceMoneyHttpState {
-    pub fn new(
-        targets: Vec<FinanceMoneyHttpTarget>,
-    ) -> Result<Self, BusinessError> {
+    pub fn new(targets: Vec<FinanceMoneyHttpTarget>) -> Result<Self, BusinessError> {
         Self::new_with_origin_policy(targets, FinanceMoneyOriginPolicy::Production)
     }
 
@@ -310,7 +310,10 @@ impl FinanceMoneyHttpState {
         Ok(ParsedTarget { target, host })
     }
 
-    fn request<'a>(parsed: &ParsedTarget<'a>, headers: &'a HeaderMap) -> FinanceMoneyHttpRequest<'a> {
+    fn request<'a>(
+        parsed: &ParsedTarget<'a>,
+        headers: &'a HeaderMap,
+    ) -> FinanceMoneyHttpRequest<'a> {
         FinanceMoneyHttpRequest {
             host: parsed.host,
             holding_slug: &parsed.target.holding_slug,
@@ -328,7 +331,10 @@ impl FinanceMoneyHttpState {
         rest: Option<&str>,
         body: &[u8],
     ) -> Response {
-        match self.money_inner(headers, holding_slug, method, rest, body).await {
+        match self
+            .money_inner(headers, holding_slug, method, rest, body)
+            .await
+        {
             Ok((status, data)) => bounded(status, json!({"data": data})),
             Err(error) => error_response(error),
         }
@@ -353,14 +359,19 @@ impl FinanceMoneyHttpState {
             return Err(money_not_found());
         }
         if method == FinanceMoneyMethod::Post
-            && unique_header(headers, header::ORIGIN)?.is_some_and(|origin| origin != parsed.target.origin)
+            && unique_header(headers, header::ORIGIN)?
+                .is_some_and(|origin| origin != parsed.target.origin)
         {
             return Err(origin_forbidden());
         }
         let backend = &parsed.target.backend;
-        backend.resolve_actor(Self::request(&parsed, headers)).await?;
+        backend
+            .resolve_actor(Self::request(&parsed, headers))
+            .await?;
         if method == FinanceMoneyMethod::Get {
-            let context = backend.money_context(Self::request(&parsed, headers)).await?;
+            let context = backend
+                .money_context(Self::request(&parsed, headers))
+                .await?;
             return Ok((
                 StatusCode::OK,
                 serde_json::to_value(context).map_err(|_| unavailable())?,
@@ -370,12 +381,7 @@ impl FinanceMoneyHttpState {
             .get(IDEMPOTENCY_KEY)
             .and_then(|value| value.to_str().ok())
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                invalid(
-                    "IDEMPOTENCY_KEY_REQUIRED",
-                    "Idempotency-Key is required.",
-                )
-            })?
+            .ok_or_else(|| invalid("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key is required."))?
             .to_owned();
         let value: Value = serde_json::from_slice(body)
             .map_err(|_| invalid("INVALID_JSON", "Use a JSON body."))?;
@@ -458,7 +464,9 @@ async fn money_serve(
         Ok(bytes) => bytes,
         Err(_) => return error_response(invalid("INVALID_JSON", "Use a JSON body.")),
     };
-    state.money(&parts.headers, slug, method, rest, &bytes).await
+    state
+        .money(&parts.headers, slug, method, rest, &bytes)
+        .await
 }
 
 async fn money_root_get(
@@ -490,7 +498,14 @@ async fn money_rest_post(
     Path((slug, rest)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    money_serve(&state, &slug, FinanceMoneyMethod::Post, Some(&rest), request).await
+    money_serve(
+        &state,
+        &slug,
+        FinanceMoneyMethod::Post,
+        Some(&rest),
+        request,
+    )
+    .await
 }
 
 /// Owner-local router; composition mounts it on the private native API.
@@ -528,13 +543,20 @@ fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
-fn as_object<'a>(value: &'a Value, code: &'static str) -> Result<&'a Map<String, Value>, BusinessError> {
+fn as_object<'a>(
+    value: &'a Value,
+    code: &'static str,
+) -> Result<&'a Map<String, Value>, BusinessError> {
     value
         .as_object()
         .ok_or_else(|| invalid(code, expected_object(json_type_name(value))))
 }
 
-fn req_string(obj: &Map<String, Value>, key: &str, code: &'static str) -> Result<String, BusinessError> {
+fn req_string(
+    obj: &Map<String, Value>,
+    key: &str,
+    code: &'static str,
+) -> Result<String, BusinessError> {
     match obj.get(key) {
         None => Err(invalid(
             code,
@@ -545,7 +567,11 @@ fn req_string(obj: &Map<String, Value>, key: &str, code: &'static str) -> Result
     }
 }
 
-fn check_currency(rules: &CurrencyRules, value: &str, code: &'static str) -> Result<(), BusinessError> {
+fn check_currency(
+    rules: &CurrencyRules,
+    value: &str,
+    code: &'static str,
+) -> Result<(), BusinessError> {
     if value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(invalid(
             code,
@@ -600,10 +626,7 @@ fn valid_rate_decimal(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    if whole.is_empty()
-        || whole.len() > 20
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    if whole.is_empty() || whole.len() > 20 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
     match fraction {
@@ -622,10 +645,7 @@ fn valid_amount_decimal(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (digits, None),
     };
-    if whole.is_empty()
-        || whole.len() > 26
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    if whole.is_empty() || whole.len() > 26 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
     match fraction {
@@ -638,7 +658,10 @@ fn valid_amount_decimal(value: &str) -> bool {
     }
 }
 
-fn parse_preference(value: &Value, rules: &CurrencyRules) -> Result<PreferenceInput, BusinessError> {
+fn parse_preference(
+    value: &Value,
+    rules: &CurrencyRules,
+) -> Result<PreferenceInput, BusinessError> {
     let code = "INVALID_CURRENCY";
     let obj = as_object(value, code)?;
     let currency = req_string(obj, "currency", code)?;
@@ -646,7 +669,10 @@ fn parse_preference(value: &Value, rules: &CurrencyRules) -> Result<PreferenceIn
     Ok(PreferenceInput { currency })
 }
 
-fn parse_manual_rate(value: &Value, rules: &CurrencyRules) -> Result<ManualRateInput, BusinessError> {
+fn parse_manual_rate(
+    value: &Value,
+    rules: &CurrencyRules,
+) -> Result<ManualRateInput, BusinessError> {
     let code = "INVALID_FX_RATE";
     let obj = as_object(value, code)?;
     let currency = req_string(obj, "currency", code)?;
@@ -861,9 +887,7 @@ mod tests {
         ) -> FinanceMoneyHttpFuture<'a, ResolvedFinanceMoneyActor> {
             Box::pin(async move {
                 match self.resolve_error {
-                    Some((kind, code, message)) => {
-                        Err(BusinessError::new(kind, code, message))
-                    }
+                    Some((kind, code, message)) => Err(BusinessError::new(kind, code, message)),
                     None => Ok(ResolvedFinanceMoneyActor {
                         company_id: "co-1".to_owned(),
                     }),
@@ -1044,7 +1068,13 @@ mod tests {
         let state = fake_state(FakeBackend::ok());
         let (status, response_headers, body) = body_text(
             state
-                .money(&headers(GOOD_HOST, GOOD_ORIGIN, None), "acme", FinanceMoneyMethod::Get, None, b"")
+                .money(
+                    &headers(GOOD_HOST, GOOD_ORIGIN, None),
+                    "acme",
+                    FinanceMoneyMethod::Get,
+                    None,
+                    b"",
+                )
                 .await,
         )
         .await;
@@ -1055,20 +1085,27 @@ mod tests {
         );
         assert_eq!(response_headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(response_headers[header::REFERRER_POLICY], "no-referrer");
-        assert_eq!(
-            response_headers[header::X_CONTENT_TYPE_OPTIONS],
-            "nosniff"
-        );
+        assert_eq!(response_headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     }
 
     #[tokio::test]
     async fn get_with_subpath_pins_money_404_before_auth() {
         let mut backend = FakeBackend::ok();
-        backend.resolve_error = Some((FailureKind::Unauthenticated, "UNAUTHENTICATED", "Sign in to continue."));
+        backend.resolve_error = Some((
+            FailureKind::Unauthenticated,
+            "UNAUTHENTICATED",
+            "Sign in to continue.",
+        ));
         let state = fake_state(backend);
         let (status, _, body) = body_text(
             state
-                .money(&headers(GOOD_HOST, None, None), "acme", FinanceMoneyMethod::Get, Some("bogus"), b"")
+                .money(
+                    &headers(GOOD_HOST, None, None),
+                    "acme",
+                    FinanceMoneyMethod::Get,
+                    Some("bogus"),
+                    b"",
+                )
                 .await,
         )
         .await;
@@ -1104,7 +1141,13 @@ mod tests {
         for rest in [Some("preference"), Some("bogus")] {
             let (status, _, body) = body_text(
                 state
-                    .money(&headers(GOOD_HOST, GOOD_ORIGIN, None), "acme", FinanceMoneyMethod::Post, rest, b"not-json")
+                    .money(
+                        &headers(GOOD_HOST, GOOD_ORIGIN, None),
+                        "acme",
+                        FinanceMoneyMethod::Post,
+                        rest,
+                        b"not-json",
+                    )
                     .await,
             )
             .await;
@@ -1117,7 +1160,13 @@ mod tests {
         // Invalid JSON wins over the unknown-subpath 404.
         let (status, _, body) = body_text(
             state
-                .money(&headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY), "acme", FinanceMoneyMethod::Post, Some("bogus"), b"not-json")
+                .money(
+                    &headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY),
+                    "acme",
+                    FinanceMoneyMethod::Post,
+                    Some("bogus"),
+                    b"not-json",
+                )
                 .await,
         )
         .await;
@@ -1129,7 +1178,13 @@ mod tests {
         // Unknown subpath with a valid body pins the money 404.
         let (status, _, body) = body_text(
             state
-                .money(&headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY), "acme", FinanceMoneyMethod::Post, Some("bogus"), br#"{}"#)
+                .money(
+                    &headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY),
+                    "acme",
+                    FinanceMoneyMethod::Post,
+                    Some("bogus"),
+                    br#"{}"#,
+                )
                 .await,
         )
         .await;
@@ -1172,7 +1227,13 @@ mod tests {
         for (rest, body_bytes, want_status, want_body) in cases {
             let (status, _, body) = body_text(
                 state
-                    .money(&headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY), "acme", FinanceMoneyMethod::Post, Some(rest), body_bytes)
+                    .money(
+                        &headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY),
+                        "acme",
+                        FinanceMoneyMethod::Post,
+                        Some(rest),
+                        body_bytes,
+                    )
                     .await,
             )
             .await;
@@ -1244,11 +1305,21 @@ mod tests {
         for (rest, body_bytes, want_body) in cases {
             let (status, _, body) = body_text(
                 state
-                    .money(&headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY), "acme", FinanceMoneyMethod::Post, Some(rest), body_bytes)
+                    .money(
+                        &headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY),
+                        "acme",
+                        FinanceMoneyMethod::Post,
+                        Some(rest),
+                        body_bytes,
+                    )
                     .await,
             )
             .await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{rest} {body_bytes:?}");
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{rest} {body_bytes:?}"
+            );
             assert_eq!(body, want_body, "{rest}");
         }
         // A short mutating-action key fails the command-key shape check after
@@ -1310,7 +1381,13 @@ mod tests {
             });
             let (status, _, body) = body_text(
                 state
-                    .money(&headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY), "acme", FinanceMoneyMethod::Post, Some("rates"), br#"{"currency":"THB","effectiveDate":"2026-09-29","currencyPerUsd":"36"}"#)
+                    .money(
+                        &headers(GOOD_HOST, GOOD_ORIGIN, GOOD_KEY),
+                        "acme",
+                        FinanceMoneyMethod::Post,
+                        Some("rates"),
+                        br#"{"currency":"THB","effectiveDate":"2026-09-29","currencyPerUsd":"36"}"#,
+                    )
                     .await,
             )
             .await;
@@ -1358,17 +1435,23 @@ mod tests {
             6
         );
         assert_eq!(
-            parse_currency_scale(&json!({"currency": "XAU", "scale": 1.5}), &rules).unwrap_err().code,
+            parse_currency_scale(&json!({"currency": "XAU", "scale": 1.5}), &rules)
+                .unwrap_err()
+                .code,
             "INVALID_CURRENCY_SCALE"
         );
         assert_eq!(
-            parse_currency_scale(&json!({"currency": "XAU", "scale": -1}), &rules).unwrap_err().message,
+            parse_currency_scale(&json!({"currency": "XAU", "scale": -1}), &rules)
+                .unwrap_err()
+                .message,
             "Too small: expected number to be >=0"
         );
         // zod v4 defaults pinned from the N275 G1a goldens: wrong-type
         // prefix, int-before-range, safe-integer bound, code-point note.
         assert_eq!(
-            parse_preference(&json!({"currency": 42}), &rules).unwrap_err().message,
+            parse_preference(&json!({"currency": 42}), &rules)
+                .unwrap_err()
+                .message,
             "Invalid input: expected string, received number"
         );
         assert_eq!(
@@ -1376,19 +1459,42 @@ mod tests {
             "Invalid input: expected object, received array"
         );
         assert_eq!(
-            parse_currency_scale(&json!({"currency": "XAU", "scale": -1.5}), &rules).unwrap_err().message,
+            parse_currency_scale(&json!({"currency": "XAU", "scale": -1.5}), &rules)
+                .unwrap_err()
+                .message,
             "Invalid input: expected int, received number"
         );
         assert_eq!(
-            parse_currency_scale(&json!({"currency": "XAU", "scale": 9007199254740991u64}), &rules).unwrap_err().message,
+            parse_currency_scale(
+                &json!({"currency": "XAU", "scale": 9007199254740991u64}),
+                &rules
+            )
+            .unwrap_err()
+            .message,
             "Too big: expected number to be <=12"
         );
         assert_eq!(
-            parse_currency_scale(&serde_json::from_str::<Value>("{\"currency\":\"XAU\",\"scale\":100000000000000000000}").unwrap(), &rules).unwrap_err().message,
+            parse_currency_scale(
+                &serde_json::from_str::<Value>(
+                    "{\"currency\":\"XAU\",\"scale\":100000000000000000000}"
+                )
+                .unwrap(),
+                &rules
+            )
+            .unwrap_err()
+            .message,
             "Too big: expected int to be <=9007199254740991"
         );
         assert_eq!(
-            parse_currency_scale(&serde_json::from_str::<Value>("{\"currency\":\"XAU\",\"scale\":-100000000000000000000}").unwrap(), &rules).unwrap_err().message,
+            parse_currency_scale(
+                &serde_json::from_str::<Value>(
+                    "{\"currency\":\"XAU\",\"scale\":-100000000000000000000}"
+                )
+                .unwrap(),
+                &rules
+            )
+            .unwrap_err()
+            .message,
             "Too small: expected int to be >=-9007199254740991"
         );
         let emoji_note = format!("{}\u{1F600}", "a".repeat(499));

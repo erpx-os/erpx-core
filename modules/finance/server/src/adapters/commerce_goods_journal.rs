@@ -709,7 +709,13 @@ mod tests {
 
     #[test]
     fn commerce_goods_valid_date_pins_iso_calendar() {
-        for valid in ["2024-02-29", "2000-02-29", "2026-01-31", "2026-04-30", "2026-11-10"] {
+        for valid in [
+            "2024-02-29",
+            "2000-02-29",
+            "2026-01-31",
+            "2026-04-30",
+            "2026-11-10",
+        ] {
             assert!(valid_date(valid), "{valid}");
         }
         for invalid in [
@@ -774,8 +780,12 @@ mod tests {
 
     #[test]
     fn commerce_goods_valuation_error_maps_journal_codes() {
-        let mapped = |code: &'static str| business_code(valuation_error(JournalError::new(code, "x")));
-        assert_eq!(mapped("MANUAL_RATE_REQUIRED"), "GOODS_FINANCE_RATE_REQUIRED");
+        let mapped =
+            |code: &'static str| business_code(valuation_error(JournalError::new(code, "x")));
+        assert_eq!(
+            mapped("MANUAL_RATE_REQUIRED"),
+            "GOODS_FINANCE_RATE_REQUIRED"
+        );
         assert_eq!(mapped("FX_RATE_PRECISION"), "GOODS_FINANCE_RATE_INVALID");
         assert_eq!(mapped("MONEY_OVERFLOW"), "GOODS_FINANCE_VALUATION_INVALID");
     }

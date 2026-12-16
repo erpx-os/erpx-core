@@ -179,9 +179,7 @@ mod tests {
     #[test]
     fn field_history_candidates_pin_invoice_and_payment_branches() {
         let cte = FIELD_HISTORY_FINANCE_CTES;
-        assert!(cte.contains(
-            "SELECT i.* FROM public.finance_invoices i WHERE i.company_id=$2"
-        ));
+        assert!(cte.contains("SELECT i.* FROM public.finance_invoices i WHERE i.company_id=$2"));
         assert!(cte.contains(
             "EXISTS(SELECT 1 FROM finance_history_roots r WHERE r.company_id=i.company_id AND r.id=i.journal_id)"
         ));

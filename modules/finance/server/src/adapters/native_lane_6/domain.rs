@@ -9,8 +9,7 @@ use serde_json::Value;
 
 /// The statement rendered by the retired TypeScript authority:
 /// `financeReferenceListSql('finance_charts','company_id=?','name')`.
-pub const TS_CHART_LIST_SQL: &str =
-    "SELECT * FROM finance_charts WHERE company_id=? ORDER BY name";
+pub const TS_CHART_LIST_SQL: &str = "SELECT * FROM finance_charts WHERE company_id=? ORDER BY name";
 
 /// The same statement executed by the owner, with one positional bind and a
 /// `to_jsonb` projection so every column of every row crosses the wire.
@@ -79,9 +78,7 @@ pub fn project_row(raw: &str) -> Result<Value, BusinessError> {
 }
 
 pub fn chart_list_wire(rows: Vec<Value>) -> Result<Value, BusinessError> {
-    if rows.len() > MAX_CHART_ROWS
-        || rows.iter().any(|row| !matches!(row, Value::Object(_)))
-    {
+    if rows.len() > MAX_CHART_ROWS || rows.iter().any(|row| !matches!(row, Value::Object(_))) {
         return Err(unavailable());
     }
     Ok(serde_json::json!({"data": rows}))
@@ -104,7 +101,8 @@ mod tests {
 
     #[test]
     fn native_lane_6_projection_requires_full_row_objects() {
-        let row = project_row(r#"{"id":"c1","name":"Operations ledger","status":"active"}"#).unwrap();
+        let row =
+            project_row(r#"{"id":"c1","name":"Operations ledger","status":"active"}"#).unwrap();
         assert_eq!(row["name"], "Operations ledger");
         assert!(project_row("[1]").is_err());
         assert!(chart_list_wire(vec![row]).is_ok());

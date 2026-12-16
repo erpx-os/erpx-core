@@ -173,11 +173,7 @@ fn bind_all<'q>(
 }
 
 /// Execute one allow-listed Finance owner-write kind verbatim.
-async fn exec_kind(
-    connection: &mut PgConnection,
-    kind: &str,
-    values: Vec<Value>,
-) -> Result<u64> {
+async fn exec_kind(connection: &mut PgConnection, kind: &str, values: Vec<Value>) -> Result<u64> {
     let sql = statement_sql(kind, values.len()).ok_or_else(unavailable)?;
     if sql.matches('?').count() != values.len() {
         return Err(unavailable());
@@ -210,9 +206,12 @@ async fn require_two_scale(
         .await
         .map_err(|_| unavailable())?;
     let rules = embedded_currency_rules().map_err(|_| unavailable())?;
-    let scale = rules
-        .scale(currency, configured)
-        .map_err(|_| invalid("CURRENCY_SCALE_REQUIRED", "Configure the currency minor units."))?;
+    let scale = rules.scale(currency, configured).map_err(|_| {
+        invalid(
+            "CURRENCY_SCALE_REQUIRED",
+            "Configure the currency minor units.",
+        )
+    })?;
     if scale != 2 {
         return Err(invalid(
             "FINANCE_CURRENCY_SCALE_UNSUPPORTED",
@@ -348,7 +347,9 @@ pub async fn expense_payable(
     .map_err(|_| unavailable())?;
     match row {
         Some(row) => Ok(Some(ExpensePayableFacts {
-            outstanding_minor: row.try_get("outstanding_minor").map_err(|_| unavailable())?,
+            outstanding_minor: row
+                .try_get("outstanding_minor")
+                .map_err(|_| unavailable())?,
             total_minor: row.try_get("total_minor").map_err(|_| unavailable())?,
         })),
         None => Ok(None),
@@ -503,8 +504,7 @@ pub async fn post_expense_payable(
     .map_err(|_| unavailable())?;
     let (request_kind, supplier_payee): (String, Option<String>) = match expense {
         Some(row) => (
-            row.try_get::<String, _>("request_kind")
-                .unwrap_or_default(),
+            row.try_get::<String, _>("request_kind").unwrap_or_default(),
             row.try_get::<Option<String>, _>("payee_party_id")
                 .map_err(|_| unavailable())?,
         ),
@@ -771,9 +771,7 @@ pub async fn confirm_expense_payment(
         Some(row) => SettlementSettings {
             chart_id: row.try_get("chart_id").map_err(|_| unavailable())?,
             currency: row.try_get("currency").map_err(|_| unavailable())?,
-            cash_account_id: row
-                .try_get("cash_account_id")
-                .map_err(|_| unavailable())?,
+            cash_account_id: row.try_get("cash_account_id").map_err(|_| unavailable())?,
         },
         None => {
             return Err(conflict(
@@ -797,9 +795,7 @@ pub async fn confirm_expense_payment(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| unavailable())?
-    .ok_or_else(|| {
-        invalid("PERIOD_NOT_FOUND", "Accounting period not found.")
-    })?;
+    .ok_or_else(|| invalid("PERIOD_NOT_FOUND", "Accounting period not found."))?;
     let payment_id = format!("payment-{}", request.command_id);
     lock_money(connection).await?;
     snapshot(
@@ -917,10 +913,7 @@ pub async fn confirm_expense_payment(
         ],
     )
     .await?;
-    Ok((
-        payment_id,
-        invoice.outstanding_minor - request.amount_minor,
-    ))
+    Ok((payment_id, invoice.outstanding_minor - request.amount_minor))
 }
 
 // ---------------------------------------------------------------------------
@@ -994,7 +987,10 @@ async fn reversal_money(
                     text(reversal_id),
                     text("debit_total"),
                     text(request.entry_date),
-                    text(&row.try_get::<String, _>("currency").map_err(|_| unavailable())?),
+                    text(
+                        &row.try_get::<String, _>("currency")
+                            .map_err(|_| unavailable())?,
+                    ),
                     Value::Number(
                         row.try_get::<i64, _>("currency_scale")
                             .map_err(|_| unavailable())?
@@ -1139,10 +1135,7 @@ pub async fn reverse_expense_posting(
     exec_kind(
         connection,
         "expense_invoice_voided",
-        vec![
-            Value::Number(request.now.into()),
-            text(request.invoice_id),
-        ],
+        vec![Value::Number(request.now.into()), text(request.invoice_id)],
     )
     .await?;
     Ok(reversal_id)

@@ -4,9 +4,7 @@
 //! Composition injects the owner reader behind this port; the axum router only
 //! transports a validated Company identity and a registered read kind.
 
-use super::domain::{
-    GuardKind, GuardRow, ReferenceKind, ReferenceRow, project_guard, unavailable,
-};
+use super::domain::{GuardKind, GuardRow, ReferenceKind, ReferenceRow, project_guard, unavailable};
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
@@ -195,5 +193,4 @@ mod tests {
             assert_eq!(ReferenceKind::parse(name), Some(kind));
         }
     }
-
 }

@@ -32,8 +32,10 @@ pub async fn field_financial_work_candidates(
     c: &mut PgConnection,
     company: &CompanyId,
 ) -> Result<Vec<(String, String)>, PgTransactionError<BusinessError>> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as(CANDIDATES_SQL).bind(company.as_str()).fetch_all(c).await?;
+    let rows: Vec<(String, String)> = sqlx::query_as(CANDIDATES_SQL)
+        .bind(company.as_str())
+        .fetch_all(c)
+        .await?;
     bounded(rows)
 }
 
@@ -53,14 +55,16 @@ mod tests {
 
     #[test]
     fn field_work_bounded_allows_limit_and_rejects_limit_plus_one() {
-        let at_limit: Vec<(String, String)> =
-            (0..FIELD_WORK_LIMIT).map(|n| ("invoice".into(), format!("inv-{n}"))).collect();
+        let at_limit: Vec<(String, String)> = (0..FIELD_WORK_LIMIT)
+            .map(|n| ("invoice".into(), format!("inv-{n}")))
+            .collect();
         let kept = bounded(at_limit).unwrap();
         assert_eq!(kept.len(), FIELD_WORK_LIMIT);
         assert_eq!(kept[0], ("invoice".into(), "inv-0".into()));
 
-        let over: Vec<(String, String)> =
-            (0..=FIELD_WORK_LIMIT).map(|n| ("journal".into(), format!("jrn-{n}"))).collect();
+        let over: Vec<(String, String)> = (0..=FIELD_WORK_LIMIT)
+            .map(|n| ("journal".into(), format!("jrn-{n}")))
+            .collect();
         match bounded(over) {
             Err(PgTransactionError::Business(error)) => {
                 assert_eq!(error.kind, FailureKind::Unavailable);

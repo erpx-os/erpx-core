@@ -138,9 +138,9 @@ pub fn project(kind: ReferenceKind, row: &ReferenceRow) -> Result<Value, Busines
 pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 /// Company identity is transported in `x-erpx-context-company` and used only as
@@ -149,9 +149,13 @@ pub(crate) fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
         && value.len() <= 200
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.' || byte == b':')
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
 }
 
 pub(crate) fn unique_header(
@@ -174,9 +178,15 @@ mod tests {
 
     #[test]
     fn kind_allow_list_is_exact() {
-        assert_eq!(ReferenceKind::parse("accounts"), Some(ReferenceKind::Accounts));
+        assert_eq!(
+            ReferenceKind::parse("accounts"),
+            Some(ReferenceKind::Accounts)
+        );
         assert_eq!(ReferenceKind::parse("charts"), Some(ReferenceKind::Charts));
-        assert_eq!(ReferenceKind::parse("parties"), Some(ReferenceKind::Parties));
+        assert_eq!(
+            ReferenceKind::parse("parties"),
+            Some(ReferenceKind::Parties)
+        );
         assert_eq!(ReferenceKind::parse("Accounts"), None);
         assert_eq!(ReferenceKind::parse("SELECT 1"), None);
         assert_eq!(ReferenceKind::parse(""), None);
@@ -234,9 +244,18 @@ mod tests {
 
     #[test]
     fn guard_kind_allow_list_is_exact() {
-        assert_eq!(GuardKind::parse("chart_active"), Some(GuardKind::ChartActive));
-        assert_eq!(GuardKind::parse("account_liability"), Some(GuardKind::AccountLiability));
-        assert_eq!(GuardKind::parse("party_customer"), Some(GuardKind::PartyCustomer));
+        assert_eq!(
+            GuardKind::parse("chart_active"),
+            Some(GuardKind::ChartActive)
+        );
+        assert_eq!(
+            GuardKind::parse("account_liability"),
+            Some(GuardKind::AccountLiability)
+        );
+        assert_eq!(
+            GuardKind::parse("party_customer"),
+            Some(GuardKind::PartyCustomer)
+        );
         assert_eq!(GuardKind::parse("SELECT 1"), None);
         assert_eq!(GuardKind::parse(""), None);
         for kind in [
@@ -247,7 +266,9 @@ mod tests {
             assert_eq!(GuardKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(
-            project_guard(&GuardRow { id: "acct-1".to_owned() }),
+            project_guard(&GuardRow {
+                id: "acct-1".to_owned()
+            }),
             serde_json::json!({"id": "acct-1"})
         );
     }

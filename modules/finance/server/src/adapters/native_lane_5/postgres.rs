@@ -11,15 +11,15 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
 
 use super::application::{CustomerRead, CustomerReadFuture, RecordFactsRead, SalesListRead};
+use super::domain::cursor::{decode_cursor, encode_cursor, scope_hash};
 use super::domain::{
     self, CUSTOMER_DIRECTORY_SQL, CUSTOMER_PROFILE_SQL, KIND_CUSTOMER_DIRECTORY,
-    KIND_CUSTOMER_PROFILE, KIND_NOTE_CUSTOMER, KIND_PRICING_CUSTOMER_VALID,
-    KIND_PRICING_CUSTOMERS, NOTE_CUSTOMER_SQL, PAGE_SIZE, PRICING_CUSTOMER_VALID_SQL,
-    PRICING_CUSTOMERS_SQL, RF_ACCOUNT_SQL, RF_KIND_ACCOUNT, RF_KIND_PARTY, RF_KIND_PERIOD,
-    RF_KIND_ROWS, RF_PARTY_SQL, RF_PERIOD_SQL, RF_ROWS_SQL, SALES_INVOICES_SQL, SALES_RECEIPTS_SQL,
-    SW_KIND_INVOICES, SW_KIND_RECEIPTS, RecordFactsRequest, SalesListRequest,
+    KIND_CUSTOMER_PROFILE, KIND_NOTE_CUSTOMER, KIND_PRICING_CUSTOMER_VALID, KIND_PRICING_CUSTOMERS,
+    NOTE_CUSTOMER_SQL, PAGE_SIZE, PRICING_CUSTOMER_VALID_SQL, PRICING_CUSTOMERS_SQL,
+    RF_ACCOUNT_SQL, RF_KIND_ACCOUNT, RF_KIND_PARTY, RF_KIND_PERIOD, RF_KIND_ROWS, RF_PARTY_SQL,
+    RF_PERIOD_SQL, RF_ROWS_SQL, RecordFactsRequest, SALES_INVOICES_SQL, SALES_RECEIPTS_SQL,
+    SW_KIND_INVOICES, SW_KIND_RECEIPTS, SalesListRequest,
 };
-use super::domain::cursor::{decode_cursor, encode_cursor, scope_hash};
 
 /// Convert the byte-identical `?` binds into sequential sqlx placeholders.
 fn pg(sql: &str) -> String {
@@ -66,7 +66,9 @@ async fn pricing_customers(
         .await
         .map_err(|_| domain::unavailable())?;
     Ok(Value::Array(
-        rows.iter().map(|row| parse(row)).collect::<Result<Vec<_>, _>>()?,
+        rows.iter()
+            .map(|row| parse(row))
+            .collect::<Result<Vec<_>, _>>()?,
     ))
 }
 
@@ -99,7 +101,10 @@ async fn customer_profile(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| domain::unavailable())?;
-    row.as_deref().map(parse).transpose().map(|value| value.unwrap_or(Value::Null))
+    row.as_deref()
+        .map(parse)
+        .transpose()
+        .map(|value| value.unwrap_or(Value::Null))
 }
 
 fn page_value(item: &Value, field: &str) -> Result<String, PgTransactionError<BusinessError>> {
@@ -161,13 +166,15 @@ async fn customer_directory(
     // next = reverse ? had cursor : overflow.
     let had_cursor = cursor.is_some();
     let previous_cursor = if !items.is_empty() && (if reverse { overflow } else { had_cursor }) {
-        Some(encode_cursor(
-            &page_value(&items[0], "page_key")?,
-            &page_value(&items[0], "id")?,
-            true,
-            &scope,
+        Some(
+            encode_cursor(
+                &page_value(&items[0], "page_key")?,
+                &page_value(&items[0], "id")?,
+                true,
+                &scope,
+            )
+            .map_err(PgTransactionError::Business)?,
         )
-        .map_err(PgTransactionError::Business)?)
     } else {
         None
     };
@@ -208,7 +215,10 @@ async fn note_customer(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| domain::unavailable())?;
-    row.as_deref().map(parse).transpose().map(|value| value.unwrap_or(Value::Null))
+    row.as_deref()
+        .map(parse)
+        .transpose()
+        .map(|value| value.unwrap_or(Value::Null))
 }
 
 impl CustomerRead for PgCustomerRead {
@@ -241,9 +251,7 @@ impl CustomerRead for PgCustomerRead {
                     let cursor = cursor.clone();
                     Box::pin(async move {
                         match kind.as_str() {
-                            KIND_PRICING_CUSTOMERS => {
-                                pricing_customers(connection, &company).await
-                            }
+                            KIND_PRICING_CUSTOMERS => pricing_customers(connection, &company).await,
                             KIND_PRICING_CUSTOMER_VALID => {
                                 pricing_customer_valid(
                                     connection,
@@ -330,7 +338,9 @@ async fn record_fact_rows(
         .await
         .map_err(|_| domain::unavailable())?;
     Ok(Value::Array(
-        rows.iter().map(|row| parse(row)).collect::<Result<Vec<_>, _>>()?,
+        rows.iter()
+            .map(|row| parse(row))
+            .collect::<Result<Vec<_>, _>>()?,
     ))
 }
 
@@ -387,13 +397,31 @@ impl RecordFactsRead for PgRecordFactsRead {
                         };
                         match kind.as_str() {
                             RF_KIND_PARTY => {
-                                record_fact_one(connection, RF_PARTY_SQL, id.as_deref().unwrap_or(""), &company).await
+                                record_fact_one(
+                                    connection,
+                                    RF_PARTY_SQL,
+                                    id.as_deref().unwrap_or(""),
+                                    &company,
+                                )
+                                .await
                             }
                             RF_KIND_ACCOUNT => {
-                                record_fact_one(connection, RF_ACCOUNT_SQL, id.as_deref().unwrap_or(""), &company).await
+                                record_fact_one(
+                                    connection,
+                                    RF_ACCOUNT_SQL,
+                                    id.as_deref().unwrap_or(""),
+                                    &company,
+                                )
+                                .await
                             }
                             RF_KIND_PERIOD => {
-                                record_fact_one(connection, RF_PERIOD_SQL, id.as_deref().unwrap_or(""), &company).await
+                                record_fact_one(
+                                    connection,
+                                    RF_PERIOD_SQL,
+                                    id.as_deref().unwrap_or(""),
+                                    &company,
+                                )
+                                .await
                             }
                             RF_KIND_ROWS => record_fact_rows(connection, &request, &company).await,
                             _ => Err(domain::invalid().into()),
@@ -484,7 +512,12 @@ fn receipts_binds(company: &str, request: &SalesListRequest) -> Vec<Option<Strin
 /// the cursor seek (when present) binds the next two placeholders and the
 /// page limit binds last. Placeholder numbers are computed, never spliced
 /// from caller text.
-fn sales_page_statement(inner_sql: &str, bind_count: usize, has_cursor: bool, descending: bool) -> String {
+fn sales_page_statement(
+    inner_sql: &str,
+    bind_count: usize,
+    has_cursor: bool,
+    descending: bool,
+) -> String {
     let direction = if descending { "DESC" } else { "ASC" };
     let comparison = if descending { "<" } else { ">" };
     let (cursor_clause, limit) = if has_cursor {
@@ -526,7 +559,8 @@ async fn sales_list_page(
         request.currency.as_deref(),
         request.queue.as_deref(),
     );
-    let cursor = decode_cursor(request.cursor.as_deref(), &scope).map_err(PgTransactionError::Business)?;
+    let cursor =
+        decode_cursor(request.cursor.as_deref(), &scope).map_err(PgTransactionError::Business)?;
     // Retired statements paged descending; a reverse cursor flips the fetch
     // direction and the rows are reversed back below (`readListPage`).
     let reverse = cursor.as_ref().is_some_and(|cursor| cursor.reverse);
@@ -555,13 +589,15 @@ async fn sales_list_page(
         .collect::<Result<Vec<_>, _>>()?;
     let had_cursor = cursor.is_some();
     let previous_cursor = if !items.is_empty() && (if reverse { overflow } else { had_cursor }) {
-        Some(encode_cursor(
-            &page_value(&items[0], "page_key")?,
-            &page_value(&items[0], "id")?,
-            true,
-            &scope,
+        Some(
+            encode_cursor(
+                &page_value(&items[0], "page_key")?,
+                &page_value(&items[0], "id")?,
+                true,
+                &scope,
+            )
+            .map_err(PgTransactionError::Business)?,
         )
-        .map_err(PgTransactionError::Business)?)
     } else {
         None
     };
@@ -615,11 +651,25 @@ impl SalesListRead for PgSalesListRead {
                         match request.kind.as_str() {
                             SW_KIND_INVOICES => {
                                 let binds = invoices_binds(&company, &request);
-                                sales_list_page(connection, SALES_INVOICES_SQL, binds, &request, "invoices").await
+                                sales_list_page(
+                                    connection,
+                                    SALES_INVOICES_SQL,
+                                    binds,
+                                    &request,
+                                    "invoices",
+                                )
+                                .await
                             }
                             SW_KIND_RECEIPTS => {
                                 let binds = receipts_binds(&company, &request);
-                                sales_list_page(connection, SALES_RECEIPTS_SQL, binds, &request, "receipts").await
+                                sales_list_page(
+                                    connection,
+                                    SALES_RECEIPTS_SQL,
+                                    binds,
+                                    &request,
+                                    "receipts",
+                                )
+                                .await
                             }
                             _ => Err(domain::invalid().into()),
                         }
@@ -641,7 +691,10 @@ mod tests {
 
     #[test]
     fn native_lane_5_bind_conversion_is_sequential() {
-        assert_eq!(pg("SELECT ? FROM t WHERE a=? AND b=?"), "SELECT $1 FROM t WHERE a=$2 AND b=$3");
+        assert_eq!(
+            pg("SELECT ? FROM t WHERE a=? AND b=?"),
+            "SELECT $1 FROM t WHERE a=$2 AND b=$3"
+        );
         assert_eq!(pg(PRICING_CUSTOMERS_SQL).matches('$').count(), 1);
         assert_eq!(pg(PRICING_CUSTOMER_VALID_SQL).matches('$').count(), 3);
         assert_eq!(pg(CUSTOMER_DIRECTORY_SQL).matches('$').count(), 5);
@@ -718,20 +771,33 @@ mod tests {
         bare.queue = None;
         let bare_binds = invoices_binds("company-1", &bare);
         assert!(bare_binds[1].is_none() && bare_binds[2].is_none());
-        assert_eq!(bare_binds[15].as_deref(), Some(""), "absent currency binds ''");
+        assert_eq!(
+            bare_binds[15].as_deref(),
+            Some(""),
+            "absent currency binds ''"
+        );
         assert!(bare_binds[17].is_none() && bare_binds[18].is_none());
     }
 
     #[test]
     fn native_lane_5_sales_page_statement_numbers_placeholders_after_binds() {
         let no_cursor = sales_page_statement(SALES_INVOICES_SQL, 19, false, true);
-        assert!(no_cursor.contains("ORDER BY page_key DESC,id DESC LIMIT $20"), "{no_cursor}");
+        assert!(
+            no_cursor.contains("ORDER BY page_key DESC,id DESC LIMIT $20"),
+            "{no_cursor}"
+        );
         assert!(!no_cursor.contains("WHERE (page_key,id)"));
         let cursor = sales_page_statement(SALES_INVOICES_SQL, 19, true, true);
-        assert!(cursor.contains("WHERE (page_key,id) < ($20,$21)"), "{cursor}");
+        assert!(
+            cursor.contains("WHERE (page_key,id) < ($20,$21)"),
+            "{cursor}"
+        );
         assert!(cursor.ends_with("LIMIT $22"), "{cursor}");
         let reverse = sales_page_statement(SALES_RECEIPTS_SQL, 21, true, false);
-        assert!(reverse.contains("WHERE (page_key,id) > ($22,$23)"), "{reverse}");
+        assert!(
+            reverse.contains("WHERE (page_key,id) > ($22,$23)"),
+            "{reverse}"
+        );
         assert!(reverse.ends_with("LIMIT $24"), "{reverse}");
         assert_eq!(pg(SALES_INVOICES_SQL).matches('$').count(), 19);
         assert_eq!(pg(SALES_RECEIPTS_SQL).matches('$').count(), 21);

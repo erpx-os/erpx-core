@@ -23,9 +23,7 @@ pub use crate::application::assets_accounting::{
 };
 pub use crate::domain::assets_accounting::{
     Asset, AssetAccount, AssetActivationInput, AssetDecisionInput, AssetDepreciationInput,
-    AssetDisposalInput, AssetEditInput, AssetInput, AssetPolicyDisposal,
-    AssetPolicyDisposalInput, Disposal, DisposalAccount,
+    AssetDisposalInput, AssetEditInput, AssetInput, AssetPolicyDisposal, AssetPolicyDisposalInput,
+    Disposal, DisposalAccount,
 };
-pub use crate::domain::assets_posting_setup::{
-    AssetPostingSetupKind, AssetPostingSetupRequest,
-};
+pub use crate::domain::assets_posting_setup::{AssetPostingSetupKind, AssetPostingSetupRequest};

@@ -102,21 +102,14 @@ fn document_too_large() -> BusinessError {
     BusinessError::invalid("DOCUMENT_TOO_LARGE", "Shorten the document details.")
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: &str,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
         return Err(command_key_required());
     }
     first
-        .map(|value| {
-            value
-                .to_str()
-                .map_err(|_| command_key_required())
-        })
+        .map(|value| value.to_str().map_err(|_| command_key_required()))
         .transpose()
 }
 
@@ -167,7 +160,9 @@ fn percent_decode(value: &str) -> String {
 
 /// First `invoiceId` value wins, mirroring `searchParams.get('invoiceId')`.
 fn invoice_id_from_query(raw: Option<&str>) -> Result<String, BusinessError> {
-    let raw = raw.filter(|value| !value.is_empty()).ok_or_else(invalid_id)?;
+    let raw = raw
+        .filter(|value| !value.is_empty())
+        .ok_or_else(invalid_id)?;
     for pair in raw.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         if percent_decode(name) == "invoiceId" {
@@ -218,13 +213,8 @@ fn bounded(body: impl serde::Serialize) -> Response {
 }
 
 impl HospitalityTaxDocumentsHttpState {
-    pub fn new(
-        targets: Vec<HospitalityTaxDocumentsHttpTarget>,
-    ) -> Result<Self, BusinessError> {
-        Self::new_with_origin_policy(
-            targets,
-            HospitalityTaxDocumentsOriginPolicy::Production,
-        )
+    pub fn new(targets: Vec<HospitalityTaxDocumentsHttpTarget>) -> Result<Self, BusinessError> {
+        Self::new_with_origin_policy(targets, HospitalityTaxDocumentsOriginPolicy::Production)
     }
 
     pub fn new_with_origin_policy(
@@ -285,7 +275,10 @@ impl HospitalityTaxDocumentsHttpState {
         holding_slug: &str,
         query_raw: Option<&str>,
     ) -> Response {
-        match self.tax_document_view_inner(headers, holding_slug, query_raw).await {
+        match self
+            .tax_document_view_inner(headers, holding_slug, query_raw)
+            .await
+        {
             Ok(view) => bounded(serde_json::json!({"data": view})),
             Err(error) => error_response(error),
         }
@@ -350,8 +343,8 @@ impl HospitalityTaxDocumentsHttpState {
             // TS reads a present-but-empty stream and JSON.parse('') fails.
             return Err(invalid_json("Use valid JSON."));
         }
-        let mut command: TaxDocumentCommand = serde_json::from_slice(body)
-            .map_err(|_| invalid_json("Use valid JSON."))?;
+        let mut command: TaxDocumentCommand =
+            serde_json::from_slice(body).map_err(|_| invalid_json("Use valid JSON."))?;
         command.validate().map_err(|_| invalid_command())?;
         target
             .target
@@ -579,7 +572,10 @@ mod tests {
             )
             .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(response).await["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert_eq!(
+            body_json(response).await["error"]["code"],
+            "ORIGIN_FORBIDDEN"
+        );
 
         // Wrong Origin -> 403.
         let response = state
@@ -628,8 +624,7 @@ mod tests {
         assert_eq!(body_json(response).await["error"]["code"], "INVALID_JSON");
 
         // Schema failure (tax over total) -> VALIDATION_FAILED.
-        let mut bad_value: serde_json::Value =
-            serde_json::from_slice(&record_body()).unwrap();
+        let mut bad_value: serde_json::Value = serde_json::from_slice(&record_body()).unwrap();
         bad_value["documentTaxMinor"] = serde_json::json!(99999);
         let response = state
             .tax_document_command(
@@ -682,7 +677,11 @@ mod tests {
         );
         // POST missing Origin -> 403 ORIGIN_FORBIDDEN.
         let response = state
-            .tax_document_command(&headers(&[("idempotency-key", "abcd1234")]), "acme", &record_body())
+            .tax_document_command(
+                &headers(&[("idempotency-key", "abcd1234")]),
+                "acme",
+                &record_body(),
+            )
             .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(
@@ -707,7 +706,9 @@ mod tests {
         );
         // POST empty/garbage body -> 422 INVALID_JSON "Use valid JSON."
         for body in [&b""[..], b"not json"] {
-            let response = state.tax_document_command(&headers(&valid), "acme", body).await;
+            let response = state
+                .tax_document_command(&headers(&valid), "acme", body)
+                .await;
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 body_text(response).await,
@@ -752,7 +753,9 @@ mod tests {
             }
             builder
                 .body(
-                    erpx_platform_runtime_server::public::http_support::body::Body::from(oversized.clone()),
+                    erpx_platform_runtime_server::public::http_support::body::Body::from(
+                        oversized.clone(),
+                    ),
                 )
                 .unwrap()
         };
@@ -773,7 +776,10 @@ mod tests {
             tax_document_command_handler(State(state.clone()), Path("acme".to_owned()), post(None))
                 .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(response).await["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert_eq!(
+            body_json(response).await["error"]["code"],
+            "ORIGIN_FORBIDDEN"
+        );
         // GET handler reads invoiceId from the request URI query.
         let request = Request::builder()
             .method("GET")
@@ -784,6 +790,9 @@ mod tests {
         let response =
             tax_document_view_handler(State(state), Path("acme".to_owned()), request).await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(body_json(response).await["data"]["invoice"]["totalMinor"], 10700);
+        assert_eq!(
+            body_json(response).await["data"]["invoice"]["totalMinor"],
+            10700
+        );
     }
 }

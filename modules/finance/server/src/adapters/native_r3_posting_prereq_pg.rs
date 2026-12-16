@@ -394,7 +394,8 @@ pub const COMMERCE_STATE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM commerce_setti
 pub const RECEIPT_SQL: &str = "SELECT record_id FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4";
 pub const RATE_INSERT_SQL: &str = "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES($1,$2,$3,$4::date,$5::numeric,$6,$7,$8)";
 pub const RATE_WRITER_LOCK_SQL: &str = "LOCK TABLE company_fx_rates IN ROW EXCLUSIVE MODE";
-pub const SALES_DEFAULTS_WRITER_LOCK_SQL: &str = "LOCK TABLE finance_sales_defaults IN ROW EXCLUSIVE MODE";
+pub const SALES_DEFAULTS_WRITER_LOCK_SQL: &str =
+    "LOCK TABLE finance_sales_defaults IN ROW EXCLUSIVE MODE";
 pub const PREPARE_DEFAULTS_INSERT_SQL: &str = "INSERT INTO finance_sales_defaults(id,company_id,chart_id,currency,receivable_account_id,revenue_account_id,tax_account_id,reason,created_by,status,version,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft',1,$10,$10)";
 pub const DECIDE_DEFAULT_ROW_SQL: &str = "SELECT chart_id,currency,receivable_account_id,revenue_account_id,tax_account_id,reason,created_by,status,version FROM finance_sales_defaults WHERE id=$1 AND company_id=$2 FOR UPDATE";
 pub const SUPERSEDE_DEFAULTS_SQL: &str = "UPDATE finance_sales_defaults SET status='superseded',version=version+1,updated_at=$1 WHERE company_id=$2 AND currency=$3 AND status='approved' AND id<>$4";
@@ -1376,9 +1377,7 @@ where
     lock_finance_setup_sources(connection).await?;
     let writer_lock = match kind {
         PostingKind::Rate => Some(RATE_WRITER_LOCK_SQL),
-        PostingKind::Defaults | PostingKind::Decision => {
-            Some(SALES_DEFAULTS_WRITER_LOCK_SQL)
-        }
+        PostingKind::Defaults | PostingKind::Decision => Some(SALES_DEFAULTS_WRITER_LOCK_SQL),
         _ => None,
     };
     if let Some(sql) = writer_lock {
@@ -1463,13 +1462,8 @@ fn rate_is_zero(quote: &str) -> bool {
     !quote.is_empty() && quote.bytes().all(|byte| byte == b'0' || byte == b'.')
 }
 
-fn sales_account_ids_distinct(
-    receivable: &str,
-    revenue: &str,
-    tax: Option<&str>,
-) -> bool {
-    receivable != revenue
-        && tax.is_none_or(|value| value != receivable && value != revenue)
+fn sales_account_ids_distinct(receivable: &str, revenue: &str, tax: Option<&str>) -> bool {
+    receivable != revenue && tax.is_none_or(|value| value != receivable && value != revenue)
 }
 
 async fn command_replay<T: serde::de::DeserializeOwned>(
@@ -1556,7 +1550,10 @@ async fn validate_sales_accounts(
     if rows.len() != expected {
         return Err(invalid().into());
     }
-    let find = |id: &str| rows.iter().find(|row| text(row, "id").ok().as_deref() == Some(id));
+    let find = |id: &str| {
+        rows.iter()
+            .find(|row| text(row, "id").ok().as_deref() == Some(id))
+    };
     let receivable = find(receivable_account_id).ok_or_else(invalid)?;
     let revenue = find(revenue_account_id).ok_or_else(invalid)?;
     let tax = tax_account_id.and_then(|id| find(id));
@@ -1581,7 +1578,7 @@ async fn validate_sales_accounts(
 
 /// TS `confirmManualRate` writer inside the posting command: positivity
 /// (after the family purchase/context guards), replay, insert + receipt.
-pub async fn confirm_rate_writer(
+async fn confirm_rate_writer(
     connection: &mut PgConnection,
     actor: &SalesInvoiceCommandActor,
     key: &erpx_platform_shared_server::public::CommandKey,
@@ -1589,11 +1586,9 @@ pub async fn confirm_rate_writer(
     now: i64,
 ) -> PgResult<RateResult> {
     if rate_is_zero(&input.currency_per_usd) {
-        return Err(BusinessError::invalid(
-            "INVALID_FX_RATE",
-            "The manual rate must be positive.",
-        )
-        .into());
+        return Err(
+            BusinessError::invalid("INVALID_FX_RATE", "The manual rate must be positive.").into(),
+        );
     }
     let id = format!("fx-{}", key.as_str());
     let operation = PostingKind::Rate.operation();
@@ -2070,9 +2065,9 @@ impl PgPostingPrereqBackend {
             move |connection, actor, key, now, _ids| {
                 let actor = actor.clone();
                 let input = input.clone();
-                Box::pin(async move {
-                    confirm_rate_writer(connection, &actor, &key, &input, now).await
-                })
+                Box::pin(
+                    async move { confirm_rate_writer(connection, &actor, &key, &input, now).await },
+                )
             },
         )
     }
@@ -2317,9 +2312,8 @@ mod tests {
         // The `serde_json` map sorts keys alphabetically; the hash
         // path must emit TS insertion order `{sessionId,revision,
         // assignmentVersion}` regardless of the stored map order.
-        let authority = Some(
-            serde_json::json!({"sessionId": "s1", "revision": 2, "assignmentVersion": 1}),
-        );
+        let authority =
+            Some(serde_json::json!({"sessionId": "s1", "revision": 2, "assignmentVersion": 1}));
         assert_eq!(
             json_authority(&authority),
             "{\"sessionId\":\"s1\",\"revision\":2,\"assignmentVersion\":1}"

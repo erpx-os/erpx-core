@@ -17,14 +17,14 @@ use crate::adapters::finance_setup::{
     PeriodResult,
 };
 use crate::adapters::native_r3_posting_prereq::{
-    data_unavailable, parse_posting_decision_envelope, parse_posting_envelope, ConfirmRateInput,
-    PostingAccountInput, PostingChartInput, PostingKind, PostingPeriodInput, PostingRateInput,
-    PostingSalesDecisionInput, PostingSalesDefaultsInput, RateResult, SalesDefaultsDecisionInput,
-    SalesDefaultsPrepareInput, SalesDefaultsResult,
+    ConfirmRateInput, PostingAccountInput, PostingChartInput, PostingKind, PostingPeriodInput,
+    PostingRateInput, PostingSalesDecisionInput, PostingSalesDefaultsInput, RateResult,
+    SalesDefaultsDecisionInput, SalesDefaultsPrepareInput, SalesDefaultsResult, data_unavailable,
+    parse_posting_decision_envelope, parse_posting_envelope,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    get, header, routing::post, serde_json, to_bytes, HeaderMap, HeaderValue, IntoResponse, Json,
-    Path, Request, Response, Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    get, header, routing::post, serde_json, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde_json::Value;
@@ -512,10 +512,7 @@ async fn create_inner(
             let input = envelope.input.into_setup()?;
             serde_json::to_value(
                 backend
-                    .decide_sales_defaults(
-                        create_request!(input, envelope.context_key),
-                        default_id,
-                    )
+                    .decide_sales_defaults(create_request!(input, envelope.context_key), default_id)
                     .await?,
             )
             .map_err(|_| data_unavailable())?
@@ -791,8 +788,8 @@ pub fn posting_prerequisites_router_with_origin_policy(
 mod tests {
     use super::*;
     use crate::adapters::native_r3_posting_prereq::{
-        sales_require_command, sales_view, supply_require_command, supply_view, PurchaseVerdict,
-        SalesViewFacts, SupplyViewFacts,
+        PurchaseVerdict, SalesViewFacts, SupplyViewFacts, sales_require_command, sales_view,
+        supply_require_command, supply_view,
     };
 
     const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1450,7 +1447,9 @@ mod tests {
         assert_eq!(value["data"]["confirmedAt"], 100);
         assert_eq!(
             backend.calls.lock().unwrap().as_slice(),
-            [format!("supply-rate:rate-key-0001:{KEY}:THB:36.5000:Opening")]
+            [format!(
+                "supply-rate:rate-key-0001:{KEY}:THB:36.5000:Opening"
+            )]
         );
 
         let (backend, state) = fake_state(FakeMode::Ok);
@@ -1545,18 +1544,22 @@ mod tests {
         for (label, body, code) in &cases {
             let (backend, state) = fake_state(FakeMode::Ok);
             let handler = match *label {
-                "sales-rate-usd" | "sales-rate-lowercase" => sales_rate_handler(
-                    State(state),
-                    Path("acme".to_owned()),
-                    post_request(Some("rate-key-0001"), "/rates", body),
-                )
-                .await,
-                _ => sales_defaults_prepare_handler(
-                    State(state),
-                    Path("acme".to_owned()),
-                    post_request(Some("defaults-key-0001"), "/defaults", body),
-                )
-                .await,
+                "sales-rate-usd" | "sales-rate-lowercase" => {
+                    sales_rate_handler(
+                        State(state),
+                        Path("acme".to_owned()),
+                        post_request(Some("rate-key-0001"), "/rates", body),
+                    )
+                    .await
+                }
+                _ => {
+                    sales_defaults_prepare_handler(
+                        State(state),
+                        Path("acme".to_owned()),
+                        post_request(Some("defaults-key-0001"), "/defaults", body),
+                    )
+                    .await
+                }
             };
             let (status, value) = payload(handler).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{label}");
@@ -1673,31 +1676,50 @@ mod tests {
         // The variant is the policy-carrying builder behind the mounted
         // plain router (Production); NonProduction additionally accepts
         // the dev origin https://{host}:3443 on *.erpx.localhost hosts.
-        assert!(posting_prerequisites_router_with_origin_policy(
-            vec![target("acme.erpx.localhost", "https://acme.erpx.localhost:3443")],
-            PostingPrereqOriginPolicy::NonProduction,
-        )
-        .is_ok());
-        assert!(posting_prerequisites_router_with_origin_policy(
-            vec![target("acme.erpx.localhost", "https://acme.erpx.localhost:3443")],
-            PostingPrereqOriginPolicy::Production,
-        )
-        .is_err());
-        assert!(posting_prerequisites_router_with_origin_policy(
-            vec![target("acme.jesadakorn.com", "https://acme.jesadakorn.com:3443")],
-            PostingPrereqOriginPolicy::NonProduction,
-        )
-        .is_err());
-        assert!(posting_prerequisites_router_with_origin_policy(
-            vec![target("acme.erpx.localhost", "https://acme.erpx.localhost")],
-            PostingPrereqOriginPolicy::NonProduction,
-        )
-        .is_ok());
-        assert!(posting_prerequisites_router(vec![target(
-            "acme.erpx.localhost",
-            "https://acme.erpx.localhost:3443"
-        )])
-        .is_err());
+        assert!(
+            posting_prerequisites_router_with_origin_policy(
+                vec![target(
+                    "acme.erpx.localhost",
+                    "https://acme.erpx.localhost:3443"
+                )],
+                PostingPrereqOriginPolicy::NonProduction,
+            )
+            .is_ok()
+        );
+        assert!(
+            posting_prerequisites_router_with_origin_policy(
+                vec![target(
+                    "acme.erpx.localhost",
+                    "https://acme.erpx.localhost:3443"
+                )],
+                PostingPrereqOriginPolicy::Production,
+            )
+            .is_err()
+        );
+        assert!(
+            posting_prerequisites_router_with_origin_policy(
+                vec![target(
+                    "acme.jesadakorn.com",
+                    "https://acme.jesadakorn.com:3443"
+                )],
+                PostingPrereqOriginPolicy::NonProduction,
+            )
+            .is_err()
+        );
+        assert!(
+            posting_prerequisites_router_with_origin_policy(
+                vec![target("acme.erpx.localhost", "https://acme.erpx.localhost")],
+                PostingPrereqOriginPolicy::NonProduction,
+            )
+            .is_ok()
+        );
+        assert!(
+            posting_prerequisites_router(vec![target(
+                "acme.erpx.localhost",
+                "https://acme.erpx.localhost:3443"
+            )])
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1709,12 +1731,8 @@ mod tests {
             "origin",
             HeaderValue::from_static("https://evil.example.com"),
         );
-        let response = supply_prerequisites_handler(
-            State(state),
-            Path("acme".to_owned()),
-            request,
-        )
-        .await;
+        let response =
+            supply_prerequisites_handler(State(state), Path("acme".to_owned()), request).await;
         let (status, text) = payload_text(response).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
@@ -1732,7 +1750,10 @@ mod tests {
         .await;
         let (status, text) = payload_text(response).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(text, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            text,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
 
         // Query selector on a view: 422 FINANCE_POSTING_PREREQUISITES_QUERY_INVALID.
         let (_backend, state) = fake_state(FakeMode::Ok);

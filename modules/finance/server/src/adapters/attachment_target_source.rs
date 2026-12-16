@@ -444,9 +444,15 @@ mod tests {
         let journal = FinanceAttachmentTargetKind::Journal;
         let copied = journal;
         assert_eq!(journal, copied);
-        assert_ne!(FinanceAttachmentTargetKind::Journal, FinanceAttachmentTargetKind::Payment);
+        assert_ne!(
+            FinanceAttachmentTargetKind::Journal,
+            FinanceAttachmentTargetKind::Payment
+        );
         assert_eq!(format!("{journal:?}"), "Journal");
-        assert_eq!(format!("{:?}", FinanceAttachmentTargetKind::Payment), "Payment");
+        assert_eq!(
+            format!("{:?}", FinanceAttachmentTargetKind::Payment),
+            "Payment"
+        );
     }
 
     #[test]
@@ -483,8 +489,18 @@ mod tests {
             version: 7,
         };
         assert_eq!(
-            (legacy.kind(), legacy.company(), legacy.id(), legacy.version()),
-            (FinanceAttachmentTargetKind::Journal, &company, "target-journal", 7)
+            (
+                legacy.kind(),
+                legacy.company(),
+                legacy.id(),
+                legacy.version()
+            ),
+            (
+                FinanceAttachmentTargetKind::Journal,
+                &company,
+                "target-journal",
+                7
+            )
         );
         let canonical = CurrentCanonicalFinanceAttachmentTarget {
             kind: FinanceAttachmentTargetKind::Payment,
@@ -500,7 +516,12 @@ mod tests {
                 canonical.id(),
                 canonical.version()
             ),
-            (FinanceAttachmentTargetKind::Payment, &company, "target-payment", 9)
+            (
+                FinanceAttachmentTargetKind::Payment,
+                &company,
+                "target-payment",
+                9
+            )
         );
         let present = CurrentCanonicalFinanceAttachmentObservation {
             kind: FinanceAttachmentTargetKind::Journal,
@@ -519,7 +540,11 @@ mod tests {
         };
         assert_eq!(
             (absent.kind(), absent.id(), absent.version()),
-            (FinanceAttachmentTargetKind::Payment, "target-absent-payment", None)
+            (
+                FinanceAttachmentTargetKind::Payment,
+                "target-absent-payment",
+                None
+            )
         );
     }
 

@@ -103,10 +103,11 @@ mod tests {
             _branch: &'a str,
             request: &'a CustomerReadRequest,
         ) -> CustomerReadFuture<'a, Value> {
-            self.seen
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let company = company.to_owned();
-            Box::pin(async move { Ok(serde_json::json!({"company": company, "kind": request.kind})) })
+            Box::pin(
+                async move { Ok(serde_json::json!({"company": company, "kind": request.kind})) },
+            )
         }
     }
 
@@ -197,12 +198,22 @@ mod tests {
     async fn native_lane_5_sales_list_handler_validates_before_reading() {
         let mut r = sales_request(domain::SW_KIND_INVOICES);
         r.queue = Some("later".into());
-        assert!(handle_sales_list(&SalesListReader, "company-1", &r).await.is_err());
+        assert!(
+            handle_sales_list(&SalesListReader, "company-1", &r)
+                .await
+                .is_err()
+        );
         r = sales_request("sales_other_list");
-        assert!(handle_sales_list(&SalesListReader, "company-1", &r).await.is_err());
+        assert!(
+            handle_sales_list(&SalesListReader, "company-1", &r)
+                .await
+                .is_err()
+        );
         r = sales_request(domain::SW_KIND_RECEIPTS);
         assert!(handle_sales_list(&SalesListReader, "", &r).await.is_err());
-        let value = handle_sales_list(&SalesListReader, "company-1", &r).await.unwrap();
+        let value = handle_sales_list(&SalesListReader, "company-1", &r)
+            .await
+            .unwrap();
         assert_eq!(value["kind"], domain::SW_KIND_RECEIPTS);
         assert_eq!(value["company"], "company-1");
     }
@@ -210,10 +221,16 @@ mod tests {
     #[tokio::test]
     async fn native_lane_5_record_facts_handler_binds_company_before_reading() {
         let mut r = facts("unknown");
-        assert!(handle_record_facts(&FactsReader, "company-1", &r).await.is_err());
+        assert!(
+            handle_record_facts(&FactsReader, "company-1", &r)
+                .await
+                .is_err()
+        );
         r = facts(domain::RF_KIND_PARTY);
         assert!(handle_record_facts(&FactsReader, "", &r).await.is_err());
-        let value = handle_record_facts(&FactsReader, "company-1", &r).await.unwrap();
+        let value = handle_record_facts(&FactsReader, "company-1", &r)
+            .await
+            .unwrap();
         assert_eq!(value["company"], "company-1");
     }
 }

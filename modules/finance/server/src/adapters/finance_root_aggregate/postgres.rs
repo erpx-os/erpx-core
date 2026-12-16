@@ -105,7 +105,9 @@ pub async fn read_root_aggregate(
         .collect::<Result<Vec<Value>, _>>()?;
     let report =
         read_financial_report(&mut *connection, company, Some(&chart), None, None, None).await?;
-    let trial_balance = report.trial_balance.iter()
+    let trial_balance = report
+        .trial_balance
+        .iter()
         .map(root_trial_balance_row)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RootAggregate {

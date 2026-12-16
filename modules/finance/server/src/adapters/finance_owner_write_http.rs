@@ -493,9 +493,7 @@ pub fn owner_write_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Route
 
 /// Read-only command-plan router. It exposes only the owner read planner; the
 /// browser owner-write route remains on the authenticated owner-write mount.
-pub fn command_plan_router(
-    targets: Vec<FinanceOwnerWriteTarget>,
-) -> Result<Router, BusinessError> {
+pub fn command_plan_router(targets: Vec<FinanceOwnerWriteTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         let host = target.host.split(':').next().unwrap_or_default().to_owned();
@@ -743,11 +741,10 @@ mod tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let payload: Value = serde_json::from_slice(&bytes).unwrap();
         let planned = &payload["data"]["statements"][0];
-        let expected = crate::adapters::native_finance_read_sql::read_statement(
-            "finance_rd_asset_policy_row",
-        )
-        .expect("registered read")
-        .sql;
+        let expected =
+            crate::adapters::native_finance_read_sql::read_statement("finance_rd_asset_policy_row")
+                .expect("registered read")
+                .sql;
         assert_eq!(planned["sql"], expected);
         assert_eq!(planned["values"][0], "company-1");
         assert_eq!(planned["values"][1], "policy-1");
@@ -759,15 +756,33 @@ mod tests {
     async fn command_plan_serves_the_fin4_read_family() {
         let backend = Arc::new(FakeBackend::default());
         let cases: &[(&str, &str)] = &[
-            ("finance_rd_fin4_customer_party", r#"["party-1","company-1"]"#),
-            ("finance_rd_fin4_revenue_contract_row", r#"["contract-1","company-1"]"#),
-            ("finance_rd_fin4_payment_row", r#"["payment-1","company-1"]"#),
-            ("finance_rd_fin4_active_chart_row", r#"["chart-1","company-1"]"#),
+            (
+                "finance_rd_fin4_customer_party",
+                r#"["party-1","company-1"]"#,
+            ),
+            (
+                "finance_rd_fin4_revenue_contract_row",
+                r#"["contract-1","company-1"]"#,
+            ),
+            (
+                "finance_rd_fin4_payment_row",
+                r#"["payment-1","company-1"]"#,
+            ),
+            (
+                "finance_rd_fin4_active_chart_row",
+                r#"["chart-1","company-1"]"#,
+            ),
             ("finance_rd_fin4_period_row", r#"["period-1","company-1"]"#),
             ("finance_rd_fin4_bank_txn_row", r#"["txn-1","company-1"]"#),
             ("finance_rd_fin4_control_accounts", r#"["company-1"]"#),
-            ("finance_rd_fin4_bank_closing", r#"["company-1","bank-1","2026-01-31"]"#),
-            ("finance_rd_fin4_ledger_signed", r#"["company-1","account-1","2026-01-31"]"#),
+            (
+                "finance_rd_fin4_bank_closing",
+                r#"["company-1","bank-1","2026-01-31"]"#,
+            ),
+            (
+                "finance_rd_fin4_ledger_signed",
+                r#"["company-1","account-1","2026-01-31"]"#,
+            ),
         ];
         for (kind, values) in cases {
             let state = state(FinanceOwnerWriteTarget {
@@ -872,9 +887,15 @@ mod tests {
         assert_eq!(payload["data"]["sequencing"]["sql"], SEQUENCING_STATEMENT);
         let envelopes = backend.envelopes.lock().unwrap();
         assert_eq!(envelopes.len(), 1);
-        assert_eq!(envelopes[0].operation.as_deref(), Some("money.preference.set"));
+        assert_eq!(
+            envelopes[0].operation.as_deref(),
+            Some("money.preference.set")
+        );
         assert_eq!(envelopes[0].record_id.as_deref(), Some("company:user"));
-        assert_eq!(envelopes[0].request_hash.as_deref(), Some("a".repeat(64).as_str()));
+        assert_eq!(
+            envelopes[0].request_hash.as_deref(),
+            Some("a".repeat(64).as_str())
+        );
     }
 
     #[tokio::test]
@@ -970,7 +991,10 @@ mod tests {
         assert_secured(&response);
         let (status, body) = body_text(response).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
         // Foreign origin: ORIGIN_FORBIDDEN.
         let response = write(
             State(mounted.clone()),
@@ -1039,7 +1063,10 @@ mod tests {
         .await;
         let (status, text) = body_text(response).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(text, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            text,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
         assert_eq!(
             backend.seen.lock().unwrap().as_slice(),
             [("finance_stmt_1".to_owned(), "owner-key-0006".to_owned())]
@@ -1068,7 +1095,10 @@ mod tests {
             "finance_lock_charts_dimensions_share",
         )
         .expect("registered lock");
-        assert_eq!(payload["data"]["kind"], "finance_lock_charts_dimensions_share");
+        assert_eq!(
+            payload["data"]["kind"],
+            "finance_lock_charts_dimensions_share"
+        );
         assert_eq!(payload["data"]["statements"][0]["sql"], lock.sql);
         assert_eq!(payload["data"]["statements"][0]["values"], json!([]));
         // A read kind and a write kind are never planable as a lock.
@@ -1140,7 +1170,9 @@ mod tests {
             .header("host", "acme.example.test")
             .header("origin", "https://acme.example.test")
             .header("content-type", "text/plain")
-            .body(Body::from(r#"{"kind":"finance_lock_charts_dimensions_share","values":[]}"#))
+            .body(Body::from(
+                r#"{"kind":"finance_lock_charts_dimensions_share","values":[]}"#,
+            ))
             .unwrap();
         let response = plan_lock(State(mounted), Path("acme".into()), request).await;
         let (status, text) = body_text(response).await;

@@ -16,14 +16,21 @@ mod tests {
 
     #[test]
     fn dated_usage_matches_the_retained_owner_fragment() {
-        assert_eq!(AGENT_FINANCE_DATED_USAGE_SQL, "SELECT company_id,created_at FROM finance_ai_usage");
+        assert_eq!(
+            AGENT_FINANCE_DATED_USAGE_SQL,
+            "SELECT company_id,created_at FROM finance_ai_usage"
+        );
         // The Agent predicate stages this token verbatim in its dated union;
         // pin the staged arm so the two statements cannot drift apart.
-        assert!(AGENT_STAGED.contains(&format!("UNION ALL {AGENT_FINANCE_DATED_USAGE_SQL}) ai_calls")));
+        assert!(AGENT_STAGED.contains(&format!(
+            "UNION ALL {AGENT_FINANCE_DATED_USAGE_SQL}) ai_calls"
+        )));
         // The TS projection was retired in the dedupe lane; this Rust owner
         // is now the only statement of the dated arm.
-        assert!(!std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/adapters/agent-ai-usage-projection.ts")
-            .exists());
+        assert!(
+            !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/adapters/agent-ai-usage-projection.ts")
+                .exists()
+        );
     }
 }

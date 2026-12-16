@@ -13,8 +13,15 @@ pub use crate::adapters::pos_startup_prerequisites::{
 };
 pub use crate::adapters::pos_startup_prerequisites_pg::{
     ACCOUNTS_SQL, AccountRow, CHARTS_SQL, ChartRow, MONEY_SQL, MoneyRow, PERIODS_SQL, PeriodRow,
-    PgPosStartupPrerequisitesReader, PosStartupFinanceRefs, RATES_SQL, RECEIPT_SQL, RateRow,
-    receipt_record_id,
+    PgPosStartupPrerequisitesReader, PgPosStartupReferences, PosStartupFinanceRefs, RATES_SQL,
+    RECEIPT_SQL, RateRow, receipt_record_id,
+};
+pub use crate::application::pos_startup_prerequisites::{
+    CommerceDocumentFacts, CommerceMappingFacts, FinanceRetainedFacts, InventoryStockFacts,
+    PosSourceFacts, PosStartupActor, PosStartupAuthorityPort, PosStartupFuture,
+    PosStartupLeasePort, PosStartupPorts, PosStartupPurchasePort, PosStartupReferencesFacts,
+    PosStartupReferencesPort, PosStartupStatePort, PurchasedAccessFacts,
+    pos_posting_context_changed, pos_startup_prerequisites,
 };
 pub use crate::domain::pos_startup_prerequisites::{
     AccountRef, ChartRef, POS_STARTUP_CAPABILITIES, POS_STARTUP_PREREQ_UNAVAILABLE_CODE, PeriodRef,

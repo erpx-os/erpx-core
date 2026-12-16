@@ -1,7 +1,7 @@
 //! Owner-local Finance sales workspace HTTP ingress.
 pub use crate::adapters::sales_workspace_http::{
-    finance_sales_workspace_http_router, finance_sales_workspace_http_router_with_origin_policy,
     FinanceSalesOriginPolicy, FinanceSalesWorkspaceHttpBackend, FinanceSalesWorkspaceHttpFuture,
     FinanceSalesWorkspaceHttpRequest, FinanceSalesWorkspaceHttpState,
-    FinanceSalesWorkspaceHttpTarget,
+    FinanceSalesWorkspaceHttpTarget, finance_sales_workspace_http_router,
+    finance_sales_workspace_http_router_with_origin_policy,
 };

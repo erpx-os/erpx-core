@@ -405,7 +405,9 @@ mod tests {
             ATTACHMENT_VERSION_STEP_PREFIX
         )));
         assert!(!supported(ATTACHMENT_VERSION_STEP_PREFIX));
-        assert!(!supported("finance_attachment_version_step_finance_journal;DROP"));
+        assert!(!supported(
+            "finance_attachment_version_step_finance_journal;DROP"
+        ));
     }
 
     #[test]

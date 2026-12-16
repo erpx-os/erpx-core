@@ -61,15 +61,19 @@ async fn identity(c: &mut PgConnection) -> Result<Unit, Error> {
     {
         return Err(PersistenceError::new("FINANCE_FILE_ROUTING_SERIALIZABLE_REQUIRED").into());
     }
-    let (held,visible,path):(bool,bool,String)=sqlx::query_as(ROUTING_IDENTITY_SQL).fetch_one(&mut *c).await?;
+    let (held, visible, path): (bool, bool, String) = sqlx::query_as(ROUTING_IDENTITY_SQL)
+        .fetch_one(&mut *c)
+        .await?;
     if !held {
         return Err(PersistenceError::new("FINANCE_FILE_ROUTING_LOCK_REQUIRED").into());
     }
     if !visible {
         return Err(PersistenceError::new("FINANCE_FILE_ROUTING_RLS_UNSUPPORTED").into());
     }
-    let ids:Vec<i64>=sqlx::query_scalar(ROUTING_RELATION_IDS_SQL).fetch_all(&mut *c).await?;
-    let unit=sqlx::query_as(ROUTING_UNIT_SQL).fetch_one(c).await?;
+    let ids: Vec<i64> = sqlx::query_scalar(ROUTING_RELATION_IDS_SQL)
+        .fetch_all(&mut *c)
+        .await?;
+    let unit = sqlx::query_as(ROUTING_UNIT_SQL).fetch_one(c).await?;
     Ok((unit, path, ids))
 }
 /// Each group distinguishes exact selected-set, all selected-link lineage and
@@ -301,17 +305,20 @@ mod tests {
                 "{table}"
             );
             assert!(
-                ROUTING_IDENTITY_SQL
-                    .contains(&format!("row_security_active('{table}'::regclass)")),
+                ROUTING_IDENTITY_SQL.contains(&format!("row_security_active('{table}'::regclass)")),
                 "{table}"
             );
-            assert!(ROUTING_RELATION_IDS_SQL.contains(&format!("'{table}'::regclass::oid::bigint")));
+            assert!(
+                ROUTING_RELATION_IDS_SQL.contains(&format!("'{table}'::regclass::oid::bigint"))
+            );
         }
         assert!(ROUTING_IDENTITY_SQL.contains("),NOT (row_security_active"));
         assert!(ROUTING_IDENTITY_SQL.contains("current_setting('search_path')"));
         // Relation identity is captured in fence order, matching the locks.
         let invoices = ROUTING_RELATION_IDS_SQL.find("finance_invoices").unwrap();
-        let allocations = ROUTING_RELATION_IDS_SQL.find("finance_allocations").unwrap();
+        let allocations = ROUTING_RELATION_IDS_SQL
+            .find("finance_allocations")
+            .unwrap();
         let journals = ROUTING_RELATION_IDS_SQL.find("finance_journals").unwrap();
         assert!(invoices < allocations && allocations < journals);
         assert_eq!(
@@ -383,9 +390,16 @@ mod tests {
             source: false,
         };
         let vector = FinanceFieldRoutingVector {
-            payment_receipt: PathFlags { direct_set: true, ..none },
+            payment_receipt: PathFlags {
+                direct_set: true,
+                ..none
+            },
             payment_allocation: none,
-            journal: PathFlags { source_attachment: true, source: true, ..none },
+            journal: PathFlags {
+                source_attachment: true,
+                source: true,
+                ..none
+            },
         };
         assert!(vector.payment_receipt.direct_set);
         assert_eq!(vector.payment_allocation, none);

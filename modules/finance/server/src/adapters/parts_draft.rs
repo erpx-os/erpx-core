@@ -17,7 +17,9 @@ use crate::public::{
     },
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, RecordId, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, FailureKind, RecordId, TimestampMillis,
+};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use std::future::Future;

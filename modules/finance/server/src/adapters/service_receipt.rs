@@ -311,8 +311,7 @@ mod tests {
             assert_eq!(error.kind, FailureKind::InvalidInput, "{kind}");
             assert_eq!(error.code, "PAYMENT_SETUP_REQUIRED", "{kind}");
             assert_eq!(
-                error.message,
-                "Select the customer or supplier and bank ledger account.",
+                error.message, "Select the customer or supplier and bank ledger account.",
                 "{kind}"
             );
             let mut no_bank = input(kind);
@@ -358,10 +357,7 @@ mod tests {
         assert_eq!(validate_create_input(&cent).unwrap(), 1);
         let mut max = input("receipt");
         max.amount = "90071992547409.91".into();
-        assert_eq!(
-            validate_create_input(&max).unwrap(),
-            9_007_199_254_740_991
-        );
+        assert_eq!(validate_create_input(&max).unwrap(), 9_007_199_254_740_991);
     }
 
     #[test]

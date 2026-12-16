@@ -468,24 +468,39 @@ mod tests {
         assert!(validate(&query()).is_ok());
         let mut wrong = query();
         wrong.tab = "invoices".to_owned();
-        assert_eq!(code(&validate(&wrong).unwrap_err()), "FINANCE_SALES_TAB_UNSUPPORTED");
+        assert_eq!(
+            code(&validate(&wrong).unwrap_err()),
+            "FINANCE_SALES_TAB_UNSUPPORTED"
+        );
         let mut wrong = query();
         wrong.queue = Some("pending".to_owned());
-        assert_eq!(code(&validate(&wrong).unwrap_err()), "FINANCE_SALES_QUERY_INVALID");
+        assert_eq!(
+            code(&validate(&wrong).unwrap_err()),
+            "FINANCE_SALES_QUERY_INVALID"
+        );
         let mut wrong = query();
         wrong.currency = Some("usd".to_owned());
-        assert_eq!(code(&validate(&wrong).unwrap_err()), "FINANCE_SALES_QUERY_INVALID");
+        assert_eq!(
+            code(&validate(&wrong).unwrap_err()),
+            "FINANCE_SALES_QUERY_INVALID"
+        );
     }
 
     #[test]
     fn validate_rejects_bad_and_inverted_dates() {
         let mut wrong = query();
         wrong.start_date = Some("2026-1-01".to_owned());
-        assert_eq!(code(&validate(&wrong).unwrap_err()), "FINANCE_SALES_QUERY_INVALID");
+        assert_eq!(
+            code(&validate(&wrong).unwrap_err()),
+            "FINANCE_SALES_QUERY_INVALID"
+        );
         let mut wrong = query();
         wrong.start_date = Some("2026-02-01".to_owned());
         wrong.end_date = Some("2026-01-01".to_owned());
-        assert_eq!(code(&validate(&wrong).unwrap_err()), "FINANCE_SALES_QUERY_INVALID");
+        assert_eq!(
+            code(&validate(&wrong).unwrap_err()),
+            "FINANCE_SALES_QUERY_INVALID"
+        );
     }
 
     #[test]
@@ -496,7 +511,10 @@ mod tests {
         assert_eq!(decoded.id, "pay-1");
         assert!(!decoded.reverse);
         assert_eq!(decoded.scope, "scope-1");
-        assert_eq!(code(&decode_cursor("not-base64!!").unwrap_err()), "INVALID_CURSOR");
+        assert_eq!(
+            code(&decode_cursor("not-base64!!").unwrap_err()),
+            "INVALID_CURSOR"
+        );
         assert_eq!(code(&decode_cursor("").unwrap_err()), "INVALID_CURSOR");
     }
 
@@ -507,7 +525,10 @@ mod tests {
         assert_eq!(first, second);
         let mut changed = query();
         changed.q = "acme".to_owned();
-        assert_ne!(first, scope_hash("company-1", None, None, &changed).unwrap());
+        assert_ne!(
+            first,
+            scope_hash("company-1", None, None, &changed).unwrap()
+        );
         assert_ne!(
             first,
             scope_hash("company-1", Some("branch-1"), None, &query()).unwrap()

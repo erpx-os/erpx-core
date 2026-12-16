@@ -37,9 +37,10 @@ pub fn embedded_currency_rules() -> Result<CurrencyRules, FinancePolicyError> {
     struct Catalogue {
         currencies: Vec<CurrencyDefinition>,
     }
-    let catalogue: Catalogue =
-        serde_json::from_str(include_str!("../../../../../platform/catalogue/src/iso-4217-current.json"))
-            .map_err(|_| FinancePolicyError("Invalid currency catalogue.".to_owned()))?;
+    let catalogue: Catalogue = serde_json::from_str(include_str!(
+        "../../../../../platform/catalogue/src/iso-4217-current.json"
+    ))
+    .map_err(|_| FinancePolicyError("Invalid currency catalogue.".to_owned()))?;
     CurrencyRules::new(catalogue.currencies)
 }
 

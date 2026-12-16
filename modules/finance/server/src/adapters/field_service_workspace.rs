@@ -57,9 +57,7 @@ pub async fn lock_service_workspace_customers(c: &mut PgConnection) -> Result<()
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FINANCE_TRANSACTION_REQUIRED").into());
     }
-    sqlx::query(LOCK_CUSTOMERS_SQL)
-        .execute(c)
-        .await?;
+    sqlx::query(LOCK_CUSTOMERS_SQL).execute(c).await?;
     Ok(())
 }
 pub async fn read_service_workspace_customers(
@@ -96,7 +94,12 @@ async fn capture(
         return Err(limited());
     }
     // Measure before transferring any physical identifiers or row values.
-    let rows=sqlx::query(WORKSPACE_CUSTOMERS_SQL) .bind(company.as_str()).bind(ids).bind(include_picker).fetch_all(c).await?;
+    let rows = sqlx::query(WORKSPACE_CUSTOMERS_SQL)
+        .bind(company.as_str())
+        .bind(ids)
+        .bind(include_picker)
+        .fetch_all(c)
+        .await?;
     let mut display = Vec::new();
     let mut picker = Vec::new();
     let mut digests = Vec::new();
@@ -164,7 +167,7 @@ pub async fn require_service_workspace_customers_held(c: &mut PgConnection) -> R
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FINANCE_TRANSACTION_REQUIRED").into());
     }
-    let held:bool=sqlx::query_scalar(HELD_CUSTOMERS_SQL).fetch_one(c).await?;
+    let held: bool = sqlx::query_scalar(HELD_CUSTOMERS_SQL).fetch_one(c).await?;
     require_held_flag(held)
 }
 fn changed() -> Error {
@@ -226,7 +229,11 @@ async fn capture_service_settlement_customers(
     company: &CompanyId,
     ids: &[String],
 ) -> Result<(Vec<ServiceSettlementCustomer>, String), Error> {
-    let row=sqlx::query(SETTLEMENT_CUSTOMERS_SQL).bind(company.as_str()).bind(ids).fetch_one(c).await?;
+    let row = sqlx::query(SETTLEMENT_CUSTOMERS_SQL)
+        .bind(company.as_str())
+        .bind(ids)
+        .fetch_one(c)
+        .await?;
     let data = settlement_data(row.try_get("payload")?)?;
     Ok((data, row.try_get("digest")?))
 }
@@ -435,7 +442,10 @@ mod tests {
 
     #[test]
     fn lock_and_unit_sql_are_exact() {
-        assert_eq!(LOCK_CUSTOMERS_SQL, "LOCK TABLE finance_parties IN SHARE MODE");
+        assert_eq!(
+            LOCK_CUSTOMERS_SQL,
+            "LOCK TABLE finance_parties IN SHARE MODE"
+        );
         assert_eq!(
             UNIT_SQL,
             "SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text"
@@ -451,26 +461,32 @@ mod tests {
         // Display follows the bound ids unconditionally; the picker adds
         // only active customers and only when the caller asks for it.
         assert!(WORKSPACE_CUSTOMERS_SQL.contains("p.id=ANY($2::text[]) AS display"));
-        assert!(WORKSPACE_CUSTOMERS_SQL
-            .contains("($3 AND p.kind='customer' AND p.status='active') AS picker"));
+        assert!(
+            WORKSPACE_CUSTOMERS_SQL
+                .contains("($3 AND p.kind='customer' AND p.status='active') AS picker")
+        );
         assert!(WORKSPACE_CUSTOMERS_SQL.contains("FROM finance_parties p WHERE p.company_id=$1"));
         assert!(WORKSPACE_CUSTOMERS_SQL.contains("bytes<=2097152 AND count<=10000"));
         assert!(WORKSPACE_CUSTOMERS_SQL.contains("OR ordinal=1 ORDER BY name,id"));
-        assert!(WORKSPACE_CUSTOMERS_SQL
-            .contains("(to_jsonb(measured)-'bytes'-'count'-'ordinal')"));
+        assert!(WORKSPACE_CUSTOMERS_SQL.contains("(to_jsonb(measured)-'bytes'-'count'-'ordinal')"));
     }
 
     #[test]
     fn settlement_sql_pins_raw_projection_and_full_row_digest() {
         // Settlement retains every bound party, inactive ones included;
         // the caller, not this read, decides kind and currency validity.
-        assert!(SETTLEMENT_CUSTOMERS_SQL
-            .contains("SELECT * FROM finance_parties WHERE company_id=$1 AND id=ANY($2::text[])"));
+        assert!(
+            SETTLEMENT_CUSTOMERS_SQL.contains(
+                "SELECT * FROM finance_parties WHERE company_id=$1 AND id=ANY($2::text[])"
+            )
+        );
         assert!(SETTLEMENT_CUSTOMERS_SQL.contains(
             "jsonb_build_object('id',s.id,'kind',s.kind,'status',s.status,'currency',s.currency) ORDER BY s.id"
         ));
-        assert!(SETTLEMENT_CUSTOMERS_SQL
-            .contains("octet_length(value::text)<=2097152 THEN value::text END payload"));
+        assert!(
+            SETTLEMENT_CUSTOMERS_SQL
+                .contains("octet_length(value::text)<=2097152 THEN value::text END payload")
+        );
         assert!(SETTLEMENT_CUSTOMERS_SQL.contains(
             "string_agg(encode(sha256(convert_to(to_jsonb(s)::text,'UTF8')),'hex'),'' ORDER BY s.id)"
         ));

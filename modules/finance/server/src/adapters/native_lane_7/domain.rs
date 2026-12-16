@@ -9,13 +9,11 @@ use serde_json::Value;
 
 /// The statement rendered by the retired TypeScript authority:
 /// `FINANCE_RD_INVOICE2_INVOICES` with `[companyId, limit]` binds.
-pub const TS_INVOICE_LIST_SQL: &str =
-    "SELECT i.id,i.invoice_number,i.kind,i.invoice_date,i.due_date,i.currency,i.total_minor,i.outstanding_minor,i.status,p.name AS party_name\n    FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id\n    WHERE i.company_id=? ORDER BY i.invoice_date DESC,i.invoice_number DESC LIMIT ?";
+pub const TS_INVOICE_LIST_SQL: &str = "SELECT i.id,i.invoice_number,i.kind,i.invoice_date,i.due_date,i.currency,i.total_minor,i.outstanding_minor,i.status,p.name AS party_name\n    FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id\n    WHERE i.company_id=? ORDER BY i.invoice_date DESC,i.invoice_number DESC LIMIT ?";
 
 /// The same statement executed by the owner with two positional binds and a
 /// `to_jsonb` projection of exactly the retired column list.
-pub const PG_INVOICE_LIST_SQL: &str =
-    "SELECT to_jsonb(listed)::text FROM (SELECT i.id,i.invoice_number,i.kind,i.invoice_date,i.due_date,i.currency,i.total_minor,i.outstanding_minor,i.status,p.name AS party_name FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id WHERE i.company_id=$1 ORDER BY i.invoice_date DESC,i.invoice_number DESC LIMIT $2) listed";
+pub const PG_INVOICE_LIST_SQL: &str = "SELECT to_jsonb(listed)::text FROM (SELECT i.id,i.invoice_number,i.kind,i.invoice_date,i.due_date,i.currency,i.total_minor,i.outstanding_minor,i.status,p.name AS party_name FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id WHERE i.company_id=$1 ORDER BY i.invoice_date DESC,i.invoice_number DESC LIMIT $2) listed";
 
 pub const DEFAULT_LIMIT: i64 = 100;
 pub const MAX_LIMIT: i64 = 100;
@@ -131,9 +129,10 @@ mod tests {
     fn native_lane_7_statement_head_is_byte_identical() {
         assert_eq!(TS_INVOICE_LIST_SQL.matches('?').count(), 2);
         assert!(!TS_INVOICE_LIST_SQL.contains("$1"));
-        assert!(TS_INVOICE_LIST_SQL.contains(
-            "ORDER BY i.invoice_date DESC,i.invoice_number DESC LIMIT ?"
-        ));
+        assert!(
+            TS_INVOICE_LIST_SQL
+                .contains("ORDER BY i.invoice_date DESC,i.invoice_number DESC LIMIT ?")
+        );
         assert_eq!(PG_INVOICE_LIST_SQL.matches('$').count(), 2);
         assert!(PG_INVOICE_LIST_SQL.contains("to_jsonb(listed)::text"));
         assert!(PG_INVOICE_LIST_SQL.contains("p.name AS party_name"));

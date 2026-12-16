@@ -306,7 +306,12 @@ mod tests {
             classify_journal_label(Some(Some("field_service_parts".into()))).unwrap(),
             true
         );
-        for other in ["manual", "", "FIELD_SERVICE_PARTS", "field_service_parts\u{0}"] {
+        for other in [
+            "manual",
+            "",
+            "FIELD_SERVICE_PARTS",
+            "field_service_parts\u{0}",
+        ] {
             assert_eq!(
                 classify_journal_label(Some(Some(other.into()))).unwrap(),
                 false,
@@ -371,7 +376,8 @@ mod tests {
             (BigInt::from(0), BigInt::from(0))
         );
         // Stored amounts are summed verbatim, including negatives and past i64.
-        let negative = vec![json!({"journal_id": "journal-1", "debit_minor": -5, "credit_minor": -5})];
+        let negative =
+            vec![json!({"journal_id": "journal-1", "debit_minor": -5, "credit_minor": -5})];
         assert_eq!(
             journal_line_totals(&negative, "journal-1").unwrap(),
             (BigInt::from(-5), BigInt::from(-5))
@@ -381,7 +387,10 @@ mod tests {
             json!({"journal_id": "journal-1", "debit_minor": 1, "credit_minor": 0}),
         ];
         assert_eq!(
-            journal_line_totals(&large, "journal-1").unwrap().0.to_string(),
+            journal_line_totals(&large, "journal-1")
+                .unwrap()
+                .0
+                .to_string(),
             "9223372036854775808"
         );
     }

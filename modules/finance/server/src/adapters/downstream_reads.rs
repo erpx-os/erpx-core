@@ -441,10 +441,7 @@ fn resolve_dates(
 /// exist in the Company; without one, several charts require an explicit
 /// choice and zero/one chart falls through (one chart is the default, none
 /// means the unfiltered trial rows).
-fn resolve_chart(
-    requested: Option<&str>,
-    chart_ids: &[String],
-) -> Result<Option<String>, Error> {
+fn resolve_chart(requested: Option<&str>, chart_ids: &[String]) -> Result<Option<String>, Error> {
     if let Some(requested) = requested {
         if chart_ids.iter().any(|id| id == requested) {
             return Ok(Some(requested.to_owned()));
@@ -475,17 +472,8 @@ async fn chart_ids(c: &mut PgConnection, company: &str) -> Result<Vec<String>, E
         .collect())
 }
 
-async fn chart_exists(
-    c: &mut PgConnection,
-    company: &str,
-    chart_id: &str,
-) -> Result<bool, Error> {
-    let rows = json_rows(
-        c,
-        RD_INVOICE_CHART_EXISTS,
-        &[Some(chart_id), Some(company)],
-    )
-    .await?;
+async fn chart_exists(c: &mut PgConnection, company: &str, chart_id: &str) -> Result<bool, Error> {
+    let rows = json_rows(c, RD_INVOICE_CHART_EXISTS, &[Some(chart_id), Some(company)]).await?;
     Ok(!rows.is_empty())
 }
 
@@ -594,10 +582,7 @@ fn with_trial_amounts(rows: &[Value]) -> Vec<Value> {
             if let Value::Object(object) = &mut rendered {
                 object.insert("debit".into(), json!(minor_to_decimal(debit)));
                 object.insert("credit".into(), json!(minor_to_decimal(credit)));
-                object.insert(
-                    "balance".into(),
-                    json!(minor_to_decimal(debit - credit)),
-                );
+                object.insert("balance".into(), json!(minor_to_decimal(debit - credit)));
             }
             rendered
         })
@@ -723,9 +708,15 @@ async fn read_trial_balance_with_exclude(
         let exists = period_exists(c, company, period_id).await?;
         ensure_period_found(Some(period_id), exists)?;
     }
-    let rows =
-        trial_rows(c, company, period_id, chart_id.as_deref(), &dates, exclude_year_close)
-            .await?;
+    let rows = trial_rows(
+        c,
+        company,
+        period_id,
+        chart_id.as_deref(),
+        &dates,
+        exclude_year_close,
+    )
+    .await?;
     Ok(with_trial_amounts(&rows))
 }
 
@@ -798,10 +789,16 @@ mod tests {
     #[test]
     fn postgres_conversion_renumbers_every_placeholder() {
         let payments = postgres_sql(read_statement(RD_INVOICE2_PAYMENTS).unwrap().sql);
-        assert!(payments.contains("$1") && payments.contains("$2"), "{payments}");
+        assert!(
+            payments.contains("$1") && payments.contains("$2"),
+            "{payments}"
+        );
         assert!(!payments.contains('?'), "{payments}");
-        let trial =
-            postgres_sql(read_statement(FINANCE_RD_INVOICE_TRIAL_BALANCE).unwrap().sql);
+        let trial = postgres_sql(
+            read_statement(FINANCE_RD_INVOICE_TRIAL_BALANCE)
+                .unwrap()
+                .sql,
+        );
         assert!(trial.contains("$10"), "{trial}");
         assert!(!trial.contains('?'), "{trial}");
     }
@@ -921,11 +918,10 @@ mod tests {
             "FINANCE_STATEMENTS_QUERY_INVALID"
         );
         assert_eq!(
-            err_code(&resolve_dates(
-                &reversed,
-                Some(("2026-03-01".into(), "2026-03-31".into())),
-            )
-            .map(|_| ())),
+            err_code(
+                &resolve_dates(&reversed, Some(("2026-03-01".into(), "2026-03-31".into())),)
+                    .map(|_| ())
+            ),
             "FINANCE_STATEMENTS_QUERY_INVALID"
         );
         assert_eq!(
@@ -1180,8 +1176,7 @@ mod tests {
             row("other_income", 0, 1000),
             row("other_expense", 500, 0),
         ];
-        let statements =
-            build_statements(ReportDates::default(), &[], &[], &income);
+        let statements = build_statements(ReportDates::default(), &[], &[], &income);
         // The extracted income-leg helper is the one `read_statements` uses.
         assert_eq!(profit_and_loss(&income), statements.profit_and_loss);
         // Aggregating the rendered exclude-year-close rows the TypeScript
@@ -1197,8 +1192,14 @@ mod tests {
         let pnl = &statements.profit_and_loss;
         assert_eq!(pnl.revenue, minor_to_decimal(-category("revenue")));
         assert_eq!(pnl.expenses, minor_to_decimal(category("expense")));
-        assert_eq!(pnl.other_income, minor_to_decimal(-category("other_income")));
-        assert_eq!(pnl.other_expenses, minor_to_decimal(category("other_expense")));
+        assert_eq!(
+            pnl.other_income,
+            minor_to_decimal(-category("other_income"))
+        );
+        assert_eq!(
+            pnl.other_expenses,
+            minor_to_decimal(category("other_expense"))
+        );
         assert_eq!(
             pnl.net_profit,
             minor_to_decimal(

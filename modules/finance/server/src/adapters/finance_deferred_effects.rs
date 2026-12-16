@@ -41,9 +41,7 @@ pub const FINANCE_DEFERRED_EFFECT_KINDS: [&str; 3] = [
 
 /// Execute the three deferred-effect statements verbatim, in
 /// retained order, on the caller's connection/transaction.
-pub async fn flush_finance_deferred_effects(
-    connection: &mut PgConnection,
-) -> Result<(), Error> {
+pub async fn flush_finance_deferred_effects(connection: &mut PgConnection) -> Result<(), Error> {
     for kind in FINANCE_DEFERRED_EFFECT_KINDS {
         let statement = lock_statement(kind).expect("registered finance deferred effect");
         sqlx::query(sqlx::AssertSqlSafe(statement.sql))
@@ -70,9 +68,18 @@ mod tests {
     #[test]
     fn deferred_effect_plans_match_typescript_order_and_text() {
         let expected = [
-            (FINANCE_LOCK_BOOK_PROJECTION_IMMEDIATE, "SET CONSTRAINTS finance_book_projection IMMEDIATE"),
-            (FINANCE_LOCK_BOOK_PROJECTION_DEFERRED, "SET CONSTRAINTS finance_book_projection DEFERRED"),
-            (FINANCE_LOCK_ALL_CONSTRAINTS_IMMEDIATE, "SET CONSTRAINTS ALL IMMEDIATE"),
+            (
+                FINANCE_LOCK_BOOK_PROJECTION_IMMEDIATE,
+                "SET CONSTRAINTS finance_book_projection IMMEDIATE",
+            ),
+            (
+                FINANCE_LOCK_BOOK_PROJECTION_DEFERRED,
+                "SET CONSTRAINTS finance_book_projection DEFERRED",
+            ),
+            (
+                FINANCE_LOCK_ALL_CONSTRAINTS_IMMEDIATE,
+                "SET CONSTRAINTS ALL IMMEDIATE",
+            ),
         ];
         assert_eq!(FINANCE_DEFERRED_EFFECT_KINDS.len(), expected.len());
         for ((kind, sql), selected) in expected.iter().zip(FINANCE_DEFERRED_EFFECT_KINDS) {

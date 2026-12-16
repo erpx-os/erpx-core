@@ -5,7 +5,9 @@
 //! No production authority is minted here; current policy remains a port.
 use std::future::Future;
 
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PersistenceError, PgTransactionError};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PersistenceError, PgTransactionError,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
 };

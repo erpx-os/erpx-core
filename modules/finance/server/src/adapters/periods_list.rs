@@ -54,8 +54,7 @@ fn validate_company(company: &str) -> Result<(), Error> {
 }
 
 /// Owner successor of the `finance_rd_all_periods` read plan.
-const PERIODS_SQL: &str =
-    "SELECT to_jsonb(p)::text FROM finance_periods p WHERE p.company_id=$1 ORDER BY p.start_date DESC,p.id";
+const PERIODS_SQL: &str = "SELECT to_jsonb(p)::text FROM finance_periods p WHERE p.company_id=$1 ORDER BY p.start_date DESC,p.id";
 
 pub async fn read_periods_list(c: &mut PgConnection, company: &str) -> Result<Vec<Value>, Error> {
     serializable(c).await?;
@@ -90,7 +89,10 @@ mod tests {
     #[test]
     fn validate_company_rejects_empty_and_overlong_scope() {
         assert!(validate_company("company-1").is_ok());
-        assert_eq!(code(&validate_company("").unwrap_err()), "FINANCE_PERIODS_LIST_UNAVAILABLE");
+        assert_eq!(
+            code(&validate_company("").unwrap_err()),
+            "FINANCE_PERIODS_LIST_UNAVAILABLE"
+        );
         let overlong = "x".repeat(201);
         assert_eq!(
             code(&validate_company(&overlong).unwrap_err()),

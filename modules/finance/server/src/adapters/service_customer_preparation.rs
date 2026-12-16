@@ -207,9 +207,10 @@ impl CurrentServiceCustomerReferences {
             code: String,
             name: String,
         }
-        let catalogue: Catalogue =
-            serde_json::from_str(include_str!("../../../../../platform/catalogue/src/iso-4217-current.json"))
-                .map_err(|_| changed())?;
+        let catalogue: Catalogue = serde_json::from_str(include_str!(
+            "../../../../../platform/catalogue/src/iso-4217-current.json"
+        ))
+        .map_err(|_| changed())?;
         let rules =
             super::postgres_journal_facts::embedded_currency_rules().map_err(|_| changed())?;
         let scales = self.configured_scales()?;
@@ -414,7 +415,14 @@ mod tests {
                     ),
                     (
                         "party-3".into(),
-                        party_row("company-1", "supplier", "active", "SUP-1", "Supply Co", "THB"),
+                        party_row(
+                            "company-1",
+                            "supplier",
+                            "active",
+                            "SUP-1",
+                            "Supply Co",
+                            "THB",
+                        ),
                     ),
                 ],
                 money: vec![
@@ -512,14 +520,8 @@ mod tests {
         let error = business(refs.customer("party-3").err().expect("supplier"));
         assert_eq!(error.code, "SERVICE_CUSTOMER_SOURCE_CHANGED");
         let mut merged = super::tests::refs();
-        merged.image.parties[0].1 = party_row(
-            "company-1",
-            "customer",
-            "merged",
-            "CUST-1",
-            "Acme",
-            "THB",
-        );
+        merged.image.parties[0].1 =
+            party_row("company-1", "customer", "merged", "CUST-1", "Acme", "THB");
         let error = business(merged.customer("party-1").err().expect("merged"));
         assert_eq!(error.code, "SERVICE_CUSTOMER_SOURCE_CHANGED");
         let mut foreign = super::tests::refs();
@@ -535,7 +537,9 @@ mod tests {
     #[test]
     fn service_customer_preparation_currencies_require_catalogue_scale_two() {
         let mut refs = refs();
-        refs.image.money.push(("scale:ZZZ".into(), scale_row("ZZZ", 2)));
+        refs.image
+            .money
+            .push(("scale:ZZZ".into(), scale_row("ZZZ", 2)));
         let currencies: Vec<(String, String)> = refs
             .currencies()
             .expect("currencies")
@@ -571,11 +575,13 @@ mod tests {
     #[test]
     fn service_customer_preparation_context_image_is_exact() {
         let refs = refs();
-        let parties: Vec<String> = refs.image.parties.iter().map(|(_, raw)| raw.clone()).collect();
-        assert_eq!(
-            refs.context_image(),
-            json!([parties, refs.image.money])
-        );
+        let parties: Vec<String> = refs
+            .image
+            .parties
+            .iter()
+            .map(|(_, raw)| raw.clone())
+            .collect();
+        assert_eq!(refs.context_image(), json!([parties, refs.image.money]));
     }
 
     #[test]
@@ -585,8 +591,8 @@ mod tests {
         party.tax_registration = Some("0101".into());
         party.payment_terms_days = 45;
         party.credit_limit = "12.34".into();
-        let prepared = prepare_service_customer(refs(), "party-new".into(), party, 7)
-            .expect("prepare");
+        let prepared =
+            prepare_service_customer(refs(), "party-new".into(), party, 7).expect("prepare");
         let result = prepared.result();
         assert_eq!(result.id, "party-new");
         assert_eq!(result.party.currency, "THB");
@@ -626,9 +632,8 @@ mod tests {
     // never blocks creating a customer with the same code.
     #[test]
     fn service_customer_preparation_prepare_ignores_non_customer_code() {
-        let prepared =
-            prepare_service_customer(refs(), "party-new".into(), party("SUP-1"), 7)
-                .expect("supplier code does not block");
+        let prepared = prepare_service_customer(refs(), "party-new".into(), party("SUP-1"), 7)
+            .expect("supplier code does not block");
         assert_eq!(prepared.result().party.code, "SUP-1");
     }
 

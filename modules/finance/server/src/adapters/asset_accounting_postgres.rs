@@ -907,9 +907,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 .map(|row| {
                     Ok(DepreciationHistoryRow {
                         ordinal: row.try_get("ordinal").map_err(|_| unavailable())?,
-                        amount_minor: row
-                            .try_get("amount_minor")
-                            .map_err(|_| unavailable())?,
+                        amount_minor: row.try_get("amount_minor").map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, BusinessError>>()
@@ -1101,13 +1099,12 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1)",
-                )
-                .bind(&facts.id)
-                .fetch_one(&mut **connection)
-                .await
-                .map_err(|_| unavailable())?;
+                let exists: bool =
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1)")
+                        .bind(&facts.id)
+                        .fetch_one(&mut **connection)
+                        .await
+                        .map_err(|_| unavailable())?;
                 if exists {
                     return Err(changed());
                 }
@@ -1217,10 +1214,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
         })
     }
 
-    fn commit_depreciation<'a>(
-        &'a self,
-        facts: CommitDepreciation,
-    ) -> AssetPortFuture<'a, Value> {
+    fn commit_depreciation<'a>(&'a self, facts: CommitDepreciation) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
             {
                 let mut slot = self.slot.lock().await;
@@ -1352,7 +1346,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
 mod tests {
     use super::*;
     use crate::domain::assets_accounting::{
-        AssetActivationInput, AssetDepreciationInput, AssetDecisionInput, AssetDisposalInput,
+        AssetActivationInput, AssetDecisionInput, AssetDepreciationInput, AssetDisposalInput,
         AssetEditInput, AssetInput,
     };
     use erpx_platform_runtime_server::public::http_support::HeaderMap;
@@ -1687,31 +1681,42 @@ mod tests {
             )
             .await;
         assert!(tx.is_err());
-        assert!(ports.replay(&actor, "k", "op", "r", &json!({})).await.is_err());
+        assert!(
+            ports
+                .replay(&actor, "k", "op", "r", &json!({}))
+                .await
+                .is_err()
+        );
         assert!(ports.asset(&actor, "a1").await.is_err());
         assert!(ports.prepare_money(&actor, &money_input()).await.is_err());
-        assert!(ports
-            .prepare_journal(&actor, &journal_input(), "k")
-            .await
-            .is_err());
+        assert!(
+            ports
+                .prepare_journal(&actor, &journal_input(), "k")
+                .await
+                .is_err()
+        );
         // Session authority + configuration prerequisite defaults.
         let headers = HeaderMap::new();
-        assert!(FailClosedAssetSessionAuthority
-            .actor("company-1", &headers)
-            .await
-            .is_err());
-        assert!(FailClosedAssetConfigurationPrerequisite
-            .confirm(
-                &actor,
-                &AssetPostingSetupRequest {
-                    kind: crate::domain::assets_posting_setup::AssetPostingSetupKind::Chart,
-                    context_key: "ctx".to_owned(),
-                    input: json!({}),
-                },
-                "k",
-            )
-            .await
-            .is_err());
+        assert!(
+            FailClosedAssetSessionAuthority
+                .actor("company-1", &headers)
+                .await
+                .is_err()
+        );
+        assert!(
+            FailClosedAssetConfigurationPrerequisite
+                .confirm(
+                    &actor,
+                    &AssetPostingSetupRequest {
+                        kind: crate::domain::assets_posting_setup::AssetPostingSetupKind::Chart,
+                        context_key: "ctx".to_owned(),
+                        input: json!({}),
+                    },
+                    "k",
+                )
+                .await
+                .is_err()
+        );
         // Clock / id minting remain usable. `fail_closed()` has no fixed
         // clock, so `now()` samples the wall clock on every call and two
         // samples may straddle a millisecond boundary. Sample once and
@@ -1771,10 +1776,10 @@ mod tests {
             gate: Arc::new(tokio::sync::Mutex::new(())),
             id_counter: AtomicI64::new(0),
         };
-        assert_eq!(ports.require(&actor(), AssetPermission::Write).unwrap(), actor());
+        assert_eq!(
+            ports.require(&actor(), AssetPermission::Write).unwrap(),
+            actor()
+        );
         assert_eq!(ports.now(), 7);
     }
 }
-
-
-

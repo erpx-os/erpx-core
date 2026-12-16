@@ -161,15 +161,17 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_6::{
-        application::ChartListFuture, domain::unavailable,
-    };
+    use crate::adapters::native_lane_6::{application::ChartListFuture, domain::unavailable};
 
     struct FakeReader;
 
     impl ChartListRead for FakeReader {
         fn chart_list<'a>(&'a self, _company_id: &'a str) -> ChartListFuture<'a> {
-            Box::pin(async { Ok(vec![serde_json::json!({"id": "c1", "name": "Operations ledger"})]) })
+            Box::pin(async {
+                Ok(vec![
+                    serde_json::json!({"id": "c1", "name": "Operations ledger"}),
+                ])
+            })
         }
     }
 
@@ -184,12 +186,19 @@ mod tests {
     fn native_lane_6_router_requires_distinct_registered_targets() {
         let reader: Arc<dyn ChartListRead> = Arc::new(FakeReader);
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(reader.clone(), vec![target("acme.example.com", "acme")]).is_ok());
-        assert!(router_with_reader(
-            reader.clone(),
-            vec![target("acme.example.com", "acme"), target("acme.example.com", "acme")]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(reader.clone(), vec![target("acme.example.com", "acme")]).is_ok()
+        );
+        assert!(
+            router_with_reader(
+                reader.clone(),
+                vec![
+                    target("acme.example.com", "acme"),
+                    target("acme.example.com", "acme")
+                ]
+            )
+            .is_err()
+        );
         assert!(router_with_reader(reader, vec![target("", "acme")]).is_err());
     }
 

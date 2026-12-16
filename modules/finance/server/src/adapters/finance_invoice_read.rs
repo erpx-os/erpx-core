@@ -483,7 +483,10 @@ mod tests {
             INVOICE_AGING_SELECT.contains("i.historical_outstanding_minor::numeric/100"),
             "decimal fields must use the minor-to-decimal scale"
         );
-        assert!(!INVOICE_AGING_SELECT.contains('?'), "no caller SQL placeholders");
+        assert!(
+            !INVOICE_AGING_SELECT.contains('?'),
+            "no caller SQL placeholders"
+        );
         assert!(INVOICE_HISTORY_CTE.contains("$1"), "company scope is bound");
     }
 }

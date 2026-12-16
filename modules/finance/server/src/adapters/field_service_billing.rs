@@ -296,7 +296,9 @@ pub async fn prepare_billing_invoice<S: PgBillingOwnerSource>(
     if !safe_value(input.amount_minor) || !safe_value(input.created_at.get()) {
         return Err(changed());
     }
-    let accounts=accounts(c,&input).await?.ok_or_else(finance_setup_required)?;
+    let accounts = accounts(c, &input)
+        .await?
+        .ok_or_else(finance_setup_required)?;
     let scale:Option<i64>=sqlx::query_scalar("SELECT scale::bigint FROM company_currency_scales WHERE company_id=$1 AND currency=$2 FOR SHARE").bind(input.company_id.as_str()).bind(&input.currency).fetch_optional(&mut *c).await?;
     let missing_scale = || {
         BusinessError::invalid(
