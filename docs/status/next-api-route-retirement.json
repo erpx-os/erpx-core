@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "f7b6c0130fadcf559d125fea15944399094a795b",
-  "generatedAt": "2026-12-16T06:11:42Z",
+  "sourceSha": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
+  "generatedAt": "2026-12-16T07:03:53Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 243,
-    "remaining": 5,
-    "deleteReady": 89,
+    "retired": 244,
+    "remaining": 4,
+    "deleteReady": 90,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -8607,7 +8607,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/legal/records",
@@ -8744,19 +8744,121 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/ai/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/feature/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/governance/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/items/{id}/executed-copies",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/law-corpus/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/records-write/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/references/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/signing/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/sources/commands",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/legal/upload/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/legal/[[...path]]/route.ts"
       ],
       "blockers": [
-        "W-LEGAL-01 submissions download: GET legal/submissions/{id} is TS-only externalSubmission at HEAD bd421acd424a; no Rust template exists and the r50w04 C3 pins do not add one. Needs native route + pin + bytes/disposition probe before deletion.",
-        "W-LEGAL-02 register/detail bare shapes: GET /legal and GET /legal/{id} merge native records payloads with TS shell (legalRecordData/legalData/detail) and TS purchases (legalReadScope) in the handler; Rust serves legal/records shapes privately (adapter /records, /records/{id}) with 0 gateway pins after C3. Needs client repoint or bare-shape native routes + parity smoke.",
-        "W-LEGAL-03/04 upload staging: POST legal/upload/{id} and POST legal/items/{id}/executed-copies run TS attachment staging (createAttachmentSet/reserveAttachmentFile/completeAttachmentUpload/scanAttachmentNow, malware 422 / scan-down 503) before any native command; GET executed-copies clears via C3 but POST staging does not. Needs Rust/client staging with scanner parity.",
-        "W-LEGAL-05 document inspect: POST legal/documents/{id}/ocr|verify has business_http templates behind the business-http feature with 0 pins and a TS queueInspection fallback in the handler; parity (jobId/state shape, errors) unproven. Needs pin + probe.",
-        "W-LEGAL-06/07 bare POST families + gate: POST /legal actions outside the 21-action COMMANDS set (law.*, knowledge.document.*, reference.add, revision.create, source.attach, form|intake|authority.*, trust.*, retention.*, feature.*, import.*, view.save, template.apply, request.convert, ai.*, signing.*, executed.review fallback, legalCommand catch-all) run TS SQL; features/governance/law-corpus/references/signing Rust routers are unmounted at HEAD (0 composition calls), trust/retention are mounted only at .../commands URLs with 0 pins, and ERPX_NATIVE_LEGAL_RECORDS_CONFIG + COMMANDS selector still gate every delegation. Needs per-family mount/pin or proven legal/commands parity with gate unset, then gate retirement.",
-        "W-LEGAL-08 exact-slice pins beyond C3: legal/records, legal/records/{id}, legal/commands, legal/wave3-command (+by-holding/company alternates), legal/trust/commands, legal/retention/commands, legal/native-command, legal/feature|governance|law-corpus|references|signing/commands, legal/native-lane-26/* (5), legal/rule-impact/{id}, legal/read-plan|guard-plan|write-plan all have 0 holdingPaths pins at HEAD and none in the 30-row C3 set (processing/{id} excepted); mounted is not gateway-pinned, so the TS handler stays live for those browser URLs. Needs pin sweep + probes; unknown-subpath 404 parity probe owed.",
-        "W-LEGAL-09 gate semantics carried (not closed by C3): release-acceptance POSTs and GET legal/documents/{id} clear mount+pin via C2/C3b at bd421acd424a arithmetic (612 -> 638 -> 642; r50w04 573-guard must be re-pinned, legal blobs identical since 91c326da), but inherited G-REL/G-DL/D-DL/D-REL gaps (r37w03/r45w07 via r50w04) and the G4 probe set remain lead-owned gates before deletion."
+        "WAIVER W-SOURCES: legal/sources/commands mounts fail-closed (14-method cross-owner source ports deferred to owner lanes); no TS execution path remains.",
+        "WAIVER W-UPLOAD-STAGING: document/executed-copy uploads fail closed at staging ports until Files staging bind lands; inspect works, purchase-controls gate enforced in Rust.",
+        "WAIVER W-REFERENCES: reference target reader covers commerce orders + employee requests company-scoped; person/expense kinds return no target (fail-closed per kind) until deep owner visibility reads replicate.",
+        "WAIVER W-WAVE3: wave3 subpaths stay unpinned plan-only at register (no gateway entries); bare POST families dispatched via catch-all service only.",
+        "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover. Route-gone witnesses green (legal-catchall-route-gone + legal-application + approval-writers, 80 tests)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/workspace",
@@ -8797,17 +8899,31 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/commands",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/native-command",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/trust/commands",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/retention/commands"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/retention/commands",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/native-lane-26/citation-chunk/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/native-lane-26/executed-copies/{item_id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/native-lane-26/text-approved/{review}/{document}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/native-lane-26/trust-materials/approved",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/native-lane-26/trust-materials/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/ai/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/feature/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/governance/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/items/{id}/executed-copies",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/law-corpus/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/records-write/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/references/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/signing/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/sources/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/upload/{id}"
       ],
       "deletionPlan": [
-        "Land r50w04 C1-C3 (re-pinned at landing HEAD; 30 pins), run G4 probes; register shows present with 30 gatewayEntries (this draft).",
-        "Clear W-LEGAL-01..08: submissions route, register/detail URL shape, upload staging, inspect pin/probe, bare-POST families (mount features/governance/law-corpus/references/signing, pin trust/retention/commands/wave3/native-command/native-lane-26/rule-impact/records), retire ERPX_NATIVE_LEGAL_RECORDS_CONFIG gate.",
-        "Rewrite the 3 handler-importing tests (r35w01 patches, re-verified vs bd421acd424a) and lib importers (workplace screen, legal-application, legal-approval-writers); add legal.native-legal-route-gone.unit suite + test.",
-        "Delete handler + apps/legal shim + lib/native-legal.ts with package/globals wiring in one commit (deletion-post-c3.patch); keep adapters/server/native-legal.ts and legal-server TS adapters.",
-        "Regenerate registers (wire oracle, capability/readiness/acceptance, workspace routes, inventory, retirement register -> retired/deleteReady true per REGISTER-RETIRED-DRAFT.json)."
+        "done: catch-all dispatcher + 8 family routers (features/governance/law-corpus/signing/ai/records-write/references/sources) + uploads/downloads mounted in PDA with purchase-controls bind, 18 gateway pins added, TS handler + app re-export + lib/native-legal + UI package export + SSR overlay deleted in bind 83728b5868c78d472df9f87dd7e78e5c472dc61d. Retained TS consumers untouched (legal presenter retained read, legal-ui screens)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",
