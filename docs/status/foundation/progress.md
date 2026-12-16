@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 18/95 | 0 | 0 | 19 | 13 | 45 |
+| P05 | 18/95 | 0 | 0 | 19 | 14 | 44 |
 | P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
@@ -90,7 +90,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-FINANCE-05 · planned · Submit for release review
 - [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · [in_progress](delivery/p05-people.md) · Standalone use
-- [ ] P05-PEOPLE-03 · [in_progress](delivery/p05-people.md) · Open in ERPX
+- [ ] P05-PEOPLE-03 · [review](delivery/p05-people.md) · Open in ERPX
 - [ ] P05-PEOPLE-04 · planned · Verify correctness
 - [ ] P05-PEOPLE-05 · planned · Submit for release review
 - [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
@@ -100,7 +100,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-SALES-05 · planned · Submit for release review
 - [x] P05-SUPPLY-01 · [done](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · [in_progress](delivery/p05-supply.md) · Standalone use
-- [ ] P05-SUPPLY-03 · planned · Open in ERPX
+- [ ] P05-SUPPLY-03 · [in_progress](delivery/p05-supply.md) · Open in ERPX
 - [ ] P05-SUPPLY-04 · planned · Verify correctness
 - [ ] P05-SUPPLY-05 · planned · Submit for release review
 - [x] P05-ASSETS-01 · [done](delivery/p05-assets.md) · Define scope
