@@ -452,7 +452,7 @@ export function BackofficePmsWorkspaceGuestAccountsScreen({context}: {context: B
                                 "Create separate guest account",
                                 "guest_account.create",
                                 [field("name", "Guest Account name")],
-                                { reservationId: currentGuestAccount.data.reservationId, guestId: currentGuestAccount.data.guestId },
+                                { reservationId: currentGuestAccount.data.reservationId },
                               )}
                               {form(
                                 "Merge guest accounts",

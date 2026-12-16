@@ -15,12 +15,15 @@ use crate::adapters::native_read_sql::{
     read_statement,
 };
 use crate::adapters::room_board::{record_row, serializable};
-use crate::application::pms_workspace::{PmsOperationsPage, PmsWorkspaceRepository};
-use crate::application::room_board::PmsBoardFuture;
-use crate::domain::pms_workspace::{
-    PmsWorkspaceChoicesKind, PmsWorkspaceListSection, read_invalid,
+use crate::application::pms_workspace::{
+    PmsOperationsPage, PmsWorkspaceCrossOwner, PmsWorkspaceData, PmsWorkspaceRepository,
+    pms_workspace,
 };
-use crate::domain::room_board::{PmsBoardSetup, PmsPropertyRow, PmsRecord};
+use crate::application::room_board::{PmsBoardEntitlementPort, PmsBoardFuture, PmsStaffDirectory};
+use crate::domain::pms_workspace::{
+    PmsWorkspaceChoicesKind, PmsWorkspaceListSection, PmsWorkspaceSelection, read_invalid,
+};
+use crate::domain::room_board::{PmsBoardActor, PmsBoardSetup, PmsPropertyRow, PmsRecord};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Map, Value};
@@ -589,6 +592,41 @@ impl PmsWorkspaceRepository for PgPmsWorkspaceRead<'_> {
                 .unwrap_or_else(|| serde_json::json!({"due": 0, "advance": 0, "deposit": 0})))
         })
     }
+}
+
+/// Bare-workspace read on the caller's authorizer-bound unit: lock the
+/// workspace sources, then run the owner use case against
+/// [`PgPmsWorkspaceRead`]. Composition supplies the actor, beta flag and
+/// the cross-owner / staff / entitlement ports resolved behind its
+/// authorizer; this helper owns no session or scope.
+pub async fn read_pms_workspace<X, S, E>(
+    connection: &mut PgConnection,
+    actor: &PmsBoardActor,
+    beta: bool,
+    selection: &PmsWorkspaceSelection,
+    cross_owner: &mut X,
+    staff_directory: &mut S,
+    entitlement: &mut E,
+    now: i64,
+) -> Result<PmsWorkspaceData, Error>
+where
+    X: PmsWorkspaceCrossOwner<Error = BusinessError>,
+    S: PmsStaffDirectory<Error = BusinessError>,
+    E: PmsBoardEntitlementPort<Error = BusinessError>,
+{
+    lock_workspace_sources(connection).await?;
+    let mut repository = PgPmsWorkspaceRead::new(connection);
+    pms_workspace(
+        actor,
+        beta,
+        selection,
+        &mut repository,
+        cross_owner,
+        staff_directory,
+        entitlement,
+        now,
+    )
+    .await
 }
 
 #[cfg(test)]

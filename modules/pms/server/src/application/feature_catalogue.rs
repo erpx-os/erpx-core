@@ -169,7 +169,10 @@ where
 mod tests {
     use super::*;
     use crate::domain::feature_catalogue::FeatureCatalogueExternalFacts;
-    use std::{collections::BTreeMap, sync::atomic::{AtomicUsize, Ordering}};
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     fn actor(permissions: &[&str]) -> PmsBoardActor {
         PmsBoardActor {
@@ -184,9 +187,21 @@ mod tests {
     }
     fn registry() -> Vec<FeatureRegistryEntry> {
         vec![
-            FeatureRegistryEntry { id: "pms".into(), name: "PMS".into(), section_ids: vec!["rooms".into()] },
-            FeatureRegistryEntry { id: "legal".into(), name: "Legal".into(), section_ids: vec!["matters".into()] },
-            FeatureRegistryEntry { id: "agent".into(), name: "Agent".into(), section_ids: vec!["agent-catalog".into()] },
+            FeatureRegistryEntry {
+                id: "pms".into(),
+                name: "PMS".into(),
+                section_ids: vec!["rooms".into()],
+            },
+            FeatureRegistryEntry {
+                id: "legal".into(),
+                name: "Legal".into(),
+                section_ids: vec!["matters".into()],
+            },
+            FeatureRegistryEntry {
+                id: "agent".into(),
+                name: "Agent".into(),
+                section_ids: vec!["agent-catalog".into()],
+            },
         ]
     }
     fn input(module: &str, state: &str, expected: i64) -> FeatureRolloutChangeInput {
@@ -204,7 +219,10 @@ mod tests {
     }
     impl FeatureCatalogueReadRepository for FakeRead {
         type Error = BusinessError;
-        fn rollouts<'a>(&'a mut self, _c: &'a str) -> PmsBoardFuture<'a, Vec<FeatureRolloutRow>, Self::Error> {
+        fn rollouts<'a>(
+            &'a mut self,
+            _c: &'a str,
+        ) -> PmsBoardFuture<'a, Vec<FeatureRolloutRow>, Self::Error> {
             let rows = self.rollouts.clone();
             Box::pin(async move { Ok(rows) })
         }
@@ -213,7 +231,10 @@ mod tests {
     struct FakeFacts(FeatureCatalogueExternalFacts);
     impl FeatureCatalogueFactsPort for FakeFacts {
         type Error = BusinessError;
-        fn external_facts<'a>(&'a self, _c: &'a str) -> PmsBoardFuture<'a, FeatureCatalogueExternalFacts, Self::Error> {
+        fn external_facts<'a>(
+            &'a self,
+            _c: &'a str,
+        ) -> PmsBoardFuture<'a, FeatureCatalogueExternalFacts, Self::Error> {
             let facts = self.0.clone();
             Box::pin(async move { Ok(facts) })
         }
@@ -225,7 +246,11 @@ mod tests {
     }
     impl FeatureReleaseAcceptancePort for FakeAcceptance {
         type Error = BusinessError;
-        fn accepted<'a>(&'a self, _c: &'a str, _legal: bool) -> PmsBoardFuture<'a, bool, Self::Error> {
+        fn accepted<'a>(
+            &'a self,
+            _c: &'a str,
+            _legal: bool,
+        ) -> PmsBoardFuture<'a, bool, Self::Error> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let accepted = self.accepted;
             Box::pin(async move { Ok(accepted) })
@@ -240,14 +265,32 @@ mod tests {
     }
     impl FeatureRolloutWriter for FakeWriter {
         type Error = BusinessError;
-        fn replay<'a>(&'a mut self, _a: &'a PmsBoardActor, _k: &'a str, _h: &'a str, _i: &'a FeatureRolloutChangeInput) -> PmsBoardFuture<'a, Option<FeatureRolloutChangeResult>, Self::Error> {
+        fn replay<'a>(
+            &'a mut self,
+            _a: &'a PmsBoardActor,
+            _k: &'a str,
+            _h: &'a str,
+            _i: &'a FeatureRolloutChangeInput,
+        ) -> PmsBoardFuture<'a, Option<FeatureRolloutChangeResult>, Self::Error> {
             let prior = self.prior.clone();
             Box::pin(async move { Ok(prior) })
         }
-        fn commit<'a>(&'a mut self, _a: &'a PmsBoardActor, _k: &'a str, _h: &'a str, i: &'a FeatureRolloutChangeInput, next: i64, _n: i64) -> PmsBoardFuture<'a, FeatureRolloutChangeResult, Self::Error> {
+        fn commit<'a>(
+            &'a mut self,
+            _a: &'a PmsBoardActor,
+            _k: &'a str,
+            _h: &'a str,
+            i: &'a FeatureRolloutChangeInput,
+            next: i64,
+            _n: i64,
+        ) -> PmsBoardFuture<'a, FeatureRolloutChangeResult, Self::Error> {
             self.commits += 1;
             self.last_next = next;
-            let result = FeatureRolloutChangeResult { id: i.module_id.clone(), state: i.state.clone(), version: next };
+            let result = FeatureRolloutChangeResult {
+                id: i.module_id.clone(),
+                state: i.state.clone(),
+                version: next,
+            };
             Box::pin(async move { Ok(result) })
         }
     }
@@ -267,7 +310,9 @@ mod tests {
             readiness: BTreeMap::from([("pms".into(), true)]),
             ..Default::default()
         });
-        let views = company_feature_catalogue(&mut read, &facts, &actor(&[]), &registry(), false).await.unwrap();
+        let views = company_feature_catalogue(&mut read, &facts, &actor(&[]), &registry(), false)
+            .await
+            .unwrap();
         assert_eq!(views.len(), 3);
         assert_eq!(views[0].state, "Pilot");
         assert_eq!(views[0].version, 2);
@@ -277,25 +322,95 @@ mod tests {
 
     #[tokio::test]
     async fn change_gates_in_retained_order() {
-        let accept = FakeAcceptance { accepted: false, calls: AtomicUsize::new(0) };
+        let accept = FakeAcceptance {
+            accepted: false,
+            calls: AtomicUsize::new(0),
+        };
         let mut writer = FakeWriter::default();
         // Permission first.
-        let err = change_company_feature_rollout(&mut writer, &accept, &actor(&["pms.read"]), &input("pms", "pilot", 0), "k", "h", &registry(), false, 1).await.unwrap_err();
+        let err = change_company_feature_rollout(
+            &mut writer,
+            &accept,
+            &actor(&["pms.read"]),
+            &input("pms", "pilot", 0),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "PERMISSION_REQUIRED");
         // Company workspace second.
         let mut scoped = actor(&["organization.manage"]);
         scoped.branch_id = Some("branch".into());
-        let err = change_company_feature_rollout(&mut writer, &accept, &scoped, &input("pms", "pilot", 0), "k", "h", &registry(), false, 1).await.unwrap_err();
+        let err = change_company_feature_rollout(
+            &mut writer,
+            &accept,
+            &scoped,
+            &input("pms", "pilot", 0),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "FEATURE_COMPANY_REQUIRED");
         // Registered module, then future gate (agent is not release).
-        let err = change_company_feature_rollout(&mut writer, &accept, &actor(&["organization.manage"]), &input("nope", "pilot", 0), "k", "h", &registry(), false, 1).await.unwrap_err();
+        let err = change_company_feature_rollout(
+            &mut writer,
+            &accept,
+            &actor(&["organization.manage"]),
+            &input("nope", "pilot", 0),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "FEATURE_NOT_FOUND");
-        let err = change_company_feature_rollout(&mut writer, &accept, &actor(&["organization.manage"]), &input("agent", "pilot", 0), "k", "h", &registry(), false, 1).await.unwrap_err();
+        let err = change_company_feature_rollout(
+            &mut writer,
+            &accept,
+            &actor(&["organization.manage"]),
+            &input("agent", "pilot", 0),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "FEATURE_FUTURE_GATE");
-        assert_eq!(accept.calls.load(Ordering::SeqCst), 0, "acceptance read stays lazy");
+        assert_eq!(
+            accept.calls.load(Ordering::SeqCst),
+            0,
+            "acceptance read stays lazy"
+        );
         // Off for a future module passes the gate and commits.
-        let ok = change_company_feature_rollout(&mut writer, &accept, &actor(&["organization.manage"]), &input("agent", "off", 0), "k", "h", &registry(), false, 1).await.unwrap();
-        assert_eq!((ok.id.as_str(), ok.state.as_str(), ok.version), ("agent", "off", 1));
+        let ok = change_company_feature_rollout(
+            &mut writer,
+            &accept,
+            &actor(&["organization.manage"]),
+            &input("agent", "off", 0),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (ok.id.as_str(), ok.state.as_str(), ok.version),
+            ("agent", "off", 1)
+        );
         assert_eq!(writer.last_next, 1);
     }
 
@@ -304,28 +419,99 @@ mod tests {
         let manager = actor(&["organization.manage"]);
         // Available requires acceptance.
         let mut writer = FakeWriter::default();
-        let denied = FakeAcceptance { accepted: false, calls: AtomicUsize::new(0) };
-        let err = change_company_feature_rollout(&mut writer, &denied, &manager, &input("pms", "available", 2), "k", "h", &registry(), false, 1).await.unwrap_err();
+        let denied = FakeAcceptance {
+            accepted: false,
+            calls: AtomicUsize::new(0),
+        };
+        let err = change_company_feature_rollout(
+            &mut writer,
+            &denied,
+            &manager,
+            &input("pms", "available", 2),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "FEATURE_ACCEPTANCE_REQUIRED");
         assert_eq!(denied.calls.load(Ordering::SeqCst), 1);
         assert_eq!(writer.commits, 0);
         // Pilot outside production/legal needs no acceptance read.
-        let ok = change_company_feature_rollout(&mut writer, &denied, &manager, &input("pms", "pilot", 2), "k", "h", &registry(), false, 1).await.unwrap();
+        let ok = change_company_feature_rollout(
+            &mut writer,
+            &denied,
+            &manager,
+            &input("pms", "pilot", 2),
+            "k",
+            "h",
+            &registry(),
+            false,
+            1,
+        )
+        .await
+        .unwrap();
         assert_eq!(ok.version, 3);
         // Legal pilot in production does need acceptance.
-        let err = change_company_feature_rollout(&mut writer, &denied, &manager, &input("legal", "pilot", 0), "k", "h", &registry(), true, 1).await.unwrap_err();
+        let err = change_company_feature_rollout(
+            &mut writer,
+            &denied,
+            &manager,
+            &input("legal", "pilot", 0),
+            "k",
+            "h",
+            &registry(),
+            true,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "FEATURE_ACCEPTANCE_REQUIRED");
         // Replay short-circuits before registry/gate/acceptance/commit.
         let mut replaying = FakeWriter {
-            prior: Some(FeatureRolloutChangeResult { id: "pms".into(), state: "pilot".into(), version: 3 }),
+            prior: Some(FeatureRolloutChangeResult {
+                id: "pms".into(),
+                state: "pilot".into(),
+                version: 3,
+            }),
             ..Default::default()
         };
-        let prior = change_company_feature_rollout(&mut replaying, &denied, &manager, &input("pms", "pilot", 2), "k", "h", &registry(), true, 1).await.unwrap();
+        let prior = change_company_feature_rollout(
+            &mut replaying,
+            &denied,
+            &manager,
+            &input("pms", "pilot", 2),
+            "k",
+            "h",
+            &registry(),
+            true,
+            1,
+        )
+        .await
+        .unwrap();
         assert_eq!(prior.version, 3);
         assert_eq!(replaying.commits, 0);
         // A mismatched retained result is an idempotency conflict.
-        replaying.prior = Some(FeatureRolloutChangeResult { id: "legal".into(), state: "pilot".into(), version: 3 });
-        let err = change_company_feature_rollout(&mut replaying, &denied, &manager, &input("pms", "pilot", 2), "k", "h", &registry(), true, 1).await.unwrap_err();
+        replaying.prior = Some(FeatureRolloutChangeResult {
+            id: "legal".into(),
+            state: "pilot".into(),
+            version: 3,
+        });
+        let err = change_company_feature_rollout(
+            &mut replaying,
+            &denied,
+            &manager,
+            &input("pms", "pilot", 2),
+            "k",
+            "h",
+            &registry(),
+            true,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
     }
 }

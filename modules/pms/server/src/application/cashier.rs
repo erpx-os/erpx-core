@@ -1,15 +1,15 @@
-//! Native PMS staff-receipt cashier orchestration.
+//! Native PMS cashier credit/shift orchestration.
 //!
-//! The repository owns only PMS rows under the caller's serializable unit.
-//! Current Account/assignment authority is a public port supplied by
-//! composition; this use case never mints an actor, Company, permission or
-//! staff label. Finance journal posting and receipt-document issuance are
-//! returned as declarative effects for the composition poster (the retained
-//! `effects()` tail), never written by this owner port.
+//! The repository owns only PMS rows under the caller's serializable
+//! unit. Current Account/assignment authority and linked-person aliases
+//! are supplied by composition; this use case never mints an actor,
+//! Company, permission or staff label. Journal posting for `cash.move`
+//! and nonzero shift variances stays with the Finance posting port and
+//! travels on the plan/outbox payload.
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::cashier::{
-    invalid, plan_cashier, PmsCashierActor, PmsCashierCommand, PmsCashierDocument,
-    PmsCashierEffects, PmsCashierFacts, PmsCashierPlan, PmsCashierPosting, PmsCashierResult,
+    PmsCashierActor, PmsCashierCommand, PmsCashierFacts, PmsCashierInput, PmsCashierPlan,
+    PmsCashierResult, invalid, plan_cashier,
 };
 use crate::domain::room_board::{not_found, record_not_found};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -31,8 +31,8 @@ pub trait PmsCashierRepository: Send {
         actor: &'a PmsCashierActor,
         command: &'a PmsCashierCommand,
     ) -> PmsBoardFuture<'a, PmsCashierFacts, Self::Error>;
-    /// Persist the planned rows, property version, receipt, audit and outbox
-    /// together in the caller's serializable transaction.
+    /// Persist the planned rows, property version, receipt, audit and
+    /// outbox together in the caller's serializable transaction.
     fn commit<'a>(
         &'a mut self,
         actor: &'a PmsCashierActor,
@@ -51,62 +51,15 @@ fn idempotency_conflict() -> BusinessError {
     )
 }
 
-/// Property facts the composition poster needs (mirrors `PmsRefundProperty`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PmsCashierProperty {
-    pub id: String,
-    pub company_id: String,
-    pub branch_id: String,
-    pub business_date: String,
-    pub config_json: String,
-}
-
-impl From<&crate::domain::room_board::PmsPropertyRow> for PmsCashierProperty {
-    fn from(property: &crate::domain::room_board::PmsPropertyRow) -> Self {
-        Self {
-            id: property.id.clone(),
-            company_id: property.company_id.clone(),
-            branch_id: property.branch_id.clone(),
-            business_date: property.business_date.clone(),
-            config_json: property.config_json.clone(),
-        }
-    }
-}
-
-/// Finance effects the caller must post after the repository commit.
-#[derive(Clone, Debug, Default)]
-pub struct PmsCashierEffectsOut {
-    pub postings: Vec<PmsCashierPosting>,
-    pub documents: Vec<PmsCashierDocument>,
-}
-
-impl From<PmsCashierEffects> for PmsCashierEffectsOut {
-    fn from(effects: PmsCashierEffects) -> Self {
-        Self {
-            postings: effects.postings,
-            documents: effects.documents,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct PmsCashierOutcome {
-    pub result: PmsCashierResult,
-    /// `None` on idempotent replay: nothing was written, nothing posts.
-    pub property: Option<PmsCashierProperty>,
-    pub effects: PmsCashierEffectsOut,
-}
-
-/// Execute one retained staff-receipt command as one idempotent owner
-/// command. Returns the receipt plus its declarative Finance effects;
-/// composition posts them on the same connection before commit.
+/// Execute one retained cashier credit/shift command as one idempotent
+/// owner command.
 pub async fn pms_cashier<R>(
     actor: &PmsCashierActor,
     key: &CommandKey,
     command: &PmsCashierCommand,
     repository: &mut R,
     now: i64,
-) -> Result<PmsCashierOutcome, R::Error>
+) -> Result<PmsCashierResult, R::Error>
 where
     R: PmsCashierRepository,
 {
@@ -119,15 +72,11 @@ where
         if result.property_id != normalized.property_id
             || result.version != normalized.expected_version + 1
             || result.id.is_empty()
-            || result.account_id.is_empty()
+            || result.state.is_empty()
         {
             return Err(idempotency_conflict().into());
         }
-        return Ok(PmsCashierOutcome {
-            result,
-            property: None,
-            effects: PmsCashierEffectsOut::default(),
-        });
+        return Ok(result);
     }
     let facts = repository.load(actor, &normalized).await?;
     if facts.property.id != normalized.property_id
@@ -135,25 +84,28 @@ where
     {
         return Err(not_found().into());
     }
-    if facts.account.is_none() || facts.shift.is_none() {
-        return Err(record_not_found().into());
+    match &normalized.input {
+        PmsCashierInput::CreditDecision(_) if facts.credit.is_none() => {
+            return Err(record_not_found().into());
+        }
+        PmsCashierInput::ShiftClose(_)
+        | PmsCashierInput::ShiftReview(_)
+        | PmsCashierInput::CashMove(_) => {
+            if facts.shift.is_none() {
+                return Err(record_not_found().into());
+            }
+        }
+        _ => {}
     }
     let plan = plan_cashier(actor, key, &facts, &normalized, now)?;
-    let property = PmsCashierProperty::from(&facts.property);
-    let effects = PmsCashierEffectsOut::from(plan.effects.clone());
-    let result = repository
+    repository
         .commit(actor, key, &request_hash, plan, now)
-        .await?;
-    Ok(PmsCashierOutcome {
-        result,
-        property: Some(property),
-        effects,
-    })
+        .await
 }
 
-/// Stable request fingerprint used by the command receipt. It covers the same
-/// actor, Company/branch scope, operation, target property/account and
-/// bounded input as the retained command receipt.
+/// Stable request fingerprint used by the command receipt. It covers the
+/// same actor, Company/branch scope, linked-person aliases, operation,
+/// target property/record and bounded input as the retained receipt.
 pub fn cashier_request_hash(
     actor: &PmsCashierActor,
     command: &PmsCashierCommand,
@@ -166,6 +118,7 @@ pub fn cashier_request_hash(
         role: &'a str,
         revision: i64,
         assignment_version: i64,
+        person_ids: &'a [String],
         company: &'a str,
         branch: Option<&'a str>,
         department: Option<&'a str>,
@@ -176,50 +129,71 @@ pub fn cashier_request_hash(
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase", tag = "kind")]
     enum Input<'a> {
-        #[serde(rename = "payment.receive")]
-        Receive {
-            guest_account_id: &'a str,
-            amount: i64,
-            method: &'a str,
-            reference: &'a str,
-            shift_id: &'a str,
+        #[serde(rename = "credit.request")]
+        CreditRequest {
+            party_id: &'a str,
+            limit: i64,
+            terms: i64,
         },
-        #[serde(rename = "payment.deposit")]
-        Deposit {
-            guest_account_id: &'a str,
-            amount: i64,
-            method: &'a str,
-            reference: &'a str,
+        #[serde(rename = "credit.decision")]
+        CreditDecision { credit_id: &'a str },
+        #[serde(rename = "shift.open")]
+        ShiftOpen { name: &'a str, opening: i64 },
+        #[serde(rename = "shift.close")]
+        ShiftClose {
             shift_id: &'a str,
+            counted: i64,
+            handover: &'a str,
+        },
+        #[serde(rename = "shift.review")]
+        ShiftReview { shift_id: &'a str },
+        #[serde(rename = "cash.move")]
+        CashMove {
+            shift_id: &'a str,
+            amount: i64,
+            reason: &'a str,
         },
     }
-    let input = match command.operation {
-        crate::domain::cashier::PmsCashierOperation::Receive => Input::Receive {
-            guest_account_id: &command.input.guest_account_id,
-            amount: command.input.amount,
-            method: command.input.method.as_str(),
-            reference: &command.input.reference,
-            shift_id: &command.input.shift_id,
+    let input = match &command.input {
+        PmsCashierInput::CreditRequest(input) => Input::CreditRequest {
+            party_id: &input.party_id,
+            limit: input.limit,
+            terms: input.terms,
         },
-        crate::domain::cashier::PmsCashierOperation::Deposit => Input::Deposit {
-            guest_account_id: &command.input.guest_account_id,
-            amount: command.input.amount,
-            method: command.input.method.as_str(),
-            reference: &command.input.reference,
-            shift_id: &command.input.shift_id,
+        PmsCashierInput::CreditDecision(input) => Input::CreditDecision {
+            credit_id: &input.credit_id,
+        },
+        PmsCashierInput::ShiftOpen(input) => Input::ShiftOpen {
+            name: &input.name,
+            opening: input.opening,
+        },
+        PmsCashierInput::ShiftClose(input) => Input::ShiftClose {
+            shift_id: &input.shift_id,
+            counted: input.counted,
+            handover: &input.handover,
+        },
+        PmsCashierInput::ShiftReview(input) => Input::ShiftReview {
+            shift_id: &input.shift_id,
+        },
+        PmsCashierInput::CashMove(input) => Input::CashMove {
+            shift_id: &input.shift_id,
+            amount: input.amount,
+            reason: &input.reason,
         },
     };
+    let record_id = command.input.target_id().unwrap_or(&command.property_id);
     let value = Fingerprint {
         actor: &actor.board.user_id,
         assignment: &actor.assignment_id,
         role: &actor.role,
         revision: actor.revision,
         assignment_version: actor.assignment_version,
+        person_ids: &actor.person_ids,
         company: &actor.board.company_id,
         branch: actor.board.branch_id.as_deref(),
         department: actor.board.department_id.as_deref(),
         operation: command.operation().as_str(),
-        record_id: &command.input.guest_account_id,
+        record_id,
         input,
     };
     let payload = serde_json::to_vec(&value).map_err(|_| invalid())?;

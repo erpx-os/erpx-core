@@ -352,7 +352,7 @@ struct CommandBody {
     expected_stay_version: Option<i64>,
 }
 
-pub fn decode_command(value: serde_json::Value) -> Result<PmsStayRoomCommand, BusinessError> {
+fn decode_command(value: serde_json::Value) -> Result<PmsStayRoomCommand, BusinessError> {
     let body: CommandBody = serde_json::from_value(value).map_err(|_| command_invalid())?;
     let operation = PmsStayRoomOperation::parse(&body.operation).ok_or_else(command_invalid)?;
     let mut command = PmsStayRoomCommand {
@@ -425,5 +425,158 @@ async fn command(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+// ── Bare workspace-path decode (`POST /pms` + front catch-all) ──────────────
+// Mirrors `decode_cashier_command`: root `{operation, propertyId,
+// expectedVersion, input}` nested layout AND flat root layout, unknown
+// fields fail closed with the family invalid code, retained TS engine
+// defaults apply. Bare wire fields follow the retained TS engine input
+// (`{id, roomId, reason}`), not the exact-router `{stayId, ...}` shape;
+// the optional stay-version guard travels as nested
+// `input.expectedStayVersion` (retained-lifecycle style alias
+// `input.expectedVersion` also accepted nested) or flat root
+// `expectedStayVersion`, since flat root `expectedVersion` is the
+// property version.
+
+fn bare_req_str(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_opt_str_or(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: &str,
+) -> Result<String, BusinessError> {
+    match object.get(key) {
+        None => Ok(default.to_owned()),
+        Some(value) => value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(command_invalid),
+    }
+}
+
+fn bare_opt_int(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<i64>, BusinessError> {
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or_else(command_invalid),
+    }
+}
+
+fn bare_strict_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<(), BusinessError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(command_invalid());
+    }
+    Ok(())
+}
+
+const BARE_ENVELOPE: [&str; 4] = ["operation", "propertyId", "expectedVersion", "input"];
+
+/// Decode one bare `stay.assign`/`stay.move` command body.
+pub fn decode_stay_room_command(
+    value: serde_json::Value,
+) -> Result<PmsStayRoomCommand, BusinessError> {
+    let root = value.as_object().ok_or_else(command_invalid)?;
+    let operation = PmsStayRoomOperation::parse(
+        root.get("operation")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(command_invalid)?,
+    )
+    .ok_or_else(command_invalid)?;
+    let property_id = bare_req_str(root, "propertyId")?;
+    let expected_version = root
+        .get("expectedVersion")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(command_invalid)?;
+    let (input, flat) = match root.get("input") {
+        Some(value) => (value.as_object().ok_or_else(command_invalid)?, false),
+        None => (root, true),
+    };
+    const ALLOWED: [&str; 5] = ["id", "roomId", "reason", "expectedStayVersion", "expectedVersion"];
+    let stay_id = bare_req_str(input, "id")?;
+    let room_id = bare_req_str(input, "roomId")?;
+    let reason = bare_opt_str_or(input, "reason", "")?;
+    let expected_stay_version = if flat {
+        bare_opt_int(input, "expectedStayVersion")?
+    } else {
+        bare_opt_int(input, "expectedStayVersion")?
+            .or(bare_opt_int(input, "expectedVersion")?)
+    };
+    if flat {
+        let mut root_allowed = BARE_ENVELOPE.to_vec();
+        root_allowed.extend(ALLOWED.iter().copied().filter(|key| *key != "expectedVersion"));
+        bare_strict_keys(root, &root_allowed)?;
+    } else {
+        bare_strict_keys(root, &BARE_ENVELOPE)?;
+        bare_strict_keys(input, &ALLOWED)?;
+    }
+    let mut command = PmsStayRoomCommand {
+        operation,
+        property_id,
+        stay_id,
+        room_id,
+        reason,
+        expected_version,
+        expected_stay_version,
+    };
+    command.normalize();
+    command.validate()?;
+    Ok(command)
+}
+
+#[cfg(test)]
+mod bare_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_bare_nested_and_flat_layouts() {
+        let nested = decode_stay_room_command(json!({
+            "operation": "stay.assign", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {"id": "stay-1", "roomId": "room-9", "reason": " Guest asked "}
+        }))
+        .unwrap();
+        assert_eq!(nested.operation(), PmsStayRoomOperation::Assign);
+        assert_eq!(nested.stay_id, "stay-1");
+        assert_eq!(nested.room_id, "room-9");
+        assert_eq!(nested.reason, "Guest asked");
+        assert_eq!(nested.expected_stay_version, None);
+        let flat = decode_stay_room_command(json!({
+            "operation": "stay.move", "propertyId": "prop-1", "expectedVersion": 4,
+            "id": "stay-2", "roomId": "room-3", "expectedStayVersion": 2
+        }))
+        .unwrap();
+        assert_eq!(flat.operation(), PmsStayRoomOperation::Move);
+        assert_eq!(flat.reason, "");
+        assert_eq!(flat.expected_stay_version, Some(2));
+    }
+
+    #[test]
+    fn rejects_unknown_op_field_and_bad_envelope() {
+        for body in [
+            json!({"operation": "stay.check_in", "propertyId": "p", "expectedVersion": 1, "input": {"id": "s", "roomId": "r"}}),
+            json!({"operation": "stay.assign", "propertyId": "p", "expectedVersion": 1, "input": {"id": "s", "roomId": "r", "extra": 1}}),
+            json!({"operation": "stay.assign", "propertyId": "p", "expectedVersion": 1, "input": {"id": "s"}}),
+            json!({"operation": "stay.assign", "propertyId": "p", "expectedVersion": 1.5, "input": {"id": "s", "roomId": "r"}}),
+            json!({"operation": "stay.assign", "propertyId": "p", "expectedVersion": 1, "id": "s", "roomId": "r", "bogus": 1}),
+        ] {
+            let error = decode_stay_room_command(body).unwrap_err();
+            assert_eq!(error.code, "PMS_STAY_ROOM_REQUEST_INVALID");
+        }
     }
 }

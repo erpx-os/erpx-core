@@ -238,12 +238,14 @@ pub fn require_key_fresh(
     }
 }
 
-/// TS create gates after the snapshot load, in retained order.
-pub fn require_create_ready(
+/// TS create property gates, in retained order: online-liability
+/// approval first, then open property in THB. TS checks both before it
+/// loads the guest-account record, so a missing guest record never masks
+/// either 409.
+pub fn require_property_ready(
     online_approved: bool,
     property_state: &str,
     currency: &str,
-    guest_state: &str,
 ) -> Result<(), BusinessError> {
     if !online_approved {
         return Err(err(
@@ -259,6 +261,11 @@ pub fn require_create_ready(
             "Hotel must be open and use THB",
         ));
     }
+    Ok(())
+}
+
+/// TS create guest gate: the loaded guest account must be open or credit.
+pub fn require_guest_open(guest_state: &str) -> Result<(), BusinessError> {
     if guest_state != "open" && guest_state != "credit" {
         return Err(err(
             FailureKind::Conflict,
@@ -267,6 +274,17 @@ pub fn require_create_ready(
         ));
     }
     Ok(())
+}
+
+/// TS create gates after the snapshot load, in retained order.
+pub fn require_create_ready(
+    online_approved: bool,
+    property_state: &str,
+    currency: &str,
+    guest_state: &str,
+) -> Result<(), BusinessError> {
+    require_property_ready(online_approved, property_state, currency)?;
+    require_guest_open(guest_state)
 }
 
 pub fn require_pos_ready(

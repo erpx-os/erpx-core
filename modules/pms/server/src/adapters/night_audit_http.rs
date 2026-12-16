@@ -383,7 +383,7 @@ struct StepBody {
     id: String,
 }
 
-pub fn decode_command(value: serde_json::Value) -> Result<PmsNightAuditCommand, BusinessError> {
+fn decode_command(value: serde_json::Value) -> Result<PmsNightAuditCommand, BusinessError> {
     let operation = value
         .get("operation")
         .and_then(serde_json::Value::as_str)
@@ -1030,5 +1030,140 @@ mod tests {
         server.abort();
         assert_eq!(status, 404);
         assert!(body.contains("NOT_FOUND"), "body: {body}");
+    }
+}
+
+// ── Bare workspace-path decode (`POST /pms` + front catch-all) ──────────────
+// Mirrors `decode_cashier_command`: root `{operation, propertyId,
+// expectedVersion, input}` nested layout AND flat root layout, unknown
+// fields fail closed with the family invalid code. This family differs
+// from cashier in that `expectedVersion` is optional at the root (the
+// retained `commandSchema` makes it optional and a missing/stale version
+// is the domain `PMS_VERSION_CONFLICT`, not a transport 422). Bare wire
+// fields follow the retained TS engine inputs: `night.start` takes no
+// input fields (the engine ignores its input; the decoder stays strict
+// and requires an empty input object) and `night.resume` takes the
+// `{id}` ref. `night.step` is worker-only and is rejected here; the
+// durable worker mints it through its own entry.
+
+fn bare_req_str(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(night_audit_invalid)
+}
+
+fn bare_opt_int(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<i64>, BusinessError> {
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or_else(night_audit_invalid),
+    }
+}
+
+fn bare_strict_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<(), BusinessError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(night_audit_invalid());
+    }
+    Ok(())
+}
+
+const BARE_ENVELOPE: [&str; 4] = ["operation", "propertyId", "expectedVersion", "input"];
+
+/// Decode one bare `night.start`/`night.resume` command body.
+pub fn decode_night_audit_command(
+    value: serde_json::Value,
+) -> Result<PmsNightAuditCommand, BusinessError> {
+    let root = value.as_object().ok_or_else(night_audit_invalid)?;
+    let operation = PmsNightAuditOperation::parse(
+        root.get("operation")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(night_audit_invalid)?,
+    )
+    .ok_or_else(night_audit_invalid)?;
+    if operation == PmsNightAuditOperation::Step {
+        return Err(night_audit_invalid());
+    }
+    let property_id = bare_req_str(root, "propertyId")?;
+    let expected_version = bare_opt_int(root, "expectedVersion")?;
+    let (input, flat) = match root.get("input") {
+        Some(value) => (value.as_object().ok_or_else(night_audit_invalid)?, false),
+        None => (root, true),
+    };
+    let (night_id, allowed): (Option<String>, &[&str]) = match operation {
+        PmsNightAuditOperation::Start => (None, &[][..]),
+        PmsNightAuditOperation::Resume => (Some(bare_req_str(input, "id")?), &["id"][..]),
+        PmsNightAuditOperation::Step => unreachable!("step rejected above"),
+    };
+    if flat {
+        let mut root_allowed = BARE_ENVELOPE.to_vec();
+        root_allowed.extend(allowed.iter().copied());
+        bare_strict_keys(root, &root_allowed)?;
+    } else {
+        bare_strict_keys(root, &BARE_ENVELOPE)?;
+        bare_strict_keys(input, allowed)?;
+    }
+    let command = PmsNightAuditCommand {
+        operation,
+        property_id,
+        expected_version,
+        night_id,
+        worker: false,
+    };
+    command.validate()?;
+    Ok(command)
+}
+
+#[cfg(test)]
+mod bare_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_bare_nested_and_flat_layouts() {
+        let start = decode_night_audit_command(json!({
+            "operation": "night.start", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {}
+        }))
+        .unwrap();
+        assert_eq!(start.operation(), PmsNightAuditOperation::Start);
+        assert_eq!(start.expected_version, Some(3));
+        assert_eq!(start.night_id, None);
+        assert!(!start.worker);
+        let resume = decode_night_audit_command(json!({
+            "operation": "night.resume", "propertyId": "prop-1", "expectedVersion": 4,
+            "id": "night-1"
+        }))
+        .unwrap();
+        assert_eq!(resume.operation(), PmsNightAuditOperation::Resume);
+        assert_eq!(resume.night_id.as_deref(), Some("night-1"));
+        let no_version = decode_night_audit_command(json!({
+            "operation": "night.start", "propertyId": "prop-1", "input": {}
+        }))
+        .unwrap();
+        assert_eq!(no_version.expected_version, None);
+    }
+
+    #[test]
+    fn rejects_unknown_op_field_and_bad_envelope() {
+        for body in [
+            json!({"operation": "night.step", "propertyId": "p", "expectedVersion": 1, "input": {"id": "n"}}),
+            json!({"operation": "night.start", "propertyId": "p", "expectedVersion": 1, "input": {"id": "n"}}),
+            json!({"operation": "night.resume", "propertyId": "p", "expectedVersion": 1, "input": {"id": "n", "extra": 1}}),
+            json!({"operation": "night.resume", "propertyId": "p", "expectedVersion": 1.5, "input": {"id": "n"}}),
+            json!({"operation": "night.resume", "propertyId": "p", "expectedVersion": 1, "id": "n", "bogus": 1}),
+        ] {
+            let error = decode_night_audit_command(body).unwrap_err();
+            assert_eq!(error.code, "PMS_NIGHT_AUDIT_REQUEST_INVALID");
+        }
     }
 }

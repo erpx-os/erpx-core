@@ -8,11 +8,13 @@
 //! or mints authority.
 use crate::application::room_board::PmsBoardFuture;
 use crate::application::stripe_payment::{
-    CounterFinanceRow, CounterPaymentRepository, CounterPropertyFacts,
+    CounterFinanceRow, CounterPaymentRepository, CounterPropertyFacts, CounterPurchaseGuard,
 };
 use crate::domain::refund::{conflict, record_invalid_for_adapter, unavailable};
 use crate::domain::room_board::PmsRecord;
+use crate::domain::stay_room::PmsStayRoomEntitlement;
 use crate::domain::stripe_payment::CounterPaymentRow;
+use crate::domain::stripe_refund::provider_unavailable;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -192,6 +194,13 @@ impl<'a> PgPmsCounterPaymentRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
         Self { connection }
     }
+
+    /// Caller-unit connection for a composition-bound effect port (the
+    /// Finance money capture) that must run on this same unit; the
+    /// adapter itself still issues no statement through it.
+    pub fn connection_mut(&mut self) -> &mut PgConnection {
+        self.connection
+    }
     async fn one(&mut self, sql: &str, id: &str) -> Result<Option<CounterPaymentRow>, Error> {
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.replace("$1", "$1")))
             .bind(id)
@@ -302,8 +311,11 @@ impl CounterPaymentRepository for PgPmsCounterPaymentRepository<'_> {
         company_id: &'a str,
     ) -> PmsBoardFuture<'a, Option<(String, bool)>, Self::Error> {
         Box::pin(async move {
+            // Retained native statement `counter_readposconnectionreadiness_536`
+            // (POS owner writes): ready + charges/payouts + PromptPay + THB
+            // bank + daily payout interval, all required for PromptPay.
             let row = sqlx::query(
-                "SELECT account_id,livemode FROM pos_connections WHERE company_id=$1 AND state='ready' AND charges_enabled=true AND payouts_enabled=true",
+                "SELECT account_id,livemode FROM pos_connections WHERE company_id=$1 AND state='ready' AND charges_enabled=true AND payouts_enabled=true AND promptpay_enabled=true AND thb_bank_ready=true AND payout_interval='daily'",
             )
             .bind(company_id)
             .fetch_optional(&mut *self.connection)
@@ -329,9 +341,12 @@ impl CounterPaymentRepository for PgPmsCounterPaymentRepository<'_> {
                     let raw: String = row.try_get("accounts_json")?;
                     let parsed: Value =
                         serde_json::from_str(&raw).map_err(|_| Error::from(record_invalid()))?;
+                    // Retained TS: `JSON.parse(accounts_json).stripe || edc`;
+                    // an empty stripe account falls back to the property EDC.
                     Ok(parsed
                         .get("stripe")
                         .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
                         .map(str::to_owned))
                 }
             }
@@ -859,5 +874,447 @@ impl CounterPaymentRepository for PgPmsCounterPaymentRepository<'_> {
                 })
                 .collect()
         })
+    }
+
+    fn capture_request_money<'a>(
+        &'a mut self,
+        _company_id: &'a str,
+        _key: &'a str,
+        _amount_minor: i64,
+        _business_date: &'a str,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        // Fail closed: the Finance producer port is composition-bound
+        // (its wrapper overrides this on the same connection), so this
+        // adapter never mints a money-snapshot row itself.
+        Box::pin(async move { Err(Error::from(provider_unavailable())) })
+    }
+}
+
+/// Finance money-capture port bound by composition on the repository's
+/// own caller connection (TS `snapshotMoney(...).statement.run()` inside
+/// the purchased transaction). The implementation locks the Finance
+/// money-snapshot sources once and captures exactly one `requested`
+/// THB snapshot on that connection; this owner mints no journal itself.
+pub trait CounterRequestCapture: Send {
+    fn capture_request_money<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        key: &'a str,
+        amount_minor: i64,
+        business_date: &'a str,
+    ) -> PmsBoardFuture<'a, (), BusinessError>;
+}
+
+/// Fail-closed capture until composition binds the Finance producer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableCounterRequestCapture;
+impl CounterRequestCapture for UnavailableCounterRequestCapture {
+    fn capture_request_money<'a>(
+        &'a mut self,
+        _connection: &'a mut PgConnection,
+        _company_id: &'a str,
+        _key: &'a str,
+        _amount_minor: i64,
+        _business_date: &'a str,
+    ) -> PmsBoardFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(provider_unavailable()) })
+    }
+}
+
+/// Settle-existing purchase guard for counter-Stripe creation (TS
+/// `withPmsCounterPurchasedTransaction` capability checks). The actor
+/// `pms.cashier` authority stays with the composition authorizer and the
+/// domain actor gate; this guard carries only the Commercial
+/// settle-existing entitlement, exactly like the sibling
+/// `PgPmsStripeRefundPurchaseGuard`. No enforced PMS package document
+/// exists yet, so the default preserves the retained disabled contract
+/// (`enforced: false, settle_existing_allowed: true`); composition
+/// replaces the facts through the Commercial capability-decision port
+/// when enforced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PgPmsCounterPurchaseGuard {
+    pub enforced: bool,
+    pub settle_existing_allowed: bool,
+}
+
+impl Default for PgPmsCounterPurchaseGuard {
+    fn default() -> Self {
+        Self {
+            enforced: false,
+            settle_existing_allowed: true,
+        }
+    }
+}
+
+impl CounterPurchaseGuard for PgPmsCounterPurchaseGuard {
+    fn require_purchase<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _property_id: Option<&'a str>,
+        _permission: Option<&'a str>,
+        _now: i64,
+    ) -> PmsBoardFuture<'a, (), BusinessError> {
+        let entitlement = PmsStayRoomEntitlement {
+            enforced: self.enforced,
+            settle_existing_allowed: self.settle_existing_allowed,
+        };
+        Box::pin(async move { entitlement.require_settle_existing() })
+    }
+}
+
+/// Counter-payment repository that delegates every PMS row operation to
+/// [`PgPmsCounterPaymentRepository`] and routes only the Finance
+/// money-capture statement through the composition-bound
+/// [`CounterRequestCapture`] port on the same caller connection, so the
+/// insert and the capture commit or roll back together (the
+/// `capture_money_quotes` precedent). Composition binds the port with
+/// the Finance `requested`/THB producer; until then the unavailable
+/// port fail-closes exactly like the unwrapped adapter.
+pub struct PgPmsCounterCapturingRepository<'a, C: CounterRequestCapture> {
+    inner: PgPmsCounterPaymentRepository<'a>,
+    capture: C,
+}
+
+impl<'a, C: CounterRequestCapture> PgPmsCounterCapturingRepository<'a, C> {
+    pub fn new(connection: &'a mut PgConnection, capture: C) -> Self {
+        Self {
+            inner: PgPmsCounterPaymentRepository::new(connection),
+            capture,
+        }
+    }
+
+    /// Caller-unit connection for a composition-bound effect port that
+    /// must run on this same unit.
+    pub fn connection_mut(&mut self) -> &mut PgConnection {
+        self.inner.connection_mut()
+    }
+}
+
+impl<C: CounterRequestCapture> CounterPaymentRepository for PgPmsCounterCapturingRepository<'_, C> {
+    type Error = Error;
+
+    fn by_key<'a>(
+        &'a mut self,
+        key: &'a str,
+    ) -> PmsBoardFuture<'a, Option<(String, String)>, Self::Error> {
+        self.inner.by_key(key)
+    }
+    fn property<'a>(
+        &'a mut self,
+        property_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<CounterPropertyFacts>, Self::Error> {
+        self.inner.property(property_id)
+    }
+    fn guest_state<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        guest_account_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<String>, Self::Error> {
+        self.inner.guest_state(property_id, guest_account_id)
+    }
+    fn pos_connection<'a>(
+        &'a mut self,
+        company_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<(String, bool)>, Self::Error> {
+        self.inner.pos_connection(company_id)
+    }
+    fn pos_clearing<'a>(
+        &'a mut self,
+        company_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<String>, Self::Error> {
+        self.inner.pos_clearing(company_id)
+    }
+    fn insert_payment<'a>(
+        &'a mut self,
+        row: &'a CounterPaymentRow,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.insert_payment(row)
+    }
+    fn by_id<'a>(
+        &'a mut self,
+        id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<CounterPaymentRow>, Self::Error> {
+        self.inner.by_id(id)
+    }
+    fn by_id_company<'a>(
+        &'a mut self,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<CounterPaymentRow>, Self::Error> {
+        self.inner.by_id_company(id, company_id)
+    }
+    fn bind_qr<'a>(
+        &'a mut self,
+        id: &'a str,
+        provider_id: &'a str,
+        qr: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.bind_qr(id, provider_id, qr, now)
+    }
+    fn mark_received<'a>(
+        &'a mut self,
+        id: &'a str,
+        at: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.mark_received(id, at)
+    }
+    fn mark_succeeded_at<'a>(
+        &'a mut self,
+        id: &'a str,
+        at: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.mark_succeeded_at(id, at)
+    }
+    fn property_of<'a>(
+        &'a mut self,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<String>, Self::Error> {
+        self.inner.property_of(id, company_id)
+    }
+    fn locked<'a>(
+        &'a mut self,
+        id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<CounterPaymentRow>, Self::Error> {
+        self.inner.locked(id)
+    }
+    fn locked_company<'a>(
+        &'a mut self,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<CounterPaymentRow>, Self::Error> {
+        self.inner.locked_company(id, company_id)
+    }
+    fn write_context<'a>(&'a mut self) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.write_context()
+    }
+    fn account<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        account_id: &'a str,
+    ) -> PmsBoardFuture<'a, Option<PmsRecord>, Self::Error> {
+        self.inner.account(property_id, account_id)
+    }
+    fn save_account<'a>(
+        &'a mut self,
+        account: &'a PmsRecord,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.save_account(account)
+    }
+    fn insert_entry<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        entry: &'a PmsRecord,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.insert_entry(property_id, entry)
+    }
+    fn bump_property<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        version: i64,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.bump_property(property_id, version, now)
+    }
+    fn mark_unallocated<'a>(
+        &'a mut self,
+        entry_id: &'a str,
+        received_at: i64,
+        amount: i64,
+        now: i64,
+        id: &'a str,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner
+            .mark_unallocated(entry_id, received_at, amount, now, id)
+    }
+    fn mark_succeeded<'a>(
+        &'a mut self,
+        entry_id: &'a str,
+        received_at: i64,
+        now: i64,
+        id: &'a str,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.mark_succeeded(entry_id, received_at, now, id)
+    }
+    fn mark_cancelled_requested<'a>(
+        &'a mut self,
+        id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.mark_cancelled_requested(id, now)
+    }
+    fn mark_cancelled<'a>(
+        &'a mut self,
+        id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.mark_cancelled(id, now)
+    }
+    fn pending_ids<'a>(
+        &'a mut self,
+        updated_before: i64,
+        expires_after: i64,
+    ) -> PmsBoardFuture<'a, Vec<String>, Self::Error> {
+        self.inner.pending_ids(updated_before, expires_after)
+    }
+    fn refund_queue_ids<'a>(&'a mut self) -> PmsBoardFuture<'a, Vec<String>, Self::Error> {
+        self.inner.refund_queue_ids()
+    }
+    fn clear_error<'a>(&'a mut self, id: &'a str) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.clear_error(id)
+    }
+    fn set_error<'a>(
+        &'a mut self,
+        id: &'a str,
+        message: &'a str,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.set_error(id, message)
+    }
+    fn remaining_receipt<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        guest_account_id: &'a str,
+        pocket: &'a str,
+        entry_id: &'a str,
+    ) -> PmsBoardFuture<'a, i64, Self::Error> {
+        self.inner
+            .remaining_receipt(property_id, guest_account_id, pocket, entry_id)
+    }
+    fn request_refund_mark<'a>(
+        &'a mut self,
+        id: &'a str,
+        amount: i64,
+        reason: &'a str,
+        user_id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner
+            .request_refund_mark(id, amount, reason, user_id, now)
+    }
+    fn insert_refund_attempt<'a>(
+        &'a mut self,
+        row: &'a CounterPaymentRow,
+        refund_id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.insert_refund_attempt(row, refund_id, now)
+    }
+    fn bind_refund<'a>(
+        &'a mut self,
+        id: &'a str,
+        refund_id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.bind_refund(id, refund_id, now)
+    }
+    fn fail_attempt<'a>(
+        &'a mut self,
+        id: &'a str,
+        generation: i64,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.fail_attempt(id, generation, now)
+    }
+    fn fail_refund<'a>(&'a mut self, id: &'a str, now: i64) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.fail_refund(id, now)
+    }
+    fn processing_refund<'a>(
+        &'a mut self,
+        id: &'a str,
+        state: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.processing_refund(id, state, now)
+    }
+    fn processing_attempt<'a>(
+        &'a mut self,
+        id: &'a str,
+        generation: i64,
+        state: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.processing_attempt(id, generation, state, now)
+    }
+    fn succeed_attempt<'a>(
+        &'a mut self,
+        id: &'a str,
+        generation: i64,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.succeed_attempt(id, generation, now)
+    }
+    fn succeed_refund<'a>(
+        &'a mut self,
+        id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.succeed_refund(id, now)
+    }
+    fn recover_failed<'a>(
+        &'a mut self,
+        id: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.recover_failed(id, now)
+    }
+    fn recover_mark<'a>(
+        &'a mut self,
+        id: &'a str,
+        payer_email: Option<&'a str>,
+        note: &'a str,
+        now: i64,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        self.inner.recover_mark(id, payer_email, note, now)
+    }
+    fn finance_rows<'a>(
+        &'a mut self,
+        company_id: &'a str,
+    ) -> PmsBoardFuture<'a, Vec<CounterFinanceRow>, Self::Error> {
+        self.inner.finance_rows(company_id)
+    }
+    fn capture_request_money<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        key: &'a str,
+        amount_minor: i64,
+        business_date: &'a str,
+    ) -> PmsBoardFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            self.capture
+                .capture_request_money(
+                    self.inner.connection_mut(),
+                    company_id,
+                    key,
+                    amount_minor,
+                    business_date,
+                )
+                .await
+                .map_err(Error::from)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn counter_purchase_guard_preserves_disabled_contract() {
+        let guard = PgPmsCounterPurchaseGuard::default();
+        guard
+            .require_purchase("company", Some("prop"), Some("pms.cashier"), 1)
+            .await
+            .unwrap();
+        let denied = PgPmsCounterPurchaseGuard {
+            enforced: true,
+            settle_existing_allowed: false,
+        };
+        let error = denied
+            .require_purchase("company", None, None, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
     }
 }

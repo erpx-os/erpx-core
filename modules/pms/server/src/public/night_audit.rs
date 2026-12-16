@@ -5,7 +5,7 @@
 pub use crate::adapters::night_audit_http::{
     PmsNightAuditHttpBackend, PmsNightAuditHttpCommandRequest, PmsNightAuditHttpContext,
     PmsNightAuditHttpFuture, PmsNightAuditHttpResponse, PmsNightAuditHttpTarget,
-    decode_command as decode_night_audit_command, pms_night_audit_router,
+    decode_night_audit_command, pms_night_audit_router,
 };
 pub use crate::adapters::night_audit_postgres::{
     PgPmsNightAuditRepository, lock_night_audit_sources,

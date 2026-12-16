@@ -298,15 +298,12 @@ impl PmsWorkspaceCrossOwner for EmptyPmsWorkspaceCrossOwner {
     }
 }
 
-/// Workspace reply. `dashboard_has_stays` (dashboard view) and
-/// `transfer_bank_evidence` (complete/guest-accounts view) mirror retained
-/// TS payload fields that have no slot on [`PmsWorkspace`] yet; composition
-/// adds the optional fields when it binds this use case.
+/// Workspace reply. The retained dashboard/bank-evidence facts ride on
+/// the payload itself (`snapshot.dashboardHasStays`,
+/// `transferBankEvidence`), exactly as the TS payload serializes them.
 #[derive(Clone, Debug)]
 pub struct PmsWorkspaceData {
     pub workspace: PmsWorkspace,
-    pub dashboard_has_stays: Option<bool>,
-    pub transfer_bank_evidence: Vec<serde_json::Value>,
 }
 
 fn beta_required() -> BusinessError {
@@ -515,7 +512,6 @@ where
         gate,
         snapshot,
         readiness_checks,
-        dashboard_has_stays,
         raw_account_ids,
         properties,
         repository,
@@ -536,7 +532,6 @@ async fn finish_workspace<R, X, S>(
     gate: crate::domain::pms_workspace::PmsWorkspaceGates,
     snapshot: Option<PmsSnapshot>,
     readiness_checks: Vec<String>,
-    dashboard_has_stays: Option<bool>,
     raw_account_ids: Vec<String>,
     properties: Vec<PmsPropertyRow>,
     repository: &mut R,
@@ -759,13 +754,11 @@ where
             counter_refunds,
             booking_refunds,
             booking_delivery,
+            transfer_bank_evidence,
             ledger,
             control_balances,
             day_controls,
-            transfer_bank_evidence: transfer_bank_evidence.clone(),
         },
-        dashboard_has_stays,
-        transfer_bank_evidence,
     })
 }
 
@@ -969,39 +962,57 @@ mod tests {
             _c: &'a str,
             _p: &'a str,
         ) -> PmsBoardFuture<'a, Vec<serde_json::Value>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            Box::pin(async move {
+                self.calls.push("transfer_requests".into());
+                Ok(Vec::new())
+            })
         }
         fn charge_corrections<'a>(
             &'a mut self,
             _c: &'a str,
             _p: &'a str,
         ) -> PmsBoardFuture<'a, Vec<serde_json::Value>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            Box::pin(async move {
+                self.calls.push("charge_corrections".into());
+                Ok(Vec::new())
+            })
         }
         fn booking_emails<'a>(
             &'a mut self,
             _p: &'a str,
         ) -> PmsBoardFuture<'a, Vec<serde_json::Value>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            Box::pin(async move {
+                self.calls.push("booking_emails".into());
+                Ok(Vec::new())
+            })
         }
         fn stripe_payments<'a>(
             &'a mut self,
             _p: &'a str,
         ) -> PmsBoardFuture<'a, Vec<serde_json::Value>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            Box::pin(async move {
+                self.calls.push("stripe_payments".into());
+                Ok(Vec::new())
+            })
         }
         fn counter_refunds<'a>(
             &'a mut self,
             _p: &'a str,
         ) -> PmsBoardFuture<'a, Vec<serde_json::Value>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            Box::pin(async move {
+                self.calls.push("counter_refunds".into());
+                Ok(Vec::new())
+            })
         }
         fn booking_refunds<'a>(
             &'a mut self,
             _c: &'a str,
             _p: &'a str,
         ) -> PmsBoardFuture<'a, Vec<serde_json::Value>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            Box::pin(async move {
+                self.calls.push("booking_refunds".into());
+                Ok(Vec::new())
+            })
         }
         fn guest_account_sums<'a>(
             &'a mut self,
@@ -1245,7 +1256,14 @@ mod tests {
         )
         .await
         .expect("dashboard workspace");
-        assert_eq!(data.dashboard_has_stays, Some(true));
+        let snapshot = data.workspace.snapshot.as_ref().expect("snapshot");
+        assert_eq!(snapshot.dashboard_has_stays, Some(true));
+        let value = data.workspace.value();
+        assert_eq!(
+            value["snapshot"]["dashboardHasStays"],
+            serde_json::json!(true)
+        );
+        assert_eq!(value["transferBankEvidence"], serde_json::json!([]));
         assert!(!repo.calls.contains(&"setup_facts".to_string()));
         assert!(
             data.workspace
@@ -1450,7 +1468,7 @@ mod tests {
         assert!(data.workspace.day_controls.is_some());
         assert!(data.workspace.booking_readiness.email);
         assert!(data.workspace.booking_readiness.connect);
-        assert_eq!(data.transfer_bank_evidence.len(), 1);
+        assert_eq!(data.workspace.transfer_bank_evidence.len(), 1);
 
         let dashboard = PmsWorkspaceSelection {
             day_controls: true,
@@ -1467,6 +1485,135 @@ mod tests {
             cross.calls.len(),
             before,
             "dashboard must not load day controls"
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_view_loads_all_records_and_companions() {
+        let a = full_actor();
+        let mut repo = FakeRepo {
+            properties: vec![property()],
+            records: vec![record("ga1", "guest_account")],
+            ..Default::default()
+        };
+        let mut cross = FakeCross::default();
+        let mut staff = FakeStaff::default();
+        let mut ent = FakeEntitlement;
+        let data = pms_workspace(
+            &a,
+            false,
+            &PmsWorkspaceSelection::default(),
+            &mut repo,
+            &mut cross,
+            &mut staff,
+            &mut ent,
+            1000,
+        )
+        .await
+        .expect("complete workspace");
+        for call in [
+            "all_records",
+            "transfer_requests",
+            "charge_corrections",
+            "booking_emails",
+            "stripe_payments",
+            "counter_refunds",
+            "booking_refunds",
+        ] {
+            assert!(repo.calls.contains(&call.to_string()), "missing {call}");
+        }
+        assert_eq!(data.workspace.transfer_bank_evidence.len(), 1);
+        let value = data.workspace.value();
+        assert_eq!(
+            value["transferBankEvidence"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert!(
+            value["snapshot"].get("dashboardHasStays").is_none(),
+            "only the dashboard view carries dashboardHasStays"
+        );
+    }
+
+    #[tokio::test]
+    async fn calendar_and_guest_choices_dispatch() {
+        let a = full_actor();
+        let mut repo = FakeRepo {
+            properties: vec![property()],
+            records: vec![record("r1", "reservation")],
+            ..Default::default()
+        };
+        let mut cross = FakeCross::default();
+        let mut staff = FakeStaff::default();
+        let mut ent = FakeEntitlement;
+        let calendar = PmsWorkspaceSelection {
+            view: PmsWorkspaceView::Calendar {
+                from: "2026-03-01".into(),
+                to: "2026-03-31".into(),
+            },
+            ..Default::default()
+        };
+        pms_workspace(
+            &a, false, &calendar, &mut repo, &mut cross, &mut staff, &mut ent, 1000,
+        )
+        .await
+        .expect("calendar workspace");
+        assert!(repo.calls.contains(&"calendar".to_string()));
+
+        let cashier = actor(&["pms.read", "pms.cashier"]);
+        let choices = PmsWorkspaceSelection {
+            view: PmsWorkspaceView::Choices {
+                kind: PmsWorkspaceChoicesKind::Guest,
+                q: "ann".into(),
+                selected_id: None,
+            },
+            ..Default::default()
+        };
+        pms_workspace(
+            &cashier, false, &choices, &mut repo, &mut cross, &mut staff, &mut ent, 1000,
+        )
+        .await
+        .expect("guest choices for cashier");
+        assert!(repo.calls.contains(&"choices".to_string()));
+    }
+
+    #[tokio::test]
+    async fn inventory_list_dispatches_section_with_configuration() {
+        let a = full_actor();
+        let mut repo = FakeRepo {
+            properties: vec![property()],
+            records: vec![record("i1", "item")],
+            ..Default::default()
+        };
+        let mut cross = FakeCross::default();
+        let mut staff = FakeStaff::default();
+        let mut ent = FakeEntitlement;
+        let selection = PmsWorkspaceSelection {
+            view: PmsWorkspaceView::List {
+                section: PmsWorkspaceListSection::Inventory,
+                from: None,
+                to: None,
+                page: 0,
+                q: String::new(),
+                status: String::new(),
+                building: String::new(),
+                floor: String::new(),
+                type_id: None,
+                selected_id: None,
+            },
+            ..Default::default()
+        };
+        let data = pms_workspace(
+            &a, false, &selection, &mut repo, &mut cross, &mut staff, &mut ent, 1000,
+        )
+        .await
+        .expect("inventory list");
+        assert!(repo.calls.contains(&"section".to_string()));
+        assert!(!repo.calls.contains(&"operations".to_string()));
+        let snapshot = data.workspace.snapshot.expect("snapshot");
+        assert_eq!(snapshot.list_meta.expect("meta").kind, "item");
+        assert!(
+            cross.calls.contains(&"branches".to_string()),
+            "inventory loads the configuration sections"
         );
     }
 }

@@ -1,9 +1,9 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
-import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {pmsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {scheduledFeaturePredicate} from '@erpx/pms-server/adapters/feature-availability';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
@@ -13,10 +13,12 @@ const capabilities=['pms.reservations','pms.front-desk','pms.rooms','pms.houseke
 const capabilityByKind:Readonly<Record<string,typeof capabilities[number]>>={reservation:'pms.reservations',stay:'pms.front-desk',room:'pms.rooms',block:'pms.rooms',task:'pms.housekeeping',guest_account:'pms.guest-accounts',refund:'pms.guest-accounts',correction:'pms.guest-accounts',transfer:'pms.guest-accounts',shift:'pms.guest-accounts',night:'pms.night-audit'};
 /** Closed aliases selected by the Social owner. A financial history fallback
  * is limited to actual guest accounts/transfers; it never licenses Hotel work. */
-export function pmsSocialSourcePurchasePredicate(purpose:CapabilityPurpose){
- const purchased=(capability:string)=>purchasedCapabilityPredicate('social_pms_source.company_id',capability,purpose,'social_purchase_actor.now_ms');
- const financial=purpose==='history'?`social_pms_source.kind IN('guest_account','transfer') AND iam_role_allows(social_purchase_actor.role,social_pms_source.company_id,'finance.read') AND ${scheduledFeaturePredicate('social_pms_source.company_id','finance')} AND (${purchased('finance.hotel-posting')} OR ${purchased('finance.accounting')})`:'FALSE';
- const hotel=`CASE social_pms_source.kind ${Object.entries(capabilityByKind).map(([kind,capability])=>`WHEN '${kind}' THEN ${purchased(capability)}`).join(' ')} ELSE FALSE END`;
+export async function pmsSocialSourcePurchasePredicate(purpose:CapabilityPurpose){
+ const purchased=async(capability:string)=>await nativeCommercialCapabilityPredicate('social_pms_source.company_id',capability,purpose,'social_purchase_actor.now_ms');
+ const financial=purpose==='history'?`social_pms_source.kind IN('guest_account','transfer') AND iam_role_allows(social_purchase_actor.role,social_pms_source.company_id,'finance.read') AND ${scheduledFeaturePredicate('social_pms_source.company_id','finance')} AND (${await purchased('finance.hotel-posting')} OR ${await purchased('finance.accounting')})`:'FALSE';
+ let hotel='CASE social_pms_source.kind';
+ for(const [kind,capability] of Object.entries(capabilityByKind))hotel+=` WHEN '${kind}' THEN ${await purchased(capability)}`;
+ hotel+=' ELSE FALSE END';
  return `((${scheduledFeaturePredicate('social_pms_source.company_id','pms')} AND (${hotel})) OR (${financial}))`;
 }
 /** Resolve only native persisted same-Company sources. Original PMS source

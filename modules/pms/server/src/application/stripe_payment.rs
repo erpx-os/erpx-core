@@ -12,11 +12,11 @@ use crate::domain::room_board::{PmsBoardActor, PmsRecord, record_not_found};
 use crate::domain::stripe_payment::{
     COUNTER_TTL_MS, CounterCreateInput, CounterIntentFacts, CounterPaymentRow, CounterRefundFacts,
     DRAIN_LOOKBACK_MS, DRAIN_MAX_AGE_MS, apply_counter_receipt, finance_rows_visible,
-    payment_not_found, pocket_of, provider_mismatch, require_cashier, require_create_ready,
-    require_failed_recovery, require_intent_matches, require_key_fresh, require_pos_ready,
-    require_promptpay_qr, require_provider_refund_matches, require_qr_issuable,
-    require_recoverable, require_refund_processable, require_refund_requestable, require_scope,
-    validate_create,
+    payment_not_found, pocket_of, provider_mismatch, require_cashier, require_failed_recovery,
+    require_guest_open, require_intent_matches, require_key_fresh, require_pos_ready,
+    require_promptpay_qr, require_property_ready, require_provider_refund_matches,
+    require_qr_issuable, require_recoverable, require_refund_processable,
+    require_refund_requestable, require_scope, validate_create,
 };
 use crate::domain::stripe_refund::provider_unavailable;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -106,8 +106,10 @@ impl CounterVerifiedTime for UnavailableCounterVerifiedTime {
     }
 }
 
-/// Finance money-capture statement for a new counter request (TS
-/// `snapshotMoney(...).statement.run()`); composition binds the Finance port.
+/// Retained standalone money-capture port. The create facade now runs
+/// the capture on the repository unit (`capture_request_money`) so the
+/// insert and capture share one transaction; this port type remains for
+/// compatibility with existing composition bindings.
 pub trait CounterMoneyCapture: Send + Sync {
     fn capture<'a>(
         &'a self,
@@ -383,6 +385,19 @@ pub trait CounterPaymentRepository: Send {
         &'a mut self,
         company_id: &'a str,
     ) -> PmsBoardFuture<'a, Vec<CounterFinanceRow>, Self::Error>;
+    /// Finance money-capture statement for a new counter request (TS
+    /// `snapshotMoney(...).statement.run()`), executed on this
+    /// repository's own unit so the insert and the capture commit or
+    /// roll back together. The PostgreSQL adapter fail-closes; the
+    /// composition wrapper overrides with the Finance producer port on
+    /// the same connection (the `capture_money_quotes` precedent).
+    fn capture_request_money<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        key: &'a str,
+        amount_minor: i64,
+        business_date: &'a str,
+    ) -> PmsBoardFuture<'a, (), Self::Error>;
 }
 
 /// The retained `visible()` payload: camelCase keys exactly as TS emits,
@@ -436,12 +451,12 @@ fn sha256_hex(value: &str) -> String {
 /// {actor, company, input}))` over canonicalized then legacy inputs) and
 /// delegate to [`create_counter_payment`]. Composition still owns the
 /// session/actor, the purchased transaction, the verified Stripe
-/// transport, the Finance money capture and the live-mode flag.
+/// transport and the live-mode flag; the Finance money capture runs on
+/// the repository unit via `capture_request_money`.
 #[allow(clippy::too_many_arguments)]
-pub async fn create_pms_stripe_payment<R, P, M, G>(
+pub async fn create_pms_stripe_payment<R, P, G>(
     repository: &mut R,
     provider: &P,
-    money: &M,
     guard: &G,
     actor: &PmsBoardActor,
     key: &str,
@@ -452,7 +467,6 @@ pub async fn create_pms_stripe_payment<R, P, M, G>(
 where
     R: CounterPaymentRepository,
     P: CounterPaymentProvider,
-    M: CounterMoneyCapture,
     G: CounterPurchaseGuard,
 {
     let digest = sha256_hex(&crate::domain::stripe_payment::digest_payload(
@@ -468,7 +482,6 @@ where
     create_counter_payment(
         repository,
         provider,
-        money,
         guard,
         actor,
         key,
@@ -485,10 +498,9 @@ where
 /// `legacy_digest` are the retained canonical/legacy request hashes bound
 /// by composition (Finance hashing stays with its owner).
 #[allow(clippy::too_many_arguments)]
-pub async fn create_counter_payment<R, P, M, G>(
+pub async fn create_counter_payment<R, P, G>(
     repository: &mut R,
     provider: &P,
-    money: &M,
     guard: &G,
     actor: &PmsBoardActor,
     key: &str,
@@ -501,38 +513,44 @@ pub async fn create_counter_payment<R, P, M, G>(
 where
     R: CounterPaymentRepository,
     P: CounterPaymentProvider,
-    M: CounterMoneyCapture,
     G: CounterPurchaseGuard,
 {
     require_cashier(actor)?;
     validate_create(key, input)?;
+    // Retained TS order: the purchased transaction wraps the whole
+    // create (capability checks + `pms.cashier` provider authority run
+    // before the snapshot load), then snapshot + scope, then the
+    // idempotency replay decision. A replay therefore still requires an
+    // in-scope property, exactly as a fresh request does.
+    guard
+        .require_purchase(
+            &actor.company_id,
+            Some(&input.property_id),
+            Some("pms.cashier"),
+            now,
+        )
+        .await?;
+    let property = repository
+        .property(&input.property_id)
+        .await?
+        .ok_or_else(crate::domain::stripe_payment::scope_not_found)?;
+    require_scope(actor, &property.company_id, &property.branch_id)?;
     let id = if let Some((existing_id, stored_hash)) = repository.by_key(key).await? {
         require_key_fresh(&stored_hash, digest, legacy_digest)?;
         existing_id
     } else {
-        let property = repository
-            .property(&input.property_id)
-            .await?
-            .ok_or_else(crate::domain::stripe_payment::scope_not_found)?;
-        require_scope(actor, &property.company_id, &property.branch_id)?;
-        guard
-            .require_purchase(
-                &actor.company_id,
-                Some(&property.id),
-                Some("pms.cashier"),
-                now,
-            )
-            .await?;
+        // Property readiness precedes the guest-record load, so a missing
+        // guest record cannot mask the online-accounting / not-ready 409s.
+        require_property_ready(
+            property.online_approved,
+            &property.state,
+            &property.currency,
+        )?;
         let guest_state = repository
             .guest_state(&property.id, &input.guest_account_id)
             .await?
             .ok_or_else(record_not_found)?;
-        require_create_ready(
-            property.online_approved,
-            &property.state,
-            &property.currency,
-            &guest_state,
-        )?;
+        require_guest_open(&guest_state)?;
         let connection = repository.pos_connection(&actor.company_id).await?;
         let (account_id, livemode) = match &connection {
             Some((account, live)) => (Some(account.as_str()), *live),
@@ -580,10 +598,9 @@ where
             created_at: now,
         };
         repository.insert_payment(&row).await?;
-        money
-            .capture(
-                actor,
-                &row.property_id,
+        repository
+            .capture_request_money(
+                &actor.company_id,
                 key,
                 row.amount_minor,
                 &property.business_date,
@@ -1163,6 +1180,8 @@ mod tests {
         account: Option<PmsRecord>,
         remaining: i64,
         finance: Vec<CounterFinanceRow>,
+        guest_missing: bool,
+        capture_fail: bool,
         binds: usize,
         attempts: usize,
         succeeded_marks: usize,
@@ -1194,7 +1213,12 @@ mod tests {
             _p: &'a str,
             _g: &'a str,
         ) -> PmsBoardFuture<'a, Option<String>, Self::Error> {
-            Box::pin(async { Ok(Some("open".into())) })
+            let state = if self.guest_missing {
+                None
+            } else {
+                Some("open".to_owned())
+            };
+            Box::pin(async move { Ok(state) })
         }
         fn pos_connection<'a>(
             &'a mut self,
@@ -1476,6 +1500,22 @@ mod tests {
             let v = self.finance.clone();
             Box::pin(async move { Ok(v) })
         }
+        fn capture_request_money<'a>(
+            &'a mut self,
+            _c: &'a str,
+            _k: &'a str,
+            _a: i64,
+            _d: &'a str,
+        ) -> PmsBoardFuture<'a, (), Self::Error> {
+            let fail = self.capture_fail;
+            Box::pin(async move {
+                if fail {
+                    Err(provider_unavailable())
+                } else {
+                    Ok(())
+                }
+            })
+        }
     }
 
     struct FakeProvider {
@@ -1668,20 +1708,6 @@ mod tests {
         }
     }
 
-    struct OkMoney;
-    impl CounterMoneyCapture for OkMoney {
-        fn capture<'a>(
-            &'a self,
-            _actor: &'a PmsBoardActor,
-            _property_id: &'a str,
-            _key: &'a str,
-            _amount_minor: i64,
-            _business_date: &'a str,
-        ) -> PmsBoardFuture<'a, (), BusinessError> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
     fn create_input() -> CounterCreateInput {
         CounterCreateInput {
             property_id: "prop".into(),
@@ -1707,7 +1733,6 @@ mod tests {
         let result = create_pms_stripe_payment(
             &mut fake,
             &provider,
-            &OkMoney,
             &AllowCounterPurchaseGuard,
             &actor("pms.cashier"),
             CREATE_KEY,
@@ -1747,7 +1772,6 @@ mod tests {
         create_pms_stripe_payment(
             &mut fake,
             &provider,
-            &OkMoney,
             &AllowCounterPurchaseGuard,
             &actor("pms.cashier"),
             CREATE_KEY,
@@ -1762,7 +1786,6 @@ mod tests {
         let error = create_pms_stripe_payment(
             &mut fake,
             &provider,
-            &OkMoney,
             &AllowCounterPurchaseGuard,
             &actor("pms.cashier"),
             CREATE_KEY,
@@ -1785,7 +1808,6 @@ mod tests {
         let error = create_pms_stripe_payment(
             &mut fresh,
             &bad,
-            &OkMoney,
             &AllowCounterPurchaseGuard,
             &actor("pms.cashier"),
             CREATE_KEY,
@@ -1811,7 +1833,6 @@ mod tests {
         let error = create_pms_stripe_payment(
             &mut fake,
             &provider,
-            &OkMoney,
             &AllowCounterPurchaseGuard,
             &actor("pms.read"),
             CREATE_KEY,
@@ -1825,7 +1846,6 @@ mod tests {
         let error = create_pms_stripe_payment(
             &mut fake,
             &provider,
-            &OkMoney,
             &AllowCounterPurchaseGuard,
             &actor("pms.cashier"),
             "not-a-uuid",
@@ -1836,10 +1856,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "PMS_PAYMENT_INPUT_INVALID");
+        fake.capture_fail = true;
         let error = create_pms_stripe_payment(
             &mut fake,
             &provider,
-            &UnavailableCounterMoneyCapture,
             &AllowCounterPurchaseGuard,
             &actor("pms.cashier"),
             CREATE_KEY,
@@ -1850,6 +1870,92 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "PMS_REFUND_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn create_gate_order_mirrors_retained_ts() {
+        let provider = CreateProvider {
+            status: "requires_action",
+            qr: Some("qr-data".into()),
+        };
+        // A replay against a foreign-company property fails scope before
+        // the idempotency decision, exactly as TS snapshot+scope precede
+        // the key lookup inside the purchased transaction.
+        let mut fake = Fake {
+            property: Some(property()),
+            ..Fake::default()
+        };
+        create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap();
+        let mut foreign = property();
+        foreign.company_id = "other-company".into();
+        fake.property = Some(foreign);
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_NOT_FOUND");
+
+        // Property readiness precedes the guest-record load: an unapproved
+        // property reports its 409 even when the guest record is missing,
+        // while a ready property surfaces the missing record itself.
+        let mut unapproved = property();
+        unapproved.online_approved = false;
+        let mut fake = Fake {
+            property: Some(unapproved),
+            guest_missing: true,
+            ..Fake::default()
+        };
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_ONLINE_ACCOUNTING_REQUIRED");
+
+        let mut fake = Fake {
+            property: Some(property()),
+            guest_missing: true,
+            ..Fake::default()
+        };
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_RECORD_NOT_FOUND");
     }
 
     #[tokio::test]

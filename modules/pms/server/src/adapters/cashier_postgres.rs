@@ -1,38 +1,31 @@
-//! PostgreSQL adapter for the native PMS staff-receipt cashier commands.
+//! PostgreSQL adapter for the native PMS cashier credit/shift commands.
 //!
 //! Only PMS-owned rows are read or written here: `pms_properties`,
-//! `pms_records`, `pms_sources` and the shared `command_receipts`,
-//! `audit_events` and `outbox_events` records. Finance journals, payments
-//! and documents are posted by composition from the plan's declarative
-//! effects on this same unit; they never enter this adapter. The caller
-//! owns the serializable transaction; this adapter never commits or
-//! retries on its own.
+//! `pms_records` and the shared `command_receipts`, `audit_events` and
+//! `outbox_events` records. Finance journals never enter this unit: the
+//! `cash.move` / variance posting pair travels in the outbox payload for
+//! the Finance posting port. The caller owns the serializable
+//! transaction; this adapter never commits or retries on its own.
 use crate::adapters::room_board::record_row;
 use crate::application::cashier::PmsCashierRepository;
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::cashier::{
-    read_limit, record_invalid, PmsCashierActor, PmsCashierCommand, PmsCashierFacts,
-    PmsCashierMethod, PmsCashierOperation, PmsCashierPlan, PmsCashierResult, MAX_ENTRIES,
-    MAX_REFUNDS,
+    MAX_OPEN_SHIFTS, PmsCashierActor, PmsCashierCommand, PmsCashierFacts, PmsCashierInput,
+    PmsCashierOperation, PmsCashierPlan, PmsCashierResult, read_limit, record_invalid,
 };
-use crate::domain::room_board::{not_found, record_not_found, PmsPropertyRow, PmsRecord};
+use crate::domain::room_board::{PmsPropertyRow, PmsRecord, not_found, record_not_found};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
-use serde_json::{json, Value};
-use sqlx::{postgres::PgRow, Connection, PgConnection, Row};
+use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
 
 type Error = PgTransactionError<BusinessError>;
 
-/// Command facts retained from [`PmsCashierRepository::load`] for the
-/// matching [`PmsCashierRepository::commit`].
 #[derive(Clone, Debug)]
 struct LoadedCommand {
     operation: PmsCashierOperation,
     property_id: String,
     expected_version: i64,
-    account_id: String,
-    shift_id: String,
-    method: PmsCashierMethod,
 }
 
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
@@ -76,8 +69,6 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 }
 
 /// Take the reviewed PMS pre-snapshot fence before the first owner read.
-/// Same table set as `lock_guest_account_sources`: the cashier writes are
-/// `pms_records`/`pms_properties` rows of the same owner tables.
 pub async fn lock_cashier_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
@@ -150,59 +141,27 @@ async fn required_record(
         .ok_or_else(|| Error::from(record_not_found()))
 }
 
-fn record_text<'a>(record: &'a PmsRecord, key: &'static str) -> &'a str {
-    record
-        .data
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-}
-
-/// Complete bounded entry history of one account (funding allocation input).
-async fn account_entries(
+/// Bounded open shifts owned by one actor.
+async fn open_shifts(
     c: &mut PgConnection,
     property_id: &str,
-    account_id: &str,
+    user_id: &str,
 ) -> Result<Vec<PmsRecord>, Error> {
     let rows = sqlx::query(
         "SELECT id,kind,version,updated_at,data_json FROM pms_records \
-         WHERE property_id=$1 AND kind='entry' \
-         AND data_json::jsonb->>'guestAccountId'=$2 \
+         WHERE property_id=$1 AND kind='shift' \
+         AND data_json::jsonb->>'userId'=$2 \
+         AND data_json::jsonb->>'state'='open' \
          ORDER BY id LIMIT $3",
     )
     .bind(property_id)
-    .bind(account_id)
-    .bind(MAX_ENTRIES as i64 + 1)
+    .bind(user_id)
+    .bind(MAX_OPEN_SHIFTS as i64 + 1)
     .fetch_all(&mut *c)
     .await?;
-    if rows.len() > MAX_ENTRIES {
+    if rows.len() > MAX_OPEN_SHIFTS {
         return Err(Error::from(read_limit(
-            "The guest account has more receipt facts than this command can read.",
-        )));
-    }
-    rows.iter().map(record_row).collect()
-}
-
-/// Every bounded refund record of one account, any state.
-async fn account_refunds(
-    c: &mut PgConnection,
-    property_id: &str,
-    account_id: &str,
-) -> Result<Vec<PmsRecord>, Error> {
-    let rows = sqlx::query(
-        "SELECT id,kind,version,updated_at,data_json FROM pms_records \
-         WHERE property_id=$1 AND kind='refund' \
-         AND data_json::jsonb->>'guestAccountId'=$2 \
-         ORDER BY id LIMIT $3",
-    )
-    .bind(property_id)
-    .bind(account_id)
-    .bind(MAX_REFUNDS as i64 + 1)
-    .fetch_all(&mut *c)
-    .await?;
-    if rows.len() > MAX_REFUNDS {
-        return Err(Error::from(read_limit(
-            "The guest account has more receipt facts than this command can read.",
+            "The actor has more open shifts than this command can read.",
         )));
     }
     rows.iter().map(record_row).collect()
@@ -350,47 +309,46 @@ async fn insert_receipt(
     Ok(())
 }
 
-/// Reject a plan whose written rows do not match the operation the load read.
+/// Reject a plan whose written rows/posting do not match the operation
+/// the load read. Adapter guard only, not an authorization decision.
 fn shape_ok(loaded: &LoadedCommand, plan: &PmsCashierPlan) -> bool {
+    let creates = |id: &str, record: Option<&PmsRecord>| {
+        record.is_some_and(|record| record.version == 1 && record.id == id)
+    };
     let updates = |id: &str, record: Option<&PmsRecord>| {
         record.is_some_and(|record| record.version >= 2 && record.id == id)
     };
-    let entry = match plan.new_entry.as_ref() {
-        Some(entry) => {
-            entry.version == 1
-                && entry.id == plan.result.id
-                && record_text(entry, "guestAccountId") == loaded.account_id
-                && record_text(entry, "shiftId") == loaded.shift_id
-                && record_text(entry, "method") == loaded.method.as_str()
-                && record_text(entry, "kind")
-                    == match loaded.operation {
-                        PmsCashierOperation::Receive => "payment",
-                        PmsCashierOperation::Deposit => "deposit",
-                    }
+    let no_posting = plan.posting.is_none();
+    let posting_balanced = plan.posting.as_ref().is_some_and(|posting| {
+        posting.lines.len() == 2
+            && posting.lines.iter().all(|line| {
+                (line.debit > 0 && line.credit == 0) || (line.credit > 0 && line.debit == 0)
+            })
+            && posting.lines[0].debit + posting.lines[0].credit
+                == posting.lines[1].debit + posting.lines[1].credit
+    });
+    match loaded.operation {
+        PmsCashierOperation::CreditRequest | PmsCashierOperation::ShiftOpen => {
+            creates(&plan.result.id, plan.new_record.as_ref())
+                && plan.record.is_none()
+                && no_posting
         }
-        None => false,
-    };
-    let allocation = match (loaded.operation, plan.new_allocation_entry.as_ref()) {
-        (PmsCashierOperation::Receive, None) => true,
-        (PmsCashierOperation::Receive, Some(entry)) => {
-            entry.version == 1
-                && entry.id != plan.result.id
-                && record_text(entry, "guestAccountId") == loaded.account_id
-                && record_text(entry, "kind") == "allocation"
+        PmsCashierOperation::CreditApprove | PmsCashierOperation::CreditReject => {
+            updates(&plan.result.id, plan.record.as_ref())
+                && plan.new_record.is_none()
+                && no_posting
         }
-        (PmsCashierOperation::Deposit, None) => true,
-        (PmsCashierOperation::Deposit, Some(_)) => false,
-    };
-    let shift = if loaded.method == PmsCashierMethod::Cash {
-        updates(&loaded.shift_id, plan.shift.as_ref())
-    } else {
-        plan.shift.is_none()
-    };
-    entry
-        && allocation
-        && shift
-        && updates(&plan.result.account_id, plan.account.as_ref())
-        && plan.result.account_id == loaded.account_id
+        PmsCashierOperation::ShiftClose | PmsCashierOperation::ShiftReview => {
+            updates(&plan.result.id, plan.record.as_ref())
+                && plan.new_record.is_none()
+                && (no_posting || posting_balanced)
+        }
+        PmsCashierOperation::CashMove => {
+            updates(&plan.result.id, plan.record.as_ref())
+                && plan.new_record.is_none()
+                && posting_balanced
+        }
+    }
 }
 
 async fn insert_audit(
@@ -431,16 +389,18 @@ async fn insert_outbox(
     now: i64,
 ) -> Result<(), Error> {
     let authority: Value = serde_json::from_str(&authority_json(actor)).unwrap_or(Value::Null);
+    let posting: Value = match &plan.posting {
+        Some(posting) => serde_json::to_value(posting).unwrap_or(Value::Null),
+        None => Value::Null,
+    };
     let payload = json!({
         "authority": authority,
         "operation": operation.receipt_operation(),
         "id": plan.result.id,
-        "accountId": plan.result.account_id,
-        "entryId": plan.result.id,
         "propertyId": plan.result.property_id,
-        "due": plan.result.due,
-        "advance": plan.result.advance,
-        "deposit": plan.result.deposit,
+        "state": plan.result.state,
+        "cash": plan.result.cash,
+        "posting": posting,
         "version": plan.property_version,
     })
     .to_string();
@@ -529,31 +489,43 @@ impl PmsCashierRepository for PgPmsCashierRepository<'_> {
             lock_cashier_sources(self.connection).await?;
             self.loaded = None;
             let property = property(self.connection, actor, &command.property_id).await?;
-            let input = &command.input;
+            let operation = command.operation();
             let mut facts = PmsCashierFacts::empty(property.clone());
-            facts.account = Some(
-                required_record(
-                    self.connection,
-                    &property.id,
-                    &input.guest_account_id,
-                    "guest_account",
-                )
-                .await?,
-            );
-            facts.shift = Some(
-                required_record(self.connection, &property.id, &input.shift_id, "shift").await?,
-            );
-            facts.entries =
-                account_entries(self.connection, &property.id, &input.guest_account_id).await?;
-            facts.refunds =
-                account_refunds(self.connection, &property.id, &input.guest_account_id).await?;
+            match &command.input {
+                PmsCashierInput::CreditDecision(input) => {
+                    facts.credit = Some(
+                        required_record(self.connection, &property.id, &input.credit_id, "credit")
+                            .await?,
+                    );
+                }
+                PmsCashierInput::ShiftOpen(_) => {
+                    facts.open_shifts =
+                        open_shifts(self.connection, &property.id, &actor.board.user_id).await?;
+                }
+                PmsCashierInput::ShiftClose(input) => {
+                    facts.shift = Some(
+                        required_record(self.connection, &property.id, &input.shift_id, "shift")
+                            .await?,
+                    );
+                }
+                PmsCashierInput::ShiftReview(input) => {
+                    facts.shift = Some(
+                        required_record(self.connection, &property.id, &input.shift_id, "shift")
+                            .await?,
+                    );
+                }
+                PmsCashierInput::CashMove(input) => {
+                    facts.shift = Some(
+                        required_record(self.connection, &property.id, &input.shift_id, "shift")
+                            .await?,
+                    );
+                }
+                PmsCashierInput::CreditRequest(_) => {}
+            }
             self.loaded = Some(LoadedCommand {
-                operation: command.operation(),
+                operation,
                 property_id: property.id.clone(),
                 expected_version: property.version,
-                account_id: input.guest_account_id.clone(),
-                shift_id: input.shift_id.clone(),
-                method: input.method,
             });
             Ok(facts)
         })
@@ -576,7 +548,6 @@ impl PmsCashierRepository for PgPmsCashierRepository<'_> {
             if plan.result.property_id != loaded.property_id
                 || plan.result.version != loaded.expected_version + 1
                 || plan.property_version != loaded.expected_version + 1
-                || plan.result.account_id != loaded.account_id
                 || !shape_ok(&loaded, &plan)
             {
                 return Err(Error::from(conflict(
@@ -595,17 +566,11 @@ impl PmsCashierRepository for PgPmsCashierRepository<'_> {
             )
             .await?;
             let property_id = plan.result.property_id.clone();
-            if let Some(entry) = &plan.new_entry {
-                insert_record(self.connection, &property_id, entry).await?;
+            if let Some(record) = &plan.new_record {
+                insert_record(self.connection, &property_id, record).await?;
             }
-            if let Some(entry) = &plan.new_allocation_entry {
-                insert_record(self.connection, &property_id, entry).await?;
-            }
-            if let Some(account) = &plan.account {
-                update_record(self.connection, &property_id, account).await?;
-            }
-            if let Some(shift) = &plan.shift {
-                update_record(self.connection, &property_id, shift).await?;
+            if let Some(record) = &plan.record {
+                update_record(self.connection, &property_id, record).await?;
             }
             update_property(
                 self.connection,

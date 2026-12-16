@@ -444,7 +444,7 @@ struct TransferBody {
     reason: String,
 }
 
-pub fn decode_command(value: serde_json::Value) -> Result<PmsGuestAccountCommand, BusinessError> {
+fn decode_command(value: serde_json::Value) -> Result<PmsGuestAccountCommand, BusinessError> {
     let operation = value
         .get("operation")
         .and_then(serde_json::Value::as_str)
@@ -608,5 +608,223 @@ async fn command(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+// ── Bare workspace-path decode (`POST /pms` + front catch-all) ──────────────
+// Mirrors `decode_cashier_command`: root `{operation, propertyId,
+// expectedVersion, input}` nested layout AND flat root layout, unknown
+// fields fail closed with the family invalid code, retained TS engine
+// defaults apply. Divergences from the exact-router shape, following the
+// retained TS engine inputs where one exists: `guest_account.create`
+// takes the bare `{reservationId, name}` input — the engine derives the
+// guest from the reservation, while the Rust owner contract requires an
+// explicit guest, so the decoder also accepts the exact-router
+// `guestId` and a pure-bare create without it fails closed at domain
+// validation instead of minting a wrong guest link. `guest_account.update`
+// and `guest_account.adjustment` have no retained engine case, so their
+// exact-router shapes are retained. `charge.add` keeps the bare
+// `{guestAccountId, price, description}` core plus the exact-router
+// optional `stayId`/`sourceKey`. `charge.import_pos` is POS-only (the
+// bare TS entry rejects it before the engine) and is rejected here.
+
+fn bare_req_str(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_opt_str_or(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: &str,
+) -> Result<String, BusinessError> {
+    match object.get(key) {
+        None => Ok(default.to_owned()),
+        Some(value) => value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(command_invalid),
+    }
+}
+
+fn bare_req_int(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<i64, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_strict_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<(), BusinessError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(command_invalid());
+    }
+    Ok(())
+}
+
+const BARE_ENVELOPE: [&str; 4] = ["operation", "propertyId", "expectedVersion", "input"];
+
+/// Decode one bare guest-account/charge command body.
+pub fn decode_guest_account_command(
+    value: serde_json::Value,
+) -> Result<PmsGuestAccountCommand, BusinessError> {
+    let root = value.as_object().ok_or_else(command_invalid)?;
+    let operation = PmsGuestAccountOperation::parse(
+        root.get("operation")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(command_invalid)?,
+    )
+    .ok_or_else(command_invalid)?;
+    if operation == PmsGuestAccountOperation::ChargeImport {
+        return Err(command_invalid());
+    }
+    let property_id = bare_req_str(root, "propertyId")?;
+    let expected_version = bare_req_int(root, "expectedVersion")?;
+    let (input, flat) = match root.get("input") {
+        Some(value) => (value.as_object().ok_or_else(command_invalid)?, false),
+        None => (root, true),
+    };
+    let (decoded, allowed): (PmsGuestAccountInput, &[&str]) = match operation {
+        PmsGuestAccountOperation::Create => (
+            PmsGuestAccountInput::Create(PmsGuestAccountOpenInput {
+                guest_id: bare_opt_str_or(input, "guestId", "")?,
+                reservation_id: bare_req_str(input, "reservationId")?,
+                name: bare_req_str(input, "name")?,
+            }),
+            &["guestId", "reservationId", "name"][..],
+        ),
+        PmsGuestAccountOperation::Update => (
+            PmsGuestAccountInput::Update(PmsGuestAccountUpdateInput {
+                account_id: bare_req_str(input, "accountId")?,
+                name: bare_req_str(input, "name")?,
+            }),
+            &["accountId", "name"][..],
+        ),
+        PmsGuestAccountOperation::ChargeAdd => (
+            PmsGuestAccountInput::ChargeAdd(PmsChargeAddInput {
+                account_id: bare_req_str(input, "guestAccountId")?,
+                price: bare_req_int(input, "price")?,
+                description: bare_req_str(input, "description")?,
+                stay_id: bare_opt_str_or(input, "stayId", "")?,
+                source_key: bare_opt_str_or(input, "sourceKey", "")?,
+            }),
+            &["guestAccountId", "price", "description", "stayId", "sourceKey"][..],
+        ),
+        PmsGuestAccountOperation::Adjustment => (
+            PmsGuestAccountInput::Adjustment(PmsAdjustmentInput {
+                account_id: bare_req_str(input, "guestAccountId")?,
+                original_entry_id: bare_opt_str_or(input, "originalEntryId", "")?,
+                description: bare_req_str(input, "description")?,
+                net: bare_req_int(input, "net")?,
+                service: bare_req_int(input, "service")?,
+                tax: bare_req_int(input, "tax")?,
+                total: bare_req_int(input, "total")?,
+                source_key: bare_opt_str_or(input, "sourceKey", "")?,
+            }),
+            &[
+                "guestAccountId",
+                "originalEntryId",
+                "description",
+                "net",
+                "service",
+                "tax",
+                "total",
+                "sourceKey",
+            ][..],
+        ),
+        PmsGuestAccountOperation::Transfer => (
+            PmsGuestAccountInput::Transfer(PmsTransferInput {
+                entry_id: bare_req_str(input, "entryId")?,
+                to_account_id: bare_req_str(input, "toGuestAccountId")?,
+                reason: bare_req_str(input, "reason")?,
+            }),
+            &["entryId", "toGuestAccountId", "reason"][..],
+        ),
+        PmsGuestAccountOperation::ChargeImport => unreachable!("charge.import_pos rejected above"),
+    };
+    if flat {
+        let mut root_allowed = BARE_ENVELOPE.to_vec();
+        root_allowed.extend(allowed.iter().copied());
+        bare_strict_keys(root, &root_allowed)?;
+    } else {
+        bare_strict_keys(root, &BARE_ENVELOPE)?;
+        bare_strict_keys(input, allowed)?;
+    }
+    let mut command = PmsGuestAccountCommand {
+        operation,
+        property_id,
+        expected_version,
+        input: decoded,
+    };
+    command.normalize();
+    command.validate()?;
+    Ok(command)
+}
+
+#[cfg(test)]
+mod bare_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_bare_nested_and_flat_layouts() {
+        let nested = decode_guest_account_command(json!({
+            "operation": "charge.add", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {"guestAccountId": "acct-1", "price": 1500, "description": " Minibar "}
+        }))
+        .unwrap();
+        match nested.input {
+            PmsGuestAccountInput::ChargeAdd(input) => {
+                assert_eq!(input.account_id, "acct-1");
+                assert_eq!(input.price, 1500);
+                assert_eq!(input.description, "Minibar");
+                assert_eq!(input.stay_id, "");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let flat = decode_guest_account_command(json!({
+            "operation": "guest_account.create", "propertyId": "prop-1", "expectedVersion": 4,
+            "guestId": "guest-1", "reservationId": "res-1", "name": " Song "
+        }))
+        .unwrap();
+        match flat.input {
+            PmsGuestAccountInput::Create(input) => {
+                assert_eq!(input.guest_id, "guest-1");
+                assert_eq!(input.reservation_id, "res-1");
+                assert_eq!(input.name, "Song");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let transfer = decode_guest_account_command(json!({
+            "operation": "guest_account.transfer", "propertyId": "prop-1", "expectedVersion": 5,
+            "input": {"entryId": "entry-1", "toGuestAccountId": "acct-2", "reason": "Wrong bill"}
+        }))
+        .unwrap();
+        assert_eq!(transfer.operation(), PmsGuestAccountOperation::Transfer);
+    }
+
+    #[test]
+    fn rejects_unknown_op_field_and_bad_envelope() {
+        for body in [
+            json!({"operation": "charge.import_pos", "propertyId": "p", "expectedVersion": 1, "input": {"guestAccountId": "a", "stayId": "s", "sourceKey": "k", "description": "d", "net": 1, "service": 0, "tax": 0, "total": 1}}),
+            json!({"operation": "charge.add", "propertyId": "p", "expectedVersion": 1, "input": {"guestAccountId": "a", "price": 1, "description": "d", "extra": 1}}),
+            json!({"operation": "charge.add", "propertyId": "p", "expectedVersion": 1.5, "input": {"guestAccountId": "a", "price": 1, "description": "d"}}),
+            json!({"operation": "guest_account.create", "propertyId": "p", "expectedVersion": 1, "input": {"reservationId": "r", "name": "n"}}),
+            json!({"operation": "charge.add", "propertyId": "p", "expectedVersion": 1, "guestAccountId": "a", "price": 1, "description": "d", "bogus": 1}),
+        ] {
+            let error = decode_guest_account_command(body).unwrap_err();
+            assert_eq!(error.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
+        }
     }
 }

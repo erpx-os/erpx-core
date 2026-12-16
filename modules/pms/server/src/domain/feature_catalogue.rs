@@ -237,10 +237,7 @@ pub fn resolve_feature_state(
     if !is_release_module(module_id) {
         return "Coming Soon";
     }
-    if module_id == "legal"
-        && production
-        && (!production_accepted || !business_accepted)
-    {
+    if module_id == "legal" && production && (!production_accepted || !business_accepted) {
         return "Coming Soon";
     }
     if rollout == Some("available") && (!production_accepted || !business_accepted) {
@@ -292,10 +289,7 @@ fn routed(module_id: &str, section_id: &str) -> bool {
         ),
         "identity_access" => matches!(
             section_id,
-            "people"
-                | "assignments"
-                | "feature-people-principals"
-                | "feature-roles-permissions"
+            "people" | "assignments" | "feature-people-principals" | "feature-roles-permissions"
         ),
         "sales" => matches!(
             section_id,
@@ -581,17 +575,50 @@ mod tests {
 
     #[test]
     fn resolve_feature_state_matrix() {
-        assert_eq!(resolve_feature_state("agent", true, None, false, false, false), "Prototype");
-        assert_eq!(resolve_feature_state("ecommerce", true, None, false, false, false), "Prototype");
-        assert_eq!(resolve_feature_state("pms", true, None, true, true, true), "Coming Soon");
-        assert_eq!(resolve_feature_state("pms", false, Some("off"), true, true, true), "Coming Soon");
-        assert_eq!(resolve_feature_state("brand", false, Some("pilot"), true, true, true), "Coming Soon");
-        assert_eq!(resolve_feature_state("legal", true, Some("pilot"), true, false, false), "Coming Soon");
-        assert_eq!(resolve_feature_state("pms", false, Some("available"), true, false, false), "Coming Soon");
-        assert_eq!(resolve_feature_state("pms", false, Some("pilot"), false, true, true), "Setup required");
-        assert_eq!(resolve_feature_state("pms", false, Some("available"), true, true, true), "Available");
-        assert_eq!(resolve_feature_state("pms", false, Some("pilot"), true, true, true), "Pilot");
-        assert_eq!(resolve_feature_state("legal", false, Some("pilot"), true, false, false), "Pilot");
+        assert_eq!(
+            resolve_feature_state("agent", true, None, false, false, false),
+            "Prototype"
+        );
+        assert_eq!(
+            resolve_feature_state("ecommerce", true, None, false, false, false),
+            "Prototype"
+        );
+        assert_eq!(
+            resolve_feature_state("pms", true, None, true, true, true),
+            "Coming Soon"
+        );
+        assert_eq!(
+            resolve_feature_state("pms", false, Some("off"), true, true, true),
+            "Coming Soon"
+        );
+        assert_eq!(
+            resolve_feature_state("brand", false, Some("pilot"), true, true, true),
+            "Coming Soon"
+        );
+        assert_eq!(
+            resolve_feature_state("legal", true, Some("pilot"), true, false, false),
+            "Coming Soon"
+        );
+        assert_eq!(
+            resolve_feature_state("pms", false, Some("available"), true, false, false),
+            "Coming Soon"
+        );
+        assert_eq!(
+            resolve_feature_state("pms", false, Some("pilot"), false, true, true),
+            "Setup required"
+        );
+        assert_eq!(
+            resolve_feature_state("pms", false, Some("available"), true, true, true),
+            "Available"
+        );
+        assert_eq!(
+            resolve_feature_state("pms", false, Some("pilot"), true, true, true),
+            "Pilot"
+        );
+        assert_eq!(
+            resolve_feature_state("legal", false, Some("pilot"), true, false, false),
+            "Pilot"
+        );
     }
 
     #[test]
@@ -599,17 +626,30 @@ mod tests {
         assert_eq!(module_delivery(&entry("pos", &["sale"])), "partial");
         assert_eq!(module_delivery(&entry("pms", &["anything"])), "partial");
         assert_eq!(module_delivery(&entry("legal", &["anything"])), "partial");
-        assert_eq!(module_delivery(&entry("agent", &["agent-catalog"])), "partial");
+        assert_eq!(
+            module_delivery(&entry("agent", &["agent-catalog"])),
+            "partial"
+        );
         assert_eq!(module_delivery(&entry("agent", &["nope"])), "preview");
-        assert_eq!(module_delivery(&entry("brand", &["drafts", "records"])), "preview");
+        assert_eq!(
+            module_delivery(&entry("brand", &["drafts", "records"])),
+            "preview"
+        );
         assert_eq!(module_delivery(&entry("finance", &["journals"])), "partial");
         assert_eq!(module_delivery(&entry("finance", &["nope"])), "preview");
-        assert_eq!(module_delivery(&entry("collaboration", &["feed"])), "partial");
+        assert_eq!(
+            module_delivery(&entry("collaboration", &["feed"])),
+            "partial"
+        );
     }
 
     #[test]
     fn catalogue_view_pins_fields_and_skips_absent_row() {
-        let registry = vec![entry("pms", &["rooms"]), entry("legal", &["matters"]), entry("brand", &["drafts"])];
+        let registry = vec![
+            entry("pms", &["rooms"]),
+            entry("legal", &["matters"]),
+            entry("brand", &["drafts"]),
+        ];
         let rollouts = vec![FeatureRolloutRow {
             module_id: "pms".into(),
             rollout_state: "available".into(),
@@ -671,7 +711,10 @@ mod tests {
             engineering: true,
             ..Default::default()
         };
-        assert_eq!(catalogue_view(&[], &registry, &[], &ready, true)[0].state, "Pilot");
+        assert_eq!(
+            catalogue_view(&[], &registry, &[], &ready, true)[0].state,
+            "Pilot"
+        );
     }
 
     #[test]
@@ -686,23 +729,51 @@ mod tests {
         assert_eq!(normalized.reason, "Hotel pilot starts");
         assert_eq!(normalized.command_id("company"), "feature:company:pms");
         assert!(!needs_acceptance(&normalized, true));
-        let available = FeatureRolloutChangeInput { state: "available".into(), ..normalized.clone() };
+        let available = FeatureRolloutChangeInput {
+            state: "available".into(),
+            ..normalized.clone()
+        };
         assert!(needs_acceptance(&available, false));
-        let legal_pilot = FeatureRolloutChangeInput { module_id: "legal".into(), ..normalized.clone() };
+        let legal_pilot = FeatureRolloutChangeInput {
+            module_id: "legal".into(),
+            ..normalized.clone()
+        };
         assert!(needs_acceptance(&legal_pilot, true));
         assert!(!needs_acceptance(&legal_pilot, false));
-        let off = FeatureRolloutChangeInput { state: "off".into(), ..normalized.clone() };
+        let off = FeatureRolloutChangeInput {
+            state: "off".into(),
+            ..normalized.clone()
+        };
         assert!(!needs_acceptance(&off, true));
         for bad in [
-            FeatureRolloutChangeInput { module_id: String::new(), ..good.clone() },
-            FeatureRolloutChangeInput { state: "on".into(), ..good.clone() },
-            FeatureRolloutChangeInput { expected_version: -1, ..good.clone() },
-            FeatureRolloutChangeInput { reason: " ab ".into(), ..good.clone() },
-            FeatureRolloutChangeInput { reason: "x".repeat(1001), ..good.clone() },
+            FeatureRolloutChangeInput {
+                module_id: String::new(),
+                ..good.clone()
+            },
+            FeatureRolloutChangeInput {
+                state: "on".into(),
+                ..good.clone()
+            },
+            FeatureRolloutChangeInput {
+                expected_version: -1,
+                ..good.clone()
+            },
+            FeatureRolloutChangeInput {
+                reason: " ab ".into(),
+                ..good.clone()
+            },
+            FeatureRolloutChangeInput {
+                reason: "x".repeat(1001),
+                ..good.clone()
+            },
         ] {
-            assert_eq!(normalize_change(&bad).unwrap_err().code, "FEATURE_ROLLOUT_REQUEST_INVALID");
+            assert_eq!(
+                normalize_change(&bad).unwrap_err().code,
+                "FEATURE_ROLLOUT_REQUEST_INVALID"
+            );
         }
-        assert!(is_release_module("legal") && is_release_module("pms") && !is_release_module("agent"));
+        assert!(
+            is_release_module("legal") && is_release_module("pms") && !is_release_module("agent")
+        );
     }
 }
-

@@ -508,7 +508,7 @@ struct BlockCreateBody {
     quantity: i64,
 }
 
-pub fn decode_command(value: serde_json::Value) -> Result<PmsRoomCommand, BusinessError> {
+fn decode_command(value: serde_json::Value) -> Result<PmsRoomCommand, BusinessError> {
     let operation = value
         .get("operation")
         .and_then(serde_json::Value::as_str)
@@ -753,5 +753,327 @@ async fn command(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+// ── Bare workspace-path decode (`POST /pms` + front catch-all) ──────────────
+// Mirrors `decode_cashier_command`: root `{operation, propertyId,
+// expectedVersion, input}` nested layout AND flat root layout, unknown
+// fields fail closed with the family invalid code, retained TS engine
+// defaults apply. Bare wire fields follow the retained TS engine inputs
+// (`{id, ...}` refs and `type` for `task.create`), not the exact-router
+// named-id shapes (`{taskId, ...}`, `{blockId}`, `{roomId}` for `room.dnd`).
+
+fn bare_req_str(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_opt_str(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<String>, BusinessError> {
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(|value| Some(value.to_owned()))
+            .ok_or_else(command_invalid),
+    }
+}
+
+fn bare_opt_str_or(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: &str,
+) -> Result<String, BusinessError> {
+    Ok(bare_opt_str(object, key)?.unwrap_or_else(|| default.to_owned()))
+}
+
+fn bare_req_int(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<i64, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_req_bool(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<bool, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_opt_bool_or(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: bool,
+) -> Result<bool, BusinessError> {
+    match object.get(key) {
+        None => Ok(default),
+        Some(value) => value.as_bool().ok_or_else(command_invalid),
+    }
+}
+
+fn bare_str_list(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Vec<String>, BusinessError> {
+    match object.get(key) {
+        None => Ok(Vec::new()),
+        Some(serde_json::Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(command_invalid)
+            })
+            .collect(),
+        Some(_) => Err(command_invalid()),
+    }
+}
+
+fn bare_strict_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<(), BusinessError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(command_invalid());
+    }
+    Ok(())
+}
+
+const BARE_ENVELOPE: [&str; 4] = ["operation", "propertyId", "expectedVersion", "input"];
+
+/// Decode one bare room/housekeeping command body.
+pub fn decode_room_command(
+    value: serde_json::Value,
+) -> Result<PmsRoomCommand, BusinessError> {
+    let root = value.as_object().ok_or_else(command_invalid)?;
+    let operation = PmsRoomCommandOperation::parse(
+        root.get("operation")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(command_invalid)?,
+    )
+    .ok_or_else(command_invalid)?;
+    let property_id = bare_req_str(root, "propertyId")?;
+    let expected_version = bare_req_int(root, "expectedVersion")?;
+    let (input, flat) = match root.get("input") {
+        Some(value) => (value.as_object().ok_or_else(command_invalid)?, false),
+        None => (root, true),
+    };
+    let ref_id = |input: &serde_json::Map<String, serde_json::Value>| {
+        bare_req_str(input, "id")
+    };
+    let (decoded, allowed): (PmsRoomCommandInput, &[&str]) = match operation {
+        PmsRoomCommandOperation::RoomTypeSave => (
+            PmsRoomCommandInput::RoomTypeSave(PmsRoomTypeSaveInput {
+                type_id: bare_opt_str(input, "id")?,
+                name: bare_req_str(input, "name")?,
+                capacity: bare_req_int(input, "capacity")?,
+                amenities: bare_opt_str_or(input, "amenities", "")?,
+            }),
+            &["id", "name", "capacity", "amenities"][..],
+        ),
+        PmsRoomCommandOperation::Save => (
+            PmsRoomCommandInput::Save(PmsRoomSaveInput {
+                room_id: bare_opt_str(input, "id")?,
+                number: bare_req_str(input, "number")?,
+                type_id: bare_req_str(input, "typeId")?,
+                building: bare_opt_str_or(input, "building", "")?,
+                floor: bare_opt_str_or(input, "floor", "")?,
+                active: bare_opt_bool_or(input, "active", true)?,
+            }),
+            &["id", "number", "typeId", "building", "floor", "active"][..],
+        ),
+        PmsRoomCommandOperation::Dnd => (
+            PmsRoomCommandInput::Dnd {
+                room_id: ref_id(input)?,
+                dnd: bare_req_bool(input, "dnd")?,
+            },
+            &["id", "dnd"][..],
+        ),
+        PmsRoomCommandOperation::Observe => (
+            PmsRoomCommandInput::Observe {
+                room_id: ref_id(input)?,
+                occupied: bare_req_bool(input, "occupied")?,
+            },
+            &["id", "occupied"][..],
+        ),
+        PmsRoomCommandOperation::TaskCreate => (
+            PmsRoomCommandInput::TaskCreate(PmsTaskCreateInput {
+                room_id: bare_req_str(input, "roomId")?,
+                kind: PmsTaskKind::parse(&bare_req_str(input, "type")?)
+                    .ok_or_else(command_invalid)?,
+                date: bare_req_str(input, "date")?,
+            }),
+            &["roomId", "type", "date"][..],
+        ),
+        PmsRoomCommandOperation::TaskAssign => (
+            PmsRoomCommandInput::TaskAssign {
+                task_id: ref_id(input)?,
+                assignee_id: bare_req_str(input, "assigneeId")?,
+                priority: PmsTaskPriority::parse(&bare_req_str(input, "priority")?)
+                    .ok_or_else(command_invalid)?,
+            },
+            &["id", "assigneeId", "priority"][..],
+        ),
+        PmsRoomCommandOperation::TaskStart => (
+            PmsRoomCommandInput::TaskStart {
+                task_id: ref_id(input)?,
+                checked: bare_str_list(input, "checked")?,
+                notes: bare_opt_str_or(input, "notes", "")?,
+            },
+            &["id", "checked", "notes"][..],
+        ),
+        PmsRoomCommandOperation::TaskComplete => (
+            PmsRoomCommandInput::TaskComplete {
+                task_id: ref_id(input)?,
+                checked: bare_str_list(input, "checked")?,
+                notes: bare_opt_str_or(input, "notes", "")?,
+            },
+            &["id", "checked", "notes"][..],
+        ),
+        PmsRoomCommandOperation::TaskInspect => (
+            PmsRoomCommandInput::TaskInspect {
+                task_id: ref_id(input)?,
+            },
+            &["id"][..],
+        ),
+        PmsRoomCommandOperation::MaintenanceOpen => (
+            PmsRoomCommandInput::MaintenanceOpen(PmsMaintenanceOpenInput {
+                room_id: bare_req_str(input, "roomId")?,
+                from: bare_req_str(input, "from")?,
+                to: bare_req_str(input, "to")?,
+                reason: bare_req_str(input, "reason")?,
+            }),
+            &["roomId", "from", "to", "reason"][..],
+        ),
+        PmsRoomCommandOperation::MaintenanceClose => (
+            PmsRoomCommandInput::MaintenanceClose {
+                block_id: ref_id(input)?,
+            },
+            &["id"][..],
+        ),
+        PmsRoomCommandOperation::BlockCreate => (
+            PmsRoomCommandInput::BlockCreate(PmsBlockCreateInput {
+                name: bare_req_str(input, "name")?,
+                type_id: bare_req_str(input, "typeId")?,
+                from: bare_req_str(input, "from")?,
+                to: bare_req_str(input, "to")?,
+                release_date: bare_req_str(input, "releaseDate")?,
+                quantity: bare_req_int(input, "quantity")?,
+            }),
+            &["name", "typeId", "from", "to", "releaseDate", "quantity"][..],
+        ),
+        PmsRoomCommandOperation::BlockRelease => (
+            PmsRoomCommandInput::BlockRelease {
+                block_id: ref_id(input)?,
+            },
+            &["id"][..],
+        ),
+    };
+    if flat {
+        let mut root_allowed = BARE_ENVELOPE.to_vec();
+        root_allowed.extend(allowed.iter().copied());
+        bare_strict_keys(root, &root_allowed)?;
+    } else {
+        bare_strict_keys(root, &BARE_ENVELOPE)?;
+        bare_strict_keys(input, allowed)?;
+    }
+    let mut command = PmsRoomCommand {
+        operation,
+        property_id,
+        expected_version,
+        input: decoded,
+    };
+    command.normalize();
+    command.validate()?;
+    Ok(command)
+}
+
+#[cfg(test)]
+mod bare_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_bare_nested_and_flat_layouts() {
+        let nested = decode_room_command(json!({
+            "operation": "task.create", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {"roomId": "room-1", "type": "departure", "date": "2026-11-04"}
+        }))
+        .unwrap();
+        match nested.input {
+            PmsRoomCommandInput::TaskCreate(input) => {
+                assert_eq!(input.room_id, "room-1");
+                assert_eq!(input.kind, PmsTaskKind::Departure);
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let flat = decode_room_command(json!({
+            "operation": "room.save", "propertyId": "prop-1", "expectedVersion": 4,
+            "number": " 101 ", "typeId": "type-1"
+        }))
+        .unwrap();
+        match flat.input {
+            PmsRoomCommandInput::Save(input) => {
+                assert_eq!(input.room_id, None);
+                assert_eq!(input.number, "101");
+                assert!(input.active);
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let assign = decode_room_command(json!({
+            "operation": "task.assign", "propertyId": "prop-1", "expectedVersion": 5,
+            "input": {"id": "task-1", "assigneeId": "user-1", "priority": "urgent"}
+        }))
+        .unwrap();
+        match assign.input {
+            PmsRoomCommandInput::TaskAssign { task_id, priority, .. } => {
+                assert_eq!(task_id, "task-1");
+                assert_eq!(priority, PmsTaskPriority::Urgent);
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let start = decode_room_command(json!({
+            "operation": "task.start", "propertyId": "prop-1", "expectedVersion": 6,
+            "input": {"id": "task-1", "checked": [" sheets "]}
+        }))
+        .unwrap();
+        match start.input {
+            PmsRoomCommandInput::TaskStart { checked, notes, .. } => {
+                assert_eq!(checked, ["sheets"]);
+                assert_eq!(notes, "");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_op_field_and_bad_envelope() {
+        for body in [
+            json!({"operation": "rate.save", "propertyId": "p", "expectedVersion": 1, "input": {"id": "t"}}),
+            json!({"operation": "room.dnd", "propertyId": "p", "expectedVersion": 1, "input": {"id": "r", "dnd": true, "extra": 1}}),
+            json!({"operation": "room.dnd", "propertyId": "p", "expectedVersion": 1, "input": {"id": "r"}}),
+            json!({"operation": "room.dnd", "propertyId": "p", "expectedVersion": 1.5, "input": {"id": "r", "dnd": true}}),
+            json!({"operation": "task.inspect", "propertyId": "p", "expectedVersion": 1, "id": "t", "bogus": 1}),
+        ] {
+            let error = decode_room_command(body).unwrap_err();
+            assert_eq!(error.code, "PMS_ROOM_COMMAND_REQUEST_INVALID");
+        }
     }
 }

@@ -202,6 +202,7 @@
     "./routes/holdings/[holdingSlug]/@record/pms/records/pms_snapshot_entry/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/pms/records/pms_snapshot_entry/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/pms/documents/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/pms/documents/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/pms/documents/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/pms/documents/[id]/page.tsx",
+    "./routes/api/v1/holdings/[holdingSlug]/pms/stripe-payments/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/stripe-payments/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/imports/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/imports/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts",
     "./adapters/server/native-pms-owner-write": "./src/adapters/server/native-pms-owner-write.ts",

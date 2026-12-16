@@ -1,26 +1,17 @@
-//! Native PMS staff-receipt cashier ports and the PostgreSQL owner adapter.
-//! Composition supplies the current Account/assignment authority and the
-//! serializable unit; this module mints no authority. Finance journal
-//! posting and receipt-document issuance are declarative effects posted by
-//! composition through the Finance owner port on the same unit.
-pub use crate::adapters::cashier_http::{
-    PmsCashierHttpBackend, PmsCashierHttpCommandRequest, PmsCashierHttpContext,
-    PmsCashierHttpFuture, PmsCashierHttpResponse, PmsCashierHttpTarget,
-    decode_command as decode_cashier_command, pms_cashier_router,
-};
-pub use crate::adapters::cashier_postgres::{
-    PgPmsCashierRepository, lock_cashier_sources,
-};
-pub use crate::application::cashier::{
-    PmsCashierEffectsOut, PmsCashierOutcome, PmsCashierProperty, PmsCashierRepository,
-    cashier_request_hash, pms_cashier,
-};
+//! Native PMS cashier credit/shift ports and the PostgreSQL owner adapter.
+//! Composition supplies the current Account/assignment authority, the
+//! linked-person aliases and the serializable unit; this module mints no
+//! authority. Journal posting for `cash.move` and nonzero shift
+//! variances stays with the Finance posting port.
+pub use crate::adapters::cashier_http::{PmsCashierHttpResponse, decode_cashier_command};
+pub use crate::adapters::cashier_postgres::{PgPmsCashierRepository, lock_cashier_sources};
+pub use crate::application::cashier::{PmsCashierRepository, cashier_request_hash, pms_cashier};
 pub use crate::application::room_board::PmsBoardFuture;
 pub use crate::domain::cashier::{
-    MAX_ENTRIES, MAX_HOLDS, MAX_ID, MAX_MONEY, MAX_REFUNDS, MAX_TEXT, PmsCashierActor,
-    PmsCashierCommand, PmsCashierDocument, PmsCashierEffects, PmsCashierFacts, PmsCashierInput,
-    PmsCashierMethod, PmsCashierOperation, PmsCashierPlan, PmsCashierPosting,
-    PmsCashierPostingLine, PmsCashierResult, invalid as cashier_invalid, plan_cashier,
-    proportion, read_limit as cashier_read_limit, receipt_credit_required,
-    record_invalid as cashier_record_invalid,
+    MAX_CASH_MOVE, MAX_ID, MAX_MONEY, MAX_MOVEMENTS, MAX_OPEN_SHIFTS, MAX_TEXT, PmsCashMoveInput,
+    PmsCashierActor, PmsCashierCommand, PmsCashierFacts, PmsCashierInput, PmsCashierOperation,
+    PmsCashierPlan, PmsCashierPosting, PmsCashierPostingLine, PmsCashierResult,
+    PmsCreditDecisionInput, PmsCreditRequestInput, PmsShiftCloseInput, PmsShiftOpenInput,
+    PmsShiftReviewInput, invalid as cashier_invalid, plan_cashier,
+    read_limit as cashier_read_limit, record_invalid as cashier_record_invalid,
 };

@@ -16,13 +16,11 @@
 //! A stale expected version surfaces here as
 //! `FEATURE_ROLLOUT_VERSION_CONFLICT`; the retained assertion-failure
 //! mapping belongs to that executor.
-use crate::application::feature_catalogue::{
-    FeatureCatalogueReadRepository, FeatureRolloutWriter,
-};
+use crate::application::feature_catalogue::{FeatureCatalogueReadRepository, FeatureRolloutWriter};
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::feature_catalogue::{
-    FeatureRegistryEntry, FeatureRolloutChangeInput, FeatureRolloutChangeResult,
-    FeatureRolloutRow, idempotency_conflict, version_conflict,
+    FeatureRegistryEntry, FeatureRolloutChangeInput, FeatureRolloutChangeResult, FeatureRolloutRow,
+    idempotency_conflict, version_conflict,
 };
 use crate::domain::room_board::PmsBoardActor;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -229,20 +227,14 @@ impl FeatureRolloutWriter for PgFeatureRolloutWriter<'_> {
             if current != input.expected_version {
                 return Err(Error::from(version_conflict()));
             }
-            Self::upsert(
-                self.connection,
-                &actor,
-                &input,
-                next_version,
-                now,
-            )
-            .await?;
+            Self::upsert(self.connection, &actor, &input, next_version, now).await?;
             let result = FeatureRolloutChangeResult {
                 id: input.module_id.clone(),
                 state: input.state.clone(),
                 version: next_version,
             };
-            let raw = serde_json::to_string(&result).map_err(|_| Error::from(idempotency_conflict()))?;
+            let raw =
+                serde_json::to_string(&result).map_err(|_| Error::from(idempotency_conflict()))?;
             let changed = sqlx::query(RECEIPT_INSERT_SQL)
                 .bind(&key)
                 .bind(FEATURE_ROLLOUT_OPERATION)
@@ -275,7 +267,9 @@ mod tests {
         );
         assert!(ROLLOUT_UPSERT_SQL.contains("INSERT INTO company_feature_rollouts"));
         assert!(ROLLOUT_UPSERT_SQL.contains("ON CONFLICT(company_id,module_id) DO UPDATE"));
-        assert!(ROLLOUT_VERSION_SQL.contains("COALESCE((SELECT version FROM company_feature_rollouts"));
+        assert!(
+            ROLLOUT_VERSION_SQL.contains("COALESCE((SELECT version FROM company_feature_rollouts")
+        );
     }
 
     #[test]
@@ -287,7 +281,10 @@ mod tests {
         assert!(entries[0].section_ids.contains(&"drafts".to_owned()));
         let pms = entries.iter().find(|e| e.id == "pms").expect("pms entry");
         assert!(!pms.section_ids.is_empty());
-        let legal = entries.iter().find(|e| e.id == "legal").expect("legal entry");
+        let legal = entries
+            .iter()
+            .find(|e| e.id == "legal")
+            .expect("legal entry");
         assert!(!legal.name.is_empty());
         assert_eq!(entries.last().expect("last").id, "manage_erpx");
     }

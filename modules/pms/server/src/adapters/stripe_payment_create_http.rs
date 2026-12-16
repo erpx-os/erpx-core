@@ -43,6 +43,30 @@ pub trait PmsStripePaymentCreateHttpBackend: Send + Sync {
     ) -> PmsStripePaymentCreateHttpFuture<'a, CounterCreateResult>;
 }
 
+/// Fail-closed backend until composition binds the verified Stripe
+/// transport (POS `StripeApiClient` over the counter transport port),
+/// the PostgreSQL counter repository and the purchase guard. Creation
+/// is never faked: every well-formed request receives the same 503 the
+/// `pms_http` trait default returns, so a mount without a real provider
+/// can never mint a QR or a success payload.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailablePmsStripePaymentCreateBackend;
+
+impl PmsStripePaymentCreateHttpBackend for UnavailablePmsStripePaymentCreateBackend {
+    fn create<'a>(
+        &'a self,
+        _request: PmsStripePaymentCreateRequest<'a>,
+    ) -> PmsStripePaymentCreateHttpFuture<'a, CounterCreateResult> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PMS_STRIPE_PAYMENT_UNAVAILABLE",
+                "The native Stripe payment creation is unavailable.",
+            ))
+        })
+    }
+}
+
 /// Exact registered Holding target for the mounted owner router.
 pub struct PmsStripePaymentCreateHttpTarget {
     pub host: String,
@@ -371,5 +395,37 @@ mod tests {
         assert_eq!(value["data"]["qrData"], "qr");
         assert_eq!(value["data"]["payerEmailProvided"], true);
         assert!(value["data"].get("amount_minor").is_none());
+    }
+
+    async fn call_unavailable() -> Response {
+        let state = Arc::new(PmsStripePaymentCreateState {
+            targets: configured_targets(vec![PmsStripePaymentCreateHttpTarget {
+                host: "acme.jesadakorn.com".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.jesadakorn.com".into(),
+                backend: Arc::new(UnavailablePmsStripePaymentCreateBackend),
+            }])
+            .unwrap(),
+        });
+        let request = Request::builder()
+            .method("POST")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .header(header::ORIGIN, "https://acme.jesadakorn.com")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(IDEMPOTENCY_KEY, KEY)
+            .uri("/api/v1/holdings/acme/pms/stripe-payments")
+            .body(Body::from(BODY))
+            .unwrap();
+        create_payment(State(state), Path("acme".to_owned()), request).await
+    }
+
+    #[tokio::test]
+    async fn unavailable_backend_fails_closed_without_faking_success() {
+        let response = call_unavailable().await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["error"]["code"], "PMS_STRIPE_PAYMENT_UNAVAILABLE");
+        assert!(value.get("data").is_none());
     }
 }

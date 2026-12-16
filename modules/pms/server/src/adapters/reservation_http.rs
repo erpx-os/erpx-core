@@ -430,7 +430,7 @@ fn decode_command(value: serde_json::Value) -> Result<PmsReservationCommand, Bus
         {
             return Err(command_invalid());
         }
-        PmsReservationOperation::Cancel | PmsReservationOperation::NoShow
+        PmsReservationOperation::Cancel
             if !body.rooms.is_empty()
                 || body.source.is_some()
                 || body.guest.is_some()
@@ -491,14 +491,6 @@ fn decode_command(value: serde_json::Value) -> Result<PmsReservationCommand, Bus
         }
         PmsReservationOperation::Cancel => {
             PmsReservationCommandInput::Cancel(PmsReservationCancelInput {
-                reservation_id: body.reservation_id.ok_or_else(command_invalid)?,
-                expected_reservation_version: body.expected_reservation_version,
-                reason: body.reason,
-                fee: body.fee,
-            })
-        }
-        PmsReservationOperation::NoShow => {
-            PmsReservationCommandInput::NoShow(PmsReservationCancelInput {
                 reservation_id: body.reservation_id.ok_or_else(command_invalid)?,
                 expected_reservation_version: body.expected_reservation_version,
                 reason: body.reason,
@@ -641,5 +633,162 @@ mod tests {
         let mut body = create_body();
         body["quote"] = json!("x".repeat(100_001));
         assert!(decode_command(body).is_err());
+    }
+}
+
+// ── Bare workspace-path decode (`POST /pms` + front catch-all) ──────────────
+// Mirrors `decode_cashier_command`: root `{operation, propertyId,
+// expectedVersion, input}` nested layout AND flat root layout, unknown
+// fields fail closed with the family invalid code, retained TS engine
+// defaults apply (`fee` defaults `0`). Scoped to `reservation.cancel`
+// only: bare wire fields follow the retained TS engine input
+// (`{id, reason, fee}`), not the exact-router `{reservationId, ...}`
+// shape; the optional reservation-version guard travels as nested
+// `input.expectedReservationVersion` or flat root
+// `expectedReservationVersion`. `reservation.create`/`reservation.change`
+// remain exact-router only and are rejected here.
+
+fn bare_req_str(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, BusinessError> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(command_invalid)
+}
+
+fn bare_opt_int(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<i64>, BusinessError> {
+    match object.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or_else(command_invalid),
+    }
+}
+
+fn bare_opt_int_or(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: i64,
+) -> Result<i64, BusinessError> {
+    Ok(bare_opt_int(object, key)?.unwrap_or(default))
+}
+
+fn bare_strict_keys(
+    object: &serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+) -> Result<(), BusinessError> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(command_invalid());
+    }
+    Ok(())
+}
+
+const BARE_ENVELOPE: [&str; 4] = ["operation", "propertyId", "expectedVersion", "input"];
+
+/// Decode one bare `reservation.cancel` command body.
+pub fn decode_reservation_cancel_command(
+    value: serde_json::Value,
+) -> Result<PmsReservationCommand, BusinessError> {
+    let root = value.as_object().ok_or_else(command_invalid)?;
+    let operation = PmsReservationOperation::parse(
+        root.get("operation")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(command_invalid)?,
+    )
+    .ok_or_else(command_invalid)?;
+    if operation != PmsReservationOperation::Cancel {
+        return Err(command_invalid());
+    }
+    let property_id = bare_req_str(root, "propertyId")?;
+    let expected_version = root
+        .get("expectedVersion")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(command_invalid)?;
+    let (input, flat) = match root.get("input") {
+        Some(value) => (value.as_object().ok_or_else(command_invalid)?, false),
+        None => (root, true),
+    };
+    const ALLOWED: [&str; 4] = ["id", "reason", "fee", "expectedReservationVersion"];
+    let reservation_id = bare_req_str(input, "id")?;
+    let reason = bare_req_str(input, "reason")?;
+    let fee = bare_opt_int_or(input, "fee", 0)?;
+    let expected_reservation_version = bare_opt_int(input, "expectedReservationVersion")?;
+    if flat {
+        let mut root_allowed = BARE_ENVELOPE.to_vec();
+        root_allowed.extend(ALLOWED.iter().copied());
+        bare_strict_keys(root, &root_allowed)?;
+    } else {
+        bare_strict_keys(root, &BARE_ENVELOPE)?;
+        bare_strict_keys(input, &ALLOWED)?;
+    }
+    let mut command = PmsReservationCommand {
+        operation,
+        property_id,
+        expected_version,
+        input: PmsReservationCommandInput::Cancel(PmsReservationCancelInput {
+            reservation_id,
+            expected_reservation_version,
+            reason,
+            fee,
+        }),
+    };
+    command.normalize();
+    command.validate()?;
+    Ok(command)
+}
+
+#[cfg(test)]
+mod bare_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_bare_nested_and_flat_layouts() {
+        let nested = decode_reservation_cancel_command(json!({
+            "operation": "reservation.cancel", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {"id": "res-1", "reason": " Guest cancelled ", "expectedReservationVersion": 2}
+        }))
+        .unwrap();
+        assert_eq!(nested.operation(), PmsReservationOperation::Cancel);
+        match nested.input {
+            PmsReservationCommandInput::Cancel(input) => {
+                assert_eq!(input.reservation_id, "res-1");
+                assert_eq!(input.reason, "Guest cancelled");
+                assert_eq!(input.fee, 0);
+                assert_eq!(input.expected_reservation_version, Some(2));
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let flat = decode_reservation_cancel_command(json!({
+            "operation": "reservation.cancel", "propertyId": "prop-1", "expectedVersion": 4,
+            "id": "res-2", "reason": "Guest cancelled", "fee": 500
+        }))
+        .unwrap();
+        match flat.input {
+            PmsReservationCommandInput::Cancel(input) => {
+                assert_eq!(input.reservation_id, "res-2");
+                assert_eq!(input.fee, 500);
+                assert_eq!(input.expected_reservation_version, None);
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_op_field_and_bad_envelope() {
+        for body in [
+            json!({"operation": "reservation.create", "propertyId": "p", "expectedVersion": 1, "input": {"id": "r", "reason": "Guest cancelled"}}),
+            json!({"operation": "reservation.cancel", "propertyId": "p", "expectedVersion": 1, "input": {"id": "r", "reason": "Guest cancelled", "extra": 1}}),
+            json!({"operation": "reservation.cancel", "propertyId": "p", "expectedVersion": 1, "input": {"id": "r"}}),
+            json!({"operation": "reservation.cancel", "propertyId": "p", "expectedVersion": 1.5, "input": {"id": "r", "reason": "Guest cancelled"}}),
+            json!({"operation": "reservation.cancel", "propertyId": "p", "expectedVersion": 1, "id": "r", "reason": "Guest cancelled", "bogus": 1}),
+        ] {
+            let error = decode_reservation_cancel_command(body).unwrap_err();
+            assert_eq!(error.code, "PMS_RESERVATION_REQUEST_INVALID");
+        }
     }
 }

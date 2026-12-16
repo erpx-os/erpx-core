@@ -15,7 +15,7 @@
 //! resolver replaces `requireWorkContext`; composition binds it per
 //! Holding (see REPORT mount snippet). GET only, no Origin check, exactly
 //! as the TS handler.
-use crate::adapters::hospitality_setup_backend::{SetupActorResolver, SetupBackend, SetupWrap};
+pub use crate::adapters::hospitality_setup_backend::{SetupActorResolver, SetupBackend, SetupWrap};
 use crate::adapters::hospitality_setup_http::{
     HospitalitySetupHttpBackend, HospitalitySetupHttpTarget, hospitality_setup_router,
 };

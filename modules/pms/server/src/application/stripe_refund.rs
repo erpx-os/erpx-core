@@ -18,18 +18,18 @@
 use crate::application::refund::PmsRefundProperty;
 use crate::application::room_board::PmsBoardFuture;
 use crate::application::stripe_payment::{
-    CounterPaymentProvider, CounterPaymentRepository, CounterPurchaseGuard,
-    recover_counter_refund, request_counter_refund,
+    CounterPaymentProvider, CounterPaymentRepository, CounterPurchaseGuard, recover_counter_refund,
+    request_counter_refund,
 };
 use crate::domain::refund::{PmsRefundEffects, conflict, reserve_refund};
 use crate::domain::room_board::{PmsBoardActor, PmsRecord, record_not_found};
+use crate::domain::stripe_payment::require_cashier;
 use crate::domain::stripe_refund::{
     StripeRefundApproveFacts, StripeRefundApproveResult, StripeRefundPaymentRow,
     apply_counter_refund_liability, exceeds_balance, payment_not_found, pocket,
     provider_unavailable, require_accounting, require_approval_permission, require_independent,
     require_receipt_entry, require_scope, validate,
 };
-use crate::domain::stripe_payment::require_cashier;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -1357,10 +1357,7 @@ mod tests {
             let v = self.account.clone();
             Box::pin(async move { Ok(v) })
         }
-        fn save_account<'a>(
-            &'a mut self,
-            a: &'a PmsRecord,
-        ) -> PmsBoardFuture<'a, (), Self::Error> {
+        fn save_account<'a>(&'a mut self, a: &'a PmsRecord) -> PmsBoardFuture<'a, (), Self::Error> {
             self.saved = Some(a.clone());
             Box::pin(async { Ok(()) })
         }
@@ -1537,8 +1534,20 @@ mod tests {
         fn finance_rows<'a>(
             &'a mut self,
             _c: &'a str,
-        ) -> PmsBoardFuture<'a, Vec<crate::application::stripe_payment::CounterFinanceRow>, Self::Error>
-        {
+        ) -> PmsBoardFuture<
+            'a,
+            Vec<crate::application::stripe_payment::CounterFinanceRow>,
+            Self::Error,
+        > {
+            Box::pin(async { unreachable!("unused") })
+        }
+        fn capture_request_money<'a>(
+            &'a mut self,
+            _c: &'a str,
+            _k: &'a str,
+            _a: i64,
+            _d: &'a str,
+        ) -> PmsBoardFuture<'a, (), Self::Error> {
             Box::pin(async { unreachable!("unused") })
         }
     }
