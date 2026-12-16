@@ -8,9 +8,9 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P00 | 4/4 | 0 | 0 | 0 | 0 | 0 |
 | P01 | 6/6 | 0 | 0 | 0 | 0 | 0 |
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
-| P03 | 0/5 | 0 | 3 | 0 | 2 | 0 |
-| P04 | 0/4 | 0 | 0 | 0 | 0 | 4 |
-| P05 | 0/90 | 0 | 0 | 0 | 5 | 85 |
+| P03 | 0/5 | 0 | 3 | 2 | 0 | 0 |
+| P04 | 0/4 | 0 | 0 | 1 | 0 | 3 |
+| P05 | 0/90 | 0 | 0 | 5 | 5 | 80 |
 | P06 | 0/5 | 0 | 0 | 0 | 0 | 5 |
 | P07 | 0/4 | 0 | 0 | 0 | 0 | 4 |
 | P08 | 0/4 | 0 | 0 | 0 | 0 | 4 |
@@ -55,13 +55,13 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 - [ ] P03-CUT · [blocked](delivery/p03.md) · Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO
 - [ ] P03-DEV · [blocked](delivery/p03.md) · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
-- [ ] P03-RENDER · [review](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
-- [ ] P03-CAT · [review](delivery/p03.md) · Prove that a product outside the Core build set can be added
+- [ ] P03-RENDER · [in_progress](delivery/p03.md) · Test an example page that reads and writes mock data through Rust
+- [ ] P03-CAT · [in_progress](delivery/p03.md) · Prove that a product outside the Core build set can be added
 - [ ] P03-QUALITY · [blocked](delivery/p03.md) · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
 
 ## P04
 
-- [ ] P04-LOGIN · planned · Set up the first machine administrator and test branch and organization accounts
+- [ ] P04-LOGIN · in_progress · Set up the first machine administrator and test branch and organization accounts
 - [ ] P04-SHELL · planned · Open Tiles + Inbox as the role-based start page with direct links
 - [ ] P04-LOCAL · planned · Test macOS Local, Server, and free LAN sharing modes
 - [ ] P04-READY · planned · Certify the shared base for per-app teams
@@ -113,17 +113,17 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-PROJECTS-03 · planned · Open in ERPX
 - [ ] P05-PROJECTS-04 · planned · Verify correctness
 - [ ] P05-PROJECTS-05 · planned · Submit for release review
-- [ ] P05-RECRUIT-01 · planned · Define scope
+- [ ] P05-RECRUIT-01 · in_progress · Define scope
 - [ ] P05-RECRUIT-02 · planned · Standalone use
 - [ ] P05-RECRUIT-03 · planned · Open in ERPX
 - [ ] P05-RECRUIT-04 · planned · Verify correctness
 - [ ] P05-RECRUIT-05 · planned · Submit for release review
-- [ ] P05-LEARN-01 · planned · Define scope
+- [ ] P05-LEARN-01 · in_progress · Define scope
 - [ ] P05-LEARN-02 · planned · Standalone use
 - [ ] P05-LEARN-03 · planned · Open in ERPX
 - [ ] P05-LEARN-04 · planned · Verify correctness
 - [ ] P05-LEARN-05 · planned · Submit for release review
-- [ ] P05-SUPPORT-01 · planned · Define scope
+- [ ] P05-SUPPORT-01 · in_progress · Define scope
 - [ ] P05-SUPPORT-02 · planned · Standalone use
 - [ ] P05-SUPPORT-03 · planned · Open in ERPX
 - [ ] P05-SUPPORT-04 · planned · Verify correctness
@@ -148,12 +148,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-IT-03 · planned · Open in ERPX
 - [ ] P05-IT-04 · planned · Verify correctness
 - [ ] P05-IT-05 · planned · Submit for release review
-- [ ] P05-CRM-01 · planned · Define scope
+- [ ] P05-CRM-01 · in_progress · Define scope
 - [ ] P05-CRM-02 · planned · Standalone use
 - [ ] P05-CRM-03 · planned · Open in ERPX
 - [ ] P05-CRM-04 · planned · Verify correctness
 - [ ] P05-CRM-05 · planned · Submit for release review
-- [ ] P05-CUSTOMER-01 · planned · Define scope
+- [ ] P05-CUSTOMER-01 · in_progress · Define scope
 - [ ] P05-CUSTOMER-02 · planned · Standalone use
 - [ ] P05-CUSTOMER-03 · planned · Open in ERPX
 - [ ] P05-CUSTOMER-04 · planned · Verify correctness

@@ -162,14 +162,22 @@
     {
       "id": "P03-RENDER",
       "title": "Test an example page that reads and writes mock data through Rust",
-      "status": "review",
-      "evidence": "delivery/p03.md"
+      "status": "in_progress",
+      "evidence": "delivery/p03.md",
+      "worker": "w-render",
+      "resources": [
+        "platform/client"
+      ]
     },
     {
       "id": "P03-CAT",
       "title": "Prove that a product outside the Core build set can be added",
-      "status": "review",
-      "evidence": "delivery/p03.md"
+      "status": "in_progress",
+      "evidence": "delivery/p03.md",
+      "worker": "w-cat",
+      "resources": [
+        "tests/integration/shared.foundation/rust-catalog-verify-http.test.rs"
+      ]
     },
     {
       "id": "P03-QUALITY",
@@ -180,7 +188,11 @@
     {
       "id": "P04-LOGIN",
       "title": "Set up the first machine administrator and test branch and organization accounts",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-login",
+      "resources": [
+        "modules/identity-access/server"
+      ]
     },
     {
       "id": "P04-SHELL",
@@ -495,7 +507,11 @@
     {
       "id": "P05-RECRUIT-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-recruit",
+      "resources": [
+        "docs/status/foundation/delivery/p05-recruit.md"
+      ]
     },
     {
       "id": "P05-RECRUIT-02",
@@ -520,7 +536,11 @@
     {
       "id": "P05-LEARN-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-learn",
+      "resources": [
+        "docs/status/foundation/delivery/p05-learn.md"
+      ]
     },
     {
       "id": "P05-LEARN-02",
@@ -545,7 +565,11 @@
     {
       "id": "P05-SUPPORT-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-support",
+      "resources": [
+        "docs/status/foundation/delivery/p05-support.md"
+      ]
     },
     {
       "id": "P05-SUPPORT-02",
@@ -670,7 +694,11 @@
     {
       "id": "P05-CRM-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-crm",
+      "resources": [
+        "docs/status/foundation/delivery/p05-crm.md"
+      ]
     },
     {
       "id": "P05-CRM-02",
@@ -695,7 +723,11 @@
     {
       "id": "P05-CUSTOMER-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-customer",
+      "resources": [
+        "docs/status/foundation/delivery/p05-customer.md"
+      ]
     },
     {
       "id": "P05-CUSTOMER-02",
