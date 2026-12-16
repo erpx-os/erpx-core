@@ -14,7 +14,7 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {packageClockSql,nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {workSocialNativePostPredicate,workSocialUnresolvedPostPredicate,operationalHandoverReceiptPredicate,operationalHandoverBindings} from '@erpx/collaboration-server/adapters/work-social-source';

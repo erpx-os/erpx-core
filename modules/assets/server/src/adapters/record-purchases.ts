@@ -5,7 +5,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {nativeAssetsPredicate} from "./native-assets-read";
 
 type AssetSourceKind="asset"|"maintenance_work"|"maintenance_plan";

@@ -15,7 +15,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {nativeCommercialCapabilityPredicate}from '@erpx/commercial-server/adapters/native-owner-read';
+import {nativeCommercialCapabilityPredicate}from '@erpx/commercial-server/public/native-owner-read';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {requireCommercePostingFinanceAuthority,commercePostingFinanceSourceReadLocks,commercePostingFinanceReferences,validateCommercePostingFinanceReferences} from '@erpx/finance-server/public/commerce-posting-setup';
 import {replayCommand} from '@erpx/workflow-server/public/commands';

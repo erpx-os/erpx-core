@@ -5,7 +5,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {lockQueuedCommandAuthority,requireQueuedAccountAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {privateFileDenialAuthoritySourceLocks} from '@erpx/identity-access-server/public/private-file-denial-authority';
 import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccess,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";

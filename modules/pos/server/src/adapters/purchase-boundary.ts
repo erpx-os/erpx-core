@@ -7,7 +7,7 @@ import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import {companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccesses, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {posPackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {posPackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { posCommandPurchases, type PosProviderPurchase } from "@erpx/pos-server/domain/package-commands";
 import { nativePosOne } from "./native-owner-write";
 import { randomUUID } from "node:crypto";

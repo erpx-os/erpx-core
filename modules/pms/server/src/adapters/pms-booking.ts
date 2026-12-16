@@ -21,7 +21,7 @@ import { type BookingEnv, type BookingPaymentRow } from "@erpx/pms-server/domain
 import { settleBookingChange, publicChangeQuote, confirmBookingChange } from "@erpx/pms-server/public/pms-booking-changes";
 import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-command";
 import { pmsPropertyPurchaseAllowed, pmsPropertyPurchaseFlags, requirePmsPropertyPurchase, withPmsPropertyPurchasedTransaction } from "@erpx/pms-server/adapters/property-purchase-boundary";
-import { pmsPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { pmsPackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
 export async function bookingEnv(): Promise<BookingEnv> {

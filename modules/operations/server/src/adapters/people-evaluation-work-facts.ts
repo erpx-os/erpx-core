@@ -375,7 +375,7 @@ async function pickKind(database:SqlDatabase,kinds:Map<string,string>,actor:Work
  const shape=shapes[current.ordinaryArgs]??'';
  if(!shape)return '';
  const variant=`${shape}${selected?'':'_UNSELECTED'}${hand?'_HANDOVER':''}`;
- const mEnf=await (await import('@erpx/commercial-server/adapters/development-package-enforcement')).pmsPackageEnforcementMode()==='enforced',m=mEnf?'M1':'M0';
+ const mEnf=await (await import('@erpx/commercial-server/public/development-package-enforcement')).pmsPackageEnforcementMode()==='enforced',m=mEnf?'M1':'M0';
  return kinds.get(pEnf?`WENF_PENF_${variant}_${m}_${perm}`:`WENF_PNOT_${variant}_${m}`)??'';
 }
 /** Fragment gate for the shapes the flat dispatch above declines (production

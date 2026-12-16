@@ -470,6 +470,8 @@
 @source "../../../../modules/commercial/server/src/domain/package-dependencies.ts";
 @source "../../../../modules/commercial/server/src/domain/packages.ts";
 @source "../../../../modules/commercial/server/src/domain/product-entry-capability.ts";
+@source "../../../../modules/commercial/server/src/public/development-package-enforcement.ts";
+@source "../../../../modules/commercial/server/src/public/native-owner-read.ts";
 @source "../../../../modules/commercial/server/src/public/package-grants.ts";
 @source "../../../../modules/commercial/server/src/public/package-locks.ts";
 @source "../../../../modules/commercial/server/src/public/packages.ts";
@@ -1611,6 +1613,16 @@
 @source "../../../../modules/maintenance/server/src/adapters/native-preventive-read.ts";
 @source "../../../../modules/maintenance/server/src/adapters/purchase-sources.ts";
 @source "../../../../modules/maintenance/server/src/adapters/work.ts";
+@source "../../../../modules/maintenance/server/src/public/attachment-read-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-operational-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-policy-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-service-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/calendar-maintenance-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/executive-metric-projections.ts";
+@source "../../../../modules/maintenance/server/src/public/finance-record-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/native-preventive-read.ts";
+@source "../../../../modules/maintenance/server/src/public/purchase-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/work.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/ai-gateway-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-service-facts.ts";

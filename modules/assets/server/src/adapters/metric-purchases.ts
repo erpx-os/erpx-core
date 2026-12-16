@@ -6,7 +6,7 @@ import {nativeAssetsPlan,nativeAssetsReadFirst} from "./native-assets-read";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 const metrics={"active-assets":{module:"assets",table:"operational_assets",capability:"assets.register"},"asset-condition-location":{module:"assets",table:"operational_assets",capability:"assets.register"},"asset-retirements":{module:"assets",table:"operational_assets",capability:"assets.register"},"open-work-orders":{module:"maintenance",table:"maintenance_work_orders",capability:"assets.maintenance"},"blocked-maintenance":{module:"maintenance",table:"maintenance_work_orders",capability:"assets.maintenance"},"asset-downtime":{module:"maintenance",table:"maintenance_work_orders",capability:"assets.downtime"}} as const;
 type AssetMetricId=keyof typeof metrics;
 export async function assetMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){

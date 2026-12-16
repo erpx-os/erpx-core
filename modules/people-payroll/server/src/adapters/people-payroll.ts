@@ -7,7 +7,7 @@ import { nativePayGroupOptions } from './native-pay-group-options';
 import {hireHandoffPayGroupSchema,type HireHandoffPayGroupResult} from '@erpx/people-payroll-server/domain/hire-handoff-pay-group';
 import {withHireHandoffPayGroupCommand,hireHandoffPayGroupEnvelope} from '@erpx/people-payroll-server/adapters/hire-handoff-pay-group';
 import {workforcePurchaseControls,withWorkforcePurchasedCommand} from "@erpx/people-payroll-server/adapters/workforce-purchases";
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {withPeoplePurchasedRead,withPeoplePurchasedCommand,peopleOverviewPurchases} from "@erpx/people-payroll-server/adapters/people-purchases";
 import { withPayrollPurchasedCommand, withPayrollPurchasedRead, withPayrollPaymentCommand, withPayrollPaymentRead } from "@erpx/people-payroll-server/adapters/payroll-purchases";
 import {payrollDecisionNotificationEffects} from '@erpx/collaboration-server/public/native/native-payroll-decision-notification';

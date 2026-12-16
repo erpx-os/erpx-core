@@ -4,7 +4,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type { PmsCounterPurchase } from "@erpx/pms-server/application/pms-stripe";
 import { assertPmsProviderAuthority } from "@erpx/pms-server/adapters/provider-authority";
 

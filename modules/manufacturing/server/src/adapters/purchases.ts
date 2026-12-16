@@ -7,7 +7,7 @@ import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {isNativeWorkflowWrite} from "@erpx/workflow-server/public/native-workflow-evidence";
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {isTransactionalSqlDatabase,type SqlDatabase,type SqlResult,type SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";

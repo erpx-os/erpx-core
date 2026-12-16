@@ -6,7 +6,7 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
-import { talentPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { talentPackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 
 type MetricHistory = { "open-requisitions": boolean; "application-stage-counts": boolean };
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;

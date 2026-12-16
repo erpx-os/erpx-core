@@ -3,7 +3,7 @@ import { nativePpGuard, nativePpStatement } from '@erpx/people-payroll-server/ad
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {projectWorkerNativeCommands,requireProjectWorkerNativeCommand,requireProjectWorkerUnit} from '@erpx/people-payroll-server/adapters/project-worker-startup-binding';
 import {filterPeopleLifecycleWork} from "@erpx/people-payroll-server/adapters/record-purchases";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {preparePeopleIamCommand} from "@erpx/people-payroll-server/adapters/people-iam-purchases";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {withPeoplePurchasedRead,withPeoplePurchasedCommand,peoplePurchaseControls} from "@erpx/people-payroll-server/adapters/people-purchases";

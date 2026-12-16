@@ -92,7 +92,7 @@ import { attachmentServiceInventoryFacts } from "@erpx/inventory-server/public/a
 import { attachmentServiceCollaborationFacts } from "@erpx/collaboration-server/public/attachments-service-facts";
 import { attachmentServiceCrmFacts } from "@erpx/crm-server/public/attachments-service-facts";
 import { attachmentServiceProjectsFacts } from "@erpx/projects-server/public/attachments-service-facts";
-import { attachmentServiceMaintenanceFacts } from "@erpx/maintenance-server/adapters/attachments-service-facts";
+import { attachmentServiceMaintenanceFacts } from "@erpx/maintenance-server/public/attachments-service-facts";
 import { attachmentServiceRecordsFacts } from "@erpx/records-server/public/attachments-service-facts";
 import { attachmentServiceProcurementFacts } from "@erpx/procurement-server/public/attachments-service-facts";
 import { attachmentServiceMarketingFacts } from "@erpx/marketing-server/public/attachments-service-facts";

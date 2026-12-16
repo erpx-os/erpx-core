@@ -2,7 +2,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
-import { talentPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
+import { talentPackageEnforcementMode } from '@erpx/commercial-server/public/development-package-enforcement';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
 import { hasPermission } from '@erpx/platform-contracts/permissions';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';

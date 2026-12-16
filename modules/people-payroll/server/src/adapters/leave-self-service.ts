@@ -1,7 +1,7 @@
 import {PP_LOCK_ENGAGEMENT_ROW, PP_LOCK_LEAVE_POLICY_ASSIGNMENT_ROW, PP_LOCK_LEAVE_REQUEST_OWNED_ROW, ppLockFirst} from './pp-lock-tail-r68-native';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import { nativePpStatement } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {withWorkforcePurchasedRead,withWorkforcePurchasedCommand,withWorkforceAccrualTransaction} from "@erpx/people-payroll-server/adapters/workforce-purchases";
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";

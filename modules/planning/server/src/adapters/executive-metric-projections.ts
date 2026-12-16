@@ -1,5 +1,5 @@
 import {requireManufacturingPurchasedRead} from "@erpx/manufacturing-server/public/purchases";
-import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';

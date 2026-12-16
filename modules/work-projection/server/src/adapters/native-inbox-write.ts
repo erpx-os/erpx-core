@@ -4,7 +4,7 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { nativeHoldingConfiguration } from "@erpx/platform-native-sdk/holding-target";
 import { nativeFieldInboxStateRequest } from "@erpx/platform-native-sdk/field-service-parts";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import type { InboxEventInput } from "@erpx/collaboration-server/domain/inbox";
+import type { InboxEventInput } from "@erpx/collaboration-server/public/inbox";
 import { nativeOwnerWrite, nativeOwnerWriteRow } from "./native-owner-write";
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);

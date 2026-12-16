@@ -1,4 +1,4 @@
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {withExpensePurchasedRead,expensePurchaseControls} from "@erpx/people-payroll-server/adapters/expense-purchases";
 import { runtimeAppSources } from "@erpx/platform-runtime-server/public/app-native-sources";
 import "server-only";

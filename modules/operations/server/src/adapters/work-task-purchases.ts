@@ -14,7 +14,7 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {workTaskSocialReadPolicy,workTaskSocialReadScope} from '@erpx/collaboration-server/public/work-task-read-policy';
 import {workTaskSocialPurchaseSource} from '@erpx/collaboration-server/public/work-task-purchase-source';
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {TaskWorkState} from '@erpx/operations-server/domain/staff-tasks';
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';

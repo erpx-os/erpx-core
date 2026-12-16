@@ -9,7 +9,7 @@ import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {assetOwnerSourceImage,assetOwnerSourceGuards,assetOwnerSourceReadLocks,assetCurrentAuthority} from "@erpx/assets-server/adapters/purchases";

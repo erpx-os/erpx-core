@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
-import { nativeCommercialCapabilityPredicate, type CommercialCapabilityPurpose } from '@erpx/commercial-server/adapters/native-owner-read';
+import { nativeCommercialCapabilityPredicate, type CommercialCapabilityPurpose } from '@erpx/commercial-server/public/native-owner-read';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 /**
  * Strict owner transport for the native Finance `command-plan` read route.

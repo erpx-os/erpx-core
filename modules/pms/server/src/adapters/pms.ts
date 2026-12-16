@@ -2,7 +2,7 @@ import {decodePmsRecord,type PmsStoredRecord} from "@erpx/pms-server/domain/stor
 import { roomChargeReversalWork } from "@erpx/pos-server/public/room-charge-reversal-queue";
 import { withPmsPurchasedCommand } from "@erpx/pms-server/adapters/purchase-boundary";
 import {readPurchasedAccesses, type PurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import "server-only";
 import { preparePmsAccounting } from "@erpx/finance-server/public/hospitality-accounting";

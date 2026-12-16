@@ -12,7 +12,7 @@ import {projectWorkerReferenceSourceReadLocks,projectWorkerReferenceWitness} fro
 import {projectTaskSourceReadLocks} from "@erpx/operations-server/public/project-source-locks";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";

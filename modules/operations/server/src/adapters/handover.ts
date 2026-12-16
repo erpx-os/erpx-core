@@ -1,6 +1,6 @@
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import { nativeOwnerWriteRow } from "../../../../work-projection/server/src/adapters/native-owner-write";
+import { nativeOwnerWriteRow } from "@erpx/work-projection-server/public/native-owner-write";
 import {readablePost} from '@erpx/collaboration-server/public/social-source';
 import { staffPeople } from "@erpx/operations-server/public/staff-policy";
 import { readablePmsSource, pmsSourceRecipients } from "@erpx/pms-server/public/pms/source";

@@ -1,0 +1,1 @@
+export {createMaintenanceApplication,maintenanceDetail,maintenanceDowntimeEvidenceRows,maintenanceWork,maintenanceWorkspace,type MaintenanceRepository} from '@erpx/maintenance-server/adapters/work';

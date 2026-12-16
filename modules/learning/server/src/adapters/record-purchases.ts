@@ -7,7 +7,7 @@ import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 
 /** Enforced fragment rendering is owned by Rust (`record_scope.rs` staff/

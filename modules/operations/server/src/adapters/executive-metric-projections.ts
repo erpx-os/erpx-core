@@ -5,7 +5,7 @@ import {executeNativeAll} from '@erpx/platform-runtime-server/public/native-plan
 import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import {nativeOperationsReadSql,nativeOperationsFragmentReadSql} from './native-operations-read';
 import {engineeringVerificationContext} from '@erpx/platform-administration-server/public/engineering-verification';
-import { appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
+import { appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode } from '@erpx/commercial-server/public/development-package-enforcement';
 import "server-only";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";

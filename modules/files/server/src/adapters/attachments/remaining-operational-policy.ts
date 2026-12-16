@@ -6,7 +6,7 @@ import type { AttachmentOperation, AttachmentPolicy } from "@erpx/files-server/p
 import { createOperationalAttachmentPolicy, type OperationalAttachmentUnit } from "@erpx/files-server/application/attachments/remaining-operational-policy";
 import { OperationalAttachmentInventoryFacts } from "@erpx/inventory-server/public/attachments-operational-facts";
 import { OperationalAttachmentAssetsFacts } from "@erpx/assets-server/public/attachments-operational-facts";
-import { OperationalAttachmentMaintenanceFacts } from "@erpx/maintenance-server/adapters/attachments-operational-facts";
+import { OperationalAttachmentMaintenanceFacts } from "@erpx/maintenance-server/public/attachments-operational-facts";
 import { OperationalAttachmentManufacturingFacts } from "@erpx/manufacturing-server/public/attachments-operational-facts";
 import { OperationalAttachmentPlanningFacts } from "@erpx/planning-server/public/attachments-operational-facts";
 import { OperationalAttachmentCommerceFacts } from "@erpx/commerce-server/public/attachments-operational-facts";
