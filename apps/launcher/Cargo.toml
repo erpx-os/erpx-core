@@ -22,6 +22,7 @@ erpx-projects-product-ui = { path = "../../products/projects/ui" }
 erpx-support-product-ui = { path = "../../products/support/ui" }
 erpx-manufacturing-product-ui = { path = "../../products/manufacturing/ui" }
 erpx-pms-product-ui = { path = "../../products/pms/ui" }
+erpx-crm-product-ui = { path = "../../products/crm/ui" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

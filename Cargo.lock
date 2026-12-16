@@ -2706,6 +2706,7 @@ dependencies = [
  "dioxus",
  "erpx-assets-product-ui",
  "erpx-client",
+ "erpx-crm-product-ui",
  "erpx-finance-product-ui",
  "erpx-manufacturing-product-ui",
  "erpx-pms-product-ui",

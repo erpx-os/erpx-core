@@ -6,6 +6,7 @@ mod projects;
 mod support;
 mod manufacturing;
 mod pms;
+mod crm;
 
 #[cfg(all(feature = "blitz", target_arch = "wasm32"))]
 fn main() {
@@ -28,6 +29,8 @@ fn main() {
         dioxus::native::launch_cfg(manufacturing::ManufacturingStandalone, vec![], vec![Box::new(config)]);
     } else if pms::selected() {
         dioxus::native::launch_cfg(pms::PmsStandalone, vec![], vec![Box::new(config)]);
+    } else if crm::selected() {
+        dioxus::native::launch_cfg(crm::CrmStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -55,6 +58,8 @@ fn main() {
         dioxus::native::launch_cfg(manufacturing::ManufacturingStandalone, vec![], vec![Box::new(config)]);
     } else if pms::selected() {
         dioxus::native::launch_cfg(pms::PmsStandalone, vec![], vec![Box::new(config)]);
+    } else if crm::selected() {
+        dioxus::native::launch_cfg(crm::CrmStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -78,6 +83,8 @@ fn main() {
         dioxus::launch(manufacturing::ManufacturingStandalone);
     } else if pms::selected() {
         dioxus::launch(pms::PmsStandalone);
+    } else if crm::selected() {
+        dioxus::launch(crm::CrmStandalone);
     } else {
         dioxus::launch(erpx_ui::FoundationScreen);
     }
