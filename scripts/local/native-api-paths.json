@@ -3053,6 +3053,10 @@
     },
     {
       "method": "GET",
+      "path": "legal/submissions/{id}"
+    },
+    {
+      "method": "GET",
       "path": "legal/rule-impact/{id}"
     },
     {
