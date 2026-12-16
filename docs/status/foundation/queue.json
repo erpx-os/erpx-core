@@ -466,7 +466,7 @@
     {
       "id": "P05-SALES-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-sales.md",
       "resources": [
@@ -543,7 +543,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-assets.md",
       "resources": [
-        "products/assets/ui"
+        "products/assets/ui",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
