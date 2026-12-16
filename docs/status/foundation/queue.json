@@ -307,7 +307,7 @@
     {
       "id": "P05-APPS-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-apps.md",
       "resources": [
@@ -349,7 +349,7 @@
     {
       "id": "P05-POS-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-pos.md",
       "resources": [
@@ -391,7 +391,7 @@
     {
       "id": "P05-PMS-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-pms.md",
       "resources": [
@@ -432,7 +432,7 @@
     {
       "id": "P05-FINANCE-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-finance.md",
       "resources": [
@@ -474,7 +474,7 @@
     {
       "id": "P05-PEOPLE-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-people.md",
       "resources": [
@@ -516,7 +516,7 @@
     {
       "id": "P05-SALES-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-sales.md",
       "resources": [
@@ -558,7 +558,7 @@
     {
       "id": "P05-SUPPLY-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-supply.md",
       "resources": [
@@ -600,7 +600,7 @@
     {
       "id": "P05-ASSETS-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-assets.md",
       "resources": [
@@ -642,7 +642,7 @@
     {
       "id": "P05-PROJECTS-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-projects.md",
       "resources": [
@@ -684,7 +684,7 @@
     {
       "id": "P05-RECRUIT-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-recruit.md",
       "resources": [
@@ -726,7 +726,7 @@
     {
       "id": "P05-LEARN-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-learn.md",
       "resources": [
@@ -768,7 +768,7 @@
     {
       "id": "P05-SUPPORT-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-support.md",
       "resources": [
@@ -810,7 +810,7 @@
     {
       "id": "P05-SERVICE-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-service.md",
       "resources": [
@@ -852,7 +852,7 @@
     {
       "id": "P05-LEGAL-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-legal.md",
       "resources": [
@@ -894,7 +894,7 @@
     {
       "id": "P05-MANUFACTURING-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-manufacturing.md",
       "resources": [
@@ -936,7 +936,7 @@
     {
       "id": "P05-IT-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-it.md",
       "resources": [
@@ -978,7 +978,7 @@
     {
       "id": "P05-CRM-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-crm.md",
       "resources": [
@@ -1020,7 +1020,7 @@
     {
       "id": "P05-CUSTOMER-04",
       "title": "Verify correctness",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [
