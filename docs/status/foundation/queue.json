@@ -359,7 +359,7 @@
     {
       "id": "P05-POS-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-pos.md",
       "resources": [
@@ -981,7 +981,7 @@
     {
       "id": "P05-IT-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-it.md",
       "resources": [
@@ -1028,7 +1028,7 @@
     {
       "id": "P05-CRM-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-crm.md",
       "resources": [
