@@ -371,13 +371,7 @@ pub fn LeadRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_lead(&want).await
-            }
-        }
+        async move { p.get_lead(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -502,13 +496,7 @@ pub fn ActivityRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_activity(&want).await
-            }
-        }
+        async move { p.get_activity(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
