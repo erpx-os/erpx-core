@@ -231,6 +231,16 @@ fn support_active(
             || tiles.iter().any(|tile| area_term(tile) == "support"))
 }
 
+fn manufacturing_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("manufacturing")
+        && (sections.iter().any(|section| section.id() == "manufacturing")
+            || tiles.iter().any(|tile| area_term(tile) == "manufacturing"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -1834,6 +1844,58 @@ fn SupportPanel(port: SupportPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct ManufacturingPort(Arc<dyn erpx_manufacturing_product_ui::ManufacturingPort>);
+
+impl PartialEq for ManufacturingPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_manufacturing_port() -> ManufacturingPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_manufacturing_product_ui::HttpManufacturingPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    ManufacturingPort(Arc::new(http))
+}
+
+#[component]
+fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Manufacturing",
+            { erpx_manufacturing_product_ui::ManufacturingHome(port.clone(), slug.clone()) }
+            { erpx_manufacturing_product_ui::SpecList(port.clone(), slug.clone()) }
+            { erpx_manufacturing_product_ui::ScenarioList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -1873,6 +1935,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let pos_port = use_signal(live_pos_port);
     let projects_port = use_signal(live_projects_port);
     let support_port = use_signal(live_support_port);
+    let manufacturing_port = use_signal(live_manufacturing_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -1999,6 +2062,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let projects = projects_port.read().clone();
     let support_on = support_active(area_now.as_deref(), &sections, &tiles);
     let support = support_port.read().clone();
+    let mfg_on = manufacturing_active(area_now.as_deref(), &sections, &tiles);
+    let manufacturing = manufacturing_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2237,7 +2302,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if support_on {
                     SupportPanel { port: support.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on {
+                if mfg_on {
+                    ManufacturingPanel { port: manufacturing.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -2433,7 +2501,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -2504,7 +2572,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -3006,6 +3074,32 @@ mod tests {
 
         assert!(support_active(Some("support"), &[], &tiles));
         assert!(!support_active(Some("support"), &[], &[]));
+    }
+
+    #[test]
+    fn manufacturing_active_requires_the_manufacturing_area_and_an_entitlement() {
+        let work = work_context(true, &["manufacturing.bom"]).with_sections(vec![
+            erpx_client::Section::new(
+                "manufacturing",
+                "Manufacturing",
+                Some("manufacturing.bom".to_owned()),
+            ),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(manufacturing_active(Some("manufacturing"), &sections, &tiles));
+        assert!(!manufacturing_active(Some("finance"), &sections, &tiles));
+        assert!(!manufacturing_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn manufacturing_active_holds_for_a_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["manufacturing.bom"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(manufacturing_active(Some("manufacturing"), &[], &tiles));
+        assert!(!manufacturing_active(Some("manufacturing"), &[], &[]));
     }
 
     #[test]
