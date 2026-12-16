@@ -370,6 +370,7 @@ pub mod platform_assignments_active_http;
 pub mod platform_iam;
 pub mod pms;
 pub mod pms_night_audit_guard;
+pub mod people_explorer_bindings;
 pub mod pms_workspace_facts;
 pub mod pms_staff_directory;
 #[cfg(feature = "existing-business")]

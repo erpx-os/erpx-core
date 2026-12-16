@@ -109,7 +109,6 @@ pub mod native_r3_payroll_money_reads;
 pub mod native_r3_payroll_tail_reads;
 pub mod native_r3_people_catchall_reads;
 pub mod native_r3_roster;
-pub mod native_r3_explorer_detail;
 pub mod people_person_detail;
 pub mod people_lifecycle_data;
 pub mod native_r3_people_access;

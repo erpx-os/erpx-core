@@ -8001,7 +8001,7 @@ async fn assemble_checked(
         let mut people_final_pay_targets = Vec::new();
 
         let mut people_payroll_native_companies = std::collections::BTreeMap::new();
-        let mut people_evaluation_targets = Vec::new();
+        #[cfg(feature = "existing-business")]        let mut people_evaluation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut people_access_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -18028,6 +18028,35 @@ Arc::new(crate::legal::LegalService::new(
                 .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
             );
         }
+        #[cfg(feature = "existing-business")]
+        {
+            let catalogue = std::sync::Arc::new(
+                current_package_catalogue()
+                    .map_err(|_| "PRIVATE_API_PEOPLE_EXPLORER_CONFIGURATION_INVALID")?,
+            );
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let pool = pools[i + 1].clone();
+                // holding_name: fallback label only — PDA carries no display
+                // name; the slug stands in when no Holding profile exists.
+                let bindings = crate::people_explorer_bindings::explorer_bindings(
+                    pool.clone(),
+                    holding.registration.slug.clone(),
+                    holding.registration.slug.clone(),
+                    catalogue.clone(),
+                );
+                people_explorer_targets.push((
+                    erpx_people_payroll_server::public::native_r3_people_explorer_detail::PeopleExplorerTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        binding_id: holding.registration.holding_id.as_str().to_owned(),
+                    },
+                    erpx_people_payroll_server::public::native_r3_people_explorer_detail::bounded_people_explorer_ports(
+                        pool,
+                        bindings,
+                    ),
+                ));
+            }
+        }
         if !people_payroll_targets.is_empty() {
             router = router.merge(
                 erpx_people_payroll_server::public::payroll_summary_http::people_payroll_router(
@@ -18126,6 +18155,18 @@ Arc::new(crate::legal::LegalService::new(
                     people_access_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !people_explorer_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_people_explorer_detail::router(
+                    people_explorer_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_EXPLORER_CONFIGURATION_INVALID")?
+                .layer(axum::middleware::map_response(
+                    canonical_public_booking_response,
+                )),
             );
         }
         if !people_evaluation_targets.is_empty() {

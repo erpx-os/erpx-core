@@ -101157,6 +101157,32 @@
       ]
     },
     {
+      "id": "people_payroll.people-explorer-detail-route-gone.unit",
+      "lane": "unit",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll"
+      ],
+      "files": [
+        "tests/unit/people_payroll/people-explorer-detail-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": false,
+        "reason": "impl.r15w13.explorer-detail: TS handler + app re-export + sibling duplicate deleted; native explorer-detail route, PDA bounded mount and GET pin must stay exact."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/platform-contracts"
+      ]
+    },
+    {
       "id": "people_payroll.leave-self-service.unit",
       "lane": "unit",
       "owner": "people_payroll",
