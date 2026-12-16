@@ -326,7 +326,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-pos.md",
       "resources": [
-        "products/pos/ui"
+        "products/pos/ui",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
@@ -539,7 +540,7 @@
     {
       "id": "P05-ASSETS-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-assets.md",
       "resources": [
