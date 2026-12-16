@@ -1,5 +1,5 @@
 /** Bootstrap only the keyed, disposable contributor container; never an operator workspace. */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -99,6 +99,49 @@ if (!existing) {
 const authSecret = readFileSync(authSecretPath, 'utf8').trim();
 if (!/^[a-f0-9]{64}$/.test(authSecret) || (statSync(authSecretPath).mode & 0o077) !== 0) throw new Error('INVALID_AUTH_SECRET');
 env.BETTER_AUTH_SECRET = authSecret;
+const legalTools = { pdftotext: '/usr/bin/pdftotext', pdfinfo: '/usr/bin/pdfinfo', pdftoppm: '/usr/bin/pdftoppm', tesseract: '/usr/bin/tesseract', tessdata: '/usr/share/tesseract-ocr/5/tessdata', languages: 'eng' };
+for (const tool of [legalTools.pdftotext, legalTools.pdfinfo, legalTools.pdftoppm, legalTools.tesseract, `${legalTools.tessdata}/eng.traineddata`]) if (!existsSync(tool) || !statSync(tool).isFile()) throw new Error('LEGAL_DISPATCH_TOOLS_UNAVAILABLE');
+const legalManifest = JSON.parse(readFileSync(`${config}/databases.json`, 'utf8')) as { databases: Record<string, string> };
+function legalUrl(binding: string) {
+  const raw = legalManifest.databases[binding];
+  if (!raw) throw new Error('LEGAL_DISPATCH_MANIFEST_INVALID');
+  const url = new URL(raw);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1' || url.port !== '5432' || url.search || url.hash || !url.password) throw new Error('LEGAL_DISPATCH_MANIFEST_INVALID');
+  url.protocol = 'postgresql:';
+  return url.href;
+}
+const legalTmp = `${data}/legal-tmp`;
+mkdirSync(legalTmp, { recursive: true, mode: 0o700 });
+const legalHoldings = [['h001', 'acme', 'acme-co'], ['h002', 'northstar', 'northstar-co'], ['h003', 'erpx', 'erpx-dev']].map(([id, slug, company]) => {
+  const binding = id.toUpperCase();
+  const filesRoot = `${data}/files/${id}`;
+  mkdirSync(filesRoot, { recursive: true, mode: 0o700 });
+  return { holdingId: id, slug, host: `${id === 'h003' ? 'erpx-internal' : slug}.erpx.localhost:3443`, companyId: company, databaseUrl: legalUrl(`${binding}_DB`), filesRoot, writeBinding: `${binding}_DB`, readBinding: `${binding}_READ_DB`, filesBinding: `${binding}_FILES` };
+});
+const legalConfigPath = `${config}/legal-runtime.json`;
+writeFileSync(legalConfigPath, `${JSON.stringify({ version: 1, mode: 'runtime', environment: 'development', accountHost: 'account.erpx.localhost:3443', commercialMode: 'enforced', controlDatabaseUrl: legalUrl('CONTROL_DB'), temporaryRoot: legalTmp, documentBinary: process.execPath, pdfBinary: null, tools: legalTools, holdings: legalHoldings })}\n`, { mode: 0o600 });
+chmodSync(legalConfigPath, 0o600);
+async function dispatchReady(bin: string) {
+  try {
+    const child = Bun.spawn([bin], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    await child.exited;
+    return `${out}${err}`.includes('legal-destruction-dispatch');
+  } catch { return false; }
+}
+const dispatchBin = `${data}/bin/erpx-server`;
+if (!existsSync(dispatchBin) || !statSync(dispatchBin).isFile() || (statSync(dispatchBin).mode & 0o111) === 0 || !(await dispatchReady(dispatchBin))) {
+  mkdirSync(`${data}/bin`, { recursive: true, mode: 0o700 });
+  const build = Bun.spawn(['cargo', 'build', '--locked', '-p', 'erpx-platform-composition', '--no-default-features', '--features', 'private-field-api,files-scan-worker,existing-business,legal-document-worker', '--bin', 'erpx-server'], { cwd: root, env: { PATH: '/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/root', CARGO_HOME: '/usr/local/cargo', RUSTUP_HOME: '/usr/local/rustup', SCCACHE_DIR: '/sccache', PKG_CONFIG_PATH: '/opt/erpx-vips/lib/pkgconfig' }, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
+  if (await build.exited !== 0) throw new Error('LEGAL_DISPATCH_BUILD_FAILED');
+  const built = `${root}/target/debug/erpx-server`;
+  if (!existsSync(built) || !statSync(built).isFile()) throw new Error('LEGAL_DISPATCH_BUILD_FAILED');
+  copyFileSync(built, dispatchBin);
+  chmodSync(dispatchBin, 0o700);
+  if (!(await dispatchReady(dispatchBin))) throw new Error('LEGAL_DISPATCH_BINARY_INVALID');
+}
+env.ERPX_LEGAL_DESTRUCTION_RUNTIME_CONFIG = legalConfigPath;
+env.ERPX_LEGAL_DESTRUCTION_DISPATCH_BIN = dispatchBin;
 async function run(args: string[]) {
   const child = Bun.spawn(args, { cwd: root, env, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
   if (await child.exited !== 0) throw new Error('BOOTSTRAP_STEP_FAILED');
