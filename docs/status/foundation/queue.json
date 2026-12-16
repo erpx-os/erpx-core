@@ -187,7 +187,7 @@
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
       "status": "in_progress",
-      "worker": "w-p1",
+      "worker": "w-p1b",
       "resources": [
         "platform/client",
         "platform/ui/src/foundation.rs"
@@ -197,7 +197,7 @@
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
       "status": "in_progress",
-      "worker": "w-g2srv",
+      "worker": "w-g2b",
       "resources": [
         "platform/runtime/server/src/adapters/http.rs"
       ]
