@@ -1,4 +1,5 @@
 mod finance;
+mod sales;
 
 #[cfg(all(feature = "blitz", target_arch = "wasm32"))]
 fn main() {
@@ -7,6 +8,8 @@ fn main() {
         .with_font_ctx(dioxus::native::build_single_font_ctx(font));
     if finance::selected() {
         dioxus::native::launch_cfg(finance::FinanceStandalone, vec![], vec![Box::new(config)]);
+    } else if sales::selected() {
+        dioxus::native::launch_cfg(sales::SalesStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -20,6 +23,8 @@ fn main() {
     let config = dioxus::native::Config::default().with_window_attributes(window);
     if finance::selected() {
         dioxus::native::launch_cfg(finance::FinanceStandalone, vec![], vec![Box::new(config)]);
+    } else if sales::selected() {
+        dioxus::native::launch_cfg(sales::SalesStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -29,6 +34,8 @@ fn main() {
 fn main() {
     if finance::selected() {
         dioxus::launch(finance::FinanceStandalone);
+    } else if sales::selected() {
+        dioxus::launch(sales::SalesStandalone);
     } else {
         dioxus::launch(erpx_ui::FoundationScreen);
     }
