@@ -271,6 +271,16 @@ fn customer_active(
             || tiles.iter().any(|tile| area_term(tile) == "customer_360"))
 }
 
+fn legal_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("legal")
+        && (sections.iter().any(|section| section.id() == "legal")
+            || tiles.iter().any(|tile| area_term(tile) == "legal"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2081,6 +2091,58 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct LegalPort(Arc<dyn erpx_legal_product_ui::LegalPort>);
+
+impl PartialEq for LegalPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_legal_port() -> LegalPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_legal_product_ui::HttpLegalPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    LegalPort(Arc::new(http))
+}
+
+#[component]
+fn LegalPanel(port: LegalPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Legal",
+            { erpx_legal_product_ui::LegalHome(port.clone(), slug.clone()) }
+            { erpx_legal_product_ui::RequestList(port.clone(), slug.clone()) }
+            { erpx_legal_product_ui::ContractList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2124,6 +2186,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let pms_port = use_signal(live_pms_port);
     let crm_port = use_signal(live_crm_port);
     let customer_port = use_signal(live_customer_port);
+    let legal_port = use_signal(live_legal_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2258,6 +2321,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let crm = crm_port.read().clone();
     let customer_on = customer_active(area_now.as_deref(), &sections, &tiles);
     let customer = customer_port.read().clone();
+    let legal_on = legal_active(area_now.as_deref(), &sections, &tiles);
+    let legal = legal_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2508,7 +2573,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if customer_on {
                     CustomerPanel { port: customer.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on {
+                if legal_on {
+                    LegalPanel { port: legal.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -2704,7 +2772,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -2775,7 +2843,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -3382,6 +3450,35 @@ mod tests {
 
         assert!(!customer_active(Some("customer_360"), &[], &tiles));
         assert!(!customer_active(Some("customer_360"), &[], &[]));
+    }
+
+    #[test]
+    fn legal_active_requires_the_legal_area_and_an_entitlement() {
+        let work = work_context(true, &["module.legal.read"]).with_sections(vec![
+            erpx_client::Section::new(
+                "legal",
+                "Legal",
+                Some("module.legal.read".to_owned()),
+            ),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(legal_active(Some("legal"), &sections, &tiles));
+        assert!(!legal_active(Some("finance"), &sections, &tiles));
+        assert!(!legal_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn legal_active_holds_for_a_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["legal.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(legal_active(Some("legal"), &[], &tiles));
+        assert!(!legal_active(Some("legal"), &[], &[]));
+        let module_work = work_context(true, &["module.legal.read"]);
+        let module_tiles = area_tiles(Some(&module_work));
+        assert!(!legal_active(Some("legal"), &[], &module_tiles));
     }
 
     #[test]
