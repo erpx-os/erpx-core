@@ -188,11 +188,8 @@
     {
       "id": "P04-LOGIN",
       "title": "Set up the first machine administrator and test branch and organization accounts",
-      "status": "in_progress",
-      "worker": "w-login",
-      "resources": [
-        "modules/identity-access/server"
-      ]
+      "status": "review",
+      "evidence": "delivery/p04-login.md"
     },
     {
       "id": "P04-SHELL",
