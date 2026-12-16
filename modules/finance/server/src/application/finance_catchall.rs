@@ -297,7 +297,11 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
-        let ts = classify_post(&["recognition-plans"]).unwrap();
+        // TsOnly example move (r81m sequential ruling): the C5c train
+        // moved this example to  (E1 arm). E1 flips
+        // it, so the example hops once to , DUE through
+        // the acquisition train; later EDIT3s drop (R2/drop).
+        let ts = classify_post(&["tax-identities"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
         // C5b: the business-contract POSTs flipped TsOnly ->
@@ -320,6 +324,26 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
+        // E1: the recognition POSTs flipped TsOnly -> PINNED
+        // (gateway-pinned, served by their PDA-mounted router,
+        // so the TS catch-all reports them unserved like any
+        // other pin). The route-level key gate and actor
+        // requirement are unchanged.
+        for segments in [
+            &["recognition-plans"][..],
+            &["recognition-plans", "recognition-1", "post"][..],
+            &["recognition-plans", "recognition-1", "reject"][..],
+            &["recognition-plans", "recognition-1", "reverse"][..],
+        ] {
+            let pinned_e1 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_e1), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed E1 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+
         // C3: the instrument POSTs flipped TsOnly -> PINNED
         // (gateway-pinned, served by their PDA-mounted router, so
         // the TS catch-all reports them unserved like any other

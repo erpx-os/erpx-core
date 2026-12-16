@@ -159,6 +159,8 @@ pub mod finance_business_contract_workspace;
 pub mod finance_business_contract_workspace_http;
 pub mod finance_business_contract_command;
 pub mod finance_business_contract_command_http;
+pub mod finance_recognition_command;
+pub mod finance_recognition_command_http;
 pub mod finance_billing_correction_command;
 pub mod finance_billing_correction_command_http;
 pub mod company_tools_list;

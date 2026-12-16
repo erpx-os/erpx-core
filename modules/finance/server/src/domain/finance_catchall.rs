@@ -1247,7 +1247,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         ));
     }
     if s0 == "recognition-plans" && n == 1 {
-        return Ok(classified(Action::RecognitionPrepare, DUE));
+        return Ok(classified(Action::RecognitionPrepare, PINNED));
     }
     if s0 == "recognition-plans" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["post", "reject"]) {
@@ -1256,7 +1256,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "reverse" {
@@ -1264,7 +1264,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::RecognitionReverse {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2800,6 +2800,46 @@ mod tests {
         assert_eq!(
             post(&["group-editions"]).unwrap().disposition,
             Disposition::TsOnly
+        );
+    }
+
+    #[test]
+    fn recognition_posts_are_native_pinned() {
+        let c = post(&["recognition-plans"]).unwrap();
+        assert_eq!(c.action, Action::RecognitionPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareRecognitionRun");
+        for action in ["post", "reject"] {
+            let c = post(&["recognition-plans", "recognition-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::RecognitionDecide {
+                    id: "recognition-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideRecognitionRun");
+        }
+        let c = post(&["recognition-plans", "recognition-1", "reverse"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::RecognitionReverse {
+                id: "recognition-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 200);
+        assert_eq!(c.action.service(), "reverseRecognitionRun");
+        assert_eq!(
+            post(&["recognition-plans", "recognition-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["recognition-plans", "recognition-1"]).unwrap_err(),
+            not_found()
         );
     }
 
