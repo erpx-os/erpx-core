@@ -37,6 +37,1054 @@
   ],
   "suites": [
     {
+      "id": "collaboration.rust-native-r3-collaboration.unit",
+      "lane": "unit",
+      "owner": "collaboration",
+      "modules": [
+        "collaboration"
+      ],
+      "files": [
+        "tests/unit/collaboration/rust-native-r3-collaboration.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native native r3 collaboration contract and failure paths."
+      },
+      "apps": [
+        "apps"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-collaboration-server",
+        "targets": [
+          "native_r3_collaboration"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/collaboration/server/Cargo.toml"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/legal-ui",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
+      "id": "identity_access.rust-account-iam-backend.unit",
+      "lane": "unit",
+      "owner": "identity_access",
+      "modules": [
+        "identity_access"
+      ],
+      "files": [
+        "tests/unit/identity_access/rust-account-iam-backend.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native account iam backend contract and failure paths."
+      },
+      "apps": [
+        "account",
+        "admin"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-identity-access-server",
+        "targets": [
+          "account_iam_backend"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/identity-access/server/Cargo.toml"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/legal-ui",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
+      "id": "manufacturing.rust-production-subtrees-http.unit",
+      "lane": "unit",
+      "owner": "manufacturing",
+      "modules": [
+        "manufacturing"
+      ],
+      "files": [
+        "tests/unit/manufacturing/rust-production-subtrees-http.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native manufacturing production subtrees http contract and failure paths."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-manufacturing-server",
+        "targets": [
+          "manufacturing_production_subtrees_http"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/manufacturing/server/Cargo.toml"
+      ],
+      "apps": [
+        "manufacturing"
+      ],
+      "packages": [
+        "@erpx/manufacturing-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ]
+    },
+    {
+      "id": "marketing.rust-marketing-crm-handoff-postgres.integration",
+      "lane": "integration",
+      "owner": "marketing",
+      "modules": [
+        "marketing"
+      ],
+      "files": [
+        "tests/integration/marketing/rust-marketing-crm-handoff-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native marketing crm handoff postgres contract and failure paths."
+      },
+      "apps": [
+        "sales",
+        "forms"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-marketing-server",
+        "targets": [
+          "marketing_crm_handoff_postgres"
+        ],
+        "features": []
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/marketing/server/Cargo.toml"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
+    },
+    {
+      "id": "operations.rust-field-operations-routing.unit",
+      "lane": "unit",
+      "owner": "operations",
+      "modules": [
+        "operations",
+        "field_service"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native field operations routing contract and failure paths."
+      },
+      "files": [
+        "tests/unit/operations/rust-field-operations-routing.test.rs"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-operations-server",
+        "targets": [
+          "field_operations_routing"
+        ],
+        "features": []
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/operations/server/Cargo.toml"
+      ],
+      "apps": [
+        "apps",
+        "service"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/field-service-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/legal-ui",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
+      "lane": "unit",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/legal-ui",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ],
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native worker startups contract and failure paths."
+      },
+      "id": "people_payroll.rust-worker-startups.unit",
+      "files": [
+        "tests/unit/people_payroll/rust-worker-startups.test.rs"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-people-payroll-server",
+        "targets": [
+          "worker_startups"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/people-payroll/server/Cargo.toml"
+      ]
+    },
+    {
+      "lane": "unit",
+      "owner": "pms",
+      "modules": [
+        "pms"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native pms workspace catchall contract and failure paths."
+      },
+      "apps": [
+        "pms",
+        "booking"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/legal-ui",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ],
+      "id": "pms.rust-pms-workspace-catchall.unit",
+      "files": [
+        "tests/unit/pms/rust-pms-workspace-catchall.test.rs"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-pms-server",
+        "targets": [
+          "pms_workspace_catchall"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/pms/server/Cargo.toml"
+      ]
+    },
+    {
+      "id": "pos.rust-pos-initial-stock-http.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/rust-pos-initial-stock-http.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native pos initial stock http contract and failure paths."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-pos-server",
+        "targets": [
+          "pos_initial_stock_http"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/pos/server/Cargo.toml"
+      ],
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
+      "id": "pos.rust-pos-stripe-oauth-http.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/rust-pos-stripe-oauth-http.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native pos stripe oauth http contract and failure paths."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-pos-server",
+        "targets": [
+          "pos_stripe_oauth_http"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/pos/server/Cargo.toml"
+      ],
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
+      "id": "pos.rust-pos-images-pg.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/rust-pos-images-pg.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native pos images pg contract and failure paths."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-pos-server",
+        "targets": [
+          "pos_images_pg"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/pos/server/Cargo.toml"
+      ],
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
+      "id": "workflow.rust-staff-reroute.unit",
+      "lane": "unit",
+      "owner": "workflow",
+      "modules": [
+        "platform_administration"
+      ],
+      "files": [
+        "tests/unit/workflow/rust-staff-reroute.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Verify the native staff reroute contract and failure paths."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-workflow-server",
+        "targets": [
+          "staff_reroute"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/workflow/server/Cargo.toml"
+      ],
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
       "id": "admin.native-admin-organization.unit",
       "lane": "unit",
       "owner": "admin",
@@ -22595,9 +23643,6 @@
         "commercial",
         "manage_erpx"
       ],
-      "files": [
-        "tests/unit/commercial/usage-routes.test.ts"
-      ],
       "fixture": "none",
       "requires": {
         "jobs": false,
@@ -22607,13 +23652,27 @@
         "critical": true,
         "reason": "Assertions or helpers cover a business state, money/accounting, current authority, idempotency, company/branch/private-file isolation, or required-test result integrity; retain it in every PR baseline."
       },
+      "files": [
+        "tests/unit/commercial/rust-usage-routes.test.rs"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-commercial-server",
+        "targets": [
+          "usage_routes"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/commercial/server/Cargo.toml"
+      ],
       "apps": [
         "account",
         "admin"
       ],
       "packages": [
-        "@erpx/agent-server",
-        "@erpx/billing-ui",
         "@erpx/commerce-server",
         "@erpx/commercial-server",
         "@erpx/files-server",
@@ -22635,7 +23694,6 @@
         "@erpx/platform-shared-ui",
         "@erpx/pms-server",
         "@erpx/pos-server",
-        "@erpx/product-admin-ui",
         "@erpx/records-ui",
         "@erpx/support-server",
         "@erpx/talent-server",

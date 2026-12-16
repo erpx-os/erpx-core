@@ -131,7 +131,7 @@
           "regression": [
             "tests/integration/commercial/usage-projection.test.ts",
             "tests/unit/commercial/seat-meter.test.ts",
-            "tests/unit/commercial/usage-routes.test.ts",
+            "tests/unit/commercial/rust-usage-routes.test.rs",
             "tests/unit/commercial/commercial-services.test.ts"
           ]
         }
