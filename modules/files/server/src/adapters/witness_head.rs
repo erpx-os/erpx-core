@@ -99,7 +99,11 @@ mod tests {
     fn native_port_reexports_the_three_frozen_heads() {
         let port = include_str!("../public/witness_head.rs");
         assert!(port.contains("pub use crate::adapters::witness_head::"));
-        for symbol in ["upload_intents_exists", "attachment_star_id", "scan_attempts_or_exists"] {
+        for symbol in [
+            "upload_intents_exists",
+            "attachment_star_id",
+            "scan_attempts_or_exists",
+        ] {
             assert!(port.contains(symbol));
         }
     }

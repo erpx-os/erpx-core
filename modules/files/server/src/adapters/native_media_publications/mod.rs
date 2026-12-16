@@ -15,7 +15,7 @@ mod postgres;
 pub use application::{
     CreateRequest, PreparedCreate, PublicationActor, PublicationEnvironment, PublicationFileStore,
     PublicationFuture, PublicationManagePort, PublicationObject, PublicationStore, SourceLink,
-    create_publication, resolve_can_manage,
+    create_publication, create_publication_authorized, resolve_can_manage,
 };
 pub use domain::{
     CreatePublicationInput, PublicationList, PublicationRow, is_known_nonpublishable_source,

@@ -263,7 +263,10 @@ mod tests {
 
     #[test]
     fn required_permission_selects_by_operation_only() {
-        assert_eq!(inventory_transit_required_permission(true), "inventory.read");
+        assert_eq!(
+            inventory_transit_required_permission(true),
+            "inventory.read"
+        );
         assert_eq!(
             inventory_transit_required_permission(false),
             "inventory.prepare"
@@ -327,9 +330,13 @@ mod tests {
 
     #[test]
     fn missing_row_is_not_found_even_without_permission() {
-        let error =
-            inventory_transit_scope(&actor(None, &[]), "dispatch_evidence", Operation::Read, None)
-                .unwrap_err();
+        let error = inventory_transit_scope(
+            &actor(None, &[]),
+            "dispatch_evidence",
+            Operation::Read,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(error.kind, FailureKind::NotFound);
         assert_eq!(error.code, "ATTACHMENT_TARGET_NOT_FOUND");
         assert_eq!(error.message, "Transit record not found or unavailable.");

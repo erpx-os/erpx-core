@@ -412,10 +412,10 @@ mod tests {
             expense_id: &'a str,
             payment_id: Option<&'a str>,
         ) -> PgWorkFuture<'a, DerivativeAuthority, BusinessError> {
-            self.reads
-                .lock()
-                .unwrap()
-                .push(format!("authority:{expense_id}:{}", payment_id.unwrap_or("-")));
+            self.reads.lock().unwrap().push(format!(
+                "authority:{expense_id}:{}",
+                payment_id.unwrap_or("-")
+            ));
             future(Ok(self.authority.clone()))
         }
         fn replay<'a>(
@@ -447,10 +447,10 @@ mod tests {
             _: &'a SaveDocumentPage<'b>,
             _: i64,
         ) -> PgWorkFuture<'a, (), BusinessError> {
-            self.reads
-                .lock()
-                .unwrap()
-                .push(format!("commit:{}:{}", authority.expense_id, authority.version));
+            self.reads.lock().unwrap().push(format!(
+                "commit:{}:{}",
+                authority.expense_id, authority.version
+            ));
             if self.commit_error {
                 future(Err(unavailable("COMMIT_FAILED", "Commit failed.")))
             } else {
@@ -472,7 +472,12 @@ mod tests {
         }
     }
     impl DocumentDerivativeByteStore for FakeStore {
-        fn put<'a>(&'a self, key: &'a str, bytes: &'a [u8], checksum: &'a str) -> StoreFuture<'a, ()> {
+        fn put<'a>(
+            &'a self,
+            key: &'a str,
+            bytes: &'a [u8],
+            checksum: &'a str,
+        ) -> StoreFuture<'a, ()> {
             self.objects
                 .lock()
                 .unwrap()

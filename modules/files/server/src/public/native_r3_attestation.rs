@@ -4,13 +4,12 @@
 //! targets, work-context resolver and owning-record authority. No TypeScript
 //! route, re-export or shared config is changed by this module.
 pub use crate::adapters::native_r3_attestation::{
-    attestation_event_id, details_json, normalize_note, preflight_attestation,
-    prepare_attestation, router, sensitive_evidence, valid_command_key, valid_set_id,
-    valid_slug, AttestationAuthority,
-    AttestationCommand, AttestationContext, AttestationDecision, AttestationExecutor,
-    AttestationFuture, AttestationTarget, AttestationTargetConfig, EvidenceLink,
-    PgAttestationExecutor, PriorAttestation, WorkActor, MAX_BODY_BYTES,
-    MAX_NOTE_UNITS, MAX_SET_ID_BYTES, MIN_NOTE_UNITS,
+    AttestationAuthority, AttestationCommand, AttestationContext, AttestationDecision,
+    AttestationExecutor, AttestationFuture, AttestationTarget, AttestationTargetConfig,
+    EvidenceLink, MAX_BODY_BYTES, MAX_NOTE_UNITS, MAX_SET_ID_BYTES, MIN_NOTE_UNITS,
+    PgAttestationExecutor, PriorAttestation, WorkActor, attestation_event_id, details_json,
+    normalize_note, preflight_attestation, prepare_attestation, router, sensitive_evidence,
+    valid_command_key, valid_set_id, valid_slug,
 };
 
 // Exact mount lines for the owner crate:

@@ -9,8 +9,8 @@ use crate::application::finance_attachment_command::{
     FinanceAttachmentResult, FinanceAttachmentVersionPort, FinanceVersionStep, accept_step,
     validate,
 };
-use crate::domain::finance_attachment_lock;
 use crate::domain::files_wave1b::sql;
+use crate::domain::finance_attachment_lock;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde_json::{Value, json};
@@ -98,10 +98,9 @@ fn lock_error(error: sqlx::Error) -> Error {
 /// only. An already-bounded session (pool default, or a caller-shortened
 /// bound) is respected unchanged.
 async fn bound_lock_wait(c: &mut PgConnection) -> Result<(), Error> {
-    let setting: String =
-        sqlx::query_scalar("SELECT current_setting('lock_timeout')")
-            .fetch_one(&mut *c)
-            .await?;
+    let setting: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *c)
+        .await?;
     if finance_attachment_lock::unbounded(&setting) {
         sqlx::query("SELECT set_config('lock_timeout',$1,true)")
             .bind(finance_attachment_lock::TIMEOUT)

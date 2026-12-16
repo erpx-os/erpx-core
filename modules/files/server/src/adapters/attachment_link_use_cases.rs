@@ -17,7 +17,9 @@ use crate::domain::attachment_link::{
     assert_attachment_media, classification_rank, reuse_audit_json, reuse_event_id,
 };
 use crate::domain::attachment_policy::attachment_policy;
-use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope, js_trim};
+use crate::domain::attachment_read::{
+    AttachmentReader, AttachmentTarget, AttachmentTargetScope, js_trim,
+};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -212,11 +214,7 @@ where
     };
     ports.authorize_write(c, reader, &target).await?;
     if target_row.state != "draft" {
-        return Err(conflict(
-            "ATTACHMENT_SET_LOCKED",
-            "The target file set is closed.",
-        )
-        .into());
+        return Err(conflict("ATTACHMENT_SET_LOCKED", "The target file set is closed.").into());
     }
     let source = ports
         .read_source_link(c, company, &input.source_link_id)
@@ -281,7 +279,12 @@ where
     }
     assert_attachment_media(target_policy, &source.media_type, source.bytes)?;
 
-    let id = stable_id("attachment-link", company, reader.user_id(), idempotency_key);
+    let id = stable_id(
+        "attachment-link",
+        company,
+        reader.user_id(),
+        idempotency_key,
+    );
     let caption = input
         .caption
         .as_deref()
@@ -292,12 +295,7 @@ where
     ports.advisory_lock(c, &lock_key).await?;
     if target_row.target_type == "leave_request" {
         ports
-            .lock_leave_mutation(
-                c,
-                reader,
-                &target,
-                target_row.expected_target_version,
-            )
+            .lock_leave_mutation(c, reader, &target, target_row.expected_target_version)
             .await?;
     }
     let locked = ports
@@ -322,11 +320,7 @@ where
         .into());
     }
     if locked.state != "draft" {
-        return Err(conflict(
-            "ATTACHMENT_SET_LOCKED",
-            "The target file set is closed.",
-        )
-        .into());
+        return Err(conflict("ATTACHMENT_SET_LOCKED", "The target file set is closed.").into());
     }
     if let Some(prior) = ports.read_prior_link(c, company, &id).await? {
         if prior.set_id != set_id
@@ -355,11 +349,9 @@ where
     }
     let count = ports.draft_link_count(c, company, set_id).await?;
     if count >= locked.max_files {
-        return Err(BusinessError::invalid(
-            "ATTACHMENT_LIMIT",
-            "The target file set is full.",
-        )
-        .into());
+        return Err(
+            BusinessError::invalid("ATTACHMENT_LIMIT", "The target file set is full.").into(),
+        );
     }
     let details = reuse_audit_json(
         &input.source_link_id,
@@ -429,9 +421,7 @@ mod tests {
             purpose_key: "request_evidence".into(),
             expected_target_version: 3,
             classification: "confidential".into(),
-            audience_json: Some(
-                "{\"classification\":\"confidential\",\"policyVersion\":1}".into(),
-            ),
+            audience_json: Some("{\"classification\":\"confidential\",\"policyVersion\":1}".into()),
             max_files: 2,
             state: state.into(),
         }
@@ -615,7 +605,10 @@ mod tests {
         AttachmentLinkEnvironment { v2_enabled: true }
     }
 
-    async fn run(ports: &FakePorts, environment: &AttachmentLinkEnvironment) -> Result<LinkExistingResult, Error> {
+    async fn run(
+        ports: &FakePorts,
+        environment: &AttachmentLinkEnvironment,
+    ) -> Result<LinkExistingResult, Error> {
         let mut unit = ();
         link_existing_attachment(
             &mut unit,
@@ -682,13 +675,20 @@ mod tests {
         // V2 disabled.
         let ports = FakePorts::new();
         assert_eq!(
-            code(&run(&ports, &AttachmentLinkEnvironment { v2_enabled: false }).await.unwrap_err()),
+            code(
+                &run(&ports, &AttachmentLinkEnvironment { v2_enabled: false })
+                    .await
+                    .unwrap_err()
+            ),
             "ATTACHMENTS_DISABLED"
         );
         // Missing target set.
         let mut ports = FakePorts::new();
         ports.set = None;
-        assert_eq!(code(&run(&ports, &env()).await.unwrap_err()), "ATTACHMENT_SET_NOT_FOUND");
+        assert_eq!(
+            code(&run(&ports, &env()).await.unwrap_err()),
+            "ATTACHMENT_SET_NOT_FOUND"
+        );
         // Project target.
         let mut ports = FakePorts::new();
         ports.set.as_mut().unwrap().target_type = "project".into();
@@ -699,7 +699,10 @@ mod tests {
         // Closed target.
         let mut ports = FakePorts::new();
         ports.set = Some(set_row("bound"));
-        assert_eq!(code(&run(&ports, &env()).await.unwrap_err()), "ATTACHMENT_SET_LOCKED");
+        assert_eq!(
+            code(&run(&ports, &env()).await.unwrap_err()),
+            "ATTACHMENT_SET_LOCKED"
+        );
         // Missing source.
         let mut ports = FakePorts::new();
         ports.source = None;
@@ -738,7 +741,10 @@ mod tests {
         // Full target set.
         let mut ports = FakePorts::new();
         ports.count = 2;
-        assert_eq!(code(&run(&ports, &env()).await.unwrap_err()), "ATTACHMENT_LIMIT");
+        assert_eq!(
+            code(&run(&ports, &env()).await.unwrap_err()),
+            "ATTACHMENT_LIMIT"
+        );
         // Replay conflict on changed caption.
         let mut ports = FakePorts::new();
         ports.prior = Some(PriorLinkRow {
@@ -755,6 +761,9 @@ mod tests {
         let mut locked = set_row("draft");
         locked.target_id = "req-2".into();
         ports.locked = Some(locked);
-        assert_eq!(code(&run(&ports, &env()).await.unwrap_err()), "ATTACHMENT_SET_LOCKED");
+        assert_eq!(
+            code(&run(&ports, &env()).await.unwrap_err()),
+            "ATTACHMENT_SET_LOCKED"
+        );
     }
 }

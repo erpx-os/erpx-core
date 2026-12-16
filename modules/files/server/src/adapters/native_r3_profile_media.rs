@@ -12,26 +12,21 @@
 //! (`owner_statement` guards + statements, `COMMAND_RECEIPT` ledger) so the
 //! read and write routers share one per-Holding pool/store construction.
 
-use std::{
-    collections::BTreeMap,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
+use erpx_organization_server::public::organization_owner_write::{
+    COMMAND_RECEIPT, OwnerWriteActor, PROFILE_MEDIA_IMAGE_AVATAR, PROFILE_MEDIA_IMAGE_COVER,
+    PROFILE_MEDIA_REMOVE_AVATAR, PROFILE_MEDIA_REMOVE_COVER, PROFILE_MEDIA_UPDATE_AVATAR,
+    PROFILE_MEDIA_UPDATE_COVER, PROFILE_MEDIA_UPLOAD_AVATAR, PROFILE_MEDIA_UPLOAD_COVER,
+    PROFILE_MEDIA_VERSION, PROFILE_MEDIA_VERSION_ABSENT, PROFILE_MEDIA_VERSION_AVATAR,
+    PROFILE_MEDIA_VERSION_COVER, execute_owner_write, owner_statement,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
-};
-use erpx_organization_server::public::organization_owner_write::{
-    COMMAND_RECEIPT, PROFILE_MEDIA_IMAGE_AVATAR, PROFILE_MEDIA_IMAGE_COVER,
-    PROFILE_MEDIA_REMOVE_AVATAR, PROFILE_MEDIA_REMOVE_COVER, PROFILE_MEDIA_UPDATE_AVATAR,
-    PROFILE_MEDIA_UPDATE_COVER, PROFILE_MEDIA_UPLOAD_AVATAR, PROFILE_MEDIA_UPLOAD_COVER,
-    PROFILE_MEDIA_VERSION, PROFILE_MEDIA_VERSION_ABSENT, PROFILE_MEDIA_VERSION_AVATAR,
-    PROFILE_MEDIA_VERSION_COVER, OwnerWriteActor, execute_owner_write, owner_statement,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId};
 use serde_json::Value;
@@ -78,9 +73,9 @@ pub struct MediaBytes {
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn not_found() -> BusinessError {
@@ -288,6 +283,16 @@ pub trait ProfileMediaRowStore: Send + Sync {
 /// `put`/`remove` are the widened write ports (fail-closed defaults);
 /// `MinioProfileMediaFileStore` implements them.
 pub trait ProfileMediaFileStore: Send + Sync {
+    /// TS `ready` (`profileMediaFileOperations.ready`): resolve the holding
+    /// FileStore before mutations and again after a removal commit
+    /// (`readyStoredRemoval`). Native composition constructs the store
+    /// eagerly, so the default succeeds; a store that defers resolution
+    /// overrides and fails here, and the write flow propagates that error
+    /// exactly as TS propagates `files.ready()`.
+    fn ready<'a>(&'a self) -> MediaFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn get<'a>(&'a self, key: &'a str) -> MediaFuture<'a, Option<Vec<u8>>>;
 
     /// TS `store`: put-if-absent (`onlyIf.etagDoesNotMatch:"*"`). `Ok(true)`
@@ -326,7 +331,10 @@ pub async fn handle(
         .row(context, user_id, kind)
         .await?
         .ok_or_else(media_row_missing)?;
-    let key = row.key.filter(|key| !key.is_empty()).ok_or_else(media_row_missing)?;
+    let key = row
+        .key
+        .filter(|key| !key.is_empty())
+        .ok_or_else(media_row_missing)?;
     let media_type = row
         .media_type
         .filter(|value| valid_media_type(value))
@@ -339,8 +347,7 @@ pub async fn handle(
 
 /// The retained statement with `?` replaced by `$1`. `kind` is restricted to
 /// two owner constants above, never interpolated from caller input.
-pub const AVATAR_SQL: &str =
-    "SELECT avatar_key AS key, avatar_media_type AS media_type FROM member_profiles WHERE user_id=$1";
+pub const AVATAR_SQL: &str = "SELECT avatar_key AS key, avatar_media_type AS media_type FROM member_profiles WHERE user_id=$1";
 pub const COVER_SQL: &str =
     "SELECT cover_key AS key, cover_media_type AS media_type FROM member_profiles WHERE user_id=$1";
 
@@ -457,7 +464,12 @@ async fn exec_statement(
         .execute(&mut *connection)
         .await
         .map_err(|error| {
-            if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("23505") {
+            if error
+                .as_database_error()
+                .and_then(|db| db.code())
+                .as_deref()
+                == Some("23505")
+            {
                 PgTransactionError::Business(version_changed())
             } else {
                 error.into()
@@ -613,7 +625,10 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                         .map_err(|_| unavailable())?;
                     Ok(found.map(|row| MediaRow {
                         key: row.try_get::<Option<String>, _>("key").ok().flatten(),
-                        media_type: row.try_get::<Option<String>, _>("media_type").ok().flatten(),
+                        media_type: row
+                            .try_get::<Option<String>, _>("media_type")
+                            .ok()
+                            .flatten(),
                     }))
                 })
             })
@@ -726,10 +741,9 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                         &[Value::String(user.clone()), Value::from(version)],
                     )?;
                     let sql = positional(&statement);
-                    let row =
-                        sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&bound)?)
-                            .fetch_optional(&mut *connection)
-                            .await?;
+                    let row = sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&bound)?)
+                        .fetch_optional(&mut *connection)
+                        .await?;
                     Ok(row
                         .and_then(|found| found.try_get::<Option<String>, _>("key").ok())
                         .flatten())
@@ -771,14 +785,8 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                 let media_type = media_type.clone();
                 Box::pin(async move {
                     require_active(connection, &user, now).await?;
-                    if let Some(version) = read_receipt(
-                        connection,
-                        &key,
-                        "member.profile.media",
-                        &user,
-                        &hash,
-                    )
-                    .await?
+                    if let Some(version) =
+                        read_receipt(connection, &key, "member.profile.media", &user, &hash).await?
                     {
                         return Ok(version);
                     }
@@ -898,14 +906,12 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                         return Ok(prior);
                     }
                     let (guard_kind, statement_kind) = match kind {
-                        MediaKind::Avatar => (
-                            PROFILE_MEDIA_VERSION_AVATAR,
-                            PROFILE_MEDIA_REMOVE_AVATAR,
-                        ),
-                        MediaKind::Cover => (
-                            PROFILE_MEDIA_VERSION_COVER,
-                            PROFILE_MEDIA_REMOVE_COVER,
-                        ),
+                        MediaKind::Avatar => {
+                            (PROFILE_MEDIA_VERSION_AVATAR, PROFILE_MEDIA_REMOVE_AVATAR)
+                        }
+                        MediaKind::Cover => {
+                            (PROFILE_MEDIA_VERSION_COVER, PROFILE_MEDIA_REMOVE_COVER)
+                        }
                     };
                     let guard_values = vec![
                         Value::String(user.clone()),
@@ -981,13 +987,18 @@ fn error_response(error: BusinessError) -> Response {
 
 fn bytes_response(value: MediaBytes) -> Response {
     let mut response = (StatusCode::OK, value.bytes).into_response();
-    let media_type = HeaderValue::from_str(&value.media_type).unwrap_or_else(|_| {
-        HeaderValue::from_static("application/octet-stream")
-    });
+    let media_type = HeaderValue::from_str(&value.media_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     for (name, header_value) in [
         (header::CONTENT_TYPE, media_type),
-        (header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")),
-        (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ),
+        (
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ),
         (
             HeaderName::from_static("content-security-policy"),
             HeaderValue::from_static("default-src 'none'; sandbox"),
@@ -1083,7 +1094,11 @@ async fn media(
             .filter(|value| !value.is_empty())
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
         let Some((rows, files)) = state.targets.get(&(host.to_owned(), slug.clone())) else {
-            return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."));
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ));
         };
         let kind = MediaKind::parse(&kind).ok_or_else(not_found)?;
         let context = state.authority.context(host, &slug, &headers).await?;
@@ -1123,7 +1138,10 @@ mod tests {
             let seen = self.seen.clone();
             let value = format!(
                 "{}:{}:{}:{}",
-                context.company, context.holding_id, user_id, kind.as_str()
+                context.company,
+                context.holding_id,
+                user_id,
+                kind.as_str()
             );
             let row = self.row.clone();
             Box::pin(async move {
@@ -1186,7 +1204,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr, server)
     }
@@ -1227,10 +1246,20 @@ mod tests {
 
     #[tokio::test]
     async fn handle_requires_row_key_media_type_and_object() {
-        let store = Store { seen: Arc::new(Mutex::new(Vec::new())), row: Some(row()) };
-        let files = Files { objects: vec![("profile/avatar-1".into(), b"png-bytes".to_vec())] };
-        let context = ProfileMediaContext { company: "acme-co".into(), holding_id: "holding-1".into() };
-        let value = handle(&store, &files, &context, "user-1", MediaKind::Avatar).await.unwrap();
+        let store = Store {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            row: Some(row()),
+        };
+        let files = Files {
+            objects: vec![("profile/avatar-1".into(), b"png-bytes".to_vec())],
+        };
+        let context = ProfileMediaContext {
+            company: "acme-co".into(),
+            holding_id: "holding-1".into(),
+        };
+        let value = handle(&store, &files, &context, "user-1", MediaKind::Avatar)
+            .await
+            .unwrap();
         assert_eq!(value.bytes, b"png-bytes");
         assert_eq!(value.media_type, "image/png");
 
@@ -1242,9 +1271,20 @@ mod tests {
                 .code,
             "PROFILE_MEDIA_UNAVAILABLE"
         );
-        let no_row = Store { seen: Arc::new(Mutex::new(Vec::new())), row: None };
-        assert!(handle(&no_row, &files, &context, "user-1", MediaKind::Avatar).await.is_err());
-        assert!(handle(&store, &files, &context, "", MediaKind::Avatar).await.is_err());
+        let no_row = Store {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            row: None,
+        };
+        assert!(
+            handle(&no_row, &files, &context, "user-1", MediaKind::Avatar)
+                .await
+                .is_err()
+        );
+        assert!(
+            handle(&store, &files, &context, "", MediaKind::Avatar)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1254,11 +1294,8 @@ mod tests {
             vec![("profile/avatar-1".into(), b"png-bytes".to_vec())],
         ))
         .await;
-        let (status, head, body) = http(
-            addr,
-            get("acme.jesadakorn.com", "acme", "user-1", "avatar"),
-        )
-        .await;
+        let (status, head, body) =
+            http(addr, get("acme.jesadakorn.com", "acme", "user-1", "avatar")).await;
         server.abort();
         assert_eq!(status, 200);
         assert_eq!(body, "png-bytes");
@@ -1286,11 +1323,8 @@ mod tests {
             body,
             r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
         );
-        let (status, _, body) = http(
-            addr,
-            get("acme.jesadakorn.com", "acme", "user-1", "banner"),
-        )
-        .await;
+        let (status, _, body) =
+            http(addr, get("acme.jesadakorn.com", "acme", "user-1", "banner")).await;
         assert_eq!(status, 404);
         assert_eq!(
             body,
@@ -1320,8 +1354,8 @@ mod tests {
             vec![("profile/avatar-1".into(), b"png-bytes".to_vec())],
         ))
         .await;
-        let (status, _, body) = http(addr, get("acme.jesadakorn.com", "acme", "user-1", "avatar"))
-            .await;
+        let (status, _, body) =
+            http(addr, get("acme.jesadakorn.com", "acme", "user-1", "avatar")).await;
         server.abort();
         assert_eq!(status, 404);
         assert_eq!(
@@ -1334,31 +1368,44 @@ mod tests {
             vec![("profile/avatar-1".into(), b"png-bytes".to_vec())],
         ))
         .await;
-        let (status, head, body) = http(addr, get("acme.jesadakorn.com", "acme", "user-1", "cover"))
-            .await;
+        let (status, head, body) =
+            http(addr, get("acme.jesadakorn.com", "acme", "user-1", "cover")).await;
         server.abort();
         assert_eq!(status, 200);
         assert_eq!(body, "png-bytes");
-        assert!(head.to_ascii_lowercase().contains("content-type: image/png"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: image/png")
+        );
     }
 
     #[test]
     fn targets_must_be_exact_and_distinct() {
-        assert!(router(
-            vec![],
-            Arc::new(Authority),
-            Arc::new(Store { seen: Arc::new(Mutex::new(Vec::new())), row: None }),
-            Arc::new(Files { objects: vec![] }),
-        )
-        .is_err());
+        assert!(
+            router(
+                vec![],
+                Arc::new(Authority),
+                Arc::new(Store {
+                    seen: Arc::new(Mutex::new(Vec::new())),
+                    row: None
+                }),
+                Arc::new(Files { objects: vec![] }),
+            )
+            .is_err()
+        );
         let mut bad = target();
         bad.holding_slug = "ACME".into();
-        assert!(router(
-            vec![bad],
-            Arc::new(Authority),
-            Arc::new(Store { seen: Arc::new(Mutex::new(Vec::new())), row: None }),
-            Arc::new(Files { objects: vec![] }),
-        )
-        .is_err());
+        assert!(
+            router(
+                vec![bad],
+                Arc::new(Authority),
+                Arc::new(Store {
+                    seen: Arc::new(Mutex::new(Vec::new())),
+                    row: None
+                }),
+                Arc::new(Files { objects: vec![] }),
+            )
+            .is_err()
+        );
     }
 }

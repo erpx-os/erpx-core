@@ -174,21 +174,12 @@ pub fn upload_preflight(
 /// What the generic upload executes for one reservation, after the
 /// project and starter gates. `CompatibilityBind` is planned (the legacy
 /// mapping is `bind_immediately`); [`require_stage1_plan`] still refuses
-/// it for callers that cannot execute the bind. `Direct` is the
-/// server-side direct completion (POS product images): planned only by
-/// [`plan_direct_upload`], never by the bare-route planner, and still
-/// refused by [`require_stage1_plan`].
+/// it for callers that cannot execute the bind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GenericUploadPlan {
     NonCompatibility,
     CompatibilityStage { policy: LegacyAttachmentPolicy },
     CompatibilityBind { policy: LegacyAttachmentPolicy },
-    /// Server-side direct completion only (D1-i): composition callers
-    /// that already own the reservation in their unit, mirroring TS
-    /// `completeAttachmentUploadInternal` direct callers which have no
-    /// legacy-mapping gate (service.ts complete path; POS passes
-    /// `compatibilityAdapter:true`, pos-images.ts:161).
-    Direct,
 }
 
 /// Plan one starter-owner upload. Project targets keep the retained 503
@@ -260,34 +251,12 @@ pub fn plan_generic_upload(
     })
 }
 
-/// Plan a server-side direct completion (D1-i): composition callers that
-/// already own the reservation inside their unit (POS product images,
-/// TS `completeAttachmentUpload` with `compatibilityAdapter:true` from
-/// `pos-images.ts:161`) bypass the bare-route legacy-mapping gate. The
-/// only retained direct-caller target gate is `requireGenericFileTarget`
-/// (TS service.ts:29-31): project owners stay on the native project
-/// file service. Starter ownership and legacy context are deliberately
-/// NOT rechecked here — the bare route keeps `plan_generic_upload`
-/// unchanged, so this plan can never be reached from `PUT content`.
-pub fn plan_direct_upload(
-    reservation: &GenericUploadReservation<'_>,
-) -> Result<GenericUploadPlan, BusinessError> {
-    if reservation.owner_type == "project" {
-        return Err(unavailable(
-            "NATIVE_PROJECT_FILES_REQUIRED",
-            "Project files are served by the native project file service.",
-        ));
-    }
-    Ok(GenericUploadPlan::Direct)
-}
-
-/// Refuse every plan member Stage 1 does not execute (compatibility bind
-/// or direct server-side plans).
+/// Refuse every plan member Stage 1 does not execute (compatibility bind).
+/// Composition execution calls this before any write so no half-bound
+/// source can appear.
 pub fn require_stage1_plan(plan: GenericUploadPlan) -> Result<GenericUploadPlan, BusinessError> {
     match plan {
-        GenericUploadPlan::CompatibilityBind { .. } | GenericUploadPlan::Direct => {
-            Err(upload_stage_pending())
-        }
+        GenericUploadPlan::CompatibilityBind { .. } => Err(upload_stage_pending()),
         other => Ok(other),
     }
 }
@@ -725,40 +694,6 @@ mod tests {
         let mut project = reservation();
         project.owner_type = "project";
         let error = plan_generic_upload(&project).unwrap_err();
-        assert_eq!(error.code, "NATIVE_PROJECT_FILES_REQUIRED");
-        assert_eq!(error.kind, FailureKind::Unavailable);
-    }
-
-    #[test]
-    fn direct_plan_bypasses_legacy_gate_for_server_side_callers() {
-        // POS-shaped reservation (product/record/product_image, compat,
-        // dynamic pos-image-* ref): the bare plan keeps the 409 legacy
-        // gate (no ("product","product_image") legacy row exists)...
-        let mut pos = reservation();
-        pos.owner_type = "product";
-        pos.purpose = "product_image";
-        pos.purpose_key = "product_image";
-        pos.component_kind = "record";
-        pos.component_ref = Some("pos-image-abc123");
-        pos.compatibility_adapter = true;
-        assert_eq!(
-            plan_generic_upload(&pos).unwrap_err().code,
-            "ATTACHMENT_COMPATIBILITY_CONTEXT_CHANGED"
-        );
-        // ...while the direct server-side plan admits the same facts.
-        assert_eq!(plan_direct_upload(&pos), Ok(GenericUploadPlan::Direct));
-        // Stage-1 (bare-route) execution still refuses Direct.
-        assert_eq!(
-            require_stage1_plan(GenericUploadPlan::Direct)
-                .unwrap_err()
-                .code,
-            "ATTACHMENT_UPLOAD_UNAVAILABLE"
-        );
-        // Project stays refused on the direct path too (TS
-        // requireGenericFileTarget, service.ts:29-31).
-        let mut project = pos;
-        project.owner_type = "project";
-        let error = plan_direct_upload(&project).unwrap_err();
         assert_eq!(error.code, "NATIVE_PROJECT_FILES_REQUIRED");
         assert_eq!(error.kind, FailureKind::Unavailable);
     }

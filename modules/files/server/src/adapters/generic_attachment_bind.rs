@@ -752,7 +752,10 @@ mod tests {
         key: &str,
         expected: i64,
     ) -> Result<GenericBindResult, Error> {
-        call_compat(c, authorize, versions, finance, set_id, key, expected, false).await
+        call_compat(
+            c, authorize, versions, finance, set_id, key, expected, false,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

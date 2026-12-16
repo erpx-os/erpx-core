@@ -16,12 +16,8 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
 
-use super::application::{
-    PersonnelEvidenceRead, PersonnelEvidenceRequest, WorkEvidenceRead,
-};
-use super::domain::{
-    PersonnelEvidenceKind, WorkEvidenceKind, parse_read_only, valid_id,
-};
+use super::application::{PersonnelEvidenceRead, PersonnelEvidenceRequest, WorkEvidenceRead};
+use super::domain::{PersonnelEvidenceKind, WorkEvidenceKind, parse_read_only, valid_id};
 use super::postgres::{PgPersonnelEvidenceRead, PgWorkEvidenceRead};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
@@ -161,10 +157,7 @@ fn build_state(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    reader,
-                )
+                .insert((target.host.clone(), target.holding_slug.clone()), reader)
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -213,12 +206,12 @@ pub fn router_with_pool(
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    Ok(router_from_state(build_state(
-        targets.into_iter().map(|(target, pool)| {
+    Ok(router_from_state(build_state(targets.into_iter().map(
+        |(target, pool)| {
             let reader: Arc<dyn WorkEvidenceRead> = Arc::new(PgWorkEvidenceRead::new(pool));
             (target, reader)
-        }),
-    )?))
+        },
+    ))?))
 }
 
 fn build_personnel_state(
@@ -229,10 +222,7 @@ fn build_personnel_state(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    reader,
-                )
+                .insert((target.host.clone(), target.holding_slug.clone()), reader)
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -370,8 +360,8 @@ async fn read(
             .ok_or_else(invalid)?;
         let raw_kind = query_value(&request, "kind").ok_or_else(invalid)?;
         let kind = WorkEvidenceKind::parse(&raw_kind).ok_or_else(invalid)?;
-        let read_only = parse_read_only(unique_header(request.headers(), READ_ONLY)?)
-            .map_err(|_| invalid())?;
+        let read_only =
+            parse_read_only(unique_header(request.headers(), READ_ONLY)?).map_err(|_| invalid())?;
         let response = reader.read(company, record, kind, read_only).await?;
         let body = serde_json::to_value(response).map_err(|_| unavailable())?;
         Ok::<_, BusinessError>(body)
@@ -385,10 +375,8 @@ async fn read(
 
 #[cfg(test)]
 mod tests {
+    use super::super::domain::{PersonnelEvidenceResponse, WorkEvidenceResponse, WorkEvidenceRow};
     use super::*;
-    use super::super::domain::{
-        PersonnelEvidenceResponse, WorkEvidenceResponse, WorkEvidenceRow,
-    };
     use erpx_platform_runtime_server::public::http_support::serve;
     use std::future::Future;
     use std::pin::Pin;
@@ -414,12 +402,10 @@ mod tests {
             let company = company.to_owned();
             let record = record.to_owned();
             Box::pin(async move {
-                calls.lock().unwrap().push((
-                    company,
-                    record,
-                    kind.as_str().to_owned(),
-                    read_only,
-                ));
+                calls
+                    .lock()
+                    .unwrap()
+                    .push((company, record, kind.as_str().to_owned(), read_only));
                 Ok(WorkEvidenceResponse {
                     kind: kind.as_str().to_owned(),
                     rows,
@@ -473,12 +459,13 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
-    async fn serve_probe(
-        reader: Arc<Probe>,
-    ) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve_probe(reader: Arc<Probe>) -> (u16, tokio::task::JoinHandle<()>) {
         let router = router(reader, vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -488,7 +475,13 @@ mod tests {
         (addr.port(), server)
     }
 
-    fn request(host: &str, company: &str, record: &str, kind: &str, read_only: Option<&str>) -> String {
+    fn request(
+        host: &str,
+        company: &str,
+        record: &str,
+        kind: &str,
+        read_only: Option<&str>,
+    ) -> String {
         let flag = read_only
             .map(|value| format!("x-erpx-files-read-only: {value}\r\n"))
             .unwrap_or_default();
@@ -520,7 +513,13 @@ mod tests {
         let (port, server) = serve_probe(reader.clone()).await;
         let (status, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            request("acme.example.test", "company-1", "leave-1", "sets", Some("true")),
+            request(
+                "acme.example.test",
+                "company-1",
+                "leave-1",
+                "sets",
+                Some("true"),
+            ),
         )
         .await;
         server.abort();
@@ -531,7 +530,12 @@ mod tests {
         assert_eq!(body["rows"][0]["bytes"], 4096);
         assert_eq!(
             *reader.calls.lock().unwrap(),
-            vec![("company-1".to_owned(), "leave-1".to_owned(), "sets".to_owned(), true)]
+            vec![(
+                "company-1".to_owned(),
+                "leave-1".to_owned(),
+                "sets".to_owned(),
+                true
+            )]
         );
     }
 
@@ -547,10 +551,7 @@ mod tests {
         server.abort();
         assert_eq!(status, 200);
         assert_eq!(body["kind"], "legacy");
-        assert_eq!(
-            reader.calls.lock().unwrap()[0].2,
-            "legacy"
-        );
+        assert_eq!(reader.calls.lock().unwrap()[0].2, "legacy");
     }
 
     #[tokio::test]
@@ -558,7 +559,13 @@ mod tests {
         let (port, server) = serve_probe(probe()).await;
         let (status, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            request("attacker.example.test", "company-1", "leave-1", "sets", None),
+            request(
+                "attacker.example.test",
+                "company-1",
+                "leave-1",
+                "sets",
+                None,
+            ),
         )
         .await;
         server.abort();
@@ -574,7 +581,13 @@ mod tests {
         for raw in [
             request("acme.example.test", "bad company!", "leave-1", "sets", None),
             request("acme.example.test", "company-1", "leave-1", "drop", None),
-            request("acme.example.test", "company-1", "leave-1", "sets", Some("1")),
+            request(
+                "acme.example.test",
+                "company-1",
+                "leave-1",
+                "sets",
+                Some("1"),
+            ),
         ] {
             let (status, body) = http(addr, raw).await;
             assert_eq!(status, 422);
@@ -593,10 +606,7 @@ mod tests {
         let acme = probe_with_id("acme-row");
         let northstar = probe_with_id("northstar-row");
         let state = build_state(vec![
-            (
-                target(),
-                acme.clone() as Arc<dyn WorkEvidenceRead>,
-            ),
+            (target(), acme.clone() as Arc<dyn WorkEvidenceRead>),
             (
                 WorkEvidenceTarget {
                     host: "northstar.example.test".into(),
@@ -615,7 +625,10 @@ mod tests {
             .targets
             .get(&("northstar.example.test".into(), "northstar".into()))
             .unwrap();
-        assert!(!Arc::ptr_eq(a, b), "each holding must own a distinct reader");
+        assert!(
+            !Arc::ptr_eq(a, b),
+            "each holding must own a distinct reader"
+        );
 
         let router = router_from_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -631,7 +644,13 @@ mod tests {
         .await;
         let (status_b, body_b) = http(
             addr,
-            request_at("northstar", "northstar.example.test", "company-2", "leave-2", "sets"),
+            request_at(
+                "northstar",
+                "northstar.example.test",
+                "company-2",
+                "leave-2",
+                "sets",
+            ),
         )
         .await;
         server.abort();
@@ -652,11 +671,16 @@ mod tests {
         assert!(router(reader.clone(), vec![target()]).is_ok());
         assert!(router(reader.clone(), vec![target(), target()]).is_err());
         assert!(router(reader.clone(), vec![]).is_err());
-        assert!(router(
-            reader,
-            vec![WorkEvidenceTarget { host: "a".into(), holding_slug: "BAD".into() }]
-        )
-        .is_err());
+        assert!(
+            router(
+                reader,
+                vec![WorkEvidenceTarget {
+                    host: "a".into(),
+                    holding_slug: "BAD".into()
+                }]
+            )
+            .is_err()
+        );
     }
 
     #[derive(Clone)]
@@ -669,15 +693,18 @@ mod tests {
             &'a self,
             request: PersonnelEvidenceRequest<'a>,
             kind: PersonnelEvidenceKind,
-        ) -> Pin<Box<dyn Future<Output = Result<PersonnelEvidenceResponse, BusinessError>> + Send + 'a>>
-        {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<PersonnelEvidenceResponse, BusinessError>> + Send + 'a>,
+        > {
             let seen = self.seen.clone();
             let company = request.company.to_owned();
             let assessment = request.assessment.to_owned();
             let source = request.source.to_owned();
             let record = request.record.to_owned();
             Box::pin(async move {
-                seen.lock().unwrap().push((company, assessment, source, record));
+                seen.lock()
+                    .unwrap()
+                    .push((company, assessment, source, record));
                 Ok(PersonnelEvidenceResponse {
                     kind: kind.as_str().to_owned(),
                     rows: vec![serde_json::json!({"id": "row-1", "filename": "file.pdf"})],
@@ -712,9 +739,15 @@ mod tests {
              {source_header}\
              {record_header}\r\n",
             company_header = header("x-erpx-context-company", company),
-            assessment_header = assessment.map(|v| header("x-erpx-context-assessment", v)).unwrap_or_default(),
-            source_header = source.map(|v| header("x-erpx-context-source", v)).unwrap_or_default(),
-            record_header = record.map(|v| header("x-erpx-context-record", v)).unwrap_or_default(),
+            assessment_header = assessment
+                .map(|v| header("x-erpx-context-assessment", v))
+                .unwrap_or_default(),
+            source_header = source
+                .map(|v| header("x-erpx-context-source", v))
+                .unwrap_or_default(),
+            record_header = record
+                .map(|v| header("x-erpx-context-record", v))
+                .unwrap_or_default(),
         )
     }
 
@@ -731,17 +764,38 @@ mod tests {
 
         let (status_a, body_a) = http(
             addr,
-            personnel_request("acme.example.test", "company-1", "evaluation-files", Some("assessment-1"), None, None),
+            personnel_request(
+                "acme.example.test",
+                "company-1",
+                "evaluation-files",
+                Some("assessment-1"),
+                None,
+                None,
+            ),
         )
         .await;
         let (status_l, body_l) = http(
             addr,
-            personnel_request("acme.example.test", "company-1", "evaluation-link", Some("assessment-1"), Some("source-1"), None),
+            personnel_request(
+                "acme.example.test",
+                "company-1",
+                "evaluation-link",
+                Some("assessment-1"),
+                Some("source-1"),
+                None,
+            ),
         )
         .await;
         let (status_e, body_e) = http(
             addr,
-            personnel_request("acme.example.test", "company-1", "employee-request-attachments", None, None, Some("request-1")),
+            personnel_request(
+                "acme.example.test",
+                "company-1",
+                "employee-request-attachments",
+                None,
+                None,
+                Some("request-1"),
+            ),
         )
         .await;
         server.abort();
@@ -756,9 +810,24 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             vec![
-                ("company-1".to_owned(), "assessment-1".to_owned(), "".to_owned(), "".to_owned()),
-                ("company-1".to_owned(), "assessment-1".to_owned(), "source-1".to_owned(), "".to_owned()),
-                ("company-1".to_owned(), "".to_owned(), "".to_owned(), "request-1".to_owned()),
+                (
+                    "company-1".to_owned(),
+                    "assessment-1".to_owned(),
+                    "".to_owned(),
+                    "".to_owned()
+                ),
+                (
+                    "company-1".to_owned(),
+                    "assessment-1".to_owned(),
+                    "source-1".to_owned(),
+                    "".to_owned()
+                ),
+                (
+                    "company-1".to_owned(),
+                    "".to_owned(),
+                    "".to_owned(),
+                    "request-1".to_owned()
+                ),
             ]
         );
     }
@@ -774,10 +843,50 @@ mod tests {
             let _ = serve(listener, router).await;
         });
         for (expected, raw) in [
-            (404, personnel_request("attacker.example.test", "company-1", "evaluation-files", Some("assessment-1"), None, None)),
-            (422, personnel_request("acme.example.test", "company-1", "drop", Some("assessment-1"), None, None)),
-            (422, personnel_request("acme.example.test", "company-1", "evaluation-files", None, None, None)),
-            (422, personnel_request("acme.example.test", "company-1", "employee-request-attachments", None, None, None)),
+            (
+                404,
+                personnel_request(
+                    "attacker.example.test",
+                    "company-1",
+                    "evaluation-files",
+                    Some("assessment-1"),
+                    None,
+                    None,
+                ),
+            ),
+            (
+                422,
+                personnel_request(
+                    "acme.example.test",
+                    "company-1",
+                    "drop",
+                    Some("assessment-1"),
+                    None,
+                    None,
+                ),
+            ),
+            (
+                422,
+                personnel_request(
+                    "acme.example.test",
+                    "company-1",
+                    "evaluation-files",
+                    None,
+                    None,
+                    None,
+                ),
+            ),
+            (
+                422,
+                personnel_request(
+                    "acme.example.test",
+                    "company-1",
+                    "employee-request-attachments",
+                    None,
+                    None,
+                    None,
+                ),
+            ),
         ] {
             let (status, body) = http(addr, raw).await;
             assert_eq!(status, expected);

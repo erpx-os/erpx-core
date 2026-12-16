@@ -11,9 +11,7 @@ mod domain;
 mod http;
 mod postgres;
 
-pub use application::{
-    CommercialUsageRead, TaxSignatureRead, UsageReadFuture, handle, handle_tax,
-};
+pub use application::{CommercialUsageRead, TaxSignatureRead, UsageReadFuture, handle, handle_tax};
 pub use domain::{
     EarliestFacts, KIND_EARLIEST_ORIGINAL, KIND_RECONCILIATION, KIND_STORED_ORIGINALS,
     KIND_UNRECONCILED_ORIGINALS, ReconciliationFacts, StorageRow, TAX_METADATA, TAX_WORKSPACE,

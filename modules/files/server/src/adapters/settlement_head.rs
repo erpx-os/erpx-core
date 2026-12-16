@@ -9,8 +9,7 @@
 //! in TypeScript.
 
 /// Native-owned SQL contract for the three settlement/projection heads.
-pub const SETTLEMENT_HEAD_SOURCES_JSON: &str =
-    include_str!("settlement-head-sources.json");
+pub const SETTLEMENT_HEAD_SOURCES_JSON: &str = include_str!("settlement-head-sources.json");
 
 #[derive(serde::Deserialize)]
 struct SettlementHeadSources {
@@ -104,7 +103,11 @@ mod tests {
     fn native_port_reexports_the_three_frozen_heads() {
         let port = include_str!("../public/settlement_head.rs");
         assert!(port.contains("pub use crate::adapters::settlement_head::"));
-        for symbol in ["attachment_exists", "messaging_settlement", "package_file_link_target"] {
+        for symbol in [
+            "attachment_exists",
+            "messaging_settlement",
+            "package_file_link_target",
+        ] {
             assert!(port.contains(symbol));
         }
     }

@@ -21,12 +21,10 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Syst
 
 use erpx_platform_runtime_server::public::{
     http_support::{
-        body::to_bytes, header, routing::post, HeaderMap, HeaderName, IntoResponse, Json, Path,
-        Request, Response, Router, State, StatusCode,
+        HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State,
+        StatusCode, body::to_bytes, header, routing::post,
     },
-    postgres::{
-        DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
-    },
+    postgres::{DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions},
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
@@ -188,7 +186,8 @@ fn has_prefixed_id(label: &[u8], suffixes: &[&str]) -> bool {
                 continue;
             }
             let before = start.checked_sub(1).map(|i| label[i]);
-            let allowed_before = before.is_none_or(|b| matches!(b, b'/' | b'\\' | b'.' | b'_' | b'-'));
+            let allowed_before =
+                before.is_none_or(|b| matches!(b, b'/' | b'\\' | b'.' | b'_' | b'-'));
             let after = label.get(start + needle.len()).copied();
             if allowed_before && after.is_none_or(|b| !ascii_lower(b)) {
                 return true;
@@ -205,7 +204,9 @@ fn has_env(label: &[u8]) -> bool {
     }
     for start in 0..=label.len() - needle.len() {
         if &label[start..start + needle.len()] == needle
-            && label.get(start + needle.len()).is_none_or(|b| !ascii_alnum(*b))
+            && label
+                .get(start + needle.len())
+                .is_none_or(|b| !ascii_alnum(*b))
         {
             return true;
         }
@@ -223,7 +224,9 @@ fn has_extension(label: &[u8], extensions: &[&str]) -> bool {
         }
         for start in 0..=label.len() - needle.len() {
             if &label[start..start + needle.len()] == needle
-                && label.get(start + needle.len()).is_none_or(|b| !ascii_alnum(*b))
+                && label
+                    .get(start + needle.len())
+                    .is_none_or(|b| !ascii_alnum(*b))
             {
                 return true;
             }
@@ -250,7 +253,9 @@ pub fn sensitive_evidence(filename: &str, caption: Option<&str>) -> bool {
         || has_joined(bytes, "db", &["dump", "export", "backup"])
         || has_extension(
             bytes,
-            &["pem", "key", "p12", "pfx", "sql", "dump", "bak", "sqlite", "sqlite3", "db"],
+            &[
+                "pem", "key", "p12", "pfx", "sql", "dump", "bak", "sqlite", "sqlite3", "db",
+            ],
         )
 }
 
@@ -413,7 +418,10 @@ pub fn details_json(note: &str, links: &[EvidenceLink<'_>]) -> String {
         if index > 0 {
             manifest.push(',');
         }
-        let source = link.source_id.map(escaped).unwrap_or_else(|| "null".to_owned());
+        let source = link
+            .source_id
+            .map(escaped)
+            .unwrap_or_else(|| "null".to_owned());
         let checksum = link
             .checksum_sha256
             .map(escaped)
@@ -438,7 +446,8 @@ pub fn details_json(note: &str, links: &[EvidenceLink<'_>]) -> String {
 // application: ports, no SQL
 // ---------------------------------------------------------------------------
 
-pub type AttestationFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type AttestationFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Selected work context, resolved by composition from the request's normal
 /// sign-in flow and current assignment. No request value mints this identity.
@@ -936,9 +945,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     }
     first
         .map(|value| {
-            value
-                .to_str()
-                .map_err(|_| BusinessError::invalid("VALIDATION_FAILED", "Invalid command request."))
+            value.to_str().map_err(|_| {
+                BusinessError::invalid("VALIDATION_FAILED", "Invalid command request.")
+            })
         })
         .transpose()
 }
@@ -1042,7 +1051,10 @@ async fn attest(
             .await
             .map_err(|_| BusinessError::invalid("VALIDATION_FAILED", "Invalid command request."))?;
         let body: AttestationBody = serde_json::from_slice(&bytes).map_err(|_| {
-            BusinessError::invalid("VALIDATION_FAILED", "Confirm the sanitized-evidence review.")
+            BusinessError::invalid(
+                "VALIDATION_FAILED",
+                "Confirm the sanitized-evidence review.",
+            )
         })?;
         if !body.confirmed {
             return Err(BusinessError::invalid(
@@ -1097,7 +1109,10 @@ mod tests {
 
     #[test]
     fn note_trims_and_counts_utf16_units() {
-        assert_eq!(normalize_note("  review complete  ").expect("note"), "review complete");
+        assert_eq!(
+            normalize_note("  review complete  ").expect("note"),
+            "review complete"
+        );
         assert!(normalize_note("          ").is_err());
         let too_long = format!("{}😀", "a".repeat(999));
         assert!(normalize_note(&too_long).is_err());
@@ -1137,7 +1152,10 @@ mod tests {
         ] {
             assert!(sensitive_evidence(filename, None), "{filename}");
         }
-        assert!(!sensitive_evidence("sanitized-review-artifact.pdf", Some("redacted review")));
+        assert!(!sensitive_evidence(
+            "sanitized-review-artifact.pdf",
+            Some("redacted review")
+        ));
     }
 
     #[test]
@@ -1151,58 +1169,158 @@ mod tests {
 
     #[test]
     fn preflight_matches_ts_eager_order_and_codes() {
-        let project =
-            preflight_attestation("project", "project_document", "record", "short").expect_err("project");
+        let project = preflight_attestation("project", "project_document", "record", "short")
+            .expect_err("project");
         assert_eq!(project.code, "NATIVE_PROJECT_FILES_REQUIRED");
         assert_eq!(project.kind, FailureKind::Unavailable);
-        let inapplicable =
-            preflight_attestation("other", "other_purpose", "record", "short").expect_err("inapplicable");
+        let inapplicable = preflight_attestation("other", "other_purpose", "record", "short")
+            .expect_err("inapplicable");
         assert_eq!(inapplicable.code, "ATTACHMENT_ATTESTATION_NOT_APPLICABLE");
         let note = preflight_attestation(TARGET, "sanitized_review_evidence", "record", "short")
             .expect_err("note");
         assert_eq!(note.code, "ATTACHMENT_ATTESTATION_NOTE");
         assert_eq!(note.kind, FailureKind::InvalidInput);
         // Policy lookup runs after the note check (TS service order).
-        let policy = preflight_attestation(TARGET, "wrong_purpose", "record", "reviewed all artifacts")
-            .expect_err("policy");
+        let policy =
+            preflight_attestation(TARGET, "wrong_purpose", "record", "reviewed all artifacts")
+                .expect_err("policy");
         assert_eq!(policy.code, "ATTACHMENT_POLICY_UNKNOWN");
         assert_eq!(policy.kind, FailureKind::InvalidInput);
         let note_first = preflight_attestation(TARGET, "wrong_purpose", "record", "short")
             .expect_err("note before policy");
         assert_eq!(note_first.code, "ATTACHMENT_ATTESTATION_NOTE");
-        assert!(preflight_attestation(TARGET, "sanitized_review_evidence", "record", "reviewed all artifacts").is_ok());
+        assert!(
+            preflight_attestation(
+                TARGET,
+                "sanitized_review_evidence",
+                "record",
+                "reviewed all artifacts"
+            )
+            .is_ok()
+        );
         for (target, purpose) in [
             ("iam_migration", "migration_evidence"),
             ("company_release_acceptance", "sanitized_release_evidence"),
-            ("people_provision_operation", "sanitized_provisioning_evidence"),
+            (
+                "people_provision_operation",
+                "sanitized_provisioning_evidence",
+            ),
             ("company_provisioning", "sanitized_provisioning_evidence"),
         ] {
-            assert!(preflight_attestation(target, purpose, "record", "reviewed all artifacts").is_ok(), "{target}");
+            assert!(
+                preflight_attestation(target, purpose, "record", "reviewed all artifacts").is_ok(),
+                "{target}"
+            );
         }
     }
 
     #[test]
     fn attestation_decision_enforces_scan_and_idempotency_rules() {
         let clean = vec![link("link-1", Some("available"), "review.pdf")];
-        assert!(prepare_attestation("other", true, "reviewed all artifacts", "draft", &clean, None).is_err());
-        assert!(prepare_attestation(TARGET, false, "reviewed all artifacts", "draft", &clean, None).is_err());
+        assert!(
+            prepare_attestation(
+                "other",
+                true,
+                "reviewed all artifacts",
+                "draft",
+                &clean,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_attestation(
+                TARGET,
+                false,
+                "reviewed all artifacts",
+                "draft",
+                &clean,
+                None
+            )
+            .is_err()
+        );
         assert!(prepare_attestation(TARGET, true, "short", "draft", &clean, None).is_err());
-        assert!(prepare_attestation(TARGET, true, "reviewed all artifacts", "bound", &clean, None).is_err());
-        assert!(prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &[], None).is_err());
-        assert!(prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &[link("l", Some("scanning"), "review.pdf")], None).is_err());
-        assert!(prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &[link("l", Some("available"), "id_rsa")], None).is_err());
+        assert!(
+            prepare_attestation(
+                TARGET,
+                true,
+                "reviewed all artifacts",
+                "bound",
+                &clean,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &[], None)
+                .is_err()
+        );
+        assert!(
+            prepare_attestation(
+                TARGET,
+                true,
+                "reviewed all artifacts",
+                "draft",
+                &[link("l", Some("scanning"), "review.pdf")],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_attestation(
+                TARGET,
+                true,
+                "reviewed all artifacts",
+                "draft",
+                &[link("l", Some("available"), "id_rsa")],
+                None
+            )
+            .is_err()
+        );
         assert_eq!(
-            prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &clean, None).expect("decision"),
+            prepare_attestation(
+                TARGET,
+                true,
+                "reviewed all artifacts",
+                "draft",
+                &clean,
+                None
+            )
+            .expect("decision"),
             AttestationDecision::Apply
         );
         let details = details_json("reviewed all artifacts", &clean);
-        let prior = PriorAttestation { set_id: "set-1", details_json: &details };
+        let prior = PriorAttestation {
+            set_id: "set-1",
+            details_json: &details,
+        };
         assert_eq!(
-            prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &clean, Some(&prior)).expect("replay"),
+            prepare_attestation(
+                TARGET,
+                true,
+                "reviewed all artifacts",
+                "draft",
+                &clean,
+                Some(&prior)
+            )
+            .expect("replay"),
             AttestationDecision::Replay
         );
-        let other = PriorAttestation { set_id: "set-2", details_json: &details };
-        assert!(prepare_attestation(TARGET, true, "reviewed all artifacts", "draft", &clean, Some(&other)).is_err());
+        let other = PriorAttestation {
+            set_id: "set-2",
+            details_json: &details,
+        };
+        assert!(
+            prepare_attestation(
+                TARGET,
+                true,
+                "reviewed all artifacts",
+                "draft",
+                &clean,
+                Some(&other)
+            )
+            .is_err()
+        );
     }
 
     struct Probe {
@@ -1233,7 +1351,10 @@ mod tests {
             command: AttestationCommand<'a>,
         ) -> AttestationFuture<'a, serde_json::Value> {
             Box::pin(async move {
-                self.commands.lock().expect("mutex").push(command.set_id.to_owned());
+                self.commands
+                    .lock()
+                    .expect("mutex")
+                    .push(command.set_id.to_owned());
                 Ok(serde_json::json!({
                     "id": command.set_id,
                     "state": if self.replay { "bound" } else { "draft" },
@@ -1254,16 +1375,30 @@ mod tests {
         let context: Arc<dyn AttestationContext> = probe.clone();
         let executor: Arc<dyn AttestationExecutor> = probe;
         let router = router(executor, context, vec![target()]).expect("router");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
         let port = listener.local_addr().expect("addr").port();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (port, server)
     }
-    fn request(host: &str, slug: &str, set: &str, origin: Option<&str>, key: Option<&str>, body: &str) -> String {
-        let origin = origin.map(|value| format!("Origin: {value}\r\n")).unwrap_or_default();
-        let key = key.map(|value| format!("Idempotency-Key: {value}\r\n")).unwrap_or_default();
+    fn request(
+        host: &str,
+        slug: &str,
+        set: &str,
+        origin: Option<&str>,
+        key: Option<&str>,
+        body: &str,
+    ) -> String {
+        let origin = origin
+            .map(|value| format!("Origin: {value}\r\n"))
+            .unwrap_or_default();
+        let key = key
+            .map(|value| format!("Idempotency-Key: {value}\r\n"))
+            .unwrap_or_default();
         format!(
             "POST /api/v1/holdings/{slug}/attachment-sets/{set}/sanitization-attestation HTTP/1.1\r\n\
              Host: {host}\r\nContent-Type: application/json\r\n{origin}{key}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1277,43 +1412,136 @@ mod tests {
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.expect("read");
         let text = String::from_utf8_lossy(&bytes);
-        let status = text.lines().next()
+        let status = text
+            .lines()
+            .next()
             .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|value| value.parse().ok()).expect("status");
+            .and_then(|value| value.parse().ok())
+            .expect("status");
         let (head, body) = text.split_once("\r\n\r\n").unwrap_or(("", ""));
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null), head.to_owned())
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+            head.to_owned(),
+        )
     }
 
     #[tokio::test]
     async fn serves_exact_data_envelope_and_json_content_type() {
-        let probe = Arc::new(Probe { commands: Mutex::new(Vec::new()), replay: false });
+        let probe = Arc::new(Probe {
+            commands: Mutex::new(Vec::new()),
+            replay: false,
+        });
         let (port, server) = serve(probe.clone()).await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let (status, body, head) = http(addr, request(
-            "acme.example.test", "acme", "set-1", Some("https://acme.example.test"),
-            Some("key_2026-11-28:01"), "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}",
-        )).await;
+        let (status, body, head) = http(
+            addr,
+            request(
+                "acme.example.test",
+                "acme",
+                "set-1",
+                Some("https://acme.example.test"),
+                Some("key_2026-11-28:01"),
+                "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}",
+            ),
+        )
+        .await;
         server.abort();
         assert_eq!(status, 200);
         assert_eq!(body["data"]["id"], "set-1");
         assert_eq!(body["data"]["sanitizationAttested"], true);
         assert!(body.get("context").is_none());
-        assert!(head.to_ascii_lowercase().contains("content-type: application/json"));
-        assert_eq!(*probe.commands.lock().expect("mutex"), vec!["set-1".to_owned()]);
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: application/json")
+        );
+        assert_eq!(
+            *probe.commands.lock().expect("mutex"),
+            vec!["set-1".to_owned()]
+        );
     }
 
     #[tokio::test]
     async fn fails_closed_on_origin_key_validation_and_target() {
-        let probe = Arc::new(Probe { commands: Mutex::new(Vec::new()), replay: false });
+        let probe = Arc::new(Probe {
+            commands: Mutex::new(Vec::new()),
+            replay: false,
+        });
         let (port, server) = serve(probe.clone()).await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let cases = [
-            (request("acme.example.test", "acme", "set-1", Some("https://evil.test"), Some("key_2026-11-28:01"), "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}"), 403, "ORIGIN_FORBIDDEN"),
-            (request("acme.example.test", "acme", "set-1", None, None, "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}"), 422, "COMMAND_KEY_REQUIRED"),
-            (request("acme.example.test", "acme", "set-1", None, Some("key_2026-11-28:01"), "{\"confirmed\":false,\"note\":\"reviewed all artifacts\"}"), 422, "VALIDATION_FAILED"),
-            (request("acme.example.test", "acme", "set-1", None, Some("key_2026-11-28:01"), "{\"confirmed\":true,\"note\":\"short\"}"), 422, "VALIDATION_FAILED"),
-            (request("evil.example.test", "acme", "set-1", None, Some("key_2026-11-28:01"), "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}"), 404, "NOT_FOUND"),
-            (request("acme.example.test", "acme", "bad%5Cset", None, Some("key_2026-11-28:01"), "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}"), 404, "ATTACHMENT_SET_NOT_FOUND"),
+            (
+                request(
+                    "acme.example.test",
+                    "acme",
+                    "set-1",
+                    Some("https://evil.test"),
+                    Some("key_2026-11-28:01"),
+                    "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}",
+                ),
+                403,
+                "ORIGIN_FORBIDDEN",
+            ),
+            (
+                request(
+                    "acme.example.test",
+                    "acme",
+                    "set-1",
+                    None,
+                    None,
+                    "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}",
+                ),
+                422,
+                "COMMAND_KEY_REQUIRED",
+            ),
+            (
+                request(
+                    "acme.example.test",
+                    "acme",
+                    "set-1",
+                    None,
+                    Some("key_2026-11-28:01"),
+                    "{\"confirmed\":false,\"note\":\"reviewed all artifacts\"}",
+                ),
+                422,
+                "VALIDATION_FAILED",
+            ),
+            (
+                request(
+                    "acme.example.test",
+                    "acme",
+                    "set-1",
+                    None,
+                    Some("key_2026-11-28:01"),
+                    "{\"confirmed\":true,\"note\":\"short\"}",
+                ),
+                422,
+                "VALIDATION_FAILED",
+            ),
+            (
+                request(
+                    "evil.example.test",
+                    "acme",
+                    "set-1",
+                    None,
+                    Some("key_2026-11-28:01"),
+                    "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}",
+                ),
+                404,
+                "NOT_FOUND",
+            ),
+            (
+                request(
+                    "acme.example.test",
+                    "acme",
+                    "bad%5Cset",
+                    None,
+                    Some("key_2026-11-28:01"),
+                    "{\"confirmed\":true,\"note\":\"reviewed all artifacts\"}",
+                ),
+                404,
+                "ATTACHMENT_SET_NOT_FOUND",
+            ),
         ];
         for (raw, expected_status, code) in cases {
             let (status, body, _) = http(addr, raw).await;
@@ -1335,15 +1563,17 @@ mod tests {
         assert!(router(executor.clone(), context.clone(), vec![target()]).is_ok());
         assert!(router(executor.clone(), context.clone(), vec![target(), target()]).is_err());
         assert!(router(executor.clone(), context.clone(), vec![]).is_err());
-        assert!(router(
-            executor,
-            context,
-            vec![AttestationTargetConfig {
-                host: "a".to_owned(),
-                holding_slug: "BAD".to_owned(),
-                public_origin: "https://a".to_owned(),
-            }]
-        )
-        .is_err());
+        assert!(
+            router(
+                executor,
+                context,
+                vec![AttestationTargetConfig {
+                    host: "a".to_owned(),
+                    holding_slug: "BAD".to_owned(),
+                    public_origin: "https://a".to_owned(),
+                }]
+            )
+            .is_err()
+        );
     }
 }

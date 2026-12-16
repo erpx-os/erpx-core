@@ -90,6 +90,12 @@ fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", message)
 }
 
+/// JS string length (UTF-16 code units), matching Zod `.max()` and the TS
+/// service `.length` checks; astral characters count twice.
+fn js_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
 fn text<'a>(
     object: &'a serde_json::Map<String, Value>,
     key: &str,
@@ -99,7 +105,7 @@ fn text<'a>(
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("Invalid publication."))?;
-    if value.is_empty() || value.chars().count() > max {
+    if value.is_empty() || js_len(value) > max {
         return Err(invalid("Invalid publication."));
     }
     Ok(value)
@@ -132,15 +138,25 @@ impl CreatePublicationInput {
         if alt_text.is_empty() {
             return Err(invalid("Provide concise alt text."));
         }
-        if alt_text.chars().count() > 500 {
+        if js_len(&alt_text) > 500 {
             return Err(invalid("Invalid publication."));
         }
+        // Zod `z.number().int()` accepts integral JSON numbers spelled
+        // `1.0`/`1e2`; serde_json stores those as f64, so accept an
+        // integral float within range alongside plain integers.
         let ordinal = match object.get("ordinal") {
             None => 0,
-            Some(Value::Number(number)) => number
-                .as_i64()
-                .filter(|value| (0..=10_000).contains(value))
-                .ok_or_else(|| invalid("Provide a valid display order."))?,
+            Some(Value::Number(number)) => {
+                let integral = number.as_i64().or_else(|| {
+                    number
+                        .as_f64()
+                        .filter(|value| value.fract() == 0.0 && (0.0..=10_000.0).contains(value))
+                        .map(|value| value as i64)
+                });
+                integral
+                    .filter(|value| (0..=10_000).contains(value))
+                    .ok_or_else(|| invalid("Provide a valid display order."))?
+            }
             Some(_) => return Err(invalid("Provide a valid display order.")),
         };
         Ok(Self {
@@ -269,6 +285,51 @@ mod tests {
     }
 
     #[test]
+    fn parse_accepts_integral_float_ordinal_like_zod() {
+        for (raw_ordinal, expected) in
+            [(serde_json::json!(1.0), 1), (serde_json::json!(100.0), 100)]
+        {
+            let raw = serde_json::json!({
+                "sourceLinkId": "link-1",
+                "targetType": "holding_brand",
+                "targetId": "acme",
+                "altText": "Acme mark",
+                "ordinal": raw_ordinal,
+            });
+            let parsed = CreatePublicationInput::parse(&raw).expect("integral float ordinal");
+            assert_eq!(parsed.ordinal, expected);
+        }
+        let fractional = serde_json::json!({
+            "sourceLinkId": "link-1",
+            "targetType": "holding_brand",
+            "targetId": "acme",
+            "altText": "Acme mark",
+            "ordinal": 1.5,
+        });
+        assert_eq!(
+            CreatePublicationInput::parse(&fractional).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+    }
+
+    #[test]
+    fn parse_counts_js_utf16_length_for_alt_text() {
+        // 251 astral characters are 251 Rust chars but 502 JS UTF-16 units,
+        // over the Zod/TS 500 limit.
+        let alt = "\u{1f600}".repeat(251);
+        let raw = serde_json::json!({
+            "sourceLinkId": "link-1",
+            "targetType": "holding_brand",
+            "targetId": "acme",
+            "altText": alt,
+        });
+        assert_eq!(
+            CreatePublicationInput::parse(&raw).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+    }
+
+    #[test]
     fn parse_trims_alt_text_before_length_check() {
         let padded = format!("  {}  ", "a".repeat(500));
         let raw = serde_json::json!({
@@ -283,12 +344,28 @@ mod tests {
 
     #[test]
     fn publishable_sources_are_exact_triples() {
-        assert!(is_publishable_source("holding_brand", "primary", "publication"));
+        assert!(is_publishable_source(
+            "holding_brand",
+            "primary",
+            "publication"
+        ));
         assert!(is_publishable_source("product", "product_image", "record"));
-        assert!(!is_publishable_source("holding_brand", "product_image", "publication"));
+        assert!(!is_publishable_source(
+            "holding_brand",
+            "product_image",
+            "publication"
+        ));
         assert!(!is_publishable_source("holding_brand", "primary", "record"));
-        assert!(is_known_nonpublishable_source("product", "specification", "record"));
-        assert!(!is_known_nonpublishable_source("holding_brand", "primary", "publication"));
+        assert!(is_known_nonpublishable_source(
+            "product",
+            "specification",
+            "record"
+        ));
+        assert!(!is_known_nonpublishable_source(
+            "holding_brand",
+            "primary",
+            "publication"
+        ));
     }
 
     #[test]

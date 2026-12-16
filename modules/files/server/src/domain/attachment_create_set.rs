@@ -80,7 +80,10 @@ pub fn stable_id(prefix: &str, company_id: &str, user_id: &str, key: &str) -> St
 
 /// TS `input.componentRef?.trim() || null` with the exact ECMAScript trim set.
 pub fn normalized_component_ref(value: Option<&str>) -> Option<String> {
-    value.map(js_trim).filter(|value| !value.is_empty()).map(str::to_owned)
+    value
+        .map(js_trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 /// ECMAScript `String.length`: UTF-16 code units, matching the TS
@@ -126,7 +129,10 @@ pub fn audience_json(classification: &str, policy_version: i64) -> String {
 /// TS `safeJson({targetType, targetId, purposeKey, expectedTargetVersion,
 /// compatibilityAdapter})` persisted on the `set.created` event, in the
 /// same insertion order `JSON.stringify` produced.
-pub fn set_created_details(input: &CreateAttachmentSetInput, compatibility_adapter: bool) -> String {
+pub fn set_created_details(
+    input: &CreateAttachmentSetInput,
+    compatibility_adapter: bool,
+) -> String {
     format!(
         "{{\"targetType\":{},\"targetId\":{},\"purposeKey\":{},\"expectedTargetVersion\":{},\"compatibilityAdapter\":{}}}",
         safe_json_string(&input.target_type),
@@ -233,7 +239,10 @@ mod tests {
 
     #[test]
     fn component_ref_trim_and_length_use_js_semantics() {
-        assert_eq!(normalized_component_ref(Some("  ctx\t")), Some("ctx".into()));
+        assert_eq!(
+            normalized_component_ref(Some("  ctx\t")),
+            Some("ctx".into())
+        );
         assert_eq!(normalized_component_ref(Some("   ")), None);
         assert_eq!(normalized_component_ref(None), None);
         // One astral character is two UTF-16 units, as in JS `.length`.

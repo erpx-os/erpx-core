@@ -23,15 +23,17 @@ use std::{
 };
 
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode,
     body::{Body, to_bytes},
-    header, routing::post, serde_json,
+    header,
+    routing::post,
+    serde_json,
 };
-use futures_util::StreamExt;
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, FailureKind, RecordId, TimestampMillis,
 };
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
 use crate::adapters::clamav::{ClamAvConfig, ClamAvScanner};
@@ -158,8 +160,39 @@ fn command_key(raw: Option<&str>) -> Result<String, BusinessError> {
     Ok(key.to_owned())
 }
 
-fn parse_integer(raw: Option<&str>) -> Option<i64> {
-    raw.and_then(|value| value.trim().parse::<i64>().ok())
+/// TS `Number(header)` + `Number.isSafeInteger` gate (organization domain
+/// `profile-media-command.ts`): a missing or blank header is `0`, decimal,
+/// fraction, exponent and `0x`/`0o`/`0b` forms parse as JS numbers, and only
+/// finite safe integers (`|v| <= 2^53 - 1`) pass. Returns `None` exactly
+/// where the TS `Number.isSafeInteger(...)` check fails.
+fn js_number(raw: Option<&str>) -> Option<i64> {
+    let text = raw.unwrap_or("").trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    let value = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        i64::try_from(u64::from_str_radix(hex, 16).ok()?).ok()?
+    } else if let Some(oct) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
+        i64::try_from(u64::from_str_radix(oct, 8).ok()?).ok()?
+    } else if let Some(bin) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        i64::try_from(u64::from_str_radix(bin, 2).ok()?).ok()?
+    } else {
+        // JS accepts "Infinity" spellings only; Rust also parses "inf"/"NaN",
+        // but the finite safe-integer gate below rejects every non-finite or
+        // non-integral result, matching `Number.isSafeInteger` there.
+        let parsed: f64 = text.parse().ok()?;
+        if !parsed.is_finite() || parsed.fract() != 0.0 {
+            return None;
+        }
+        if parsed.abs() > 9_007_199_254_740_991.0 {
+            return None;
+        }
+        parsed as i64
+    };
+    if value.unsigned_abs() > 9_007_199_254_740_991 {
+        return None;
+    }
+    Some(value)
 }
 
 pub fn upload_metadata(
@@ -179,7 +212,10 @@ pub fn upload_metadata(
                 .to_ascii_lowercase()
         })
         .unwrap_or_default();
-    if !matches!(media_type.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+    if !matches!(
+        media_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp"
+    ) {
         return Err(invalid(
             "PROFILE_IMAGE_TYPE",
             "Choose a JPEG, PNG or WebP image.",
@@ -189,7 +225,7 @@ pub fn upload_metadata(
         MediaKind::Avatar => 2 * 1024 * 1024,
         MediaKind::Cover => 5 * 1024 * 1024,
     };
-    let size = parse_integer(content_length).filter(|value| *value >= 1 && *value <= max as i64);
+    let size = js_number(content_length).filter(|value| *value >= 1 && *value <= max as i64);
     let Some(size) = size else {
         return Err(invalid(
             "PROFILE_IMAGE_SIZE",
@@ -199,7 +235,7 @@ pub fn upload_metadata(
             },
         ));
     };
-    let expected_version = parse_integer(version).filter(|value| *value >= 0);
+    let expected_version = js_number(version).filter(|value| *value >= 0);
     let Some(expected_version) = expected_version else {
         return Err(invalid(
             "PROFILE_VERSION_REQUIRED",
@@ -219,7 +255,7 @@ pub fn removal_metadata(
     version: Option<&str>,
     command_id: Option<&str>,
 ) -> Result<RemovalMeta, BusinessError> {
-    let version = parse_integer(version).filter(|value| *value >= 1);
+    let version = js_number(version).filter(|value| *value >= 1);
     let Some(version) = version else {
         return Err(invalid(
             "PROFILE_VERSION_REQUIRED",
@@ -371,9 +407,10 @@ impl ProfileMediaImagePorts for NativeProfileMediaImagePorts {
                     .map_err(|_| invalid("PROFILE_IMAGE_TYPE", "Unable to process this image."))?;
                 let rendered = renderer.render(input, budget).await;
                 match rendered {
-                    Ok(PreviewResult::Rendered(artifact)) => {
-                        Ok(Some((artifact.bytes().to_vec(), artifact.media().as_mime().to_owned())))
-                    }
+                    Ok(PreviewResult::Rendered(artifact)) => Ok(Some((
+                        artifact.bytes().to_vec(),
+                        artifact.media().as_mime().to_owned(),
+                    ))),
                     Ok(PreviewResult::NoPreview) | Err(_) => Ok(None),
                 }
             })
@@ -400,6 +437,9 @@ pub async fn handle_upload(
     object_id: String,
 ) -> Result<i64, BusinessError> {
     rows.ready_write(actor).await?;
+    // TS `readyUpload` also resolves the file store (`files.ready()`)
+    // before any metadata or body handling; propagate its failure.
+    files.ready().await?;
     upload_after_ready(rows, files, ports, actor, kind, meta, body, object_id).await
 }
 
@@ -438,10 +478,7 @@ pub async fn upload_after_ready(
     {
         return Ok(version);
     }
-    let clean = ports
-        .scan(&body)
-        .await
-        .map_err(|_| scanner_unavailable())?;
+    let clean = ports.scan(&body).await.map_err(|_| scanner_unavailable())?;
     if !clean {
         return Err(invalid(
             "PROFILE_IMAGE_REJECTED",
@@ -534,6 +571,10 @@ pub async fn removal_after_ready(
             now_millis(),
         )
         .await?;
+    // TS `readyStoredRemoval` runs after the commit and its failure
+    // propagates (the commit and its receipt already stand); only the
+    // physical delete below is swallowed, exactly as TS `.catch` does.
+    files.ready().await?;
     let _ = files.remove(&object_key).await;
     Ok(result)
 }
@@ -614,12 +655,12 @@ fn authority_json(
 ) -> Result<String, BusinessError> {
     let mut fields = vec![
         ("companyId".to_owned(), serde_json::json!(context.company)),
-        ("holdingId".to_owned(), serde_json::json!(context.holding_id)),
-        ("userId".to_owned(), serde_json::json!(user_id)),
         (
-            "assignmentId".to_owned(),
-            serde_json::json!(assignment_id),
+            "holdingId".to_owned(),
+            serde_json::json!(context.holding_id),
         ),
+        ("userId".to_owned(), serde_json::json!(user_id)),
+        ("assignmentId".to_owned(), serde_json::json!(assignment_id)),
     ];
     for (key, name) in [
         ("revision", CONTEXT_REVISION),
@@ -665,9 +706,7 @@ async fn preamble(
 > {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
-        })?;
+        .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
     let Some((rows, files)) = state.targets.get(&(host.clone(), slug.to_owned())) else {
         return Err(BusinessError::new(
             FailureKind::NotFound,
@@ -800,6 +839,7 @@ async fn upload(
     let result = async {
         let (rows, files, kind, actor) = preamble(&state, &slug, &kind_raw, &headers).await?;
         rows.ready_write(&actor).await?;
+        files.ready().await?;
         let meta = upload_metadata(
             kind,
             header_value(&headers, header::CONTENT_TYPE).as_deref(),
@@ -861,9 +901,7 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_r3_profile_media::{
-        MediaFuture, MediaRow, ProfileMediaContext,
-    };
+    use crate::adapters::native_r3_profile_media::{MediaFuture, MediaRow, ProfileMediaContext};
     use std::sync::Mutex;
 
     fn actor() -> ProfileMediaWriteActor {
@@ -997,9 +1035,19 @@ mod tests {
         stored: Arc<Mutex<Vec<(String, Vec<u8>, String)>>>,
         removed: Arc<Mutex<Vec<String>>>,
         put_ok: bool,
+        ready_error: Option<BusinessError>,
     }
 
     impl ProfileMediaFileStore for FakeFiles {
+        fn ready<'a>(&'a self) -> MediaFuture<'a, ()> {
+            let error = self.ready_error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
+            })
+        }
         fn get<'a>(&'a self, _key: &'a str) -> MediaFuture<'a, Option<Vec<u8>>> {
             Box::pin(async { Ok(None) })
         }
@@ -1011,10 +1059,11 @@ mod tests {
             _source_sha256: &'a str,
         ) -> MediaFuture<'a, bool> {
             if self.put_ok {
-                self.stored
-                    .lock()
-                    .unwrap()
-                    .push((key.to_owned(), bytes.to_vec(), media_type.to_owned()));
+                self.stored.lock().unwrap().push((
+                    key.to_owned(),
+                    bytes.to_vec(),
+                    media_type.to_owned(),
+                ));
             }
             let ok = self.put_ok;
             Box::pin(async move { Ok(ok) })
@@ -1092,14 +1141,16 @@ mod tests {
             .code,
             "PROFILE_IMAGE_SIZE"
         );
-        assert!(upload_metadata(
-            MediaKind::Cover,
-            Some("image/png"),
-            Some(&((2 * 1024 * 1024 + 1).to_string())),
-            Some("0"),
-            Some("key-00000001"),
-        )
-        .is_ok());
+        assert!(
+            upload_metadata(
+                MediaKind::Cover,
+                Some("image/png"),
+                Some(&((2 * 1024 * 1024 + 1).to_string())),
+                Some("0"),
+                Some("key-00000001"),
+            )
+            .is_ok()
+        );
         assert_eq!(
             upload_metadata(
                 MediaKind::Avatar,
@@ -1121,6 +1172,68 @@ mod tests {
         assert_eq!(
             removal_metadata(Some("1"), Some("short")).unwrap_err().code,
             "COMMAND_KEY_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn metadata_number_semantics_match_ts_number() {
+        // TS `Number(null) === 0`: a missing upload version header is 0.
+        let missing = upload_metadata(
+            MediaKind::Avatar,
+            Some("image/png"),
+            Some("100"),
+            None,
+            Some("key-00000001"),
+        )
+        .expect("missing version is 0 like TS");
+        assert_eq!(missing.expected_version, 0);
+        // Fraction/exponent/hex header forms are JS numbers.
+        let formed = upload_metadata(
+            MediaKind::Avatar,
+            Some("image/png"),
+            Some("100.0"),
+            Some("0x0"),
+            Some("key-00000001"),
+        )
+        .expect("100.0 and 0x0 parse like TS Number");
+        assert_eq!((formed.size, formed.expected_version), (100, 0));
+        assert_eq!(
+            upload_metadata(
+                MediaKind::Avatar,
+                Some("image/png"),
+                Some("100"),
+                Some("1e2"),
+                Some("key-00000001"),
+            )
+            .expect("1e2 parses like TS Number")
+            .expected_version,
+            100
+        );
+        // Blank removal version is Number("") === 0, below the >= 1 gate.
+        assert_eq!(
+            removal_metadata(Some(""), Some("key-00000001"))
+                .unwrap_err()
+                .code,
+            "PROFILE_VERSION_REQUIRED"
+        );
+        // Non-integral and unsafe magnitudes fail the safe-integer gate.
+        assert_eq!(
+            upload_metadata(
+                MediaKind::Avatar,
+                Some("image/png"),
+                Some("100.5"),
+                Some("0"),
+                Some("key-00000001"),
+            )
+            .unwrap_err()
+            .code,
+            "PROFILE_IMAGE_SIZE"
+        );
+        assert_eq!(
+            removal_metadata(Some("9007199254740992"), Some("key-00000001"))
+                .unwrap_err()
+                .code,
+            "PROFILE_VERSION_REQUIRED"
         );
     }
 
@@ -1164,10 +1277,7 @@ mod tests {
         assert_eq!(version, 1);
         let stored = files.stored.lock().unwrap();
         assert_eq!(stored.len(), 1);
-        assert_eq!(
-            stored[0].0,
-            "holding-1/profiles/user-1/avatar/uuid-1.webp"
-        );
+        assert_eq!(stored[0].0, "holding-1/profiles/user-1/avatar/uuid-1.webp");
         assert_eq!(stored[0].2, "image/webp");
     }
 
@@ -1324,6 +1434,75 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn removal_post_commit_ready_failure_propagates_after_commit() {
+        // Mirrors the TS application test: the removal commits (and its
+        // receipt stands), then `readyStoredRemoval` failing propagates
+        // instead of the version response; the object is not deleted.
+        let mut rows = FakeRows::new();
+        rows.image_key = Some("holding-1/profiles/user-1/avatar/old.webp".into());
+        let commits = rows.commits.clone();
+        let files = FakeFiles {
+            ready_error: Some(BusinessError::new(
+                FailureKind::Unavailable,
+                "PROFILE_IMAGE_STORAGE",
+                "storage unavailable",
+            )),
+            ..Default::default()
+        };
+        let error = handle_removal(
+            &rows,
+            &files,
+            &actor(),
+            MediaKind::Avatar,
+            RemovalMeta {
+                version: 1,
+                command_id: "key-00000002".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROFILE_IMAGE_STORAGE");
+        assert_eq!(*commits.lock().unwrap(), 1);
+        assert!(files.removed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn upload_ready_failure_prevents_scan_and_store() {
+        let rows = FakeRows::new();
+        let files = FakeFiles {
+            put_ok: true,
+            ready_error: Some(BusinessError::new(
+                FailureKind::Unavailable,
+                "PROFILE_IMAGE_STORAGE",
+                "storage unavailable",
+            )),
+            ..Default::default()
+        };
+        let scans = Arc::new(Mutex::new(0));
+        let ports = FakePorts {
+            clean: true,
+            scan_calls: scans.clone(),
+            preview: Some((b"webp".to_vec(), "image/webp".into())),
+        };
+        let body = jpeg_bytes();
+        let error = handle_upload(
+            &rows,
+            &files,
+            &ports,
+            &actor(),
+            MediaKind::Avatar,
+            meta(body.len()),
+            body,
+            "uuid-1".into(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROFILE_IMAGE_STORAGE");
+        assert_eq!(*scans.lock().unwrap(), 0);
+        assert!(files.stored.lock().unwrap().is_empty());
+    }
+
     struct Authority;
 
     impl ProfileMediaAuthority for Authority {
@@ -1332,12 +1511,15 @@ mod tests {
             _host: &'a str,
             _slug: &'a str,
             _headers: &'a HeaderMap,
-        ) -> MediaFuture<'a, crate::adapters::native_r3_profile_media::ProfileMediaContext> {
+        ) -> MediaFuture<'a, crate::adapters::native_r3_profile_media::ProfileMediaContext>
+        {
             Box::pin(async {
-                Ok(crate::adapters::native_r3_profile_media::ProfileMediaContext {
-                    company: "acme-co".into(),
-                    holding_id: "holding-1".into(),
-                })
+                Ok(
+                    crate::adapters::native_r3_profile_media::ProfileMediaContext {
+                        company: "acme-co".into(),
+                        holding_id: "holding-1".into(),
+                    },
+                )
             })
         }
     }
@@ -1367,8 +1549,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                .await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let send = |raw: String| async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1396,7 +1578,10 @@ mod tests {
         ))
         .await;
         assert!(wrong_host.contains(" 404 "), "{wrong_host}");
-        assert!(wrong_host.contains("\"code\":\"NOT_FOUND\""), "{wrong_host}");
+        assert!(
+            wrong_host.contains("\"code\":\"NOT_FOUND\""),
+            "{wrong_host}"
+        );
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // Oversize must answer the contracted 422 after draining the body;
         // an early response over an unread 2 MiB body resets the connection.
@@ -1411,7 +1596,15 @@ mod tests {
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.unwrap();
         let oversize = String::from_utf8_lossy(&bytes);
-        assert!(oversize.contains(" 422 "), "{}", &oversize[..oversize.len().min(200)]);
-        assert!(oversize.contains("PROFILE_IMAGE_SIZE"), "{}", &oversize[..oversize.len().min(300)]);
+        assert!(
+            oversize.contains(" 422 "),
+            "{}",
+            &oversize[..oversize.len().min(200)]
+        );
+        assert!(
+            oversize.contains("PROFILE_IMAGE_SIZE"),
+            "{}",
+            &oversize[..oversize.len().min(300)]
+        );
     }
 }

@@ -81,13 +81,12 @@ impl ProfileMediaAuthority for HeaderProfileMediaAuthority {
         _holding_slug: &'a str,
         headers: &'a HeaderMap,
     ) -> MediaFuture<'a, ProfileMediaContext> {
-        let context = identity(headers, CONTEXT_COMPANY)
-            .and_then(|company| {
-                identity(headers, CONTEXT_HOLDING).map(|holding_id| ProfileMediaContext {
-                    company,
-                    holding_id,
-                })
-            });
+        let context = identity(headers, CONTEXT_COMPANY).and_then(|company| {
+            identity(headers, CONTEXT_HOLDING).map(|holding_id| ProfileMediaContext {
+                company,
+                holding_id,
+            })
+        });
         Box::pin(async move { context })
     }
 }
@@ -194,17 +193,12 @@ impl MinioProfileMediaFileStore {
     /// store and the TS runtime use: `ERPX_MINIO_ENDPOINT`,
     /// `ERPX_MINIO_BUCKET`, `ERPX_MINIO_ACCESS_KEY`, `ERPX_MINIO_SECRET_KEY`
     /// and optional `ERPX_MINIO_REGION` (default `us-east-1`).
-    pub fn from_env(
-        environment: &str,
-        holding_id: &HoldingId,
-    ) -> Result<Self, BusinessError> {
+    pub fn from_env(environment: &str, holding_id: &HoldingId) -> Result<Self, BusinessError> {
         let configured = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
         Self::for_holding(
             MinioProfileMediaConfig {
-                endpoint: Url::parse(
-                    &configured("ERPX_MINIO_ENDPOINT").ok_or_else(unavailable)?,
-                )
-                .map_err(|_| unavailable())?,
+                endpoint: Url::parse(&configured("ERPX_MINIO_ENDPOINT").ok_or_else(unavailable)?)
+                    .map_err(|_| unavailable())?,
                 bucket: configured("ERPX_MINIO_BUCKET").ok_or_else(unavailable)?,
                 access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(unavailable)?,
                 secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(unavailable)?,
@@ -322,7 +316,9 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
                 self.prefix,
                 hex::encode(Sha256::digest(key.as_bytes())),
             ));
-            let head = self.signed(reqwest::Method::HEAD, url.clone(), None).await?;
+            let head = self
+                .signed(reqwest::Method::HEAD, url.clone(), None)
+                .await?;
             if head.status() == StatusCode::NOT_FOUND {
                 return Ok(None);
             }
@@ -354,9 +350,7 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
             if size > ORIGINAL_LIMIT {
                 return Err(unavailable());
             }
-            let mut response = self
-                .signed(reqwest::Method::GET, url, Some(&etag))
-                .await?;
+            let mut response = self.signed(reqwest::Method::GET, url, Some(&etag)).await?;
             if response.status() != StatusCode::OK {
                 return Err(unavailable());
             }
@@ -364,9 +358,7 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
                 return Err(unavailable());
             }
             let mut body = Vec::with_capacity(size);
-            while let Some(chunk) =
-                response.chunk().await.map_err(|_| unavailable())?
-            {
+            while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
                 if chunk.len() > ORIGINAL_LIMIT - body.len() {
                     return Err(unavailable());
                 }
@@ -414,7 +406,9 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
                 self.prefix,
                 hex::encode(Sha256::digest(key.as_bytes())),
             ));
-            let head = self.signed(reqwest::Method::HEAD, url.clone(), None).await?;
+            let head = self
+                .signed(reqwest::Method::HEAD, url.clone(), None)
+                .await?;
             if head.status() == StatusCode::OK {
                 return Ok(false);
             }
@@ -462,9 +456,7 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
                 self.prefix,
                 hex::encode(Sha256::digest(key.as_bytes())),
             ));
-            let response = self
-                .signed(reqwest::Method::DELETE, url, None)
-                .await?;
+            let response = self.signed(reqwest::Method::DELETE, url, None).await?;
             match response.status() {
                 StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::NOT_FOUND => Ok(()),
                 _ => Err(unavailable()),
@@ -516,11 +508,14 @@ fn sign(key: &[u8], value: &[u8]) -> hmac::Tag {
 /// URL-safe base64 without padding, matching TS `Buffer.toString('base64url')`
 /// for the `erpx-key` manifest check (the files crate has no base64 dep).
 fn base64url_nopad(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         out.push(ALPHABET[(b[0] >> 2) as usize] as char);
         out.push(ALPHABET[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
         if chunk.len() > 1 {
@@ -558,10 +553,13 @@ mod tests {
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
-            map.append(HeaderName::from_static(match *name {
-                "company" => "x-erpx-context-company",
-                _ => "x-erpx-context-holding",
-            }), HeaderValue::from_str(value).unwrap());
+            map.append(
+                HeaderName::from_static(match *name {
+                    "company" => "x-erpx-context-company",
+                    _ => "x-erpx-context-holding",
+                }),
+                HeaderValue::from_str(value).unwrap(),
+            );
         }
         map
     }
@@ -618,7 +616,11 @@ mod tests {
     async fn file_get_rejects_traversal_without_network() {
         let store = MinioProfileMediaFileStore::for_holding(config(), "dev", &holding()).unwrap();
         assert_eq!(
-            store.get("holding-1/../escape.webp").await.unwrap_err().code,
+            store
+                .get("holding-1/../escape.webp")
+                .await
+                .unwrap_err()
+                .code,
             "PROFILE_MEDIA_UNAVAILABLE"
         );
         assert!(store.get("").await.is_err());

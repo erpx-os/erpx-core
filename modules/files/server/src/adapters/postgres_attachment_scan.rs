@@ -12,7 +12,9 @@ use crate::{
     },
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, IdentifierSource, RecordId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, FailureKind, IdentifierSource, RecordId,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection};
@@ -371,8 +373,15 @@ pub async fn claim_non_field_attachment_scan(
     clock: &impl Clock,
     identifiers: &mut impl IdentifierSource,
 ) -> Result<Option<AttachmentScanClaim>, Error> {
-    claim_attachment_scan_inner(c, scope, filter, clock, identifiers, ScanPartition::NonField)
-        .await
+    claim_attachment_scan_inner(
+        c,
+        scope,
+        filter,
+        clock,
+        identifiers,
+        ScanPartition::NonField,
+    )
+    .await
 }
 
 #[derive(Clone, Copy)]

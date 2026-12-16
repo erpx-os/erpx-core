@@ -1139,10 +1139,7 @@ mod tests {
         fn record(&self, name: &'static str) {
             self.calls.lock().unwrap().push(name);
         }
-        fn err<T>(
-            &self,
-            name: &'static str,
-        ) -> Result<T, PgTransactionError<BusinessError>> {
+        fn err<T>(&self, name: &'static str) -> Result<T, PgTransactionError<BusinessError>> {
             self.record(name);
             Err(PgTransactionError::Business(unavailable()))
         }
@@ -1408,12 +1405,14 @@ mod tests {
         > {
             Box::pin(async move {
                 self.record("portal_binding");
-                Ok(Some(crate::domain::portal_collaboration_policy::PortalBindingFacts {
-                    company_id: "company".into(),
-                    branch_id: Some("branch".into()),
-                    department_id: Some("dept".into()),
-                    version: 4,
-                }))
+                Ok(Some(
+                    crate::domain::portal_collaboration_policy::PortalBindingFacts {
+                        company_id: "company".into(),
+                        branch_id: Some("branch".into()),
+                        department_id: Some("dept".into()),
+                        version: 4,
+                    },
+                ))
             })
         }
     }
@@ -1517,339 +1516,847 @@ mod tests {
         }
     }
 
-
     impl ReadableSocialPostPort for Stub {
-        fn readable_post<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor, _post_id: &'a str, _now: i64) -> PgWorkFuture<'a, crate::domain::portal_collaboration_policy::SocialPostFacts, BusinessError> {
+        fn readable_post<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor,
+            _post_id: &'a str,
+            _now: i64,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::portal_collaboration_policy::SocialPostFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("ReadableSocialPostPort") })
         }
     }
 
     impl SupportIncidentFactsPort for Stub {
-        fn support_incident<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor, _target_id: &'a str) -> PgWorkFuture<'a, crate::domain::portal_collaboration_policy::SupportIncidentFacts, BusinessError> {
+        fn support_incident<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::portal_collaboration_policy::SupportIncidentFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("SupportIncidentFactsPort") })
         }
     }
 
     impl PeoplePayrollSensitiveFactsPort for Stub {
-        fn read_employee_person<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::EmployeePersonFacts>, BusinessError> {
+        fn read_employee_person<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::EmployeePersonFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
-        fn read_lifecycle_case<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LifecycleCaseFacts>, BusinessError> {
+        fn read_lifecycle_case<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::LifecycleCaseFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
-        fn read_clearance_task<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::ClearanceTaskFacts>, BusinessError> {
+        fn read_clearance_task<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::ClearanceTaskFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
-        fn read_payroll_run<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollRunFacts>, BusinessError> {
+        fn read_payroll_run<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollRunFacts>, BusinessError>
+        {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
-        fn read_payroll_advance<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollAdvanceFacts>, BusinessError> {
+        fn read_payroll_advance<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::PayrollAdvanceFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
-        fn read_final_pay<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::ClearanceTaskFacts>, BusinessError> {
+        fn read_final_pay<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::ClearanceTaskFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
-        fn read_benefit_plan<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitPlanFacts>, BusinessError> {
+        fn read_benefit_plan<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::BenefitPlanFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeoplePayrollSensitiveFactsPort") })
         }
     }
 
     impl TalentSensitiveFactsPort for Stub {
-        fn read_talent_candidate<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::TalentCandidateFacts>, BusinessError> {
+        fn read_talent_candidate<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::TalentCandidateFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("TalentSensitiveFactsPort") })
         }
-        fn read_talent_offer<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::TalentOfferFacts>, BusinessError> {
+        fn read_talent_offer<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::TalentOfferFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("TalentSensitiveFactsPort") })
         }
     }
 
     impl LearningSensitiveFactsPort for Stub {
-        fn read_learning_course<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LearningCourseFacts>, BusinessError> {
+        fn read_learning_course<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::LearningCourseFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("LearningSensitiveFactsPort") })
         }
-        fn read_learning_assignment<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LearningAssignmentFacts>, BusinessError> {
+        fn read_learning_assignment<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::LearningAssignmentFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("LearningSensitiveFactsPort") })
         }
     }
 
     impl BenefitsSensitiveFactsPort for Stub {
-        fn read_benefit_dependent<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitDependentFacts>, BusinessError> {
+        fn read_benefit_dependent<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::BenefitDependentFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("BenefitsSensitiveFactsPort") })
         }
-        fn read_benefit_election<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitElectionFacts>, BusinessError> {
+        fn read_benefit_election<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::sensitive_policy::BenefitElectionFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("BenefitsSensitiveFactsPort") })
         }
     }
 
     impl EvaluationSensitiveFactsPort for Stub {
-        fn evaluation_authority<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::sensitive_policy::SensitiveActor, _permission: &'a str) -> PgWorkFuture<'a, crate::domain::sensitive_policy::SensitiveActor, BusinessError> {
+        fn evaluation_authority<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::sensitive_policy::SensitiveActor,
+            _permission: &'a str,
+        ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::SensitiveActor, BusinessError>
+        {
             Box::pin(async move { self.err("EvaluationSensitiveFactsPort") })
         }
-        fn evaluation_assessment<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::sensitive_policy::SensitiveActor, _target_id: &'a str) -> PgWorkFuture<'a, crate::domain::sensitive_policy::EvaluationAssessmentFacts, BusinessError> {
+        fn evaluation_assessment<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::sensitive_policy::SensitiveActor,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::sensitive_policy::EvaluationAssessmentFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("EvaluationSensitiveFactsPort") })
         }
-        fn evaluation_definition<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::sensitive_policy::SensitiveActor, _definition_id: &'a str, _kind: &'a str) -> PgWorkFuture<'a, crate::domain::sensitive_policy::EvaluationDefinitionFacts, BusinessError> {
+        fn evaluation_definition<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::sensitive_policy::SensitiveActor,
+            _definition_id: &'a str,
+            _kind: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::sensitive_policy::EvaluationDefinitionFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("EvaluationSensitiveFactsPort") })
         }
     }
 
     impl FinanceOwnerFactsPort for Stub {
-        fn read_finance_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_finance_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("FinanceOwnerFactsPort") })
         }
     }
 
     impl PosOwnerFactsPort for Stub {
-        fn read_pos_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_pos_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PosOwnerFactsPort") })
         }
     }
 
     impl PmsOwnerFactsPort for Stub {
-        fn read_pms_kind_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_pms_kind_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PmsOwnerFactsPort") })
         }
-        fn read_pms_property_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_pms_property_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PmsOwnerFactsPort") })
         }
     }
 
     impl OvertimeFactsPort for Stub {
-        fn overtime<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::finance_operations_policy::FinanceOperationsActor, _target_id: &'a str) -> PgWorkFuture<'a, crate::domain::finance_operations_policy::OvertimeFacts, BusinessError> {
+        fn overtime<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::finance_operations_policy::FinanceOperationsActor,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<'a, crate::domain::finance_operations_policy::OvertimeFacts, BusinessError>
+        {
             Box::pin(async move { self.err("OvertimeFactsPort") })
         }
     }
 
     impl TimeEntryOwnerFactsPort for Stub {
-        fn read_time_entry_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_time_entry_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("TimeEntryOwnerFactsPort") })
         }
     }
 
     impl OrganizationOwnerFactsPort for Stub {
-        fn read_organization_node<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_organization_node<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("OrganizationOwnerFactsPort") })
         }
-        fn read_organization_change<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_organization_change<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("OrganizationOwnerFactsPort") })
         }
     }
 
     impl IamEvidenceOwnerFactsPort for Stub {
-        fn read_iam_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_iam_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("IamEvidenceOwnerFactsPort") })
         }
     }
 
     impl CompanyReleaseOwnerFactsPort for Stub {
-        fn read_company_release_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_company_release_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("CompanyReleaseOwnerFactsPort") })
         }
     }
 
     impl PeopleProvisionOwnerFactsPort for Stub {
-        fn read_people_provision_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_people_provision_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PeopleProvisionOwnerFactsPort") })
         }
     }
 
     impl CompanyProvisioningOwnerFactsPort for Stub {
-        fn read_company_provisioning_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+        fn read_company_provisioning_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("CompanyProvisioningOwnerFactsPort") })
         }
     }
 
     impl InventoryTransferFactsPort for Stub {
-        fn read_inventory_transfer<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::InventoryTransferFacts>, BusinessError> {
+        fn read_inventory_transfer<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::InventoryTransferFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("InventoryTransferFactsPort") })
         }
     }
 
     impl CommerceOrderFactsPort for Stub {
-        fn read_purchase_order<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::PurchaseOrderFacts>, BusinessError> {
+        fn read_purchase_order<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::PurchaseOrderFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("CommerceOrderFactsPort") })
         }
-        fn read_signed_quote_order<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+        fn read_signed_quote_order<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("CommerceOrderFactsPort") })
         }
     }
 
     impl SupplierBillMatchFactsPort for Stub {
-        fn read_supplier_bill_match<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+        fn read_supplier_bill_match<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("SupplierBillMatchFactsPort") })
         }
     }
 
     impl InventoryQualitySpecFactsPort for Stub {
-        fn read_inventory_quality_spec<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+        fn read_inventory_quality_spec<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("InventoryQualitySpecFactsPort") })
         }
     }
 
     impl EcommerceListingFactsPort for Stub {
-        fn read_ecommerce_listing<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+        fn read_ecommerce_listing<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("EcommerceListingFactsPort") })
         }
     }
 
     impl MarketingAssetFactsPort for Stub {
-        fn read_marketing_asset<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::MarketingAssetFacts>, BusinessError> {
+        fn read_marketing_asset<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::MarketingAssetFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("MarketingAssetFactsPort") })
         }
     }
 
     impl ManufacturingSpecFactsPort for Stub {
-        fn read_manufacturing_spec<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+        fn read_manufacturing_spec<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("ManufacturingSpecFactsPort") })
         }
     }
 
     impl MessagingRoomFactsPort for Stub {
-        fn read_messaging_room<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::messaging_room_policy::MessagingRoomQuery) -> PgWorkFuture<'a, crate::domain::messaging_room_policy::MessagingRoomFacts, BusinessError> {
+        fn read_messaging_room<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::messaging_room_policy::MessagingRoomQuery,
+        ) -> PgWorkFuture<'a, crate::domain::messaging_room_policy::MessagingRoomFacts, BusinessError>
+        {
             Box::pin(async move { self.err("MessagingRoomFactsPort") })
         }
     }
 
     impl LegalItemFactsPort for Stub {
-        fn read_legal_item<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::legal_item_policy::LegalItemQuery) -> PgWorkFuture<'a, crate::domain::legal_item_policy::LegalItemFacts, BusinessError> {
+        fn read_legal_item<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::legal_item_policy::LegalItemQuery,
+        ) -> PgWorkFuture<'a, crate::domain::legal_item_policy::LegalItemFacts, BusinessError>
+        {
             Box::pin(async move { self.err("LegalItemFactsPort") })
         }
     }
 
     impl LeaveRequestFactsPort for Stub {
-        fn read_leave_access<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::leave_request_policy::LeaveRequestQuery) -> PgWorkFuture<'a, crate::domain::leave_request_policy::LeaveRequestFacts, BusinessError> {
+        fn read_leave_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::leave_request_policy::LeaveRequestQuery,
+        ) -> PgWorkFuture<'a, crate::domain::leave_request_policy::LeaveRequestFacts, BusinessError>
+        {
             Box::pin(async move { self.err("LeaveRequestFactsPort") })
         }
     }
 
     impl PosProductImageFactsPort for Stub {
-        fn read_pos_product<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::pos_product_image_policy::PosProductImageQuery) -> PgWorkFuture<'a, Option<crate::domain::pos_product_image_policy::PosProductImageFacts>, BusinessError> {
+        fn read_pos_product<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::pos_product_image_policy::PosProductImageQuery,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::pos_product_image_policy::PosProductImageFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PosProductImageFactsPort") })
         }
     }
 
     impl CommerceOrderDeliveryFactsPort for Stub {
-        fn read_sales_delivery<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::commerce_order_delivery_policy::CommerceOrderDeliveryFacts>, BusinessError> {
+        fn read_sales_delivery<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::commerce_order_delivery_policy::CommerceOrderDeliveryFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("CommerceOrderDeliveryFactsPort") })
         }
     }
 
     impl PurchaseReceiptFactsPort for Stub {
-        fn read_purchase_receipt<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::purchase_receipt_policy::PurchaseReceiptFacts>, BusinessError> {
+        fn read_purchase_receipt<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::purchase_receipt_policy::PurchaseReceiptFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("PurchaseReceiptFactsPort") })
         }
     }
 
     impl CommerceFulfillmentFactsPort for Stub {
-        fn read_fulfillment<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::commerce_fulfillment_policy::CommerceFulfillmentFacts>, BusinessError> {
+        fn read_fulfillment<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::commerce_fulfillment_policy::CommerceFulfillmentFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("CommerceFulfillmentFactsPort") })
         }
     }
 
     impl InventoryTransitFactsPort for Stub {
-        fn read_inventory_transit<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::inventory_transit_policy::InventoryTransitFacts>, BusinessError> {
+        fn read_inventory_transit<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::inventory_transit_policy::InventoryTransitFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("InventoryTransitFactsPort") })
         }
     }
 
     impl ProductFactsPort for Stub {
-        fn read_product<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::product_policy::ProductFacts>, BusinessError> {
+        fn read_product<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<'a, Option<crate::domain::product_policy::ProductFacts>, BusinessError>
+        {
             Box::pin(async move { self.err("ProductFactsPort") })
         }
     }
 
     impl ProjectFactsPort for Stub {
-        fn read_project<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, _user_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::project_policy::ProjectFacts>, BusinessError> {
+        fn read_project<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+            _user_id: &'a str,
+        ) -> PgWorkFuture<'a, Option<crate::domain::project_policy::ProjectFacts>, BusinessError>
+        {
             Box::pin(async move { self.err("ProjectFactsPort") })
         }
     }
 
     impl CrmAccountFactsPort for Stub {
-        fn read_crm_account<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, _branch_id: Option<&'a str>, _user_id: &'a str, _department_id: Option<&'a str>) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmAccountFacts>, BusinessError> {
+        fn read_crm_account<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+            _branch_id: Option<&'a str>,
+            _user_id: &'a str,
+            _department_id: Option<&'a str>,
+        ) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmAccountFacts>, BusinessError>
+        {
             Box::pin(async move { self.err("CrmAccountFactsPort") })
         }
     }
 
     impl CrmOpportunityFactsPort for Stub {
-        fn read_crm_opportunity<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, _branch_id: Option<&'a str>, _department_id: Option<&'a str>) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmOpportunityFacts>, BusinessError> {
+        fn read_crm_opportunity<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+            _branch_id: Option<&'a str>,
+            _department_id: Option<&'a str>,
+        ) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmOpportunityFacts>, BusinessError>
+        {
             Box::pin(async move { self.err("CrmOpportunityFactsPort") })
         }
     }
 
     impl MarketingCampaignFactsPort for Stub {
-        fn read_marketing_campaign<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::marketing_campaign_policy::MarketingCampaignFacts>, BusinessError> {
+        fn read_marketing_campaign<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::marketing_campaign_policy::MarketingCampaignFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("MarketingCampaignFactsPort") })
         }
     }
 
     impl SupportTicketFactsPort for Stub {
-        fn read_ticket<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::support_ticket_policy::SupportTicketActor, _target_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::support_ticket_policy::SupportTicketFacts>, BusinessError> {
+        fn read_ticket<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::support_ticket_policy::SupportTicketActor,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::support_ticket_policy::SupportTicketFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("SupportTicketFactsPort") })
         }
-        fn evidence_eligible<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _user_id: &'a str) -> PgWorkFuture<'a, bool, BusinessError> {
+        fn evidence_eligible<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _user_id: &'a str,
+        ) -> PgWorkFuture<'a, bool, BusinessError> {
             Box::pin(async move { self.err("SupportTicketFactsPort") })
         }
-        fn evidence_guard<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::support_ticket_policy::SupportTicketActor, _target_id: &'a str, _expected_version: i64, _key: &'a str, _manager: bool) -> PgWorkFuture<'a, (), BusinessError> {
+        fn evidence_guard<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::support_ticket_policy::SupportTicketActor,
+            _target_id: &'a str,
+            _expected_version: i64,
+            _key: &'a str,
+            _manager: bool,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
             Box::pin(async move { self.err("SupportTicketFactsPort") })
         }
     }
 
     impl EmployeeRequestFactsPort for Stub {
-        fn read_employee_request<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery) -> PgWorkFuture<'a, crate::domain::employee_request_policy::EmployeeRequestFacts, BusinessError> {
+        fn read_employee_request<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::employee_request_policy::EmployeeRequestFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("EmployeeRequestFactsPort") })
         }
-        fn require_employee_request_upload<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery) -> PgWorkFuture<'a, (), BusinessError> {
+        fn require_employee_request_upload<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
             Box::pin(async move { self.err("EmployeeRequestFactsPort") })
         }
     }
 
     impl ExpenseClaimFactsPort for Stub {
-        fn read_expense_owner<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::expense_claim_policy::ExpenseClaimActor, _target_id: &'a str) -> PgWorkFuture<'a, crate::domain::expense_claim_policy::ExpenseClaimOwnerFacts, BusinessError> {
+        fn read_expense_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::expense_claim_policy::ExpenseClaimActor,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::expense_claim_policy::ExpenseClaimOwnerFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("ExpenseClaimFactsPort") })
         }
     }
 
     impl ExpensePaymentFactsPort for Stub {
-        fn read_expense_payment_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::expense_payment_policy::ExpensePaymentQuery) -> PgWorkFuture<'a, crate::domain::expense_payment_policy::ExpensePaymentOwnerFacts, BusinessError> {
+        fn read_expense_payment_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::expense_payment_policy::ExpensePaymentQuery,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::expense_payment_policy::ExpensePaymentOwnerFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("ExpensePaymentFactsPort") })
         }
     }
 
     impl InvoicePaymentFactsPort for Stub {
-        fn read_invoice_payment_owner<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::invoice_payment_policy::InvoicePaymentActor, _target_id: &'a str, _editable: bool) -> PgWorkFuture<'a, crate::domain::invoice_payment_policy::InvoicePaymentOwnerFacts, BusinessError> {
+        fn read_invoice_payment_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::invoice_payment_policy::InvoicePaymentActor,
+            _target_id: &'a str,
+            _editable: bool,
+        ) -> PgWorkFuture<
+            'a,
+            crate::domain::invoice_payment_policy::InvoicePaymentOwnerFacts,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("InvoicePaymentFactsPort") })
         }
     }
 
     impl StaffTaskOwnerPort for Stub {
-        fn staff_task_owner<'a>(&'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::staff_task_policy::StaffTaskActor, _target_id: &'a str) -> PgWorkFuture<'a, crate::domain::staff_task_policy::StaffTaskOwnerFacts, BusinessError> {
+        fn staff_task_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _actor: &'a crate::domain::staff_task_policy::StaffTaskActor,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<'a, crate::domain::staff_task_policy::StaffTaskOwnerFacts, BusinessError>
+        {
             Box::pin(async move { self.err("StaffTaskOwnerPort") })
         }
     }
 
     impl SocialDraftFactsPort for Stub {
-        fn read_social_upload_owner<'a>(&'a self, _c: &'a mut PgConnection, _query: &'a crate::application::social_draft_policy::SocialDraftQuery) -> PgWorkFuture<'a, crate::domain::social_draft_policy::SocialDraftFacts, BusinessError> {
+        fn read_social_upload_owner<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _query: &'a crate::application::social_draft_policy::SocialDraftQuery,
+        ) -> PgWorkFuture<'a, crate::domain::social_draft_policy::SocialDraftFacts, BusinessError>
+        {
             Box::pin(async move { self.err("SocialDraftFactsPort") })
         }
     }
 
     impl BrandFactsPort for Stub {
-        fn read_active_branch<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, bool, BusinessError> {
+        fn read_active_branch<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<'a, bool, BusinessError> {
             Box::pin(async move { self.err("BrandFactsPort") })
         }
-        fn read_active_company<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str) -> PgWorkFuture<'a, bool, BusinessError> {
+        fn read_active_company<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+        ) -> PgWorkFuture<'a, bool, BusinessError> {
             Box::pin(async move { self.err("BrandFactsPort") })
         }
     }
 
     impl AssetDescriptorFactsPort for Stub {
-        fn read_asset_descriptor<'a>(&'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::asset_descriptor_policy::AssetDescriptorFacts>, BusinessError> {
+        fn read_asset_descriptor<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::asset_descriptor_policy::AssetDescriptorFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("AssetDescriptorFactsPort") })
         }
     }
 
     impl RecordsDescriptorFactsPort for Stub {
-        fn read_records_descriptor<'a>(&'a self, _c: &'a mut PgConnection, _kind: crate::domain::records_descriptor_policy::RecordsTargetKind, _target_id: &'a str, _company_id: &'a str) -> PgWorkFuture<'a, Option<crate::domain::records_descriptor_policy::RecordsDescriptorFacts>, BusinessError> {
+        fn read_records_descriptor<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _kind: crate::domain::records_descriptor_policy::RecordsTargetKind,
+            _target_id: &'a str,
+            _company_id: &'a str,
+        ) -> PgWorkFuture<
+            'a,
+            Option<crate::domain::records_descriptor_policy::RecordsDescriptorFacts>,
+            BusinessError,
+        > {
             Box::pin(async move { self.err("RecordsDescriptorFactsPort") })
         }
     }
@@ -1863,7 +2370,10 @@ mod tests {
             email: "user@example.com".into(),
             branch_id: Some("branch".into()),
             department_id: Some("dept".into()),
-            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
             modules: vec!["finance".into()],
             holding_id: "holding".into(),
             assignment_scope: "holding".into(),
@@ -1874,7 +2384,10 @@ mod tests {
 
     fn current(permissions: &[&str]) -> CurrentAssignmentFacts {
         CurrentAssignmentFacts {
-            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
             assigned_modules: vec!["finance".into()],
             role_permissions: Vec::new(),
         }

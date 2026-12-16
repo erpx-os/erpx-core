@@ -22,16 +22,16 @@ use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, CommandIamMetadata, HoldingWorkAuthorizer, WorkAuthorizationRequest,
     WorkPermissionRequirement,
 };
-use erpx_identity_access_server::public::work_context::{
-    HoldingWorkspaceRequest, WorkScopeKind,
-};
+use erpx_identity_access_server::public::work_context::{HoldingWorkspaceRequest, WorkScopeKind};
 use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderValue, header};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, CompanyId, FailureKind, UserId,
 };
-use erpx_workflow_server::public::commands::{CommandActor, CommandField, CommandJson, WorkAuthority};
+use erpx_workflow_server::public::commands::{
+    CommandActor, CommandField, CommandJson, WorkAuthority,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -87,7 +87,10 @@ fn facts_from_context(actor: &AuthorizedWorkContext) -> DerivativeIdentityFacts 
         assignment_id: assignment.id.as_str().to_owned(),
         role: assignment.role.clone(),
         company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         department_id: workspace
             .department_id
             .as_ref()
@@ -131,7 +134,9 @@ fn scope_kind_name(kind: WorkScopeKind) -> &'static str {
 
 /// Map verified Identity facts to the workflow command actor. Fails
 /// closed on any empty/zero fact instead of inventing a default.
-pub fn command_actor_from_facts(facts: &DerivativeIdentityFacts) -> Result<CommandActor, BusinessError> {
+pub fn command_actor_from_facts(
+    facts: &DerivativeIdentityFacts,
+) -> Result<CommandActor, BusinessError> {
     if facts.user_id.is_empty()
         || facts.assignment_id.is_empty()
         || facts.company_id.is_empty()
@@ -291,8 +296,9 @@ impl DerivativeIdentityPort for HoldingDerivativeIdentityPort {
             let access = WorkAuthorizationRequest {
                 permission: WorkPermissionRequirement::SelectedAssignment,
                 module: None,
-                destination: "/api/v1/holdings/{holding_slug}/attachments/{attachment_id}/derivatives"
-                    .to_owned(),
+                destination:
+                    "/api/v1/holdings/{holding_slug}/attachments/{attachment_id}/derivatives"
+                        .to_owned(),
                 api: true,
             };
             self.authorizer
@@ -402,7 +408,8 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .iter()
-                .any(|item| item.string_utf8_storage().ok().flatten().as_deref() == Some("expense.pay"))
+                .any(|item| item.string_utf8_storage().ok().flatten().as_deref()
+                    == Some("expense.pay"))
         );
         let role_revision = iam.property("roleRevision").unwrap().unwrap();
         assert_eq!(role_revision.as_str(), "4");

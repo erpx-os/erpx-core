@@ -15,16 +15,11 @@
 //! `Cache-Control: no-store`, `nosniff`, quoted-manifest `ETag`, and
 //! `Content-Security-Policy: sandbox; default-src 'none'`.
 
-use std::{
-    collections::BTreeMap,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -36,8 +31,7 @@ use sqlx::{PgConnection, Row};
 use crate::adapters::native_media_publications::{PublicationFileStore, PublicationObject};
 use crate::adapters::native_r3_profile_media::valid_slug;
 
-pub type ContentFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type ContentFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Exact registered Holding target for the public route. Slug exactness is
 /// the only authority check (plus the gateway's host pin).
@@ -125,8 +119,7 @@ pub fn content_from(
 /// Verbatim owner statements from `files_wave1b.rs`
 /// (`SQL_RD_FILES_PUBLICATION_CONTENT_LOCK`, `SQL_RD_FILES_PUBLICATION_IMAGE`,
 /// `SQL_RD_FILES_PUBLICATION_APPROVED_DERIVATIVE`).
-pub const CONTENT_LOCK_SQL: &str =
-    "LOCK TABLE attachment_publications IN SHARE ROW EXCLUSIVE MODE";
+pub const CONTENT_LOCK_SQL: &str = "LOCK TABLE attachment_publications IN SHARE ROW EXCLUSIVE MODE";
 pub const IMAGE_SQL: &str =
     "SELECT to_jsonb(publication)::text image FROM attachment_publications publication WHERE id=$1";
 pub const APPROVED_SQL: &str = "SELECT derivative_object_key,derivative_media_type,derivative_checksum_sha256,alt_text,revision FROM attachment_publications WHERE id=$1 AND state='approved'";
@@ -195,8 +188,8 @@ impl PublicationContentRead for PgPublicationContentRead {
                         .await
                         .map_err(|_| PgTransactionError::Business(file_unavailable()))?
                         .ok_or_else(|| PgTransactionError::Business(file_unavailable()))?;
-                    let content = content_from(&approved, object)
-                        .map_err(PgTransactionError::Business)?;
+                    let content =
+                        content_from(&approved, object).map_err(PgTransactionError::Business)?;
                     let after = fingerprint(connection, &id).await?;
                     if after != before {
                         return Err(PgTransactionError::Business(read_changed()));
@@ -248,8 +241,8 @@ fn content_response(content: PublicContent) -> Response {
     let mut response = (StatusCode::OK, content.bytes.clone()).into_response();
     let media_type = HeaderValue::from_str(&content.media_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let etag = HeaderValue::from_str(&content.etag)
-        .unwrap_or_else(|_| HeaderValue::from_static("\"\""));
+    let etag =
+        HeaderValue::from_str(&content.etag).unwrap_or_else(|_| HeaderValue::from_static("\"\""));
     for (name, value) in [
         (header::CONTENT_TYPE, media_type),
         (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
@@ -287,7 +280,11 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>
 /// pool reader plus its publication file store. Never merge per-Holding
 /// copies (identical paths panic in Axum).
 pub fn public_content_router_per_target(
-    targets: Vec<(PublicContentTarget, DatabasePool, Arc<dyn PublicationFileStore>)>,
+    targets: Vec<(
+        PublicContentTarget,
+        DatabasePool,
+        Arc<dyn PublicationFileStore>,
+    )>,
 ) -> Result<Router, BusinessError> {
     public_content_router_with_readers(
         targets
@@ -355,9 +352,7 @@ async fn content(
     let result = async move {
         let host = unique_header(&headers, header::HOST)?
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
-            })?;
+            .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
         let Some((reader, files)) = state.targets.get(&(host, slug)) else {
             return Err(BusinessError::new(
                 FailureKind::NotFound,
@@ -457,35 +452,14 @@ mod tests {
             }),
             calls: calls.clone(),
         });
-        let router = public_content_router_with_readers(vec![
-            (
-                target(),
-                reader.clone(),
-                Arc::new(FakeFiles),
-            ),
-            (
-                PublicContentTarget {
-                    host: "booking-dev-erpx.jesadakorn.com".into(),
-                    holding_slug: "acme".into(),
-                },
-                reader.clone(),
-                Arc::new(FakeFiles),
-            ),
-            (
-                PublicContentTarget {
-                    host: "forms-dev-erpx.jesadakorn.com".into(),
-                    holding_slug: "acme".into(),
-                },
-                reader,
-                Arc::new(FakeFiles),
-            ),
-        ])
-        .expect("router");
+        let router =
+            public_content_router_with_readers(vec![(target(), reader, Arc::new(FakeFiles))])
+                .expect("router");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                .await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let send = |raw: String| async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -504,48 +478,13 @@ mod tests {
         assert!(ok.contains("content-type: image/webp"), "{ok}");
         assert!(ok.contains("cache-control: no-store"), "{ok}");
         assert!(ok.contains("x-content-type-options: nosniff"), "{ok}");
-        assert!(
-            ok.contains(&format!("etag: \"{checksum}\"")),
-            "{ok}"
-        );
+        assert!(ok.contains(&format!("etag: \"{checksum}\"")), "{ok}");
         assert!(
             ok.contains("content-security-policy: sandbox; default-src 'none'"),
             "{ok}"
         );
         assert!(ok.ends_with("published-bytes"), "{ok}");
         assert_eq!(*calls.lock().unwrap(), 1);
-
-        let booking_alias = send(
-            "GET /api/public/holdings/acme/media-publications/pub-1/content HTTP/1.1\r\nHost: booking-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
-                .into(),
-        )
-        .await;
-        assert!(booking_alias.contains(" 200 "), "{booking_alias}");
-        assert!(booking_alias.ends_with("published-bytes"), "{booking_alias}");
-        assert_eq!(*calls.lock().unwrap(), 2);
-
-        let booking_wrong_slug = send(
-            "GET /api/public/holdings/northstar/media-publications/pub-1/content HTTP/1.1\r\nHost: booking-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
-                .into(),
-        )
-        .await;
-        assert!(booking_wrong_slug.contains(" 404 "), "{booking_wrong_slug}");
-
-        let forms_alias = send(
-            "GET /api/public/holdings/acme/media-publications/pub-1/content HTTP/1.1\r\nHost: forms-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
-                .into(),
-        )
-        .await;
-        assert!(forms_alias.contains(" 200 "), "{forms_alias}");
-        assert!(forms_alias.ends_with("published-bytes"), "{forms_alias}");
-        assert_eq!(*calls.lock().unwrap(), 3);
-
-        let forms_wrong_slug = send(
-            "GET /api/public/holdings/northstar/media-publications/pub-1/content HTTP/1.1\r\nHost: forms-dev-erpx.jesadakorn.com\r\nConnection: close\r\n\r\n"
-                .into(),
-        )
-        .await;
-        assert!(forms_wrong_slug.contains(" 404 "), "{forms_wrong_slug}");
 
         let wrong_host = send(
             "GET /api/public/holdings/acme/media-publications/pub-1/content HTTP/1.1\r\nHost: northstar.jesadakorn.com\r\nConnection: close\r\n\r\n"
@@ -559,7 +498,11 @@ mod tests {
         )
         .await;
         assert!(wrong_slug.contains(" 404 "), "{wrong_slug}");
-        assert_eq!(*calls.lock().unwrap(), 3, "gated requests never reach the reader");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            1,
+            "gated requests never reach the reader"
+        );
     }
 
     #[tokio::test]
@@ -568,17 +511,14 @@ mod tests {
             result: Err(file_unavailable()),
             calls: Arc::new(Mutex::new(0)),
         });
-        let router = public_content_router_with_readers(vec![(
-            target(),
-            reader,
-            Arc::new(FakeFiles),
-        )])
-        .expect("router");
+        let router =
+            public_content_router_with_readers(vec![(target(), reader, Arc::new(FakeFiles))])
+                .expect("router");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                .await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();

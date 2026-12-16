@@ -229,7 +229,11 @@ pub async fn bind_clearance_evidence(
             }
             let media_type: Option<String> = link
                 .try_get::<Option<String>, _>("detected_media_type")?
-                .or_else(|| link.try_get::<Option<String>, _>("media_type").ok().flatten());
+                .or_else(|| {
+                    link.try_get::<Option<String>, _>("media_type")
+                        .ok()
+                        .flatten()
+                });
             let (Some(source_id), Some(checksum), Some(media_type)) = (
                 link.try_get::<Option<String>, _>("attachment_id")?,
                 link.try_get::<Option<String>, _>("checksum_sha256")?,

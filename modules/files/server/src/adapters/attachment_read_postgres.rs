@@ -11,7 +11,9 @@ use crate::domain::attachment_read::{
     AttachmentTarget, AttachmentTargetScope, MAX_SET_RESPONSE_BYTES, MAX_SETS,
     MAX_STATUS_RESPONSE_BYTES,
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection};
 

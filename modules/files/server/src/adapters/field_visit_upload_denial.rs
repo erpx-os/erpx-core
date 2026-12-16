@@ -1,6 +1,8 @@
 //! Best-effort denial evidence in a fresh selected-actor owner unit.
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use sqlx::{Connection, PgConnection};
 type Error = PgTransactionError<BusinessError>;

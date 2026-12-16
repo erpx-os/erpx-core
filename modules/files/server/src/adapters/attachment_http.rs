@@ -6,6 +6,9 @@
 //! Company/branch/department scope, the owning-record authority and the
 //! serializable owner unit remain composition responsibilities behind
 //! [`AttachmentReadHttpBackend`].
+use crate::application::attachment_bare_upload::{
+    BARE_UPLOAD_MEDIA_TYPES, BARE_UPLOAD_OWNER_TYPES,
+};
 use crate::domain::attachment_command::valid_command_key;
 use crate::domain::attachment_read::{
     AttachmentListFilter, MAX_IDENTIFIER_BYTES, MAX_PURPOSE_BYTES, MAX_TARGET_ID_BYTES,
@@ -29,7 +32,14 @@ const BODY_LIMIT: usize = 0;
 const COMMAND_BODY_LIMIT: usize = 8 * 1024;
 const CREATE_SET_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const RESERVE_BODY_LIMIT: usize = 64 * 1024;
-const COMPONENT_KINDS: [&str; 6] = ["record", "action", "line", "event", "message", "publication"];
+const COMPONENT_KINDS: [&str; 6] = [
+    "record",
+    "action",
+    "line",
+    "event",
+    "message",
+    "publication",
+];
 const CONTENT_BODY_LIMIT: usize = 10 * 1024 * 1024;
 
 pub type AttachmentReadHttpFuture<'a, T, E = BusinessError> =
@@ -106,6 +116,28 @@ pub struct AttachmentUploadHttpRequest<'a> {
     pub bytes: &'a [u8],
 }
 
+/// One bounded bare legacy upload create (`POST /uploads`). The router
+/// proves exact Host/slug, Origin shape, JSON/schema and key shape; the
+/// composition backend owns the current WorkContext, target write
+/// authorization, the read-only intake gate, `expectedVersion`
+/// resolution against the authorized target version, the legacy set
+/// plan (`plan_bare_upload_create`, including the `staff_task` task-state
+/// read) and the retained create-set + reserve-file writes under the
+/// `{key}:set` / `{key}:file` command identities.
+pub struct AttachmentBareUploadHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub owner_type: &'a str,
+    pub owner_id: &'a str,
+    pub purpose: &'a str,
+    pub filename: &'a str,
+    pub media_type: &'a str,
+    pub bytes: i64,
+    pub expected_version: Option<i64>,
+    pub command_key: &'a str,
+}
+
 /// One bounded reserve-file command (`POST /attachment-sets/{setId}/files`).
 /// The router proves exact Host/Origin/JSON/schema/key shape; the
 /// composition backend owns the current WorkContext, the set write
@@ -123,6 +155,36 @@ pub struct AttachmentReserveFileHttpRequest<'a> {
     pub command_key: &'a str,
 }
 
+/// One bounded generic bare bind (`POST /attachment-sets/{setId}/bind`).
+/// The router proves exact Host/Origin/JSON/schema/key shape; the
+/// composition backend owns the current WorkContext, the owner routing
+/// decision and the retained `bindRecordAttachmentSet` writer.
+pub struct AttachmentGenericBindHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub set_id: &'a str,
+    pub expected_target_version: i64,
+    pub command_key: &'a str,
+}
+
+/// One bounded set-scoped upload completion
+/// (`PUT /attachment-sets/{setId}/uploads/{uploadId}/content`). The
+/// router proves exact Host/slug, Origin shape, header uniqueness and
+/// the 10 MiB body bound; the composition backend owns the current
+/// WorkContext, the set-scoped reservation load and membership check,
+/// and the serializable complete+scan execution.
+pub struct AttachmentSetUploadHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub set_id: &'a str,
+    pub upload_id: &'a str,
+    pub content_type: Option<&'a str>,
+    pub content_length: Option<&'a str>,
+    pub bytes: &'a [u8],
+}
+
 pub struct PmsRecordBindHttpError {
     pub error: BusinessError,
     pub message: Option<String>,
@@ -130,7 +192,10 @@ pub struct PmsRecordBindHttpError {
 
 impl From<BusinessError> for PmsRecordBindHttpError {
     fn from(error: BusinessError) -> Self {
-        Self { error, message: None }
+        Self {
+            error,
+            message: None,
+        }
     }
 }
 
@@ -293,14 +358,6 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
         Box::pin(async { Err(content_unavailable()) })
     }
-    /// Reserve-file stays fail-closed until the composition backend
-    /// mounts the write-authoritative reserver behind this seam.
-    fn reserve_file<'a>(
-        &'a self,
-        _: AttachmentReserveFileHttpRequest<'a>,
-    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-        Box::pin(async { Err(content_unavailable()) })
-    }
     /// Generic bare upload completion (Stage 1 starter owners only:
     /// non-compatibility and compatibility stage-for-domain, including the
     /// scan-now gate) stays fail-closed until the composition backend
@@ -310,6 +367,39 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     fn complete_generic_upload<'a>(
         &'a self,
         _: AttachmentUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
+    /// Bare legacy upload create stays fail-closed until the composition
+    /// backend mounts the create-set + reserve execution behind this seam.
+    fn create_bare_upload<'a>(
+        &'a self,
+        _: AttachmentBareUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
+    /// Reserve-file stays fail-closed until the composition backend
+    /// mounts the write-authoritative reserver behind this seam.
+    fn reserve_file<'a>(
+        &'a self,
+        _: AttachmentReserveFileHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
+    /// Generic bare bind stays fail-closed until the composition backend
+    /// mounts the owner-routing bind decision behind this seam.
+    fn bind_generic_set<'a>(
+        &'a self,
+        _: AttachmentGenericBindHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
+    /// Set-scoped upload completion stays fail-closed until the
+    /// composition backend mounts the set-membership complete+scan
+    /// execution behind this seam.
+    fn complete_set_upload<'a>(
+        &'a self,
+        _: AttachmentSetUploadHttpRequest<'a>,
     ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
         Box::pin(async { Err(content_unavailable()) })
     }
@@ -426,16 +516,30 @@ fn validation_failed() -> BusinessError {
 fn link_validation_failed() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Invalid source link.")
 }
+// Retained bare-uploads route fallback message (`Invalid upload.`).
+fn upload_validation_failed() -> BusinessError {
+    BusinessError::invalid("VALIDATION_FAILED", "Invalid upload.")
+}
 // Retained reserve-file route fallback message (`Invalid file reservation.`).
 fn reserve_validation_failed() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Invalid file reservation.")
+}
+// Retained generic-bind route fallback message (`Invalid record document bind.`).
+fn bind_validation_failed() -> BusinessError {
+    BusinessError::invalid("VALIDATION_FAILED", "Invalid record document bind.")
 }
 fn json_body_limit() -> BusinessError {
     BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
 }
 fn declared_body_too_large(headers: &HeaderMap, limit: usize) -> Result<bool, BusinessError> {
-    Ok(unique_header(headers, header::CONTENT_LENGTH)?
-        .is_some_and(|value| value.trim().parse::<usize>().is_ok_and(|declared| declared > limit)))
+    Ok(
+        unique_header(headers, header::CONTENT_LENGTH)?.is_some_and(|value| {
+            value
+                .trim()
+                .parse::<usize>()
+                .is_ok_and(|declared| declared > limit)
+        }),
+    )
 }
 
 fn created(body: Value) -> Response {
@@ -690,7 +794,11 @@ fn ordinary_content_variant(query: Option<&str>) -> &'static str {
             _ => {}
         }
     }
-    if variant == Some(true) { "preview" } else { "original" }
+    if variant == Some(true) {
+        "preview"
+    } else {
+        "original"
+    }
 }
 
 fn encode_filename(value: &str) -> String {
@@ -856,7 +964,9 @@ fn ordinary_content_response(
     reply.inline = variant == "preview";
     // The canonical content use case uses a preview- prefix on the private
     // link wire. The legacy ordinary ID wire keeps the original filename.
-    if reply.inline && let Some(original) = reply.filename.strip_prefix("preview-") {
+    if reply.inline
+        && let Some(original) = reply.filename.strip_prefix("preview-")
+    {
         reply.filename = original.to_owned();
     }
     // Retained generic route parity: the ordinary (public) wire serves any
@@ -877,13 +987,19 @@ fn ordinary_content_response(
 pub fn attachment_read_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, true, true, false, false, false, false, false, false, false, false)
+    routes(
+        targets, true, true, false, false, false, false, false, false, false, false, false, false,
+        false,
+    )
 }
 
 pub fn attachment_read_router_without_withdraw(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, true, false, false, false, false, false, false, false, false, false)
+    routes(
+        targets, true, false, false, false, false, false, false, false, false, false, false, false,
+        false,
+    )
 }
 
 /// Bare-path content GETs only (`attachment-links/{id}/content` and
@@ -894,7 +1010,10 @@ pub fn attachment_read_router_without_withdraw(
 pub fn attachment_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, false, true, false, false)
+    routes(
+        targets, false, false, false, false, false, false, false, true, false, false, false, false,
+        false,
+    )
 }
 
 /// Bare-path list + content GETs (`attachment-sets` list and the two
@@ -904,13 +1023,19 @@ pub fn attachment_content_router(
 pub fn attachment_list_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, false, true, true, false)
+    routes(
+        targets, false, false, false, false, false, false, false, true, false, false, false, false,
+        true,
+    )
 }
 
 pub fn attachment_withdraw_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, true, true, false, false, false, false, false, false, false)
+    routes(
+        targets, false, true, true, false, false, false, false, false, false, false, false, false,
+        false,
+    )
 }
 
 /// Bare-path generic `POST /attachment-sets` create. Kept on its own router
@@ -919,7 +1044,10 @@ pub fn attachment_withdraw_router(
 pub fn attachment_create_set_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, true, false, false, false, false, false)
+    routes(
+        targets, false, false, false, false, true, false, false, false, false, false, false, false,
+        false,
+    )
 }
 
 /// Generic `POST /attachment-sets/{setId}/links` reuse. Kept on its own
@@ -927,7 +1055,10 @@ pub fn attachment_create_set_router(
 pub fn attachment_link_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, true, false, false, false, false)
+    routes(
+        targets, false, false, false, false, false, true, false, false, false, false, false, false,
+        false,
+    )
 }
 
 /// Generic bare `PUT /uploads/{uploadId}/content` completion (Stage 1
@@ -939,22 +1070,70 @@ pub fn attachment_link_router(
 pub fn attachment_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, true, false, false, false)
+    routes(
+        targets, false, false, false, false, false, false, true, false, false, false, false, false,
+        false,
+    )
+}
+
+/// Bare legacy `POST /uploads` create (set + first file reservation).
+/// Kept on its own router so composition can mount it beside the
+/// create/link/upload routers without changing either one's registered
+/// verbs. Not mounted by composition in this stage: the retained TS
+/// handler stays authoritative until the execution backend lands.
+pub fn attachment_bare_upload_router(
+    targets: Vec<AttachmentReadHttpTarget>,
+) -> Result<Router, BusinessError> {
+    routes(
+        targets, false, false, false, false, false, false, false, false, true, false, false, false,
+        false,
+    )
 }
 
 /// Generic `POST /attachment-sets/{setId}/files` reservation. Kept on
 /// its own router so composition can mount it beside the create/link
-/// routers. Mounted by composition beside the create-set/link routers.
+/// routers. Not mounted by composition in this stage.
 pub fn attachment_reserve_file_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, false, false, false, true)
+    routes(
+        targets, false, false, false, false, false, false, false, false, false, true, false, false,
+        false,
+    )
+}
+
+/// Generic bare `POST /attachment-sets/{setId}/bind`. Kept on its own
+/// router so composition can mount it beside the create/link routers
+/// without colliding with the private shared-bind ingress. Not mounted
+/// by composition in this stage.
+pub fn attachment_generic_bind_router(
+    targets: Vec<AttachmentReadHttpTarget>,
+) -> Result<Router, BusinessError> {
+    routes(
+        targets, false, false, false, false, false, false, false, false, false, false, true, false,
+        false,
+    )
+}
+
+/// Set-scoped `PUT /attachment-sets/{setId}/uploads/{uploadId}/content`
+/// completion. Kept on its own router so composition can mount it beside
+/// the bare upload router. Not mounted by composition in this stage.
+pub fn attachment_set_upload_router(
+    targets: Vec<AttachmentReadHttpTarget>,
+) -> Result<Router, BusinessError> {
+    routes(
+        targets, false, false, false, false, false, false, false, false, false, false, false, true,
+        false,
+    )
 }
 
 pub fn pms_record_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, true, false, false, false, false, false, false)
+    routes(
+        targets, false, false, false, true, false, false, false, false, false, false, false, false,
+        false,
+    )
 }
 
 fn routes(
@@ -967,8 +1146,11 @@ fn routes(
     link_existing: bool,
     upload: bool,
     content: bool,
-    include_list: bool,
+    bare_upload: bool,
     reserve_file: bool,
+    generic_bind: bool,
+    set_upload: bool,
+    include_list: bool,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -1042,10 +1224,28 @@ fn routes(
             put(upload_content),
         );
     }
+    if bare_upload {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/uploads",
+            post(create_bare_upload),
+        );
+    }
     if reserve_file {
         router = router.route(
             "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/files",
             post(reserve_attachment_file),
+        );
+    }
+    if generic_bind {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/bind",
+            post(bind_generic_attachment_set),
+        );
+    }
+    if set_upload {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/uploads/{upload_id}/content",
+            put(set_upload_content),
         );
     }
     if reads || include_list {
@@ -1059,16 +1259,18 @@ fn routes(
     }
     if reads || content {
         router = router
-        .route(
-            "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/content",
-            get(content_by_link),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/attachments/{attachment_id}/content",
-            get(content_by_attachment),
-        );
+            .route(
+                "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/content",
+                get(content_by_link),
+            )
+            .route(
+                "/api/v1/holdings/{holding_slug}/attachments/{attachment_id}/content",
+                get(content_by_attachment),
+            );
     }
-    Ok(router.with_state(Arc::new(AttachmentReadHttpState { targets: configured })))
+    Ok(router.with_state(Arc::new(AttachmentReadHttpState {
+        targets: configured,
+    })))
 }
 
 async fn list(
@@ -1143,8 +1345,15 @@ async fn content_owner(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async move {
-        if headers.get("x-erpx-api-transport").is_some_and(|value| value == "public") {
-            return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."));
+        if headers
+            .get("x-erpx-api-transport")
+            .is_some_and(|value| value == "public")
+        {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ));
         }
         let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some_and(|value| !value.is_empty()) {
@@ -1273,6 +1482,99 @@ async fn create_attachment_set(
     }
 }
 
+/// Mirror of the retained bare route's zod schema: exact 13-owner and
+/// 7-media enums, UTF-16 length bounds, declared bytes 1..=10 MiB, and
+/// an optional positive `expectedVersion`. No unknown fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BareUploadBody {
+    owner_type: String,
+    #[serde(default)]
+    expected_version: Option<i64>,
+    owner_id: String,
+    purpose: String,
+    filename: String,
+    media_type: String,
+    bytes: i64,
+}
+
+fn validate_bare_upload(body: &BareUploadBody) -> Result<(), BusinessError> {
+    let valid = BARE_UPLOAD_OWNER_TYPES.contains(&body.owner_type.as_str())
+        && body
+            .expected_version
+            .is_none_or(|value| (1..=9_007_199_254_740_991).contains(&value))
+        && (1..=128).contains(&js_len(&body.owner_id))
+        && (1..=64).contains(&js_len(&body.purpose))
+        && (1..=255).contains(&js_len(&body.filename))
+        && BARE_UPLOAD_MEDIA_TYPES.contains(&body.media_type.as_str())
+        && (1..=10 * 1024 * 1024).contains(&body.bytes);
+    if valid {
+        Ok(())
+    } else {
+        Err(upload_validation_failed())
+    }
+}
+
+async fn create_bare_upload(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let target = target(&state, &headers, &slug)?;
+        if request.uri().query().is_some_and(|value| !value.is_empty()) {
+            return Err(malformed());
+        }
+        // Retained route: a present Origin must equal the public origin;
+        // an absent Origin is not rejected at the router (the backend
+        // still owns current WorkContext resolution).
+        let origin = unique_header(&headers, header::ORIGIN)?;
+        if origin.is_some_and(|origin| origin != target.origin) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        json_content_type(&headers)?;
+        // The retained route parses unbounded JSON before its schema;
+        // the router bounds transport at the command limit and maps any
+        // excess to the route's validation refusal, exactly as the
+        // link-reuse route does.
+        let bytes = to_bytes(request.into_body(), COMMAND_BODY_LIMIT)
+            .await
+            .map_err(|_| upload_validation_failed())?;
+        let body: BareUploadBody =
+            serde_json::from_slice(&bytes).map_err(|_| upload_validation_failed())?;
+        validate_bare_upload(&body)?;
+        // Retained order (read-only branch): the schema is proven before
+        // the command key, so a schema failure wins over a key failure.
+        let key = command_key(&headers)?;
+        target
+            .backend
+            .create_bare_upload(AttachmentBareUploadHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                owner_type: &body.owner_type,
+                owner_id: &body.owner_id,
+                purpose: &body.purpose,
+                filename: &body.filename,
+                media_type: &body.media_type,
+                bytes: body.bytes,
+                expected_version: body.expected_version,
+                command_key: &key,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => created(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
+
 async fn upload_content(
     State(state): State<Arc<AttachmentReadHttpState>>,
     Path((slug, upload_id)): Path<(String, String)>,
@@ -1302,10 +1604,8 @@ async fn upload_content(
                 "Upload intent was not migrated to an authorized attachment set.",
             ));
         }
-        let content_type =
-            unique_header(&headers, header::CONTENT_TYPE)?.map(str::to_owned);
-        let content_length =
-            unique_header(&headers, header::CONTENT_LENGTH)?.map(str::to_owned);
+        let content_type = unique_header(&headers, header::CONTENT_TYPE)?.map(str::to_owned);
+        let content_length = unique_header(&headers, header::CONTENT_LENGTH)?.map(str::to_owned);
         // Retained bound is the reservation's declared bytes; the router
         // enforces only the outer 10 MiB transport bound and the backend
         // preflight enforces the exact declared match.
@@ -1333,20 +1633,92 @@ async fn upload_content(
     .await;
     match result {
         Ok(reply) => accepted(reply.value()),
-        // The bare route's scan gate is 423 Locked and its MinIO-full
-        // refusal is 507; both codes ride the Conflict/Unavailable kinds
-        // in-process and are mapped back to their wire statuses here.
-        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => (
+        Err(error) => upload_error_response(error),
+    }
+}
+
+/// The upload routes' scan gate is 423 Locked and the MinIO-full refusal
+/// is 507; both codes ride the Conflict/Unavailable kinds in-process and
+/// are mapped back to their wire statuses here.
+fn upload_error_response(error: BusinessError) -> Response {
+    if error.code == "ATTACHMENT_NOT_AVAILABLE" {
+        return (
             StatusCode::LOCKED,
             Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
         )
-            .into_response(),
-        Err(error) if error.code == "UPLOAD_STORAGE_FULL" => (
+            .into_response();
+    }
+    if error.code == "UPLOAD_STORAGE_FULL" {
+        return (
             StatusCode::INSUFFICIENT_STORAGE,
             Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
         )
-            .into_response(),
-        Err(error) => error_response(error),
+            .into_response();
+    }
+    error_response(error)
+}
+
+async fn set_upload_content(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path((slug, set_id, upload_id)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let target = target(&state, &headers, &slug)?;
+        if request.uri().query().is_some_and(|value| !value.is_empty()) {
+            return Err(malformed());
+        }
+        // Retained set-scoped route: a present Origin must equal the
+        // public origin; an absent Origin is not rejected at the router
+        // (the backend still owns current WorkContext resolution).
+        let origin = unique_header(&headers, header::ORIGIN)?;
+        if origin.is_some_and(|origin| origin != target.origin) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        if !valid_link_id(&upload_id) {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "ATTACHMENT_UPLOAD_NOT_FOUND",
+                "Upload intent not found.",
+            ));
+        }
+        let content_type = unique_header(&headers, header::CONTENT_TYPE)?.map(str::to_owned);
+        let content_length = unique_header(&headers, header::CONTENT_LENGTH)?.map(str::to_owned);
+        // No router set-id shape gate: the backend owns the set-scoped
+        // reservation load and answers 404 when the upload is not a
+        // member of this set, exactly as the bare completion leaves its
+        // reservation load to the backend.
+        let bytes = to_bytes(request.into_body(), CONTENT_BODY_LIMIT)
+            .await
+            .map_err(|_| {
+                BusinessError::invalid(
+                    "UPLOAD_SIZE",
+                    "Content-Length must exactly match the bounded file reservation.",
+                )
+            })?;
+        target
+            .backend
+            .complete_set_upload(AttachmentSetUploadHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                set_id: &set_id,
+                upload_id: &upload_id,
+                content_type: content_type.as_deref(),
+                content_length: content_length.as_deref(),
+                bytes: &bytes,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => accepted(reply.value()),
+        Err(error) => upload_error_response(error),
     }
 }
 
@@ -1362,7 +1734,10 @@ struct LinkBody {
 
 fn validate_link(body: &LinkBody) -> Result<(), BusinessError> {
     let valid = (1..=180).contains(&js_len(&body.source_link_id))
-        && body.caption.as_deref().is_none_or(|value| js_len(value) <= 1000);
+        && body
+            .caption
+            .as_deref()
+            .is_none_or(|value| js_len(value) <= 1000);
     if valid {
         Ok(())
     } else {
@@ -1573,6 +1948,88 @@ struct PmsRecordBindBody {
     expected_target_version: i64,
 }
 
+/// Mirror of the retained generic bind route's zod schema: one positive
+/// `expectedTargetVersion`. No unknown fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GenericBindBody {
+    expected_target_version: i64,
+}
+
+fn validate_generic_bind(body: &GenericBindBody) -> Result<(), BusinessError> {
+    if (1..=9_007_199_254_740_991).contains(&body.expected_target_version) {
+        Ok(())
+    } else {
+        Err(bind_validation_failed())
+    }
+}
+
+async fn bind_generic_attachment_set(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path((slug, set_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let target = target(&state, &headers, &slug)?;
+        if request.uri().query().is_some_and(|value| !value.is_empty()) {
+            return Err(malformed());
+        }
+        // Retained bare route: a present Origin must equal the public
+        // origin; an absent Origin is not rejected at the router (the
+        // backend still owns current WorkContext resolution). The
+        // private PMS/shared ingresses below keep their exact-origin
+        // requirement instead.
+        let origin = unique_header(&headers, header::ORIGIN)?;
+        if origin.is_some_and(|origin| origin != target.origin) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        // Retained route order: Idempotency-Key is proven before the
+        // body schema, so a key failure wins over a body failure.
+        let key = command_key(&headers)?;
+        json_content_type(&headers)?;
+        // Retained route: `boundedJsonBody` at 2 MiB rejects over-limit
+        // bodies with 413 JSON_BODY_LIMIT before parsing.
+        if declared_body_too_large(&headers, CREATE_SET_BODY_LIMIT)? {
+            return Err(json_body_limit());
+        }
+        let bytes = to_bytes(request.into_body(), CREATE_SET_BODY_LIMIT)
+            .await
+            .map_err(|_| bind_validation_failed())?;
+        let body: GenericBindBody =
+            serde_json::from_slice(&bytes).map_err(|_| bind_validation_failed())?;
+        validate_generic_bind(&body)?;
+        // No router set-id shape gate: the retained route passes `setId`
+        // to the owner-routing decision behind the backend seam, which
+        // owns the set lookup and its authorization.
+        target
+            .backend
+            .bind_generic_set(AttachmentGenericBindHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                set_id: &set_id,
+                expected_target_version: body.expected_target_version,
+                command_key: &key,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(reply.value()),
+        Err(error) if error.code == "JSON_BODY_LIMIT" => {
+            let mut response = error_response(error);
+            *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+            response
+        }
+        Err(error) => error_response(error),
+    }
+}
+
 async fn bind_pms_record(
     State(state): State<Arc<AttachmentReadHttpState>>,
     Path((slug, set_id)): Path<(String, String)>,
@@ -1599,41 +2056,66 @@ async fn attachment_bind_response(
     let result = async move {
         let headers = request.headers().clone();
         let target = target(&state, &headers, &slug)?;
-        if unique_header(&headers, HeaderName::from_static("x-erpx-api-transport"))? == Some("public") {
-            return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.").into());
+        if unique_header(&headers, HeaderName::from_static("x-erpx-api-transport"))?
+            == Some("public")
+        {
+            return Err(
+                BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.").into(),
+            );
         }
         if request.uri().query().is_some() {
             return Err(malformed().into());
         }
         if unique_header(&headers, header::ORIGIN)? != Some(target.origin.as_str()) {
-            return Err(BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the application origin.").into());
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            )
+            .into());
         }
-        if if shared { set_id.is_empty() || set_id.len() > 2 * 1024 * 1024 || set_id.contains('\0') } else { !valid_link_id(&set_id) } {
-            return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Hotel file set not found.").into());
+        if if shared {
+            set_id.is_empty() || set_id.len() > 2 * 1024 * 1024 || set_id.contains('\0')
+        } else {
+            !valid_link_id(&set_id)
+        } {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Hotel file set not found.",
+            )
+            .into());
         }
         json_content_type(&headers)?;
         let key = command_key(&headers)?;
-        let body = to_bytes(request.into_body(), COMMAND_BODY_LIMIT).await.map_err(|_| malformed())?;
+        let body = to_bytes(request.into_body(), COMMAND_BODY_LIMIT)
+            .await
+            .map_err(|_| malformed())?;
         let body: PmsRecordBindBody = serde_json::from_slice(&body).map_err(|_| malformed())?;
         if !(1..=9_007_199_254_740_991).contains(&body.expected_target_version) {
             return Err(malformed().into());
         }
-        target.backend.bind_pms_record(PmsRecordBindHttpRequest {
-            shared,
-            host: &target.host,
-            headers: &headers,
-            set_id: &set_id,
-            command_key: &key,
-            expected_version: body.expected_target_version,
-        }).await
-    }.await;
+        target
+            .backend
+            .bind_pms_record(PmsRecordBindHttpRequest {
+                shared,
+                host: &target.host,
+                headers: &headers,
+                set_id: &set_id,
+                command_key: &key,
+                expected_version: body.expected_target_version,
+            })
+            .await
+    }
+    .await;
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(failure) => match failure.message {
             Some(message) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(serde_json::json!({"error":{"code":failure.error.code,"message":message}})),
-            ).into_response(),
+            )
+                .into_response(),
             None => error_response(failure.error),
         },
     }
@@ -1674,7 +2156,11 @@ async fn withdraw_response(
         if !legacy_field && request.uri().query().is_some_and(|value| !value.is_empty()) {
             return Err(malformed());
         }
-        if if public || legacy_field { link_id.is_empty() || link_id.len() > 2 * 1024 * 1024 || link_id.contains('\0') } else { !valid_link_id(&link_id) } {
+        if if public || legacy_field {
+            link_id.is_empty() || link_id.len() > 2 * 1024 * 1024 || link_id.contains('\0')
+        } else {
+            !valid_link_id(&link_id)
+        } {
             return Err(BusinessError::new(
                 FailureKind::NotFound,
                 "ATTACHMENT_LINK_NOT_FOUND",
@@ -1682,7 +2168,9 @@ async fn withdraw_response(
             ));
         }
         let origin = unique_header(&headers, header::ORIGIN)?;
-        if origin.is_some_and(|origin| origin != target.origin) || (!public && !legacy_field && origin.is_none()) {
+        if origin.is_some_and(|origin| origin != target.origin)
+            || (!public && !legacy_field && origin.is_none())
+        {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "ORIGIN_FORBIDDEN",
@@ -1695,10 +2183,21 @@ async fn withdraw_response(
         let key = command_key(&headers)?;
         let bytes = match to_bytes(
             request.into_body(),
-            if public || legacy_field { 2 * 1024 * 1024 } else { COMMAND_BODY_LIMIT },
-        ).await {
+            if public || legacy_field {
+                2 * 1024 * 1024
+            } else {
+                COMMAND_BODY_LIMIT
+            },
+        )
+        .await
+        {
             Ok(bytes) => bytes,
-            Err(_) if public => return Err(BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")),
+            Err(_) if public => {
+                return Err(BusinessError::invalid(
+                    "JSON_BODY_LIMIT",
+                    "The request body is too large.",
+                ));
+            }
             Err(_) => return Err(malformed()),
         };
         if bytes.is_empty() {
@@ -1710,10 +2209,14 @@ async fn withdraw_response(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|value| (3..=1000).contains(&value.encode_utf16().count()))
-                .ok_or_else(|| BusinessError::invalid("VALIDATION_FAILED", "A withdrawal reason is required."))?
+                .ok_or_else(|| {
+                    BusinessError::invalid("VALIDATION_FAILED", "A withdrawal reason is required.")
+                })?
                 .to_owned()
         } else {
-            serde_json::from_slice::<WithdrawBody>(&bytes).map_err(|_| malformed())?.reason
+            serde_json::from_slice::<WithdrawBody>(&bytes)
+                .map_err(|_| malformed())?
+                .reason
         };
         target
             .backend
@@ -1729,7 +2232,9 @@ async fn withdraw_response(
     }
     .await;
     match result {
-        Ok(reply) if public && reply.context.is_null() => bounded(serde_json::json!({ "data": reply.data })),
+        Ok(reply) if public && reply.context.is_null() => {
+            bounded(serde_json::json!({ "data": reply.data }))
+        }
         Ok(reply) => bounded(reply.value()),
         Err(error) if error.code == "JSON_BODY_LIMIT" => {
             let mut response = error_response(error);
@@ -1773,7 +2278,11 @@ async fn content_by_link(
             .await
     }
     .await;
-    match result.and_then(|reply| content_response(reply, variant)) {
+    // Retained generic route parity: the bare public wire serves any
+    // verified media type (csv/xlsx/docx originals included) with the
+    // retained TS headers only. The strict allowlist + proof headers stay
+    // on the private by-attachment wire below.
+    match result.and_then(|reply| verified_generic_content_response(reply, variant)) {
         Ok(response) => response,
         Err(error) => error_response(error),
     }
@@ -1787,7 +2296,11 @@ async fn shared_project_content(
     let result = async move {
         let headers = request.headers().clone();
         if headers.contains_key("x-erpx-api-transport") {
-            return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."));
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ));
         }
         let target = target(&state, &headers, &slug)?;
         let variant = match request.uri().query() {
@@ -1797,25 +2310,32 @@ async fn shared_project_content(
         };
         if link_id.is_empty() || link_id.contains('\0') {
             return Err(BusinessError::new(
-                FailureKind::NotFound, "ATTACHMENT_LINK_NOT_FOUND", "File link not found.",
+                FailureKind::NotFound,
+                "ATTACHMENT_LINK_NOT_FOUND",
+                "File link not found.",
             ));
         }
         ensure_empty_body(request).await?;
-        target.backend.shared_project_content(AttachmentContentHttpByLinkRequest {
-            host: &target.host,
-            holding_slug: &target.holding_slug,
-            headers: &headers,
-            link_id: &link_id,
-            variant,
-            page: None,
-        }).await
-    }.await;
+        target
+            .backend
+            .shared_project_content(AttachmentContentHttpByLinkRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                link_id: &link_id,
+                variant,
+                page: None,
+            })
+            .await
+    }
+    .await;
     match result {
         Ok(Some(content)) => project_attachment_file_response(content),
         Ok(None) => (
             StatusCode::NO_CONTENT,
             [(header::CACHE_CONTROL, "private, no-store")],
-        ).into_response(),
+        )
+            .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -1825,7 +2345,14 @@ async fn shared_supplier_bill_content(
     Path((slug, link_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::SupplierBill).await
+    shared_private_content(
+        state,
+        slug,
+        link_id,
+        request,
+        PrivateContentOwner::SupplierBill,
+    )
+    .await
 }
 
 async fn shared_messaging_content(
@@ -1833,7 +2360,14 @@ async fn shared_messaging_content(
     Path((slug, link_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Messaging).await
+    shared_private_content(
+        state,
+        slug,
+        link_id,
+        request,
+        PrivateContentOwner::Messaging,
+    )
+    .await
 }
 
 async fn shared_incident_content(
@@ -1919,7 +2453,9 @@ async fn shared_private_content(
             PrivateContentOwner::SupplierBill => {
                 target.backend.shared_supplier_bill_content(request).await
             }
-            PrivateContentOwner::Messaging => target.backend.shared_messaging_content(request).await,
+            PrivateContentOwner::Messaging => {
+                target.backend.shared_messaging_content(request).await
+            }
             PrivateContentOwner::Incident => target.backend.shared_incident_content(request).await,
             PrivateContentOwner::Ticket => target.backend.shared_ticket_content(request).await,
             PrivateContentOwner::Brand => target.backend.shared_brand_content(request).await,
@@ -2094,32 +2630,6 @@ mod tests {
                 })
             })
         }
-        fn reserve_file<'a>(
-            &'a self,
-            request: AttachmentReserveFileHttpRequest<'a>,
-        ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            self.seen.lock().unwrap().push(format!(
-                "reserve|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                request.host,
-                request.holding_slug,
-                request.set_id,
-                request.filename,
-                request.media_type,
-                request.bytes,
-                request.caption.unwrap_or("-"),
-                request.supersedes_link_id.unwrap_or("-"),
-                request.command_key,
-            ));
-            Box::pin(async move {
-                Ok(AttachmentReadHttpReply {
-                    data: serde_json::json!({
-                        "uploadIntentId": "up-1",
-                        "attachmentLinkId": "link-1",
-                    }),
-                    context: serde_json::json!({"holdingSlug": "acme"}),
-                })
-            })
-        }
         fn complete_generic_upload<'a>(
             &'a self,
             request: AttachmentUploadHttpRequest<'a>,
@@ -2171,6 +2681,111 @@ mod tests {
                         context: serde_json::json!({"holdingSlug": "acme"}),
                     }),
                 }
+            })
+        }
+        fn create_bare_upload<'a>(
+            &'a self,
+            request: AttachmentBareUploadHttpRequest<'a>,
+        ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+            self.seen.lock().unwrap().push(format!(
+                "bare|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.owner_type,
+                request.owner_id,
+                request.purpose,
+                request.filename,
+                request.media_type,
+                request.bytes,
+                request
+                    .expected_version
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                request.command_key,
+            ));
+            Box::pin(async move {
+                Ok(AttachmentReadHttpReply {
+                    data: serde_json::json!({
+                        "id": "up-intent-1",
+                        "uploadIntentId": "up-intent-1",
+                        "attachmentSetId": "set-1",
+                        "expectedTargetVersion": 3,
+                    }),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
+            })
+        }
+        fn reserve_file<'a>(
+            &'a self,
+            request: AttachmentReserveFileHttpRequest<'a>,
+        ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+            self.seen.lock().unwrap().push(format!(
+                "reserve|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.set_id,
+                request.filename,
+                request.media_type,
+                request.bytes,
+                request.caption.unwrap_or("-"),
+                request.supersedes_link_id.unwrap_or("-"),
+                request.command_key,
+            ));
+            Box::pin(async move {
+                Ok(AttachmentReadHttpReply {
+                    data: serde_json::json!({
+                        "uploadIntentId": "up-1",
+                        "attachmentLinkId": "link-1",
+                    }),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
+            })
+        }
+        fn bind_generic_set<'a>(
+            &'a self,
+            request: AttachmentGenericBindHttpRequest<'a>,
+        ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+            self.seen.lock().unwrap().push(format!(
+                "bind|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.set_id,
+                request.expected_target_version,
+                request.command_key,
+            ));
+            Box::pin(async move {
+                Ok(AttachmentReadHttpReply {
+                    data: serde_json::json!({"setId": "set-1", "version": 4}),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
+            })
+        }
+        fn complete_set_upload<'a>(
+            &'a self,
+            request: AttachmentSetUploadHttpRequest<'a>,
+        ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+            self.seen.lock().unwrap().push(format!(
+                "setupload|{}|{}|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.set_id,
+                request.upload_id,
+                request.content_type.unwrap_or("-"),
+                request.content_length.unwrap_or("-"),
+                request.bytes.len(),
+            ));
+            let upload_id = request.upload_id.to_owned();
+            Box::pin(async move {
+                Ok(AttachmentReadHttpReply {
+                    data: serde_json::json!({
+                        "uploadIntentId": upload_id,
+                        "attachmentLinkId": "link-1",
+                        "sourceId": format!("attachment-{upload_id}"),
+                        "state": "quarantined",
+                        "status": "scan_pending",
+                    }),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
             })
         }
         fn shared_supplier_bill_content<'a>(
@@ -2225,10 +2840,7 @@ mod tests {
         ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
             self.seen.lock().unwrap().push(format!(
                 "generic|{}|{}|{}|{}",
-                request.host,
-                request.holding_slug,
-                request.link_id,
-                request.variant,
+                request.host, request.holding_slug, request.link_id, request.variant,
             ));
             assert_eq!(request.page, None);
             Box::pin(async move {
@@ -2303,7 +2915,18 @@ mod tests {
                 request.page.unwrap_or(0)
             ));
             let preview = request.variant == "preview";
+            let csv_link = request.link_id == "csv-link" && !preview;
             Box::pin(async move {
+                if csv_link {
+                    let bytes = b"name,amount\nfee,100\n";
+                    return Ok(AttachmentContentHttpReply {
+                        media_type: "text/csv".into(),
+                        filename: "evidence.csv".into(),
+                        inline: false,
+                        body: bytes.to_vec(),
+                        checksum_sha256: hex::encode(Sha256::digest(bytes)),
+                    });
+                }
                 Ok(AttachmentContentHttpReply {
                     media_type: if preview {
                         "image/webp"
@@ -2548,8 +3171,14 @@ mod tests {
         assert_eq!(ordinary_content_variant(None), "original");
         assert_eq!(ordinary_content_variant(Some("extra=1&page")), "preview");
         assert_eq!(ordinary_content_variant(Some("%70age=bad")), "preview");
-        assert_eq!(ordinary_content_variant(Some("variant=bogus&variant=preview")), "original");
-        assert_eq!(ordinary_content_variant(Some("varia%6et=prev%69ew")), "preview");
+        assert_eq!(
+            ordinary_content_variant(Some("variant=bogus&variant=preview")),
+            "original"
+        );
+        assert_eq!(
+            ordinary_content_variant(Some("varia%6et=prev%69ew")),
+            "preview"
+        );
 
         let preview = AttachmentContentHttpReply {
             media_type: "image/webp".into(),
@@ -2559,8 +3188,14 @@ mod tests {
             checksum_sha256: hex::encode(Sha256::digest(PREVIEW)),
         };
         let response = ordinary_content_response(preview.clone(), "preview").unwrap();
-        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "inline; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf");
-        assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'none'; sandbox");
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "inline; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; sandbox"
+        );
         assert!(!response.headers().contains_key("x-erpx-checksum-sha256"));
         let original = AttachmentContentHttpReply {
             media_type: "application/pdf".into(),
@@ -2570,15 +3205,28 @@ mod tests {
             checksum_sha256: hex::encode(Sha256::digest(ORIGINAL)),
         };
         let response = ordinary_content_response(original, "original").unwrap();
-        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], "attachment; filename*=UTF-8''original.pdf");
-        assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'none'; sandbox");
-        let corrupted = AttachmentContentHttpReply { body: b"changed".to_vec(), ..preview };
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename*=UTF-8''original.pdf"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; sandbox"
+        );
+        let corrupted = AttachmentContentHttpReply {
+            body: b"changed".to_vec(),
+            ..preview
+        };
         assert!(ordinary_content_response(corrupted, "preview").is_err());
 
         // Retained generic route parity: any stored media type that passed
         // selection is served on the ordinary wire (no private allowlist).
         for (media_type, filename, body) in [
-            ("text/csv", "résumé fees.csv", b"name,amount\nfee,100\n".as_slice()),
+            (
+                "text/csv",
+                "résumé fees.csv",
+                b"name,amount\nfee,100\n".as_slice(),
+            ),
             (
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "fees.xlsx",
@@ -2594,10 +3242,22 @@ mod tests {
             };
             let response = ordinary_content_response(reply, "original").unwrap();
             assert_eq!(response.headers()[header::CONTENT_TYPE], media_type);
-            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'none'; sandbox");
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
-            assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-            assert_eq!(response.headers()[HeaderName::from_static("accept-ranges")], "none");
+            assert_eq!(
+                response.headers()[header::CONTENT_SECURITY_POLICY],
+                "default-src 'none'; sandbox"
+            );
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert_eq!(
+                response.headers()[HeaderName::from_static("accept-ranges")],
+                "none"
+            );
             assert!(!response.headers().contains_key("x-erpx-checksum-sha256"));
             assert!(!response.headers().contains_key(header::REFERRER_POLICY));
         }
@@ -2645,12 +3305,9 @@ mod tests {
         assert!(headers.contains("content-disposition: attachment; filename*=utf-8''evidence.pdf"));
         assert!(headers.contains("accept-ranges: none"));
         assert!(headers.contains("cache-control: private, no-store"));
-        assert!(headers.contains("referrer-policy: no-referrer"));
+        assert!(!headers.contains("referrer-policy"));
         assert!(headers.contains("x-content-type-options: nosniff"));
-        assert!(headers.contains(&format!(
-            "x-erpx-checksum-sha256: {}",
-            hex::encode(Sha256::digest(ORIGINAL))
-        )));
+        assert!(!headers.contains("x-erpx-checksum-sha256"));
         assert!(!headers.contains("content-security-policy"));
         assert_eq!(body, ORIGINAL);
 
@@ -2680,8 +3337,10 @@ mod tests {
             get(
                 "/api/v1/holdings/acme/attachments/attachment-1/content?extra=1&page=bad",
                 "acme.example.test",
-            ).replace("Connection:", "X-Erpx-Api-Transport: public\r\nConnection:"),
-        ).await;
+            )
+            .replace("Connection:", "X-Erpx-Api-Transport: public\r\nConnection:"),
+        )
+        .await;
         assert_eq!(status, 200);
         assert!(headers.contains("content-security-policy: default-src 'none'; sandbox"));
         assert!(!headers.contains("x-erpx-checksum-sha256"));
@@ -2690,6 +3349,20 @@ mod tests {
             seen.lock().unwrap().last().unwrap(),
             "attachment|acme.example.test|acme|attachment-1|preview|0",
         );
+        // Retained generic route has no media allowlist: a csv original
+        // serves on the bare link wire exactly as the TS fallback serves it.
+        let (status, headers, body) = http(
+            addr,
+            get(
+                "/api/v1/holdings/acme/attachment-links/csv-link/content?variant=original",
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(headers.contains("content-type: text/csv"));
+        assert!(headers.contains("content-disposition: attachment; filename*=utf-8''evidence.csv"));
+        assert_eq!(body, b"name,amount\nfee,100\n");
     }
 
     #[tokio::test]
@@ -2702,15 +3375,12 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
             broken: false,
         });
-        let router = attachment_list_content_router(vec![target(
-            "acme.example.test",
-            backend.clone(),
-        )])
-        .unwrap()
-        .merge(attachment_withdraw_router(vec![target(
-            "acme.example.test",
-            backend,
-        )]).unwrap());
+        let router =
+            attachment_list_content_router(vec![target("acme.example.test", backend.clone())])
+                .unwrap()
+                .merge(
+                    attachment_withdraw_router(vec![target("acme.example.test", backend)]).unwrap(),
+                );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let _server = tokio::spawn(async move {
@@ -2920,7 +3590,8 @@ mod tests {
         };
         let path = "/api/v1/holdings/acme/attachment-sets";
 
-        let (status, headers, body) = http(addr, post(path, "acme.example.test", "", valid_body)).await;
+        let (status, headers, body) =
+            http(addr, post(path, "acme.example.test", "", valid_body)).await;
         assert_eq!(status, 201);
         assert!(headers.contains("cache-control: private, no-store"));
         assert!(headers.contains("referrer-policy: no-referrer"));
@@ -2929,9 +3600,11 @@ mod tests {
         // envelope serialization.
         assert_eq!(
             body,
-            serde_json::to_string(&serde_json::json!({"data": {"id": "set-1"}, "context": {"holdingSlug": "acme"}}))
-                .unwrap()
-                .into_bytes()
+            serde_json::to_string(
+                &serde_json::json!({"data": {"id": "set-1"}, "context": {"holdingSlug": "acme"}})
+            )
+            .unwrap()
+            .into_bytes()
         );
         assert_eq!(
             *seen.lock().unwrap(),
@@ -2950,24 +3623,25 @@ mod tests {
 
         const ORIGIN_FORBIDDEN: &str =
             r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
-        const COMMAND_KEY_REQUIRED: &str =
-            r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
+        const COMMAND_KEY_REQUIRED: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
         const VALIDATION_FAILED: &str =
             r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid file set."}}"#;
-        const REQUEST_INVALID: &str =
-            r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
+        const REQUEST_INVALID: &str = r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
         const NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         for (raw, expected, expected_body) in [
             // Foreign Origin fails closed before the backend.
             (
-                post(path, "acme.example.test", "", valid_body)
-                    .replace("Origin: https://acme.example.test", "Origin: https://evil.example.test"),
+                post(path, "acme.example.test", "", valid_body).replace(
+                    "Origin: https://acme.example.test",
+                    "Origin: https://evil.example.test",
+                ),
                 403,
                 ORIGIN_FORBIDDEN,
             ),
             // Missing Idempotency-Key.
             (
-                post(path, "acme.example.test", "", valid_body).replace("Idempotency-Key: command-key-1\r\n", ""),
+                post(path, "acme.example.test", "", valid_body)
+                    .replace("Idempotency-Key: command-key-1\r\n", ""),
                 422,
                 COMMAND_KEY_REQUIRED,
             ),
@@ -2999,7 +3673,10 @@ mod tests {
                     path,
                     "acme.example.test",
                     "",
-                    &valid_body.replace("\"expectedTargetVersion\"", "\"extra\":1,\"expectedTargetVersion\""),
+                    &valid_body.replace(
+                        "\"expectedTargetVersion\"",
+                        "\"extra\":1,\"expectedTargetVersion\"",
+                    ),
                 ),
                 422,
                 VALIDATION_FAILED,
@@ -3013,7 +3690,12 @@ mod tests {
             ),
             // Query strings are not part of the bare-path contract.
             (
-                post(&format!("{path}?targetType=leave_request"), "acme.example.test", "", valid_body),
+                post(
+                    &format!("{path}?targetType=leave_request"),
+                    "acme.example.test",
+                    "",
+                    valid_body,
+                ),
                 422,
                 REQUEST_INVALID,
             ),
@@ -3027,7 +3709,11 @@ mod tests {
                 r#"{"error":{"code":"JSON_BODY_LIMIT","message":"The request body is too large."}}"#,
             ),
             // Unregistered Host/Holding pair.
-            (post(path, "foreign.example.test", "", valid_body), 404, NOT_FOUND),
+            (
+                post(path, "foreign.example.test", "", valid_body),
+                404,
+                NOT_FOUND,
+            ),
             // Wrong method on the bare path.
             (
                 format!(
@@ -3117,17 +3803,17 @@ mod tests {
         );
         const ORIGIN_FORBIDDEN: &str =
             r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
-        const COMMAND_KEY_REQUIRED: &str =
-            r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
+        const COMMAND_KEY_REQUIRED: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
         const LINK_VALIDATION_FAILED: &str =
             r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid source link."}}"#;
-        const REQUEST_INVALID: &str =
-            r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
+        const REQUEST_INVALID: &str = r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
         const NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
         for (raw, expected, expected_body) in [
             (
-                post(path, "acme.example.test", valid_body)
-                    .replace("Origin: https://acme.example.test", "Origin: https://evil.example.test"),
+                post(path, "acme.example.test", valid_body).replace(
+                    "Origin: https://acme.example.test",
+                    "Origin: https://evil.example.test",
+                ),
                 403,
                 ORIGIN_FORBIDDEN,
             ),
@@ -3145,21 +3831,43 @@ mod tests {
                 COMMAND_KEY_REQUIRED,
             ),
             (
-                post(path, "acme.example.test", r#"{"sourceLinkId":"link-src-1","extra":1}"#),
+                post(
+                    path,
+                    "acme.example.test",
+                    r#"{"sourceLinkId":"link-src-1","extra":1}"#,
+                ),
                 422,
                 LINK_VALIDATION_FAILED,
             ),
-            (post(path, "acme.example.test", r#"{"sourceLinkId":""}"#), 422, LINK_VALIDATION_FAILED),
             (
-                post(path, "acme.example.test", r#"{"sourceLinkId":"link-src-1","caption":"x"}"#)
-                    .replace("Content-Type: application/json\r\n", ""),
+                post(path, "acme.example.test", r#"{"sourceLinkId":""}"#),
+                422,
+                LINK_VALIDATION_FAILED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    r#"{"sourceLinkId":"link-src-1","caption":"x"}"#,
+                )
+                .replace("Content-Type: application/json\r\n", ""),
                 422,
                 REQUEST_INVALID,
             ),
-            (post(&format!("{path}?x=1"), "acme.example.test", valid_body), 422, REQUEST_INVALID),
-            (post(path, "foreign.example.test", valid_body), 404, NOT_FOUND),
             (
-                format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"),
+                post(&format!("{path}?x=1"), "acme.example.test", valid_body),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                post(path, "foreign.example.test", valid_body),
+                404,
+                NOT_FOUND,
+            ),
+            (
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"
+                ),
                 405,
                 "",
             ),
@@ -3183,11 +3891,9 @@ mod tests {
 
     #[tokio::test]
     async fn link_existing_default_backend_stays_unavailable() {
-        let router = attachment_link_router(vec![target(
-            "acme.example.test",
-            Arc::new(DefaultBackend),
-        )])
-        .unwrap();
+        let router =
+            attachment_link_router(vec![target("acme.example.test", Arc::new(DefaultBackend))])
+                .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let _server = tokio::spawn(async move {
@@ -3198,6 +3904,442 @@ mod tests {
             addr,
             format!(
                 "POST /api/v1/holdings/acme/attachment-sets/set-1/links HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            bytes,
+            br#"{"error":{"code":"ATTACHMENT_CONTENT_UNAVAILABLE","message":"The native file reader is unavailable."}}"#
+                .as_slice()
+        );
+    }
+
+    #[tokio::test]
+    async fn generic_shared_content_mirrors_retained_generic_route() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = pms_record_bind_router(vec![target(
+            "acme.example.test",
+            Arc::new(Probe {
+                seen: seen.clone(),
+                broken: false,
+            }),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let path = |id: &str, query: &str| {
+            format!("/api/v1/holdings/acme/attachment-links/{id}/shared-generic-content{query}")
+        };
+        let request = |method, path: String, host, extra: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nRange: bytes=1-2\r\n{extra}Connection: close\r\n\r\n"
+            )
+        };
+        // Retained generic route: exact bytes, media type, disposition
+        // (preview- prefixed only on the preview variant), private
+        // no-store, nosniff, accept-ranges none, inline-only CSP, and no
+        // checksum/referrer leaks. Generic has no media allowlist:
+        // text/csv originals are served as-is.
+        for (query, variant, media_type, body, disposition) in [
+            (
+                "?variant=original",
+                "original",
+                "text/csv",
+                b"name,amount\nfee,100\n".as_slice(),
+                "attachment; filename*=utf-8''pr%c3%a9view%20(2).csv",
+            ),
+            (
+                "?variant=preview",
+                "preview",
+                "image/webp",
+                PREVIEW,
+                "inline; filename*=utf-8''preview-pr%c3%a9view%20(2).csv",
+            ),
+        ] {
+            let (status, headers, bytes) = http(
+                addr,
+                request("GET", path("generic-link", query), "acme.example.test", ""),
+            )
+            .await;
+            assert_eq!(status, 200, "{query}");
+            assert_eq!(bytes, body);
+            assert!(headers.contains(&format!("content-type: {media_type}")));
+            assert!(headers.contains(&format!("content-disposition: {disposition}")));
+            assert!(headers.contains("cache-control: private, no-store"));
+            assert!(headers.contains("x-content-type-options: nosniff"));
+            assert!(headers.contains("accept-ranges: none"));
+            assert_eq!(
+                headers.contains("content-security-policy: sandbox; default-src 'none'"),
+                variant == "preview",
+            );
+            assert!(!headers.contains("x-erpx-checksum-sha256"));
+            assert!(!headers.contains("referrer-policy"));
+        }
+
+        for (id, query, host, extra, expected, expected_body) in [
+            ("generic-quarantined", "", "acme.example.test", "", 423, br#"{"error":{"code":"ATTACHMENT_NOT_AVAILABLE","message":"The file is still quarantined or was rejected."}}"#.as_slice()),
+            ("generic-missing-store", "", "acme.example.test", "", 503, br#"{"error":{"code":"FILE_UNAVAILABLE","message":"The private file is temporarily unavailable."}}"#.as_slice()),
+            ("generic-preview-missing", "?variant=preview", "acme.example.test", "", 404, br#"{"error":{"code":"ATTACHMENT_PREVIEW_NOT_FOUND","message":"A safe preview is not available."}}"#.as_slice()),
+            ("generic-corrupt", "", "acme.example.test", "", 503, br#"{"error":{"code":"ATTACHMENT_CONTENT_UNAVAILABLE","message":"The native file reader is unavailable."}}"#.as_slice()),
+            ("other-owner", "", "acme.example.test", "", 204, b"".as_slice()),
+            ("generic-link", "?variant=thumb", "acme.example.test", "", 422, br#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#.as_slice()),
+            ("generic-link", "", "foreign.example.test", "", 404, br#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.as_slice()),
+            ("generic-link", "", "acme.example.test", "X-ERPX-API-Transport: public\r\n", 404, br#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.as_slice()),
+        ] {
+            let (status, headers, body) =
+                http(addr, request("GET", path(id, query), host, extra)).await;
+            assert_eq!(status, expected, "{id}{query}");
+            assert_eq!(body, expected_body, "{id}{query}");
+            if expected == 204 {
+                assert!(headers.contains("cache-control: private, no-store"));
+            }
+        }
+        let (status, _, _) = http(
+            addr,
+            request("HEAD", path("generic-link", ""), "acme.example.test", ""),
+        )
+        .await;
+        assert_eq!(status, 405);
+        assert_eq!(
+            seen.lock().unwrap()[..2],
+            [
+                "generic|acme.example.test|acme|generic-link|original",
+                "generic|acme.example.test|acme|generic-link|preview",
+            ],
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn generic_shared_content_default_backend_keeps_fallback_signal() {
+        // No composition Generic authority mounted: the trait default
+        // claims no link (204) and serves no bytes, preserving the
+        // dispatcher's existing fallback instead of inventing authority.
+        let router =
+            pms_record_bind_router(vec![target("acme.example.test", Arc::new(DefaultBackend))])
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let (status, headers, body) = http(
+            addr,
+            get(
+                "/api/v1/holdings/acme/attachment-links/link-1/shared-generic-content?variant=original",
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 204);
+        assert!(body.is_empty());
+        assert!(headers.contains("cache-control: private, no-store"));
+    }
+
+    fn put_upload(path: &str, host: &str, origin: Option<&str>, body: &[u8]) -> String {
+        let origin = origin
+            .map(|value| format!("Origin: {value}\r\n"))
+            .unwrap_or_default();
+        format!(
+            "PUT {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nContent-Type: text/csv\r\nContent-Length: {}\r\n{origin}Connection: close\r\n\r\n{}",
+            body.len(),
+            std::str::from_utf8(body).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn upload_route_shapes_stage1_replies_and_errors() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = attachment_upload_router(vec![target(
+            "acme.example.test",
+            Arc::new(Probe {
+                seen: seen.clone(),
+                broken: false,
+            }),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let path = |id: &str| format!("/api/v1/holdings/acme/uploads/{id}/content");
+        let origin = Some("https://acme.example.test");
+        let csv = b"a,b\n1,2\n";
+
+        // Non-compatibility completion: 202 with the retained payload.
+        let (status, headers, body) = http(
+            addr,
+            put_upload(&path("up-1"), "acme.example.test", origin, csv),
+        )
+        .await;
+        assert_eq!(status, 202);
+        assert!(headers.contains("cache-control: private, no-store"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            serde_json::json!({
+                "data": {
+                    "uploadIntentId": "up-1",
+                    "attachmentLinkId": "link-1",
+                    "sourceId": "attachment-up-1",
+                    "state": "quarantined",
+                    "status": "scan_pending",
+                },
+                "context": {"holdingSlug": "acme"},
+            })
+        );
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            "upload|acme.example.test|acme|up-1|text/csv|8|8"
+        );
+
+        // Transport refusals before the backend: foreign origin, unknown
+        // Holding target, malformed id shape and a query string.
+        for (raw, expected, expected_body) in [
+            (
+                put_upload(&path("up-1"), "acme.example.test", Some("https://evil.example.test"), csv),
+                403,
+                br#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#.as_slice(),
+            ),
+            (
+                put_upload(&path("up-1"), "foreign.example.test", origin, csv),
+                404,
+                br#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.as_slice(),
+            ),
+            (
+                put_upload(&path(&"u".repeat(201)), "acme.example.test", origin, csv),
+                404,
+                br#"{"error":{"code":"UPLOAD_NOT_FOUND","message":"Upload intent was not migrated to an authorized attachment set."}}"#.as_slice(),
+            ),
+            (
+                put_upload(&format!("{}?x=1", path("up-1")), "acme.example.test", origin, csv),
+                422,
+                br#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#.as_slice(),
+            ),
+        ] {
+            let (status, _, body) = http(addr, raw).await;
+            assert_eq!(status, expected);
+            assert_eq!(body, expected_body);
+        }
+
+        // Backend refusals keep their wire statuses: 423 scan gate, 507
+        // storage full, 404 expired reservation, 409 compatibility drift.
+        for (id, expected, expected_body) in [
+            ("up-scan", 423, br#"{"error":{"code":"ATTACHMENT_NOT_AVAILABLE","message":"The file did not pass security scanning."}}"#.as_slice()),
+            ("up-full", 507, br#"{"error":{"code":"UPLOAD_STORAGE_FULL","message":"File storage is temporarily full. Your draft is saved; try the upload again later."}}"#.as_slice()),
+            ("up-missing", 404, br#"{"error":{"code":"UPLOAD_NOT_FOUND","message":"Upload intent not found or expired."}}"#.as_slice()),
+            ("up-compat", 409, br#"{"error":{"code":"ATTACHMENT_COMPATIBILITY_CONTEXT_CHANGED","message":"This legacy upload no longer matches an approved domain binding context."}}"#.as_slice()),
+        ] {
+            let (status, _, body) =
+                http(addr, put_upload(&path(id), "acme.example.test", origin, csv)).await;
+            assert_eq!(status, expected, "{id}");
+            assert_eq!(body, expected_body, "{id}");
+        }
+
+        // The upload route is PUT-only.
+        let (status, _, _) = http(addr, get(&path("up-1"), "acme.example.test")).await;
+        assert_eq!(status, 405);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_route_default_backend_fails_closed() {
+        // No composition execution mounted behind the seam: the trait
+        // default refuses with 503 and stores nothing, so the retained TS
+        // handler stays authoritative instead of a half-native complete.
+        let router =
+            attachment_upload_router(vec![target("acme.example.test", Arc::new(DefaultBackend))])
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let (status, _, body) = http(
+            addr,
+            put_upload(
+                "/api/v1/holdings/acme/uploads/up-1/content",
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                b"a,b\n1,2\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            serde_json::json!({"error": {"code": "ATTACHMENT_CONTENT_UNAVAILABLE", "message": "The native file reader is unavailable."}})
+        );
+    }
+
+    #[tokio::test]
+    async fn bare_upload_post_mirrors_retained_route_contract() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = attachment_bare_upload_router(vec![target(
+            "acme.example.test",
+            Arc::new(Probe {
+                seen: seen.clone(),
+                broken: false,
+            }),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let path = "/api/v1/holdings/acme/uploads";
+        let valid_body = r#"{"ownerType":"expense_claim","ownerId":"claim-1","purpose":"receipt","filename":"receipt.pdf","mediaType":"application/pdf","bytes":2048,"expectedVersion":3}"#;
+        let post = |path: &str, host: &str, body: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            )
+        };
+        let (status, headers, body) = http(addr, post(path, "acme.example.test", valid_body)).await;
+        assert_eq!(status, 201);
+        assert!(headers.contains("cache-control: private, no-store"));
+        assert!(headers.contains("referrer-policy: no-referrer"));
+        assert!(headers.contains("x-content-type-options: nosniff"));
+        assert_eq!(
+            body,
+            serde_json::to_string(&serde_json::json!({"data": {"id": "up-intent-1", "uploadIntentId": "up-intent-1", "attachmentSetId": "set-1", "expectedTargetVersion": 3}, "context": {"holdingSlug": "acme"}}))
+                .unwrap()
+                .into_bytes()
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "bare|acme.example.test|acme|expense_claim|claim-1|receipt|receipt.pdf|application/pdf|2048|3|command-key-1"
+            ]
+        );
+        // Absent expectedVersion reaches the backend as None; resolution
+        // against the authorized target version is a backend duty.
+        let no_version = valid_body.replace(r#","expectedVersion":3"#, "");
+        let (status, _, _) = http(addr, post(path, "acme.example.test", &no_version)).await;
+        assert_eq!(status, 201);
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap(),
+            "bare|acme.example.test|acme|expense_claim|claim-1|receipt|receipt.pdf|application/pdf|2048|-|command-key-1"
+        );
+        const ORIGIN_FORBIDDEN: &str =
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
+        const COMMAND_KEY_REQUIRED: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
+        const UPLOAD_VALIDATION_FAILED: &str =
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid upload."}}"#;
+        const REQUEST_INVALID: &str = r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
+        const NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
+        for (raw, expected, expected_body) in [
+            (
+                post(path, "acme.example.test", valid_body).replace(
+                    "Origin: https://acme.example.test",
+                    "Origin: https://evil.example.test",
+                ),
+                403,
+                ORIGIN_FORBIDDEN,
+            ),
+            // Retained order: the schema is proven before the key, so a
+            // bad ownerType wins over a missing key.
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body.replace("expense_claim", "bogus"),
+                )
+                .replace("Idempotency-Key: command-key-1\r\n", ""),
+                422,
+                UPLOAD_VALIDATION_FAILED,
+            ),
+            (
+                post(path, "acme.example.test", valid_body)
+                    .replace("Idempotency-Key: command-key-1\r\n", ""),
+                422,
+                COMMAND_KEY_REQUIRED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body
+                        .replace("image/gif", "application/pdf")
+                        .replace("application/pdf", "image/gif"),
+                ),
+                422,
+                UPLOAD_VALIDATION_FAILED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body.replace(":2048,", ":0,"),
+                ),
+                422,
+                UPLOAD_VALIDATION_FAILED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body.replace(":2048,", ":10485761,"),
+                ),
+                422,
+                UPLOAD_VALIDATION_FAILED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body.replace("\"ownerType\"", "\"extra\":1,\"ownerType\""),
+                ),
+                422,
+                UPLOAD_VALIDATION_FAILED,
+            ),
+            (
+                post(path, "acme.example.test", &valid_body.replace(":3}", ":0}")),
+                422,
+                UPLOAD_VALIDATION_FAILED,
+            ),
+            (
+                post(path, "acme.example.test", valid_body)
+                    .replace("Content-Type: application/json\r\n", ""),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                post(&format!("{path}?x=1"), "acme.example.test", valid_body),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                post(path, "foreign.example.test", valid_body),
+                404,
+                NOT_FOUND,
+            ),
+            (
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"
+                ),
+                405,
+                "",
+            ),
+        ] {
+            let (status, _, body) = http(addr, raw).await;
+            assert_eq!(status, expected);
+            assert_eq!(body, expected_body.as_bytes());
+        }
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn bare_upload_default_backend_fails_closed() {
+        let router = attachment_bare_upload_router(vec![target(
+            "acme.example.test",
+            Arc::new(DefaultBackend),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let body = r#"{"ownerType":"staff_task","ownerId":"task-1","purpose":"evidence","filename":"photo.png","mediaType":"image/png","bytes":4096}"#;
+        let (status, _, bytes) = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/uploads HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len(),
             ),
         )
@@ -3365,9 +4507,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generic_shared_content_mirrors_retained_generic_route() {
+    async fn generic_bind_post_mirrors_retained_route_contract() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let router = pms_record_bind_router(vec![target(
+        let router = attachment_generic_bind_router(vec![target(
             "acme.example.test",
             Arc::new(Probe {
                 seen: seen.clone(),
@@ -3377,98 +4519,98 @@ mod tests {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
-        let path = |id: &str, query: &str| {
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let path = "/api/v1/holdings/acme/attachment-sets/set-1/bind";
+        let valid_body = r#"{"expectedTargetVersion":3}"#;
+        let post = |path: &str, host: &str, body: &str| {
             format!(
-                "/api/v1/holdings/acme/attachment-links/{id}/shared-generic-content{query}"
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
             )
         };
-        let request = |method, path: String, host, extra: &str| {
-            format!(
-                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nRange: bytes=1-2\r\n{extra}Connection: close\r\n\r\n"
-            )
-        };
-        // Retained generic route: exact bytes, media type, disposition
-        // (preview- prefixed only on the preview variant), private
-        // no-store, nosniff, accept-ranges none, inline-only CSP, and no
-        // checksum/referrer leaks. Generic has no media allowlist:
-        // text/csv originals are served as-is.
-        for (query, variant, media_type, body, disposition) in [
-            (
-                "?variant=original",
-                "original",
-                "text/csv",
-                b"name,amount\nfee,100\n".as_slice(),
-                "attachment; filename*=utf-8''pr%c3%a9view%20(2).csv",
-            ),
-            (
-                "?variant=preview",
-                "preview",
-                "image/webp",
-                PREVIEW,
-                "inline; filename*=utf-8''preview-pr%c3%a9view%20(2).csv",
-            ),
-        ] {
-            let (status, headers, bytes) = http(
-                addr,
-                request("GET", path("generic-link", query), "acme.example.test", ""),
-            )
-            .await;
-            assert_eq!(status, 200, "{query}");
-            assert_eq!(bytes, body);
-            assert!(headers.contains(&format!("content-type: {media_type}")));
-            assert!(headers.contains(&format!("content-disposition: {disposition}")));
-            assert!(headers.contains("cache-control: private, no-store"));
-            assert!(headers.contains("x-content-type-options: nosniff"));
-            assert!(headers.contains("accept-ranges: none"));
-            assert_eq!(
-                headers.contains("content-security-policy: sandbox; default-src 'none'"),
-                variant == "preview",
-            );
-            assert!(!headers.contains("x-erpx-checksum-sha256"));
-            assert!(!headers.contains("referrer-policy"));
-        }
-
-        for (id, query, host, extra, expected, expected_body) in [
-            ("generic-quarantined", "", "acme.example.test", "", 423, br#"{"error":{"code":"ATTACHMENT_NOT_AVAILABLE","message":"The file is still quarantined or was rejected."}}"#.as_slice()),
-            ("generic-missing-store", "", "acme.example.test", "", 503, br#"{"error":{"code":"FILE_UNAVAILABLE","message":"The private file is temporarily unavailable."}}"#.as_slice()),
-            ("generic-preview-missing", "?variant=preview", "acme.example.test", "", 404, br#"{"error":{"code":"ATTACHMENT_PREVIEW_NOT_FOUND","message":"A safe preview is not available."}}"#.as_slice()),
-            ("generic-corrupt", "", "acme.example.test", "", 503, br#"{"error":{"code":"ATTACHMENT_CONTENT_UNAVAILABLE","message":"The native file reader is unavailable."}}"#.as_slice()),
-            ("other-owner", "", "acme.example.test", "", 204, b"".as_slice()),
-            ("generic-link", "?variant=thumb", "acme.example.test", "", 422, br#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#.as_slice()),
-            ("generic-link", "", "foreign.example.test", "", 404, br#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.as_slice()),
-            ("generic-link", "", "acme.example.test", "X-ERPX-API-Transport: public\r\n", 404, br#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.as_slice()),
-        ] {
-            let (status, headers, body) =
-                http(addr, request("GET", path(id, query), host, extra)).await;
-            assert_eq!(status, expected, "{id}{query}");
-            assert_eq!(body, expected_body, "{id}{query}");
-            if expected == 204 {
-                assert!(headers.contains("cache-control: private, no-store"));
-            }
-        }
-        let (status, _, _) = http(
-            addr,
-            request("HEAD", path("generic-link", ""), "acme.example.test", ""),
-        )
-        .await;
-        assert_eq!(status, 405);
+        let (status, headers, body) = http(addr, post(path, "acme.example.test", valid_body)).await;
+        assert_eq!(status, 200);
+        assert!(headers.contains("cache-control: private, no-store"));
         assert_eq!(
-            seen.lock().unwrap()[..2],
-            [
-                "generic|acme.example.test|acme|generic-link|original",
-                "generic|acme.example.test|acme|generic-link|preview",
-            ],
+            body,
+            serde_json::to_string(&serde_json::json!({"data": {"setId": "set-1", "version": 4}, "context": {"holdingSlug": "acme"}}))
+                .unwrap()
+                .into_bytes()
         );
-        server.abort();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["bind|acme.example.test|acme|set-1|3|command-key-1"]
+        );
+        const ORIGIN_FORBIDDEN: &str =
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
+        const COMMAND_KEY_REQUIRED: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
+        const BIND_VALIDATION_FAILED: &str =
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid record document bind."}}"#;
+        const REQUEST_INVALID: &str = r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
+        const NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
+        for (raw, expected, expected_body) in [
+            (
+                post(path, "acme.example.test", valid_body).replace(
+                    "Origin: https://acme.example.test",
+                    "Origin: https://evil.example.test",
+                ),
+                403,
+                ORIGIN_FORBIDDEN,
+            ),
+            (
+                post(path, "acme.example.test", valid_body)
+                    .replace("Idempotency-Key: command-key-1\r\n", ""),
+                422,
+                COMMAND_KEY_REQUIRED,
+            ),
+            (
+                post(path, "acme.example.test", r#"{"expectedTargetVersion":0}"#),
+                422,
+                BIND_VALIDATION_FAILED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    r#"{"expectedTargetVersion":3,"extra":1}"#,
+                ),
+                422,
+                BIND_VALIDATION_FAILED,
+            ),
+            (
+                post(path, "acme.example.test", valid_body)
+                    .replace("Content-Type: application/json\r\n", ""),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                post(&format!("{path}?x=1"), "acme.example.test", valid_body),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                post(path, "foreign.example.test", valid_body),
+                404,
+                NOT_FOUND,
+            ),
+            (
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"
+                ),
+                405,
+                "",
+            ),
+        ] {
+            let (status, _, body) = http(addr, raw).await;
+            assert_eq!(status, expected);
+            assert_eq!(body, expected_body.as_bytes());
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn generic_shared_content_default_backend_keeps_fallback_signal() {
-        // No composition Generic authority mounted: the trait default
-        // claims no link (204) and serves no bytes, preserving the
-        // dispatcher's existing fallback instead of inventing authority.
-        let router = pms_record_bind_router(vec![target(
+    async fn generic_bind_default_backend_fails_closed() {
+        let router = attachment_generic_bind_router(vec![target(
             "acme.example.test",
             Arc::new(DefaultBackend),
         )])
@@ -3476,32 +4618,27 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
-        let (status, headers, body) = http(
+        let body = r#"{"expectedTargetVersion":3}"#;
+        let (status, _, bytes) = http(
             addr,
-            get(
-                "/api/v1/holdings/acme/attachment-links/link-1/shared-generic-content?variant=original",
-                "acme.example.test",
+            format!(
+                "POST /api/v1/holdings/acme/attachment-sets/set-1/bind HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
             ),
         )
         .await;
-        assert_eq!(status, 204);
-        assert!(body.is_empty());
-        assert!(headers.contains("cache-control: private, no-store"));
-    }
-
-    fn put_upload(path: &str, host: &str, origin: Option<&str>, body: &[u8]) -> String {
-        let origin = origin.map(|value| format!("Origin: {value}\r\n")).unwrap_or_default();
-        format!(
-            "PUT {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nContent-Type: text/csv\r\nContent-Length: {}\r\n{origin}Connection: close\r\n\r\n{}",
-            body.len(),
-            std::str::from_utf8(body).unwrap(),
-        )
+        assert_eq!(status, 503);
+        assert_eq!(
+            bytes,
+            br#"{"error":{"code":"ATTACHMENT_CONTENT_UNAVAILABLE","message":"The native file reader is unavailable."}}"#
+                .as_slice()
+        );
     }
 
     #[tokio::test]
-    async fn upload_route_shapes_stage1_replies_and_errors() {
+    async fn set_upload_route_shapes_replies_and_errors() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let router = attachment_upload_router(vec![target(
+        let router = attachment_set_upload_router(vec![target(
             "acme.example.test",
             Arc::new(Probe {
                 seen: seen.clone(),
@@ -3512,11 +4649,10 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
-        let path = |id: &str| format!("/api/v1/holdings/acme/uploads/{id}/content");
+        let path =
+            |id: &str| format!("/api/v1/holdings/acme/attachment-sets/set-1/uploads/{id}/content");
         let origin = Some("https://acme.example.test");
         let csv = b"a,b\n1,2\n";
-
-        // Non-compatibility completion: 202 with the retained payload.
         let (status, headers, body) = http(
             addr,
             put_upload(&path("up-1"), "acme.example.test", origin, csv),
@@ -3538,12 +4674,9 @@ mod tests {
             })
         );
         assert_eq!(
-            seen.lock().unwrap()[0],
-            "upload|acme.example.test|acme|up-1|text/csv|8|8"
+            *seen.lock().unwrap(),
+            vec!["setupload|acme.example.test|acme|set-1|up-1|text/csv|8|8"]
         );
-
-        // Transport refusals before the backend: foreign origin, unknown
-        // Holding target, malformed id shape and a query string.
         for (raw, expected, expected_body) in [
             (
                 put_upload(&path("up-1"), "acme.example.test", Some("https://evil.example.test"), csv),
@@ -3558,7 +4691,7 @@ mod tests {
             (
                 put_upload(&path(&"u".repeat(201)), "acme.example.test", origin, csv),
                 404,
-                br#"{"error":{"code":"UPLOAD_NOT_FOUND","message":"Upload intent was not migrated to an authorized attachment set."}}"#.as_slice(),
+                br#"{"error":{"code":"ATTACHMENT_UPLOAD_NOT_FOUND","message":"Upload intent not found."}}"#.as_slice(),
             ),
             (
                 put_upload(&format!("{}?x=1", path("up-1")), "acme.example.test", origin, csv),
@@ -3570,37 +4703,14 @@ mod tests {
             assert_eq!(status, expected);
             assert_eq!(body, expected_body);
         }
-
-        // Backend refusals keep their wire statuses: 423 scan gate, 507
-        // storage full, 404 expired reservation, 409 compatibility drift.
-        for (id, expected, expected_body) in [
-            ("up-scan", 423, br#"{"error":{"code":"ATTACHMENT_NOT_AVAILABLE","message":"The file did not pass security scanning."}}"#.as_slice()),
-            ("up-full", 507, br#"{"error":{"code":"UPLOAD_STORAGE_FULL","message":"File storage is temporarily full. Your draft is saved; try the upload again later."}}"#.as_slice()),
-            ("up-missing", 404, br#"{"error":{"code":"UPLOAD_NOT_FOUND","message":"Upload intent not found or expired."}}"#.as_slice()),
-            ("up-compat", 409, br#"{"error":{"code":"ATTACHMENT_COMPATIBILITY_CONTEXT_CHANGED","message":"This legacy upload no longer matches an approved domain binding context."}}"#.as_slice()),
-        ] {
-            let (status, _, body) =
-                http(addr, put_upload(&path(id), "acme.example.test", origin, csv)).await;
-            assert_eq!(status, expected, "{id}");
-            assert_eq!(body, expected_body, "{id}");
-        }
-
-        // The upload route is PUT-only.
-        let (status, _, _) = http(
-            addr,
-            get(&path("up-1"), "acme.example.test"),
-        )
-        .await;
+        let (status, _, _) = http(addr, get(&path("up-1"), "acme.example.test")).await;
         assert_eq!(status, 405);
         server.abort();
     }
 
     #[tokio::test]
-    async fn upload_route_default_backend_fails_closed() {
-        // No composition execution mounted behind the seam: the trait
-        // default refuses with 503 and stores nothing, so the retained TS
-        // handler stays authoritative instead of a half-native complete.
-        let router = attachment_upload_router(vec![target(
+    async fn set_upload_default_backend_fails_closed() {
+        let router = attachment_set_upload_router(vec![target(
             "acme.example.test",
             Arc::new(DefaultBackend),
         )])
@@ -3611,7 +4721,7 @@ mod tests {
         let (status, _, body) = http(
             addr,
             put_upload(
-                "/api/v1/holdings/acme/uploads/up-1/content",
+                "/api/v1/holdings/acme/attachment-sets/set-1/uploads/up-1/content",
                 "acme.example.test",
                 Some("https://acme.example.test"),
                 b"a,b\n1,2\n",

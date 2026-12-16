@@ -77,7 +77,12 @@ mod tests {
         assert_eq!(sql.matches("SELECT ").count(), 1);
         assert!(sql.starts_with("SELECT source.company_id"));
         assert!(sql.ends_with("::text))"));
-        for token in ["INSERT INTO", "DELETE FROM", concat!("FOR ", "UPDATE"), concat!("LOCK ", "TABLE")] {
+        for token in [
+            "INSERT INTO",
+            "DELETE FROM",
+            concat!("FOR ", "UPDATE"),
+            concat!("LOCK ", "TABLE"),
+        ] {
             assert!(!sql.contains(token), "unexpected token {token}");
         }
         assert!(!sql.contains(concat!("UPDATE ", "")));
@@ -96,7 +101,10 @@ mod tests {
     fn typescript_helper_reads_the_json_contract() {
         assert!(TS_HELPER.contains("./record-version-head-sources.json"));
         assert!(TS_HELPER.contains("export const recordAttachmentVersionSteps"));
-        assert!(TS_HELPER.contains("nativeFilesLockContract(FILES_LOCK_RECORD_VERSION_SOURCES,database)"));
+        assert!(
+            TS_HELPER
+                .contains("nativeFilesLockContract(FILES_LOCK_RECORD_VERSION_SOURCES,database)")
+        );
         assert!(!TS_HELPER.contains("SELECT "));
         assert!(!TS_HELPER.contains(concat!("LOCK ", "TABLE")));
     }

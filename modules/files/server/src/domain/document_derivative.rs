@@ -126,7 +126,12 @@ pub fn same_person(actor: &AiActorFacts, user_id: Option<&str>) -> bool {
 pub fn accounting_prepared_by(accounting_json: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(accounting_json)
         .ok()
-        .and_then(|value| value.get("preparedBy").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .and_then(|value| {
+            value
+                .get("preparedBy")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
 }
 
 /// Pure port of `createExpenseAiAllowed` (people-payroll application),
@@ -166,9 +171,7 @@ pub fn expense_ai_allowed(
         Some(claim.prepared_by.as_str()),
         prepared_by.as_deref(),
     ];
-    let forbidden_hit = forbidden
-        .iter()
-        .any(|id| same_person(actor, *id))
+    let forbidden_hit = forbidden.iter().any(|id| same_person(actor, *id))
         || inputs
             .approved_people
             .iter()
@@ -381,7 +384,10 @@ mod tests {
 
     #[test]
     fn allowed_draft_only_for_claimant_or_creator_same_person() {
-        let inputs = AiAllowedInputs { current_actor: true, ..Default::default() };
+        let inputs = AiAllowedInputs {
+            current_actor: true,
+            ..Default::default()
+        };
         let mut c = claim("draft");
         c.claimant_user_id = "user-1".into();
         assert!(expense_ai_allowed(&ai_actor(), &c, None, &inputs));
@@ -397,12 +403,33 @@ mod tests {
 
     #[test]
     fn allowed_review_stages_require_can_decide_without_payment() {
-        for stage in ["department_approval", "accounts_review", "accounts_approval"] {
-            let yes = AiAllowedInputs { current_actor: true, can_decide: true, ..Default::default() };
-            assert!(expense_ai_allowed(&ai_actor(), &claim(stage), None, &yes), "{stage}");
-            assert!(!expense_ai_allowed(&ai_actor(), &claim(stage), Some("pay-1"), &yes), "{stage}");
-            let no = AiAllowedInputs { current_actor: true, can_decide: false, ..Default::default() };
-            assert!(!expense_ai_allowed(&ai_actor(), &claim(stage), None, &no), "{stage}");
+        for stage in [
+            "department_approval",
+            "accounts_review",
+            "accounts_approval",
+        ] {
+            let yes = AiAllowedInputs {
+                current_actor: true,
+                can_decide: true,
+                ..Default::default()
+            };
+            assert!(
+                expense_ai_allowed(&ai_actor(), &claim(stage), None, &yes),
+                "{stage}"
+            );
+            assert!(
+                !expense_ai_allowed(&ai_actor(), &claim(stage), Some("pay-1"), &yes),
+                "{stage}"
+            );
+            let no = AiAllowedInputs {
+                current_actor: true,
+                can_decide: false,
+                ..Default::default()
+            };
+            assert!(
+                !expense_ai_allowed(&ai_actor(), &claim(stage), None, &no),
+                "{stage}"
+            );
         }
     }
 
@@ -416,20 +443,46 @@ mod tests {
             may_pay: true,
             ..Default::default()
         };
-        assert!(expense_ai_allowed(&ai_actor(), &claim("payment"), Some("pay-1"), &ok));
+        assert!(expense_ai_allowed(
+            &ai_actor(),
+            &claim("payment"),
+            Some("pay-1"),
+            &ok
+        ));
         // Each retained conjunct denies on its own.
         let mut denied = ok.clone();
         denied.may_pay = false;
-        assert!(!expense_ai_allowed(&ai_actor(), &claim("payment"), Some("pay-1"), &denied));
+        assert!(!expense_ai_allowed(
+            &ai_actor(),
+            &claim("payment"),
+            Some("pay-1"),
+            &denied
+        ));
         let mut denied = ok.clone();
         denied.draft_payment = false;
-        assert!(!expense_ai_allowed(&ai_actor(), &claim("payment"), Some("pay-1"), &denied));
+        assert!(!expense_ai_allowed(
+            &ai_actor(),
+            &claim("payment"),
+            Some("pay-1"),
+            &denied
+        ));
         let mut denied = ok.clone();
         denied.treasury_users = vec!["someone-else".into()];
-        assert!(!expense_ai_allowed(&ai_actor(), &claim("payment"), Some("pay-1"), &denied));
+        assert!(!expense_ai_allowed(
+            &ai_actor(),
+            &claim("payment"),
+            Some("pay-1"),
+            &denied
+        ));
         // Separation: claimant, creator, preparer, accounting preparer and
         // approved deciders are all forbidden identities.
-        for forbidden in ["claimant-1", "creator-1", "preparer-1", "accounting-preparer", "approver-1"] {
+        for forbidden in [
+            "claimant-1",
+            "creator-1",
+            "preparer-1",
+            "accounting-preparer",
+            "approver-1",
+        ] {
             let mut c = claim("payment");
             c.claimant_user_id = "user-1".into();
             if forbidden != "claimant-1" {
@@ -443,20 +496,40 @@ mod tests {
                 _ => {}
             }
             let inputs = if forbidden == "approver-1" {
-                AiAllowedInputs { approved_people: vec!["user-1".into()], ..ok.clone() }
+                AiAllowedInputs {
+                    approved_people: vec!["user-1".into()],
+                    ..ok.clone()
+                }
             } else {
                 ok.clone()
             };
-            assert!(!expense_ai_allowed(&ai_actor(), &c, Some("pay-1"), &inputs), "{forbidden}");
+            assert!(
+                !expense_ai_allowed(&ai_actor(), &c, Some("pay-1"), &inputs),
+                "{forbidden}"
+            );
         }
         // Unknown stages and payment stage without a payment deny.
-        assert!(!expense_ai_allowed(&ai_actor(), &claim("payment"), None, &ok));
-        assert!(!expense_ai_allowed(&ai_actor(), &claim("posted"), Some("pay-1"), &ok));
+        assert!(!expense_ai_allowed(
+            &ai_actor(),
+            &claim("payment"),
+            None,
+            &ok
+        ));
+        assert!(!expense_ai_allowed(
+            &ai_actor(),
+            &claim("posted"),
+            Some("pay-1"),
+            &ok
+        ));
     }
 
     #[test]
     fn allowed_never_for_cancelled_stale_or_other_company_claims() {
-        let inputs = AiAllowedInputs { current_actor: true, can_decide: true, ..Default::default() };
+        let inputs = AiAllowedInputs {
+            current_actor: true,
+            can_decide: true,
+            ..Default::default()
+        };
         let mut c = claim("accounts_review");
         c.cancelled_at = Some(7);
         assert!(!expense_ai_allowed(&ai_actor(), &c, None, &inputs));
@@ -464,14 +537,27 @@ mod tests {
         c.company_id = "co-2".into();
         assert!(!expense_ai_allowed(&ai_actor(), &c, None, &inputs));
         let stale = AiAllowedInputs::default();
-        assert!(!expense_ai_allowed(&ai_actor(), &claim("draft"), None, &stale));
+        assert!(!expense_ai_allowed(
+            &ai_actor(),
+            &claim("draft"),
+            None,
+            &stale
+        ));
     }
 
     #[test]
     fn byte_store_put_gate_rejects_bad_keys_sizes_and_checksums() {
         let checksum = "a".repeat(64);
         assert!(validate_derivative_put("acme/document-pages/d1", 4, &checksum).is_ok());
-        for key in ["", "/leading", "trailing/", "a//b", "a/./b", "a/../b", "a\0b"] {
+        for key in [
+            "",
+            "/leading",
+            "trailing/",
+            "a//b",
+            "a/./b",
+            "a/../b",
+            "a\0b",
+        ] {
             assert_eq!(
                 validate_derivative_put(key, 4, &checksum).unwrap_err().code,
                 "DERIVATIVE_OBJECT_KEY_INVALID",
@@ -504,7 +590,10 @@ mod tests {
     #[test]
     fn byte_store_stat_must_match_exactly() {
         let checksum = "a".repeat(64);
-        let stat = DerivativeByteStat { bytes: 4, checksum_sha256: checksum.clone() };
+        let stat = DerivativeByteStat {
+            bytes: 4,
+            checksum_sha256: checksum.clone(),
+        };
         assert!(stat_matches(&stat, 4, &checksum));
         assert!(!stat_matches(&stat, 5, &checksum));
         assert!(!stat_matches(&stat, 4, &"b".repeat(64)));
@@ -516,7 +605,9 @@ mod tests {
         input.page_count = 2;
         input.page = 1;
         assert_eq!(
-            validate_type(&source("image/png"), &input).unwrap_err().code,
+            validate_type(&source("image/png"), &input)
+                .unwrap_err()
+                .code,
             "DOCUMENT_TYPE"
         );
         assert!(validate_type(&source("application/pdf"), &input).is_ok());

@@ -172,11 +172,26 @@ mod tests {
         // (enabled, read_only, readable, uploads_frozen)
         let cases: Vec<(HashMap<String, String>, (bool, bool, bool, bool))> = vec![
             (env(&[]), (false, false, false, false)),
-            (env(&[("ERPX_ATTACHMENTS_V2", "true")]), (true, false, true, false)),
-            (env(&[("ERPX_ATTACHMENTS_V2", "false")]), (false, false, false, false)),
-            (env(&[("ERPX_ATTACHMENTS_V2", "TRUE")]), (false, false, false, false)),
-            (env(&[("ERPX_ATTACHMENTS_V2", "1")]), (false, false, false, false)),
-            (env(&[("ERPX_ATTACHMENTS_V2", "")]), (false, false, false, false)),
+            (
+                env(&[("ERPX_ATTACHMENTS_V2", "true")]),
+                (true, false, true, false),
+            ),
+            (
+                env(&[("ERPX_ATTACHMENTS_V2", "false")]),
+                (false, false, false, false),
+            ),
+            (
+                env(&[("ERPX_ATTACHMENTS_V2", "TRUE")]),
+                (false, false, false, false),
+            ),
+            (
+                env(&[("ERPX_ATTACHMENTS_V2", "1")]),
+                (false, false, false, false),
+            ),
+            (
+                env(&[("ERPX_ATTACHMENTS_V2", "")]),
+                (false, false, false, false),
+            ),
             (
                 env(&[("ERPX_ATTACHMENTS_READ_ONLY", "true")]),
                 (false, true, true, false),
@@ -334,8 +349,14 @@ mod tests {
 
         let disabled_unfrozen = env(&[("ERPX_ATTACHMENTS_V2", "false")]);
         let lookup = |name: &str| disabled_unfrozen.get(name).cloned();
-        assert_eq!(require_attachment_uploads_not_frozen_intake(&lookup), Ok(()));
-        assert_eq!(require_attachment_uploads_not_frozen_binding(&lookup), Ok(()));
+        assert_eq!(
+            require_attachment_uploads_not_frozen_intake(&lookup),
+            Ok(())
+        );
+        assert_eq!(
+            require_attachment_uploads_not_frozen_binding(&lookup),
+            Ok(())
+        );
         assert_eq!(
             require_attachment_uploads_not_frozen_publication(&lookup),
             Ok(())

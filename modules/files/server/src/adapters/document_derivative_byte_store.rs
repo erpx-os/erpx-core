@@ -132,7 +132,12 @@ impl DocumentDerivativeByteStore for InMemoryDocumentDerivativeByteStore {
 pub struct UnavailableDocumentDerivativeByteStore;
 
 impl DocumentDerivativeByteStore for UnavailableDocumentDerivativeByteStore {
-    fn put<'a>(&'a self, _key: &'a str, _bytes: &'a [u8], _checksum: &'a str) -> StoreFuture<'a, ()> {
+    fn put<'a>(
+        &'a self,
+        _key: &'a str,
+        _bytes: &'a [u8],
+        _checksum: &'a str,
+    ) -> StoreFuture<'a, ()> {
         Box::pin(async { Err(unavailable()) })
     }
 
@@ -1104,8 +1109,7 @@ mod tests {
             }
         };
         let region = configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned());
-        let environment =
-            configured("ERPX_MINIO_ENVIRONMENT").unwrap_or_else(|| "dev".to_owned());
+        let environment = configured("ERPX_MINIO_ENVIRONMENT").unwrap_or_else(|| "dev".to_owned());
         let holding = HoldingId::new("acme").unwrap();
         let endpoint_url = Url::parse(&endpoint).unwrap();
         let store = MinioDerivativeByteStore::for_holding(
@@ -1136,19 +1140,20 @@ mod tests {
                 checksum_sha256: digest,
             })
         );
-        let destruction = crate::adapters::minio_destruction_store::MinioDestructionStore::for_holding(
-            crate::adapters::minio_destruction_store::MinioDestructionConfig {
-                endpoint: endpoint_url,
-                bucket,
-                access,
-                secret,
-                region,
-            },
-            &environment,
-            &holding,
-            None,
-        )
-        .unwrap();
+        let destruction =
+            crate::adapters::minio_destruction_store::MinioDestructionStore::for_holding(
+                crate::adapters::minio_destruction_store::MinioDestructionConfig {
+                    endpoint: endpoint_url,
+                    bucket,
+                    access,
+                    secret,
+                    region,
+                },
+                &environment,
+                &holding,
+                None,
+            )
+            .unwrap();
         destruction
             .destroy_preserved(std::slice::from_ref(&key))
             .await

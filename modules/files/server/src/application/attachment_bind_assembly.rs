@@ -258,138 +258,138 @@ where
     let freeze_error = require_attachment_uploads_not_frozen_binding(environment).err();
 
     Box::pin(async move {
-    // 1. Write-surface gate (retained requireAttachmentWrite).
-    if let Some(error) = write_gate_error {
-        return Err(error.into());
-    }
+        // 1. Write-surface gate (retained requireAttachmentWrite).
+        if let Some(error) = write_gate_error {
+            return Err(error.into());
+        }
 
-    // 2. Native-owner refusals (retained requireGenericFileTarget +
-    // support-ticket bind refusal).
-    if input.target_type == "project" {
-        return Err(unavailable(
-            FailureKind::Unavailable,
-            "NATIVE_PROJECT_FILES_REQUIRED",
-            "Project files are served by the native project file service.",
-        )
-        .into());
-    }
-    if input.target_type == "support_ticket" {
-        return Err(unavailable(
-            FailureKind::Unavailable,
-            "SUPPORT_FILES_NATIVE_REQUIRED",
-            "Support evidence is bound by the native Support command.",
-        )
-        .into());
-    }
-
-    // 3. Brand/component gate (record binds only, brand publication
-    // sources excepted).
-    let brand_source =
-        is_brand_publication_target(&input.target_type) && input.component_kind == "publication";
-    if input.component_kind != "record" && !brand_source {
-        return Err(BusinessError::invalid(
-            "ACTION_EVIDENCE_DOMAIN_BIND_REQUIRED",
-            "Action, line and event evidence must bind inside its domain command.",
-        )
-        .into());
-    }
-
-    // 4. Authorize through the dispatcher (bind operation).
-    let scope = authorize_attachment_target(
-        c,
-        ports,
-        actor,
-        &input.target_type,
-        &input.purpose_key,
-        &input.target_id,
-        Operation::Bind,
-        now,
-        catalogue,
-        role_modules,
-    )
-    .await?;
-
-    // 5. Binding freeze — after authorization, before any guard
-    // staging (retained prepare position).
-    if let Some(error) = freeze_error {
-        return Err(error.into());
-    }
-
-    let finance_version_target = !brand_source && is_finance_version_target(&input.target_type);
-
-    // 6. Version-guard staging (skipped on the finance direct-bind
-    // path, where the native finance binder owns freshness).
-    let version_guard = if finance_version_target {
-        None
-    } else {
-        let staged = bind_ports
-            .stage_version_guard(
-                c,
-                &input.command_id,
-                &input.target_type,
-                &input.target_id,
-                &actor.company_id,
-                input.expected_target_version,
-                0,
+        // 2. Native-owner refusals (retained requireGenericFileTarget +
+        // support-ticket bind refusal).
+        if input.target_type == "project" {
+            return Err(unavailable(
+                FailureKind::Unavailable,
+                "NATIVE_PROJECT_FILES_REQUIRED",
+                "Project files are served by the native project file service.",
             )
-            .await?;
-        Some(staged.ok_or_else(|| {
-            PgTransactionError::from(BusinessError::invalid(
-                "ATTACHMENT_TARGET_UNSUPPORTED",
-                "This file target has no atomic version guard.",
-            ))
-        })?)
-    };
-
-    // 7. Prepare staging (set-row checks + files-owned prepare
-    // statements execute composition-side).
-    let query = BindPrepareQuery {
-        target_type: input.target_type.clone(),
-        purpose_key: input.purpose_key.clone(),
-        component_kind: input.component_kind.clone(),
-        component_ref: input.component_ref.clone(),
-        target_id: input.target_id.clone(),
-        expected_target_version: input.expected_target_version,
-        command_id: input.command_id.clone(),
-        binding_id: input.binding_id.clone(),
-        set_ids: input.set_ids.clone(),
-        historical_leave: input.target_type == "leave_request",
-        skip_version_guard: finance_version_target,
-    };
-    let prepared = bind_ports.stage_prepare(c, &query).await?;
-
-    // 8. Record version step (skipped for brand sources, whose
-    // publication step composition owns).
-    let version_step = if brand_source {
-        None
-    } else {
-        let staged = bind_ports
-            .stage_version_step(
-                c,
-                &input.target_type,
-                &input.target_id,
-                input.expected_target_version,
-                now,
+            .into());
+        }
+        if input.target_type == "support_ticket" {
+            return Err(unavailable(
+                FailureKind::Unavailable,
+                "SUPPORT_FILES_NATIVE_REQUIRED",
+                "Support evidence is bound by the native Support command.",
             )
-            .await?;
-        Some(staged.ok_or_else(|| {
-            PgTransactionError::from(BusinessError::invalid(
-                "RECORD_ATTACHMENT_BIND_UNSUPPORTED",
-                "This record does not support standalone document binding.",
-            ))
-        })?)
-    };
+            .into());
+        }
 
-    Ok(AttachmentBindPlan {
-        scope,
-        brand_source,
-        finance_version_target,
-        version_guard,
-        version_step,
-        manifest: prepared.manifest,
-        guard_statements: prepared.guard_statements,
-        step_statements: prepared.step_statements,
-    })
+        // 3. Brand/component gate (record binds only, brand publication
+        // sources excepted).
+        let brand_source = is_brand_publication_target(&input.target_type)
+            && input.component_kind == "publication";
+        if input.component_kind != "record" && !brand_source {
+            return Err(BusinessError::invalid(
+                "ACTION_EVIDENCE_DOMAIN_BIND_REQUIRED",
+                "Action, line and event evidence must bind inside its domain command.",
+            )
+            .into());
+        }
+
+        // 4. Authorize through the dispatcher (bind operation).
+        let scope = authorize_attachment_target(
+            c,
+            ports,
+            actor,
+            &input.target_type,
+            &input.purpose_key,
+            &input.target_id,
+            Operation::Bind,
+            now,
+            catalogue,
+            role_modules,
+        )
+        .await?;
+
+        // 5. Binding freeze — after authorization, before any guard
+        // staging (retained prepare position).
+        if let Some(error) = freeze_error {
+            return Err(error.into());
+        }
+
+        let finance_version_target = !brand_source && is_finance_version_target(&input.target_type);
+
+        // 6. Version-guard staging (skipped on the finance direct-bind
+        // path, where the native finance binder owns freshness).
+        let version_guard = if finance_version_target {
+            None
+        } else {
+            let staged = bind_ports
+                .stage_version_guard(
+                    c,
+                    &input.command_id,
+                    &input.target_type,
+                    &input.target_id,
+                    &actor.company_id,
+                    input.expected_target_version,
+                    0,
+                )
+                .await?;
+            Some(staged.ok_or_else(|| {
+                PgTransactionError::from(BusinessError::invalid(
+                    "ATTACHMENT_TARGET_UNSUPPORTED",
+                    "This file target has no atomic version guard.",
+                ))
+            })?)
+        };
+
+        // 7. Prepare staging (set-row checks + files-owned prepare
+        // statements execute composition-side).
+        let query = BindPrepareQuery {
+            target_type: input.target_type.clone(),
+            purpose_key: input.purpose_key.clone(),
+            component_kind: input.component_kind.clone(),
+            component_ref: input.component_ref.clone(),
+            target_id: input.target_id.clone(),
+            expected_target_version: input.expected_target_version,
+            command_id: input.command_id.clone(),
+            binding_id: input.binding_id.clone(),
+            set_ids: input.set_ids.clone(),
+            historical_leave: input.target_type == "leave_request",
+            skip_version_guard: finance_version_target,
+        };
+        let prepared = bind_ports.stage_prepare(c, &query).await?;
+
+        // 8. Record version step (skipped for brand sources, whose
+        // publication step composition owns).
+        let version_step = if brand_source {
+            None
+        } else {
+            let staged = bind_ports
+                .stage_version_step(
+                    c,
+                    &input.target_type,
+                    &input.target_id,
+                    input.expected_target_version,
+                    now,
+                )
+                .await?;
+            Some(staged.ok_or_else(|| {
+                PgTransactionError::from(BusinessError::invalid(
+                    "RECORD_ATTACHMENT_BIND_UNSUPPORTED",
+                    "This record does not support standalone document binding.",
+                ))
+            })?)
+        };
+
+        Ok(AttachmentBindPlan {
+            scope,
+            brand_source,
+            finance_version_target,
+            version_guard,
+            version_step,
+            manifest: prepared.manifest,
+            guard_statements: prepared.guard_statements,
+            step_statements: prepared.step_statements,
+        })
     })
 }
 
@@ -1738,7 +1738,12 @@ mod tests {
         }
         fixture::with_database(2, |pool| async move {
             let mut connection = pool.raw().acquire().await.unwrap();
-            let catalogue = &["quality.read", "quality.hold", "finance.read", "finance.write"];
+            let catalogue = &[
+                "quality.read",
+                "quality.hold",
+                "finance.read",
+                "finance.write",
+            ];
             let env_calm = env(false);
             let env_frozen = env(true);
             let role_modules = &["finance".to_owned()];

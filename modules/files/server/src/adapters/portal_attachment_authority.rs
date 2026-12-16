@@ -61,11 +61,9 @@ use crate::application::attachment_dispatcher::{
 use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
 use crate::application::portal_attachment_commands::{
     PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE, PortalAttachmentAuthority,
-    PortalAttachmentTargetFacts, PortalWithdrawFacts, valid_work_actor, PortalAttachmentWorkActor,
+    PortalAttachmentTargetFacts, PortalAttachmentWorkActor, PortalWithdrawFacts, valid_work_actor,
 };
-use crate::application::portal_collaboration_policy::{
-    PortalBindingFactsPort, PortalBindingQuery,
-};
+use crate::application::portal_collaboration_policy::{PortalBindingFactsPort, PortalBindingQuery};
 use crate::domain::attachment_read::AttachmentTargetScope;
 use crate::domain::current_attachment_actor::{AttachmentActorView, CurrentAssignmentFacts};
 use crate::domain::portal_collaboration_policy::PortalBindingFacts;
@@ -234,48 +232,47 @@ impl PgPortalBindingFacts {
         mode: PortalPurchaseMode,
         query: &PortalBindingQuery,
     ) -> Result<Option<PortalBindingFacts>, BusinessError> {
-            Self::ready(c)?;
-            let row = if query.external {
-                // External binds `[userId, email, bindingId, companyId, now]`.
-                sqlx::query(SQL_PORTAL_BINDING_FACTS_EXTERNAL)
-                    .bind(query.user_id.as_deref().unwrap_or_default())
-                    .bind(query.email_lowercase.as_deref().unwrap_or_default())
-                    .bind(&query.target_id)
-                    .bind(&query.company_id)
-                    .bind(query.now)
-                    .fetch_optional(&mut *c)
-                    .await
-            } else {
-                // Staff binds `[bindingId, companyId]`.
-                sqlx::query(SQL_PORTAL_BINDING_FACTS_STAFF)
-                    .bind(&query.target_id)
-                    .bind(&query.company_id)
-                    .fetch_optional(&mut *c)
-                    .await
-            }
-            .map_err(|_| owner_unavailable())?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            let facts = PortalBindingFacts {
-                company_id: row.try_get("company_id").map_err(|_| owner_unavailable())?,
-                branch_id: row.try_get("branch_id").map_err(|_| owner_unavailable())?,
-                department_id: row
-                    .try_get("department_id")
-                    .map_err(|_| owner_unavailable())?,
-                version: row.try_get("version").map_err(|_| owner_unavailable())?,
-            };
-            if portal_purchase_history_allowed(c, mode, &facts.company_id).await? {
-                Ok(Some(facts))
-            } else {
-                Ok(None)
-            }
+        Self::ready(c)?;
+        let row = if query.external {
+            // External binds `[userId, email, bindingId, companyId, now]`.
+            sqlx::query(SQL_PORTAL_BINDING_FACTS_EXTERNAL)
+                .bind(query.user_id.as_deref().unwrap_or_default())
+                .bind(query.email_lowercase.as_deref().unwrap_or_default())
+                .bind(&query.target_id)
+                .bind(&query.company_id)
+                .bind(query.now)
+                .fetch_optional(&mut *c)
+                .await
+        } else {
+            // Staff binds `[bindingId, companyId]`.
+            sqlx::query(SQL_PORTAL_BINDING_FACTS_STAFF)
+                .bind(&query.target_id)
+                .bind(&query.company_id)
+                .fetch_optional(&mut *c)
+                .await
+        }
+        .map_err(|_| owner_unavailable())?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let facts = PortalBindingFacts {
+            company_id: row.try_get("company_id").map_err(|_| owner_unavailable())?,
+            branch_id: row.try_get("branch_id").map_err(|_| owner_unavailable())?,
+            department_id: row
+                .try_get("department_id")
+                .map_err(|_| owner_unavailable())?,
+            version: row.try_get("version").map_err(|_| owner_unavailable())?,
+        };
+        if portal_purchase_history_allowed(c, mode, &facts.company_id).await? {
+            Ok(Some(facts))
+        } else {
+            Ok(None)
+        }
     }
 }
 
 fn string_list(text: &str) -> Result<Vec<String>, BusinessError> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| backend_unavailable())?;
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| backend_unavailable())?;
     value
         .as_array()
         .ok_or_else(backend_unavailable)?
@@ -316,35 +313,35 @@ impl PgCurrentAssignmentFacts {
         actor: &AttachmentActorView,
         now: i64,
     ) -> Result<Option<CurrentAssignmentFacts>, BusinessError> {
-            let row = sqlx::query(SQL_CURRENT_ASSIGNMENT)
-                .bind(&actor.assignment_id)
-                .bind(&actor.company_id)
-                .bind(&actor.user_id)
-                .bind(&actor.role)
-                .bind(now)
-                .bind(now)
-                .bind(actor.branch_id.as_deref())
-                .bind(actor.department_id.as_deref())
-                .fetch_optional(&mut *c)
-                .await
-                .map_err(|_| backend_unavailable())?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            Ok(Some(CurrentAssignmentFacts {
-                permissions: string_list(
-                    &row.try_get::<String, _>("permissions")
-                        .map_err(|_| backend_unavailable())?,
-                )?,
-                assigned_modules: string_list(
-                    &row.try_get::<String, _>("modules_json")
-                        .map_err(|_| backend_unavailable())?,
-                )?,
-                role_permissions: string_list(
-                    &row.try_get::<String, _>("role_permissions")
-                        .map_err(|_| backend_unavailable())?,
-                )?,
-            }))
+        let row = sqlx::query(SQL_CURRENT_ASSIGNMENT)
+            .bind(&actor.assignment_id)
+            .bind(&actor.company_id)
+            .bind(&actor.user_id)
+            .bind(&actor.role)
+            .bind(now)
+            .bind(now)
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .fetch_optional(&mut *c)
+            .await
+            .map_err(|_| backend_unavailable())?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(CurrentAssignmentFacts {
+            permissions: string_list(
+                &row.try_get::<String, _>("permissions")
+                    .map_err(|_| backend_unavailable())?,
+            )?,
+            assigned_modules: string_list(
+                &row.try_get::<String, _>("modules_json")
+                    .map_err(|_| backend_unavailable())?,
+            )?,
+            role_permissions: string_list(
+                &row.try_get::<String, _>("role_permissions")
+                    .map_err(|_| backend_unavailable())?,
+            )?,
+        }))
     }
 }
 
@@ -358,349 +355,860 @@ pub struct UnavailableFacts;
 // Fail-closed impls for every non-portal family port: each refuses
 // with `facts_unavailable()` and never returns fabricated facts.
 impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for UnavailableFacts {
-    fn readable_post<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor, _post_id: &'a str, _now: i64, ) -> PgWorkFuture<'a, crate::domain::portal_collaboration_policy::SocialPostFacts, BusinessError> {
+    fn readable_post<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor,
+        _post_id: &'a str,
+        _now: i64,
+    ) -> PgWorkFuture<'a, crate::domain::portal_collaboration_policy::SocialPostFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort for UnavailableFacts {
-    fn support_incident<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor, _target_id: &'a str, ) -> PgWorkFuture<'a, crate::domain::portal_collaboration_policy::SupportIncidentFacts, BusinessError> {
+impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort
+    for UnavailableFacts
+{
+    fn support_incident<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::portal_collaboration_policy::PortalCollaborationActor,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        crate::domain::portal_collaboration_policy::SupportIncidentFacts,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::sensitive_policy::PeoplePayrollSensitiveFactsPort for UnavailableFacts {
-    fn read_employee_person<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::EmployeePersonFacts>, BusinessError> {
+    fn read_employee_person<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::EmployeePersonFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_lifecycle_case<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LifecycleCaseFacts>, BusinessError> {
+    fn read_lifecycle_case<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LifecycleCaseFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_clearance_task<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::ClearanceTaskFacts>, BusinessError> {
+    fn read_clearance_task<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::ClearanceTaskFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_payroll_run<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollRunFacts>, BusinessError> {
+    fn read_payroll_run<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollRunFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_payroll_advance<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollAdvanceFacts>, BusinessError> {
+    fn read_payroll_advance<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::PayrollAdvanceFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_final_pay<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::ClearanceTaskFacts>, BusinessError> {
+    fn read_final_pay<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::ClearanceTaskFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_benefit_plan<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitPlanFacts>, BusinessError> {
+    fn read_benefit_plan<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitPlanFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::sensitive_policy::TalentSensitiveFactsPort for UnavailableFacts {
-    fn read_talent_candidate<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::TalentCandidateFacts>, BusinessError> {
+    fn read_talent_candidate<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::sensitive_policy::TalentCandidateFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_talent_offer<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::TalentOfferFacts>, BusinessError> {
+    fn read_talent_offer<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::TalentOfferFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::sensitive_policy::LearningSensitiveFactsPort for UnavailableFacts {
-    fn read_learning_course<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LearningCourseFacts>, BusinessError> {
+    fn read_learning_course<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LearningCourseFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_learning_assignment<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::LearningAssignmentFacts>, BusinessError> {
+    fn read_learning_assignment<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::sensitive_policy::LearningAssignmentFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::sensitive_policy::BenefitsSensitiveFactsPort for UnavailableFacts {
-    fn read_benefit_dependent<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitDependentFacts>, BusinessError> {
+    fn read_benefit_dependent<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::sensitive_policy::BenefitDependentFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_benefit_election<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::sensitive_policy::BenefitElectionFacts>, BusinessError> {
+    fn read_benefit_election<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::sensitive_policy::SensitiveOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::sensitive_policy::BenefitElectionFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::sensitive_policy::EvaluationSensitiveFactsPort for UnavailableFacts {
-    fn evaluation_authority<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::sensitive_policy::SensitiveActor, _permission: &'a str, ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::SensitiveActor, BusinessError> {
+    fn evaluation_authority<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::sensitive_policy::SensitiveActor,
+        _permission: &'a str,
+    ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::SensitiveActor, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn evaluation_assessment<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::sensitive_policy::SensitiveActor, _target_id: &'a str, ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::EvaluationAssessmentFacts, BusinessError> {
+    fn evaluation_assessment<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::sensitive_policy::SensitiveActor,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::EvaluationAssessmentFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn evaluation_definition<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::sensitive_policy::SensitiveActor, _definition_id: &'a str, _kind: &'a str, ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::EvaluationDefinitionFacts, BusinessError> {
+    fn evaluation_definition<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::sensitive_policy::SensitiveActor,
+        _definition_id: &'a str,
+        _kind: &'a str,
+    ) -> PgWorkFuture<'a, crate::domain::sensitive_policy::EvaluationDefinitionFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::finance_operations_policy::FinanceOwnerFactsPort for UnavailableFacts {
-    fn read_finance_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_finance_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::finance_operations_policy::PosOwnerFactsPort for UnavailableFacts {
-    fn read_pos_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_pos_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::finance_operations_policy::PmsOwnerFactsPort for UnavailableFacts {
-    fn read_pms_kind_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_pms_kind_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_pms_property_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_pms_property_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::finance_operations_policy::OvertimeFactsPort for UnavailableFacts {
-    fn overtime<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::finance_operations_policy::FinanceOperationsActor, _target_id: &'a str, ) -> PgWorkFuture<'a, crate::domain::finance_operations_policy::OvertimeFacts, BusinessError> {
+    fn overtime<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::finance_operations_policy::FinanceOperationsActor,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<'a, crate::domain::finance_operations_policy::OvertimeFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::finance_operations_policy::TimeEntryOwnerFactsPort for UnavailableFacts {
-    fn read_time_entry_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_time_entry_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort for UnavailableFacts {
-    fn read_organization_node<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort
+    for UnavailableFacts
+{
+    fn read_organization_node<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_organization_change<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_organization_change<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::finance_operations_policy::IamEvidenceOwnerFactsPort for UnavailableFacts {
-    fn read_iam_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+    fn read_iam_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort for UnavailableFacts {
-    fn read_company_release_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort
+    for UnavailableFacts
+{
+    fn read_company_release_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPort for UnavailableFacts {
-    fn read_people_provision_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPort
+    for UnavailableFacts
+{
+    fn read_people_provision_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFactsPort for UnavailableFacts {
-    fn read_company_provisioning_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery, ) -> PgWorkFuture<'a, Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>, BusinessError> {
+impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFactsPort
+    for UnavailableFacts
+{
+    fn read_company_provisioning_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::finance_operations_policy::FinanceOperationsOwnerQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::finance_operations_policy::FinanceOperationsOwnerFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::remaining_operational_policy::InventoryTransferFactsPort for UnavailableFacts {
-    fn read_inventory_transfer<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::InventoryTransferFacts>, BusinessError> {
+impl crate::application::remaining_operational_policy::InventoryTransferFactsPort
+    for UnavailableFacts
+{
+    fn read_inventory_transfer<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::InventoryTransferFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::remaining_operational_policy::ModuleScopedFactsPort for UnavailableFacts {
-    fn read_module_scoped<'a>( &'a self, _c: &'a mut PgConnection, _target_type: &'a str, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+    fn read_module_scoped<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_type: &'a str,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::remaining_operational_policy::CommerceOrderFactsPort for UnavailableFacts {
-    fn read_purchase_order<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::PurchaseOrderFacts>, BusinessError> {
+    fn read_purchase_order<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::PurchaseOrderFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_signed_quote_order<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-}
-
-impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPort for UnavailableFacts {
-    fn read_supplier_bill_match<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-}
-
-impl crate::application::remaining_operational_policy::InventoryQualitySpecFactsPort for UnavailableFacts {
-    fn read_inventory_quality_spec<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-}
-
-impl crate::application::remaining_operational_policy::EcommerceListingFactsPort for UnavailableFacts {
-    fn read_ecommerce_listing<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-}
-
-impl crate::application::remaining_operational_policy::MarketingAssetFactsPort for UnavailableFacts {
-    fn read_marketing_asset<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::MarketingAssetFacts>, BusinessError> {
+    fn read_signed_quote_order<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPort for UnavailableFacts {
-    fn read_manufacturing_spec<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>, BusinessError> {
+impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPort
+    for UnavailableFacts
+{
+    fn read_supplier_bill_match<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+        BusinessError,
+    > {
+        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
+    }
+}
+
+impl crate::application::remaining_operational_policy::InventoryQualitySpecFactsPort
+    for UnavailableFacts
+{
+    fn read_inventory_quality_spec<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+        BusinessError,
+    > {
+        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
+    }
+}
+
+impl crate::application::remaining_operational_policy::EcommerceListingFactsPort
+    for UnavailableFacts
+{
+    fn read_ecommerce_listing<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+        BusinessError,
+    > {
+        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
+    }
+}
+
+impl crate::application::remaining_operational_policy::MarketingAssetFactsPort
+    for UnavailableFacts
+{
+    fn read_marketing_asset<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::MarketingAssetFacts>,
+        BusinessError,
+    > {
+        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
+    }
+}
+
+impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPort
+    for UnavailableFacts
+{
+    fn read_manufacturing_spec<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::remaining_operational_policy::OperationalTargetFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::messaging_room_policy::MessagingRoomFactsPort for UnavailableFacts {
-    fn read_messaging_room<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::messaging_room_policy::MessagingRoomQuery, ) -> PgWorkFuture<'a, crate::domain::messaging_room_policy::MessagingRoomFacts, BusinessError> {
+    fn read_messaging_room<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::messaging_room_policy::MessagingRoomQuery,
+    ) -> PgWorkFuture<'a, crate::domain::messaging_room_policy::MessagingRoomFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::legal_item_policy::LegalItemFactsPort for UnavailableFacts {
-    fn read_legal_item<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::legal_item_policy::LegalItemQuery, ) -> PgWorkFuture<'a, crate::domain::legal_item_policy::LegalItemFacts, BusinessError> {
+    fn read_legal_item<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::legal_item_policy::LegalItemQuery,
+    ) -> PgWorkFuture<'a, crate::domain::legal_item_policy::LegalItemFacts, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::leave_request_policy::LeaveRequestFactsPort for UnavailableFacts {
-    fn read_leave_access<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::leave_request_policy::LeaveRequestQuery, ) -> PgWorkFuture<'a, crate::domain::leave_request_policy::LeaveRequestFacts, BusinessError> {
+    fn read_leave_access<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::leave_request_policy::LeaveRequestQuery,
+    ) -> PgWorkFuture<'a, crate::domain::leave_request_policy::LeaveRequestFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::pos_product_image_policy::PosProductImageFactsPort for UnavailableFacts {
-    fn read_pos_product<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::pos_product_image_policy::PosProductImageQuery, ) -> PgWorkFuture<'a, Option<crate::domain::pos_product_image_policy::PosProductImageFacts>, BusinessError> {
+    fn read_pos_product<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::pos_product_image_policy::PosProductImageQuery,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::pos_product_image_policy::PosProductImageFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort for UnavailableFacts {
-    fn read_sales_delivery<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::commerce_order_delivery_policy::CommerceOrderDeliveryFacts>, BusinessError> {
+impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
+    for UnavailableFacts
+{
+    fn read_sales_delivery<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::commerce_order_delivery_policy::CommerceOrderDeliveryFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::purchase_receipt_policy::PurchaseReceiptFactsPort for UnavailableFacts {
-    fn read_purchase_receipt<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::purchase_receipt_policy::PurchaseReceiptFacts>, BusinessError> {
+    fn read_purchase_receipt<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::purchase_receipt_policy::PurchaseReceiptFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPort for UnavailableFacts {
-    fn read_fulfillment<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::commerce_fulfillment_policy::CommerceFulfillmentFacts>, BusinessError> {
+impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPort
+    for UnavailableFacts
+{
+    fn read_fulfillment<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::commerce_fulfillment_policy::CommerceFulfillmentFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort for UnavailableFacts {
-    fn read_purchase_order<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::purchase_order_receipt_policy::PurchaseOrderReceiptFacts>, BusinessError> {
+impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort
+    for UnavailableFacts
+{
+    fn read_purchase_order<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::purchase_order_receipt_policy::PurchaseOrderReceiptFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::quality_hold_policy::QualityHoldFactsPort for UnavailableFacts {
-    fn read_quality_hold<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::quality_hold_policy::QualityHoldFacts>, BusinessError> {
+    fn read_quality_hold<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<crate::domain::quality_hold_policy::QualityHoldFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::inventory_transit_policy::InventoryTransitFactsPort for UnavailableFacts {
-    fn read_inventory_transit<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::inventory_transit_policy::InventoryTransitFacts>, BusinessError> {
+    fn read_inventory_transit<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::inventory_transit_policy::InventoryTransitFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::product_policy::ProductFactsPort for UnavailableFacts {
-    fn read_product<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::product_policy::ProductFacts>, BusinessError> {
+    fn read_product<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<crate::domain::product_policy::ProductFacts>, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::project_policy::ProjectFactsPort for UnavailableFacts {
-    fn read_project<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, _user_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::project_policy::ProjectFacts>, BusinessError> {
+    fn read_project<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+        _user_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<crate::domain::project_policy::ProjectFacts>, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::crm_policy::CrmAccountFactsPort for UnavailableFacts {
-    fn read_crm_account<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, _branch_id: Option<&'a str>, _user_id: &'a str, _department_id: Option<&'a str>, ) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmAccountFacts>, BusinessError> {
+    fn read_crm_account<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+        _branch_id: Option<&'a str>,
+        _user_id: &'a str,
+        _department_id: Option<&'a str>,
+    ) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmAccountFacts>, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::crm_policy::CrmOpportunityFactsPort for UnavailableFacts {
-    fn read_crm_opportunity<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, _branch_id: Option<&'a str>, _department_id: Option<&'a str>, ) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmOpportunityFacts>, BusinessError> {
+    fn read_crm_opportunity<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+        _branch_id: Option<&'a str>,
+        _department_id: Option<&'a str>,
+    ) -> PgWorkFuture<'a, Option<crate::domain::crm_policy::CrmOpportunityFacts>, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort for UnavailableFacts {
-    fn read_marketing_campaign<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::marketing_campaign_policy::MarketingCampaignFacts>, BusinessError> {
+impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort
+    for UnavailableFacts
+{
+    fn read_marketing_campaign<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::marketing_campaign_policy::MarketingCampaignFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::employee_request_policy::EmployeeRequestFactsPort for UnavailableFacts {
-    fn read_employee_request<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery, ) -> PgWorkFuture<'a, crate::domain::employee_request_policy::EmployeeRequestFacts, BusinessError> {
+    fn read_employee_request<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery,
+    ) -> PgWorkFuture<'a, crate::domain::employee_request_policy::EmployeeRequestFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn require_employee_request_upload<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery, ) -> PgWorkFuture<'a, (), BusinessError> {
+    fn require_employee_request_upload<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::expense_claim_policy::ExpenseClaimFactsPort for UnavailableFacts {
-    fn read_expense_owner<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::expense_claim_policy::ExpenseClaimActor, _target_id: &'a str, ) -> PgWorkFuture<'a, crate::domain::expense_claim_policy::ExpenseClaimOwnerFacts, BusinessError> {
+    fn read_expense_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::expense_claim_policy::ExpenseClaimActor,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<'a, crate::domain::expense_claim_policy::ExpenseClaimOwnerFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::expense_payment_policy::ExpensePaymentFactsPort for UnavailableFacts {
-    fn read_expense_payment_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::expense_payment_policy::ExpensePaymentQuery, ) -> PgWorkFuture<'a, crate::domain::expense_payment_policy::ExpensePaymentOwnerFacts, BusinessError> {
+    fn read_expense_payment_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::expense_payment_policy::ExpensePaymentQuery,
+    ) -> PgWorkFuture<
+        'a,
+        crate::domain::expense_payment_policy::ExpensePaymentOwnerFacts,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::invoice_payment_policy::InvoicePaymentFactsPort for UnavailableFacts {
-    fn read_invoice_payment_owner<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::invoice_payment_policy::InvoicePaymentActor, _target_id: &'a str, _editable: bool, ) -> PgWorkFuture<'a, crate::domain::invoice_payment_policy::InvoicePaymentOwnerFacts, BusinessError> {
+    fn read_invoice_payment_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::invoice_payment_policy::InvoicePaymentActor,
+        _target_id: &'a str,
+        _editable: bool,
+    ) -> PgWorkFuture<
+        'a,
+        crate::domain::invoice_payment_policy::InvoicePaymentOwnerFacts,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::staff_task_policy::StaffTaskOwnerPort for UnavailableFacts {
-    fn staff_task_owner<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::staff_task_policy::StaffTaskActor, _target_id: &'a str, ) -> PgWorkFuture<'a, crate::domain::staff_task_policy::StaffTaskOwnerFacts, BusinessError> {
+    fn staff_task_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a crate::domain::staff_task_policy::StaffTaskActor,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<'a, crate::domain::staff_task_policy::StaffTaskOwnerFacts, BusinessError>
+    {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::social_draft_policy::SocialDraftFactsPort for UnavailableFacts {
-    fn read_social_upload_owner<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::social_draft_policy::SocialDraftQuery, ) -> PgWorkFuture<'a, crate::domain::social_draft_policy::SocialDraftFacts, BusinessError> {
+    fn read_social_upload_owner<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a crate::application::social_draft_policy::SocialDraftQuery,
+    ) -> PgWorkFuture<'a, crate::domain::social_draft_policy::SocialDraftFacts, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::brand_policy::BrandFactsPort for UnavailableFacts {
-    fn read_active_branch<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, bool, BusinessError> {
+    fn read_active_branch<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
-    fn read_active_company<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, ) -> PgWorkFuture<'a, bool, BusinessError> {
+    fn read_active_company<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
 impl crate::application::asset_descriptor_policy::AssetDescriptorFactsPort for UnavailableFacts {
-    fn read_asset_descriptor<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::asset_descriptor_policy::AssetDescriptorFacts>, BusinessError> {
+    fn read_asset_descriptor<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::asset_descriptor_policy::AssetDescriptorFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort for UnavailableFacts {
-    fn read_records_descriptor<'a>( &'a self, _c: &'a mut PgConnection, _kind: crate::domain::records_descriptor_policy::RecordsTargetKind, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::records_descriptor_policy::RecordsDescriptorFacts>, BusinessError> {
+impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort
+    for UnavailableFacts
+{
+    fn read_records_descriptor<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _kind: crate::domain::records_descriptor_policy::RecordsTargetKind,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::records_descriptor_policy::RecordsDescriptorFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
 
-impl crate::application::generic_descriptor_policy::GenericDescriptorFactsPort for UnavailableFacts {
-    fn read_generic_descriptor<'a>( &'a self, _c: &'a mut PgConnection, _target_type: &'a str, _target_id: &'a str, _company_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::generic_descriptor_policy::GenericDescriptorFacts>, BusinessError> {
+impl crate::application::generic_descriptor_policy::GenericDescriptorFactsPort
+    for UnavailableFacts
+{
+    fn read_generic_descriptor<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_type: &'a str,
+        _target_id: &'a str,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<
+        'a,
+        Option<crate::domain::generic_descriptor_policy::GenericDescriptorFacts>,
+        BusinessError,
+    > {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
     }
 }
@@ -742,7 +1250,10 @@ impl PortalDispatcherPorts {
     }
 
     /// Test/composition injection of the two real ports.
-    pub fn with_parts(current: PgCurrentAssignmentFacts, portal_binding: PgPortalBindingFacts) -> Self {
+    pub fn with_parts(
+        current: PgCurrentAssignmentFacts,
+        portal_binding: PgPortalBindingFacts,
+    ) -> Self {
         Self {
             current,
             portal_binding,
@@ -819,8 +1330,7 @@ impl AttachmentDispatcherPorts for PortalDispatcherPorts {
 
 /// Scanner/preview probe supplied by composition (ClamAV ping and
 /// signature age, preview tool executables) for the effective V2 flag.
-pub type AttachmentIntakeProbe =
-    Arc<dyn Fn(bool) -> AttachmentIntakeReadiness + Send + Sync>;
+pub type AttachmentIntakeProbe = Arc<dyn Fn(bool) -> AttachmentIntakeReadiness + Send + Sync>;
 
 /// Fail-closed probe: intake is never ready. `enabled` still tracks the
 /// effective V2 flag so callers apply their retained refusal codes.
@@ -1310,7 +1820,6 @@ mod tests {
         }
     }
 
-
     fn business_code(error: PgTransactionError<BusinessError>) -> &'static str {
         match error {
             PgTransactionError::Business(error) => error.code,
@@ -1358,12 +1867,18 @@ mod tests {
                 ..binding_row()
             };
             let auth = authority(Some(other));
-            let error = auth.authorize_read(&mut connection, &facts).await.unwrap_err();
+            let error = auth
+                .authorize_read(&mut connection, &facts)
+                .await
+                .unwrap_err();
             assert_eq!(business_code(error), "ATTACHMENT_CROSS_COMPANY");
 
             // Missing/expired binding row: owner not-found, never a grant.
             let auth = authority(None);
-            let error = auth.authorize_read(&mut connection, &facts).await.unwrap_err();
+            let error = auth
+                .authorize_read(&mut connection, &facts)
+                .await
+                .unwrap_err();
             assert_eq!(business_code(error), "PORTAL_ATTACHMENT_TARGET_NOT_FOUND");
 
             // Wrong role / wrong binding / drifted assignment: shape
@@ -1372,22 +1887,33 @@ mod tests {
             let mut staff = target_facts();
             staff.role = "support_agent";
             staff.assignment_id = "grant-1";
-            let error = auth.authorize_write(&mut connection, &staff).await.unwrap_err();
+            let error = auth
+                .authorize_write(&mut connection, &staff)
+                .await
+                .unwrap_err();
             assert_eq!(business_code(error), "ATTACHMENT_ACTOR_INVALID");
             let mut drifted = target_facts();
             drifted.assignment_id = "customer-portal:binding-2";
-            let error = auth.authorize_read(&mut connection, &drifted).await.unwrap_err();
+            let error = auth
+                .authorize_read(&mut connection, &drifted)
+                .await
+                .unwrap_err();
             assert_eq!(business_code(error), "ATTACHMENT_ACTOR_INVALID");
             let mut foreign = target_facts();
             foreign.target_id = "binding-2";
-            let error = auth.authorize_read(&mut connection, &foreign).await.unwrap_err();
+            let error = auth
+                .authorize_read(&mut connection, &foreign)
+                .await
+                .unwrap_err();
             assert_eq!(business_code(error), "ATTACHMENT_ACTOR_INVALID");
             assert_eq!(*auth.ports.current.calls.lock().unwrap(), 0);
 
             // Withdraw: creator fence, exact version fence, happy path.
             let auth = authority(Some(binding_row()));
             let withdraw = withdraw_facts();
-            auth.authorize_withdraw(&mut connection, &withdraw).await.unwrap();
+            auth.authorize_withdraw(&mut connection, &withdraw)
+                .await
+                .unwrap();
             let mut foreign_link = withdraw_facts();
             foreign_link.created_by = "customer-2";
             let error = auth
@@ -1397,7 +1923,10 @@ mod tests {
             assert_eq!(business_code(error), "CUSTOMER_PORTAL_ATTACHMENT_FORBIDDEN");
             let mut stale = withdraw_facts();
             stale.expected_target_version = 3;
-            let error = auth.authorize_withdraw(&mut connection, &stale).await.unwrap_err();
+            let error = auth
+                .authorize_withdraw(&mut connection, &stale)
+                .await
+                .unwrap_err();
             assert_eq!(business_code(error), "CUSTOMER_PORTAL_ATTACHMENT_CHANGED");
             assert_eq!(*auth.ports.current.calls.lock().unwrap(), 0);
         })
@@ -1450,8 +1979,10 @@ mod tests {
         );
 
         // Fail-closed default probe refuses intake at either flag.
-        let auth =
-            PgPortalAttachmentAuthority::new(PortalPurchaseMode::Enforced, unavailable_intake_probe());
+        let auth = PgPortalAttachmentAuthority::new(
+            PortalPurchaseMode::Enforced,
+            unavailable_intake_probe(),
+        );
         for effective in [true, false] {
             let verdict = auth.intake_readiness(effective).await.unwrap();
             assert!(!verdict.ready && !verdict.preview_ready, "{verdict:?}");
@@ -1493,8 +2024,3 @@ mod tests {
         }
     }
 }
-
-
-
-
-

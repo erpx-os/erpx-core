@@ -16,7 +16,9 @@ use crate::domain::attachment_create_set::{
     set_created_details, set_view, stable_id,
 };
 use crate::domain::attachment_policy::{attachment_policy, attachment_retention_snapshot};
-use crate::domain::attachment_read::{AttachmentReader, AttachmentSetView, AttachmentTarget, AttachmentTargetScope};
+use crate::domain::attachment_read::{
+    AttachmentReader, AttachmentSetView, AttachmentTarget, AttachmentTargetScope,
+};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -351,7 +353,10 @@ where
     };
     let lock_key = format!("attachment-set:{company_id}:{user_id}:{idempotency_key}");
 
-    if recorded_attachment_set(c, ports, reader, &id).await?.is_some() {
+    if recorded_attachment_set(c, ports, reader, &id)
+        .await?
+        .is_some()
+    {
         let read_scope = ports.authorize_read(c, reader, &target).await?;
         if &read_scope.company_id != reader.company_id() {
             return Err(cross_company().into());

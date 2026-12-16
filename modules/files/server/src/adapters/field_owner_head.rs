@@ -8,8 +8,7 @@
 //! owner/WHERE tail, binds and transaction; no statement token remains in TS.
 
 /// Native-owned SQL contract for the three Field owner marker heads.
-pub const FIELD_OWNER_HEAD_SOURCES_JSON: &str =
-    include_str!("field-owner-head-sources.json");
+pub const FIELD_OWNER_HEAD_SOURCES_JSON: &str = include_str!("field-owner-head-sources.json");
 
 #[derive(serde::Deserialize)]
 struct FieldOwnerSources {
@@ -106,7 +105,11 @@ mod tests {
     fn native_port_reexports_the_three_frozen_heads() {
         let port = include_str!("../public/field_owner_head.rs");
         assert!(port.contains("pub use crate::adapters::field_owner_head::"));
-        for symbol in ["field_upload_ancestor", "field_set_upload", "attachment_id_and"] {
+        for symbol in [
+            "field_upload_ancestor",
+            "field_set_upload",
+            "attachment_id_and",
+        ] {
             assert!(port.contains(symbol));
         }
     }

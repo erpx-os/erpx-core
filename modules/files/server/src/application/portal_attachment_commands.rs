@@ -339,7 +339,11 @@ pub trait PortalAttachmentAuthority: Send + Sync {
     fn intake_readiness<'a>(
         &'a self,
         v2_enabled_effective: bool,
-    ) -> PgWorkFuture<'a, crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness, BusinessError>;
+    ) -> PgWorkFuture<
+        'a,
+        crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness,
+        BusinessError,
+    >;
 }
 
 /// Outcome of one exclusive quarantine put.
@@ -378,8 +382,14 @@ pub fn upload_preflight(
     content_type: Option<&str>,
     bytes: &[u8],
 ) -> Result<String, BusinessError> {
-    let header_media = content_type
-        .map(|value| value.split(';').next().unwrap_or_default().trim().to_lowercase());
+    let header_media = content_type.map(|value| {
+        value
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+    });
     if header_media.as_deref() != Some(reserved_media_type) {
         return Err(BusinessError::invalid(
             "UPLOAD_TYPE",
@@ -449,9 +459,7 @@ mod tests {
                 actor.assignment_id = "customer-portal:binding-2".into()
             },
             |actor: &mut PortalAttachmentWorkActor| actor.assignment_id = "grant-1".into(),
-            |actor: &mut PortalAttachmentWorkActor| {
-                actor.email = "Customer@Example.Test".into()
-            },
+            |actor: &mut PortalAttachmentWorkActor| actor.email = "Customer@Example.Test".into(),
             |actor: &mut PortalAttachmentWorkActor| actor.email = String::new(),
             |actor: &mut PortalAttachmentWorkActor| actor.user_id = String::new(),
             |actor: &mut PortalAttachmentWorkActor| actor.company_id = String::new(),
@@ -505,16 +513,21 @@ mod tests {
             upload_preflight("text/csv", csv.len() as i64, Some("text/csv"), csv).unwrap();
         assert_eq!(checksum.len(), 64);
         // A charset parameter is the same media type, as the route split it.
-        assert!(upload_preflight(
-            "text/csv",
-            csv.len() as i64,
-            Some("text/csv; charset=utf-8"),
-            csv
-        )
-        .is_ok());
+        assert!(
+            upload_preflight(
+                "text/csv",
+                csv.len() as i64,
+                Some("text/csv; charset=utf-8"),
+                csv
+            )
+            .is_ok()
+        );
         let error = upload_preflight("text/csv", csv.len() as i64, None, csv).unwrap_err();
         assert_eq!(error.code, "UPLOAD_TYPE");
-        assert_eq!(error.message, "Content-Type must match the reserved file type.");
+        assert_eq!(
+            error.message,
+            "Content-Type must match the reserved file type."
+        );
         let error =
             upload_preflight("text/csv", csv.len() as i64, Some("text/plain"), csv).unwrap_err();
         assert_eq!(error.code, "UPLOAD_TYPE");
@@ -531,7 +544,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "UPLOAD_TYPE");
-        assert_eq!(error.message, "The file contents do not match the selected type.");
+        assert_eq!(
+            error.message,
+            "The file contents do not match the selected type."
+        );
     }
 
     #[test]
@@ -578,14 +594,23 @@ mod tests {
             commands.sets_metadata(&work, "binding-1", Some(2)).await,
             commands.link_status(&work, "link-1").await,
             commands.create_set(&work, &create, "cmd-0001").await,
-            commands.reserve_file(&work, "set-1", &reserve, "cmd-0001").await,
-            commands.withdraw(&work, "link-1", "duplicate", "cmd-0001").await,
-            commands.upload(&work, "up-1", Some("text/plain"), b"data").await,
+            commands
+                .reserve_file(&work, "set-1", &reserve, "cmd-0001")
+                .await,
+            commands
+                .withdraw(&work, "link-1", "duplicate", "cmd-0001")
+                .await,
+            commands
+                .upload(&work, "up-1", Some("text/plain"), b"data")
+                .await,
         ];
         for result in errors {
             let error = result.unwrap_err();
             assert_eq!(error.kind, FailureKind::Unavailable);
-            assert_eq!(error.code, CUSTOMER_PORTAL_ATTACHMENT_BACKEND_UNAVAILABLE_CODE);
+            assert_eq!(
+                error.code,
+                CUSTOMER_PORTAL_ATTACHMENT_BACKEND_UNAVAILABLE_CODE
+            );
             assert_eq!(error.message, "The customer file backend is unavailable.");
         }
     }

@@ -302,28 +302,28 @@ impl PublicationStore for PgPublicationStore {
                             "{}/published/{}/r{}",
                             request.holding_id, request.id, revision
                         );
+                        // TS create reads the sanitized preview bytes with
+                        // no media-type/size gate of its own (the preview
+                        // producer already sanitized them); a missing object
+                        // is the retained 503. The derivative media type is
+                        // the DB preview media type (`source.preview_media_type`
+                        // in TS), not the object-store metadata.
                         let object = match files.get(&request.source.preview_object_key).await? {
                             None => Err(BusinessError::new(
                                 FailureKind::Unavailable,
                                 "FILE_UNAVAILABLE",
                                 "The sanitized media is temporarily unavailable.",
                             )),
-                            Some(object)
-                                if matches!(object.media_type.as_str(), "image/jpeg" | "image/webp")
-                                    && !object.bytes.is_empty()
-                                    && object.bytes.len() <= 2 * 1024 * 1024 =>
-                            {
-                                Ok(object)
-                            }
-                            Some(_) => Err(BusinessError::new(
-                                FailureKind::NotFound,
-                                "PUBLICATION_SOURCE_NOT_FOUND",
-                                "Choose an available image with a sanitized preview.",
-                            )),
+                            Some(object) => Ok(object),
                         }?;
                         let checksum = hex::encode(Sha256::digest(&object.bytes));
                         files
-                            .put_once(&object_key, &object.bytes, &object.media_type, &checksum)
+                            .put_once(
+                                &object_key,
+                                &object.bytes,
+                                &request.source.media_type,
+                                &checksum,
+                            )
                             .await?;
                         let bytes = object.bytes.len() as i64;
                         let details = serde_json::json!({
@@ -340,7 +340,7 @@ impl PublicationStore for PgPublicationStore {
                             .bind(request.input.target_type.as_str())
                             .bind(request.input.target_id.as_str())
                             .bind(object_key.as_str())
-                            .bind(object.media_type.as_str())
+                            .bind(request.source.media_type.as_str())
                             .bind(checksum.as_str())
                             .bind(bytes)
                             .bind(request.input.alt_text.as_str())

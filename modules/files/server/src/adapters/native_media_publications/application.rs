@@ -8,10 +8,9 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use erpx_platform_shared_server::public::BusinessError;
 
-use super::domain::{
-    CreatePublicationInput, PublicationList, PublicationRow, is_known_nonpublishable_source,
-    is_publishable_source, is_publishable_target, stable_id,
-};
+use crate::domain::attachment_policy::attachment_policy;
+
+use super::domain::{CreatePublicationInput, PublicationList, PublicationRow, stable_id};
 
 pub type PublicationFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -203,8 +202,9 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     )
 }
 
-/// Publish denial on the source target (TS generic denial for the
-/// dispatcher Forbidden collapse).
+/// Publish denial after the source-target authorization probe. Mirrors the
+/// retained TS `authorizeTarget(..., "publish")` Forbidden collapse for this
+/// route (same code/message as the HTTP layer's `publish_forbidden`).
 fn publish_forbidden() -> BusinessError {
     BusinessError::new(
         erpx_platform_shared_server::public::FailureKind::Forbidden,
@@ -213,16 +213,38 @@ fn publish_forbidden() -> BusinessError {
     )
 }
 
-/// Complete create flow. Preconditions are external to the transaction; the
-/// adapter repeats the idempotency check under the owner advisory lock.
-/// Publish authorization runs on the SOURCE target after the source read
-/// and policy gates, before the claimed-target mismatch check (TS
-/// `authorizeTarget(..., "publish")` order in `createAttachmentPublication`).
+/// Complete create flow without the publish-authorization probe (direct
+/// owner callers and the Postgres integration test). The HTTP layer uses
+/// [`create_publication_authorized`], which inserts the TS
+/// `authorizeTarget(actor, policy, source_target_id, "publish")` step
+/// between the policy check and the target-mismatch check.
 pub async fn create_publication(
+    store: &dyn PublicationStore,
+    files: std::sync::Arc<dyn PublicationFileStore>,
+    request: CreateRequest,
+) -> Result<PublicationRow, BusinessError> {
+    create_inner(store, files, None, request).await
+}
+
+/// Complete create flow with publish authorization on the SOURCE target,
+/// in retained TS order: source read, policy resolution and publication
+/// flag, `authorizeTarget("publish")`, target mismatch, replay, write.
+pub async fn create_publication_authorized(
     store: &dyn PublicationStore,
     files: std::sync::Arc<dyn PublicationFileStore>,
     manage: &dyn PublicationManagePort,
     actor: &PublicationActor,
+    request: CreateRequest,
+) -> Result<PublicationRow, BusinessError> {
+    create_inner(store, files, Some((manage, actor)), request).await
+}
+
+/// Retained create flow. Preconditions are external to the transaction; the
+/// adapter repeats the idempotency check under the owner advisory lock.
+async fn create_inner(
+    store: &dyn PublicationStore,
+    files: std::sync::Arc<dyn PublicationFileStore>,
+    authorization: Option<(&dyn PublicationManagePort, &PublicationActor)>,
     request: CreateRequest,
 ) -> Result<PublicationRow, BusinessError> {
     let source = store
@@ -240,39 +262,40 @@ pub async fn create_publication(
             "Choose an available image with a sanitized preview.",
         ));
     }
-    if !is_publishable_source(
+    // TS `attachmentPolicy(source triple)` + `policy.publication` gate: an
+    // unregistered triple fails closed with `ATTACHMENT_POLICY_UNKNOWN`
+    // from the registry lookup itself; a registered non-publishing purpose
+    // answers `PUBLICATION_NOT_ALLOWED`. The full owner registry is the
+    // single source for both outcomes (no hardcoded subset).
+    let policy = attachment_policy(
         &source.target_type,
         &source.purpose_key,
         &source.component_kind,
-    ) {
-        if is_publishable_target(&source.target_type)
-            && !is_known_nonpublishable_source(
-                &source.target_type,
-                &source.purpose_key,
-                &source.component_kind,
-            )
-        {
-            return Err(invalid(
-                "ATTACHMENT_POLICY_UNKNOWN",
-                "This file purpose is not registered for the selected record and context.",
-            ));
-        }
+    )?;
+    if !policy.publication {
         return Err(invalid(
             "PUBLICATION_NOT_ALLOWED",
             "This file purpose cannot be published.",
         ));
     }
-    let can_manage = resolve_can_manage(
-        manage,
-        actor,
-        &source.target_type,
-        &source.target_id,
-        false,
-        request.now,
-    )
-    .await?;
-    if !can_manage {
-        return Err(publish_forbidden());
+    // TS `authorizeTarget(actor, policy, source_target_id, "publish")`
+    // runs here: after the policy gate, before the mismatch check, and
+    // against the SOURCE target (never the caller-claimed input target).
+    // Write posture was already enforced by the HTTP layer, so the
+    // read-only short-circuit is `false`.
+    if let Some((manage, actor)) = authorization {
+        let can_manage = resolve_can_manage(
+            manage,
+            actor,
+            &source.target_type,
+            &source.target_id,
+            false,
+            request.now,
+        )
+        .await?;
+        if !can_manage {
+            return Err(publish_forbidden());
+        }
     }
     if request.input.target_type != source.target_type
         || request.input.target_id != source.target_id
@@ -430,7 +453,7 @@ mod tests {
             publication: Some(row(&id)),
             created: created.clone(),
         };
-        let result = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
+        let result = create_publication(&store, std::sync::Arc::new(Files), inputs())
             .await
             .expect("replay succeeds");
         assert_eq!(result.id, id);
@@ -447,7 +470,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
             .await
             .expect_err("mismatch fails");
         assert_eq!(error.code, "PUBLICATION_TARGET_MISMATCH");
@@ -464,7 +487,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
             .await
             .expect_err("cross-pair fails");
         assert_eq!(error.code, "ATTACHMENT_POLICY_UNKNOWN");
@@ -481,7 +504,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
             .await
             .expect_err("wrong component fails");
         assert_eq!(error.code, "ATTACHMENT_POLICY_UNKNOWN");
@@ -504,7 +527,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), request)
+        let error = create_publication(&store, std::sync::Arc::new(Files), request)
             .await
             .expect_err("nonpublishable fails");
         assert_eq!(error.code, "PUBLICATION_NOT_ALLOWED");
@@ -521,10 +544,118 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
             .await
             .expect_err("unavailable source fails");
         assert_eq!(error.code, "PUBLICATION_SOURCE_NOT_FOUND");
+        assert_eq!(*created.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn unregistered_triple_on_nonpublishable_target_is_policy_unknown() {
+        // TS `attachmentPolicy` throws for unregistered triples on ANY
+        // target; only registered non-publishing purposes answer
+        // `PUBLICATION_NOT_ALLOWED`.
+        let created = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let mut wrong = source();
+        wrong.target_type = "leave_request".into();
+        wrong.target_id = "leave-1".into();
+        wrong.purpose_key = "medical_certificate".into();
+        wrong.component_kind = "publication".into();
+        let store = Probe {
+            source: Some(wrong),
+            publication: None,
+            created: created.clone(),
+        };
+        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
+            .await
+            .expect_err("unregistered triple fails");
+        assert_eq!(error.code, "ATTACHMENT_POLICY_UNKNOWN");
+        assert_eq!(*created.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn registered_consent_purpose_on_marketing_asset_is_not_allowed() {
+        // `marketing_asset/consent/record` is registered with
+        // `publication: false` in the owner registry, so the TS flow
+        // answers `PUBLICATION_NOT_ALLOWED` (not policy-unknown).
+        let created = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let mut wrong = source();
+        wrong.target_type = "marketing_asset".into();
+        wrong.target_id = "asset-1".into();
+        wrong.purpose_key = "consent".into();
+        wrong.component_kind = "record".into();
+        let store = Probe {
+            source: Some(wrong),
+            publication: None,
+            created: created.clone(),
+        };
+        let mut request = inputs();
+        request.input.target_type = "marketing_asset".into();
+        request.input.target_id = "asset-1".into();
+        let error = create_publication(&store, std::sync::Arc::new(Files), request)
+            .await
+            .expect_err("consent purpose fails");
+        assert_eq!(error.code, "PUBLICATION_NOT_ALLOWED");
+        assert_eq!(*created.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn authorized_denial_on_source_target_precedes_mismatch() {
+        // TS order: authorize the SOURCE target before the mismatch check,
+        // so a denied actor gets `ATTACHMENT_FORBIDDEN` even when the
+        // claimed input target also mismatches the source owner.
+        let created = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let store = Probe {
+            source: Some(source()),
+            publication: None,
+            created: created.clone(),
+        };
+        let manage = ManageProbe::new(Ok(false));
+        let mut request = inputs();
+        request.input.target_id = "other".into();
+        let error = create_publication_authorized(
+            &store,
+            std::sync::Arc::new(Files),
+            &manage,
+            &actor(),
+            request,
+        )
+        .await
+        .expect_err("denied publish fails");
+        assert_eq!(error.code, "ATTACHMENT_FORBIDDEN");
+        assert_eq!(*created.lock().unwrap(), 0);
+        // The probe saw the SOURCE target (holding_brand/acme), not the
+        // caller-claimed input target.
+        let seen = manage.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            (seen[0].1.as_str(), seen[0].2.as_str()),
+            ("holding_brand", "acme")
+        );
+    }
+
+    #[tokio::test]
+    async fn authorized_allowed_then_mismatch_fails_before_write() {
+        let created = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let store = Probe {
+            source: Some(source()),
+            publication: None,
+            created: created.clone(),
+        };
+        let manage = ManageProbe::new(Ok(true));
+        let mut request = inputs();
+        request.input.target_id = "other".into();
+        let error = create_publication_authorized(
+            &store,
+            std::sync::Arc::new(Files),
+            &manage,
+            &actor(),
+            request,
+        )
+        .await
+        .expect_err("mismatch fails after authorization");
+        assert_eq!(error.code, "PUBLICATION_TARGET_MISMATCH");
         assert_eq!(*created.lock().unwrap(), 0);
     }
 

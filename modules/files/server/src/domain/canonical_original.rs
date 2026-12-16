@@ -120,33 +120,20 @@ pub struct CanonicalOriginalFacts {
 
 impl CanonicalOriginalFacts {
     pub fn validate(&self, query: &LegalOriginalQuery) -> Result<(), BusinessError> {
-        // Bound tuple is purpose-exact: a portal submission binds as
-        // ("legal_portal_submission", "action", "legal_portal_submission")
-        // with binding_id = the submission/upload key the caller carries
-        // as query.document_id; a document binds as
-        // ("legal_document", "record", "legal_document"). Cross tuples fail.
-        let bound = match (
-            self.purpose_key.as_str(),
-            self.component_kind.as_str(),
-            self.binding_type.as_deref(),
-        ) {
-            ("legal_document", "record", Some("legal_document"))
-            | ("legal_portal_submission", "action", Some("legal_portal_submission")) => {
-                self.binding_id.as_deref() == Some(query.document_id.as_str())
-            }
-            _ => false,
-        };
         if self.company_id != query.company_id
             || self.link_id != query.link_id
             || self.source_company_id.as_deref() != Some(query.company_id.as_str())
             || self.target_type != "legal_item"
             || self.target_id != query.item_id
-            || !bound
+            || self.purpose_key != "legal_document"
+            || self.component_kind != "record"
             || self.policy_version != 1
             || self.classification != "restricted"
             || self.retention_policy_key.as_deref() != Some("legal-managed")
             || self.set_state != "bound"
             || self.link_state != "bound"
+            || self.binding_type.as_deref() != Some("legal_document")
+            || self.binding_id.as_deref() != Some(query.document_id.as_str())
             || self.source_state != "available"
             || self.revoked_at.is_some()
             || self.destroyed_at.is_some()

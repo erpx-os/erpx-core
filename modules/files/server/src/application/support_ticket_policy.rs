@@ -275,7 +275,13 @@ mod tests {
     ) -> Result<Option<SupportTicketScope>, PgTransactionError<BusinessError>> {
         let actor = actor(permissions);
         authorize_support_ticket_attachment_target(
-            c, facts, &actor, "support_ticket", purpose, "ticket-1", operation,
+            c,
+            facts,
+            &actor,
+            "support_ticket",
+            purpose,
+            "ticket-1",
+            operation,
         )
         .await
     }
@@ -311,10 +317,16 @@ mod tests {
             assert_eq!(stub.guard_calls.load(Ordering::SeqCst), 0);
 
             // Reads never consult eligibility or the guard.
-            let scope = authorize(&mut connection, &stub, &["support.read"], "support_evidence", Operation::Read)
-                .await
-                .unwrap()
-                .unwrap();
+            let scope = authorize(
+                &mut connection,
+                &stub,
+                &["support.read"],
+                "support_evidence",
+                Operation::Read,
+            )
+            .await
+            .unwrap()
+            .unwrap();
             assert!(!scope.editable);
             assert_eq!(scope.version, 9);
             assert_eq!(stub.eligible_calls.load(Ordering::SeqCst), 0);
@@ -383,13 +395,15 @@ mod tests {
             // for reads (documents the layering the authorize fn
             // relies on).
             let row = stub.row.clone().unwrap();
-            assert!(support_ticket_scope(
-                &actor(&["support.read"]),
-                Operation::Read,
-                "support_evidence",
-                Some(&row),
-            )
-            .is_ok());
+            assert!(
+                support_ticket_scope(
+                    &actor(&["support.read"]),
+                    Operation::Read,
+                    "support_evidence",
+                    Some(&row),
+                )
+                .is_ok()
+            );
         })
         .await;
     }

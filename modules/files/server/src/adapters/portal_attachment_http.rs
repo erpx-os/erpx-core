@@ -12,7 +12,9 @@ use crate::domain::attachment_command::valid_command_key;
 use crate::domain::attachment_read::MAX_IDENTIFIER_BYTES;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header,
+    StatusCode,
+    body::to_bytes,
+    header,
     routing::{get, post},
     serde_json,
 };
@@ -277,7 +279,9 @@ fn portal_attachment_state(
             return Err(configuration_invalid());
         }
     }
-    Ok(Arc::new(PortalAttachmentHttpState { targets: configured }))
+    Ok(Arc::new(PortalAttachmentHttpState {
+        targets: configured,
+    }))
 }
 
 async fn ticket_file_preview(

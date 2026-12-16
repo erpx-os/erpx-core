@@ -270,7 +270,13 @@ const POLICIES: [SensitiveAttachmentPolicy; 27] = [
         "restricted",
         10,
     ),
-    policy("payroll_run", "correction_support", ACTION, "restricted", 10),
+    policy(
+        "payroll_run",
+        "correction_support",
+        ACTION,
+        "restricted",
+        10,
+    ),
     policy(
         "payroll_advance",
         "advance_support",
@@ -287,13 +293,7 @@ const POLICIES: [SensitiveAttachmentPolicy; 27] = [
     ),
     policy("talent_candidate", "cv", RECORD, "restricted", 50),
     policy("talent_candidate", "portfolio", RECORD, "restricted", 50),
-    policy(
-        "talent_candidate",
-        "work_sample",
-        RECORD,
-        "restricted",
-        50,
-    ),
+    policy("talent_candidate", "work_sample", RECORD, "restricted", 50),
     policy(
         "talent_candidate",
         "background_document",
@@ -302,7 +302,13 @@ const POLICIES: [SensitiveAttachmentPolicy; 27] = [
         50,
     ),
     policy("talent_offer", "offer_document", RECORD, "restricted", 10),
-    policy("learning_course", "course_material", RECORD, "confidential", 50),
+    policy(
+        "learning_course",
+        "course_material",
+        RECORD,
+        "confidential",
+        50,
+    ),
     policy(
         "learning_assignment",
         "certificate",
@@ -310,7 +316,13 @@ const POLICIES: [SensitiveAttachmentPolicy; 27] = [
         "confidential",
         10,
     ),
-    policy("benefit_plan", "benefit_booklet", RECORD, "confidential", 50),
+    policy(
+        "benefit_plan",
+        "benefit_booklet",
+        RECORD,
+        "confidential",
+        50,
+    ),
     policy(
         "benefit_dependent",
         "dependent_proof",
@@ -637,7 +649,11 @@ pub fn employee_person_scope(
     row: Option<&EmployeePersonFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let self_record = row.is_self > 0;
@@ -716,8 +732,11 @@ pub fn lifecycle_case_scope(
     } else {
         "people.documents.manage"
     };
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref())
-        || !actor.has_permission(permission)
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) || !actor.has_permission(permission)
     {
         return Err(private_not_found());
     }
@@ -739,7 +758,11 @@ pub fn clearance_task_scope(
     row: Option<&ClearanceTaskFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let allowed = if operation.is_read() {
@@ -779,7 +802,13 @@ pub fn payroll_run_scope(
     {
         return Err(private_not_found());
     }
-    Ok(target_scope(&row.company_id, None, None, row.version, operation))
+    Ok(target_scope(
+        &row.company_id,
+        None,
+        None,
+        row.version,
+        operation,
+    ))
 }
 
 /// Payroll advance scope: exact scope; reads need
@@ -792,7 +821,11 @@ pub fn payroll_advance_scope(
     row: Option<&PayrollAdvanceFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let self_record = row.is_self > 0;
@@ -821,7 +854,11 @@ pub fn final_pay_scope(
     row: Option<&ClearanceTaskFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let allowed = if operation.is_read() {
@@ -853,8 +890,8 @@ pub fn talent_candidate_scope(
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
     let can_manage = actor.has_permission("talent.documents.manage");
-    let can_read = actor.has_permission("talent.documents.read")
-        && (can_manage || row.is_owner > 0);
+    let can_read =
+        actor.has_permission("talent.documents.read") && (can_manage || row.is_owner > 0);
     if !in_scope(
         actor,
         row.owner_branch_id.as_deref(),
@@ -886,7 +923,11 @@ pub fn talent_offer_scope(
     row: Option<&TalentOfferFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let can_manage = actor.has_permission("talent.documents.manage");
@@ -927,7 +968,13 @@ pub fn learning_course_scope(
     if if operation.is_read() { !read } else { !write } {
         return Err(private_not_found());
     }
-    Ok(target_scope(&row.company_id, None, None, row.version, operation))
+    Ok(target_scope(
+        &row.company_id,
+        None,
+        None,
+        row.version,
+        operation,
+    ))
 }
 
 /// Learning assignment scope: exact scope; reads need
@@ -940,7 +987,11 @@ pub fn learning_assignment_scope(
     row: Option<&LearningAssignmentFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let self_record = row.is_learner > 0;
@@ -975,7 +1026,13 @@ pub fn benefit_plan_scope(
     if if operation.is_read() { !read } else { !write } {
         return Err(private_not_found());
     }
-    Ok(target_scope(&row.company_id, None, None, row.version, operation))
+    Ok(target_scope(
+        &row.company_id,
+        None,
+        None,
+        row.version,
+        operation,
+    ))
 }
 
 /// Benefit dependent scope: exact scope; reads need
@@ -987,7 +1044,11 @@ pub fn benefit_dependent_scope(
     row: Option<&BenefitDependentFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let self_record = row.is_owner > 0;
@@ -1018,7 +1079,11 @@ pub fn benefit_election_scope(
     row: Option<&BenefitElectionFacts>,
 ) -> Result<SensitiveAttachmentScope, BusinessError> {
     let row = row.ok_or_else(private_not_found)?;
-    if !in_scope(actor, row.branch_id.as_deref(), row.department_id.as_deref()) {
+    if !in_scope(
+        actor,
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    ) {
         return Err(private_not_found());
     }
     let self_record = row.is_owner > 0;
@@ -1184,9 +1249,13 @@ mod tests {
     #[test]
     fn employee_person_manager_and_self_rules_by_purpose() {
         let manager = actor(&["people.documents.read", "people.documents.manage"]);
-        let read =
-            employee_person_scope(&manager, "identity_document", Operation::Read, Some(&employee(0)))
-                .unwrap();
+        let read = employee_person_scope(
+            &manager,
+            "identity_document",
+            Operation::Read,
+            Some(&employee(0)),
+        )
+        .unwrap();
         assert!(!read.editable);
         assert_eq!(read.version, 3);
         let write = employee_person_scope(
@@ -1211,8 +1280,13 @@ mod tests {
             );
         }
         assert_private(
-            employee_person_scope(&self_only, "identity_document", Operation::Read, Some(&employee(1)))
-                .unwrap_err(),
+            employee_person_scope(
+                &self_only,
+                "identity_document",
+                Operation::Read,
+                Some(&employee(1)),
+            )
+            .unwrap_err(),
         );
         assert!(
             employee_person_scope(
@@ -1266,16 +1340,26 @@ mod tests {
         let mut no_branch = employee(0);
         no_branch.branch_id = None;
         assert_private(
-            employee_person_scope(&manager, "identity_document", Operation::Read, Some(&no_branch))
-                .unwrap_err(),
+            employee_person_scope(
+                &manager,
+                "identity_document",
+                Operation::Read,
+                Some(&no_branch),
+            )
+            .unwrap_err(),
         );
         // No selector imposes no scope.
         let mut unscoped = manager;
         unscoped.branch_id = Some(String::new());
         unscoped.department_id = None;
         assert!(
-            employee_person_scope(&unscoped, "identity_document", Operation::Read, Some(&no_branch))
-                .is_ok()
+            employee_person_scope(
+                &unscoped,
+                "identity_document",
+                Operation::Read,
+                Some(&no_branch)
+            )
+            .is_ok()
         );
     }
 
@@ -1327,12 +1411,22 @@ mod tests {
             assert_eq!(scope.version, 5);
         }
         assert_private(
-            evaluation_assessment_scope(&refreshed, Operation::Write, &assessment("submitted"), Some("open"))
-                .unwrap_err(),
+            evaluation_assessment_scope(
+                &refreshed,
+                Operation::Write,
+                &assessment("submitted"),
+                Some("open"),
+            )
+            .unwrap_err(),
         );
         assert_private(
-            evaluation_assessment_scope(&refreshed, Operation::Write, &assessment("draft"), Some("closed"))
-                .unwrap_err(),
+            evaluation_assessment_scope(
+                &refreshed,
+                Operation::Write,
+                &assessment("draft"),
+                Some("closed"),
+            )
+            .unwrap_err(),
         );
         assert_private(
             evaluation_assessment_scope(&refreshed, Operation::Write, &assessment("draft"), None)
@@ -1366,7 +1460,9 @@ mod tests {
         );
         let writer = actor(&["people.documents.manage"]);
         assert!(lifecycle_case_scope(&writer, Operation::Bind, Some(&lifecycle())).is_ok());
-        assert_private(lifecycle_case_scope(&writer, Operation::Read, Some(&lifecycle())).unwrap_err());
+        assert_private(
+            lifecycle_case_scope(&writer, Operation::Read, Some(&lifecycle())).unwrap_err(),
+        );
         assert_private(lifecycle_case_scope(&writer, Operation::Write, None).unwrap_err());
 
         let mut wrong_dept = writer;
@@ -1392,7 +1488,10 @@ mod tests {
     #[test]
     fn clearance_helpers_match_typescript_permission_and_identity_rules() {
         assert_eq!(clearance_permission("hr"), Some("people.manage"));
-        assert_eq!(clearance_permission("directory"), Some("iam.directory.manage"));
+        assert_eq!(
+            clearance_permission("directory"),
+            Some("iam.directory.manage")
+        );
         assert_eq!(clearance_permission("payroll"), Some("payroll.prepare"));
         assert_eq!(clearance_permission("finance"), Some("finance.write"));
         assert_eq!(clearance_permission("handover"), None);
@@ -1401,8 +1500,14 @@ mod tests {
 
         // handover needs no permission, only the assignee identity.
         let assignee = actor(&[]);
-        assert!(can_complete_clearance(&assignee, &clearance("handover", "pending")));
-        assert!(can_read_clearance_evidence(&assignee, &clearance("handover", "pending")));
+        assert!(can_complete_clearance(
+            &assignee,
+            &clearance("handover", "pending")
+        ));
+        assert!(can_read_clearance_evidence(
+            &assignee,
+            &clearance("handover", "pending")
+        ));
         let mut completed = clearance("handover", "completed");
         completed.assignee_id = Some("someone-else".into());
         completed.completed_by = Some("user-1".into());
@@ -1410,14 +1515,26 @@ mod tests {
         assert!(!can_complete_clearance(&assignee, &completed));
 
         // hr needs people.manage for both directions.
-        assert!(!can_read_clearance_evidence(&assignee, &clearance("hr", "pending")));
+        assert!(!can_read_clearance_evidence(
+            &assignee,
+            &clearance("hr", "pending")
+        ));
         let mut hr = actor(&["people.manage"]);
-        assert!(can_read_clearance_evidence(&hr, &clearance("hr", "pending")));
+        assert!(can_read_clearance_evidence(
+            &hr,
+            &clearance("hr", "pending")
+        ));
         assert!(can_complete_clearance(&hr, &clearance("hr", "pending")));
         let mut stranger = hr.clone();
         stranger.user_id = "user-2".into();
-        assert!(!can_read_clearance_evidence(&stranger, &clearance("hr", "pending")));
-        assert!(!can_complete_clearance(&stranger, &clearance("hr", "pending")));
+        assert!(!can_read_clearance_evidence(
+            &stranger,
+            &clearance("hr", "pending")
+        ));
+        assert!(!can_complete_clearance(
+            &stranger,
+            &clearance("hr", "pending")
+        ));
 
         // An empty kind never completes or reads.
         assert!(!can_complete_clearance(&hr, &clearance("", "pending")));
@@ -1425,44 +1542,79 @@ mod tests {
 
         // Company-scoped kinds reject any selected Branch/Department.
         let mut payroll = actor(&["payroll.prepare"]);
-        assert!(!can_complete_clearance(&payroll, &clearance("payroll", "pending")));
+        assert!(!can_complete_clearance(
+            &payroll,
+            &clearance("payroll", "pending")
+        ));
         unscoped(&mut payroll);
-        assert!(can_complete_clearance(&payroll, &clearance("payroll", "pending")));
-        assert!(can_read_clearance_evidence(&payroll, &clearance("payroll", "pending")));
+        assert!(can_complete_clearance(
+            &payroll,
+            &clearance("payroll", "pending")
+        ));
+        assert!(can_read_clearance_evidence(
+            &payroll,
+            &clearance("payroll", "pending")
+        ));
         payroll.branch_id = Some("branch".into());
-        assert!(!can_complete_clearance(&payroll, &clearance("payroll", "pending")));
-        assert!(!can_read_clearance_evidence(&payroll, &clearance("payroll", "pending")));
+        assert!(!can_complete_clearance(
+            &payroll,
+            &clearance("payroll", "pending")
+        ));
+        assert!(!can_read_clearance_evidence(
+            &payroll,
+            &clearance("payroll", "pending")
+        ));
     }
 
     #[test]
     fn clearance_task_scope_uses_status_and_helpers_after_scope() {
         let mut assignee = actor(&["people.manage"]);
-        let scope = clearance_task_scope(&assignee, Operation::Write, Some(&clearance("hr", "pending")))
-            .unwrap();
+        let scope = clearance_task_scope(
+            &assignee,
+            Operation::Write,
+            Some(&clearance("hr", "pending")),
+        )
+        .unwrap();
         assert!(scope.editable);
         grant(&mut assignee, &["people.manage"]);
         // Reads by the assignee are allowed at any status.
         assert!(
-            clearance_task_scope(&assignee, Operation::Read, Some(&clearance("hr", "completed")))
-                .is_ok()
+            clearance_task_scope(
+                &assignee,
+                Operation::Read,
+                Some(&clearance("hr", "completed"))
+            )
+            .is_ok()
         );
         assert_private(
-            clearance_task_scope(&assignee, Operation::Write, Some(&clearance("hr", "completed")))
-                .unwrap_err(),
+            clearance_task_scope(
+                &assignee,
+                Operation::Write,
+                Some(&clearance("hr", "completed")),
+            )
+            .unwrap_err(),
         );
         let mut stranger = assignee.clone();
         stranger.user_id = "user-2".into();
         assert_private(
-            clearance_task_scope(&stranger, Operation::Write, Some(&clearance("hr", "pending")))
-                .unwrap_err(),
+            clearance_task_scope(
+                &stranger,
+                Operation::Write,
+                Some(&clearance("hr", "pending")),
+            )
+            .unwrap_err(),
         );
         assert_private(clearance_task_scope(&assignee, Operation::Read, None).unwrap_err());
 
         let mut wrong_branch = assignee;
         wrong_branch.branch_id = Some("other-branch".into());
         assert_private(
-            clearance_task_scope(&wrong_branch, Operation::Read, Some(&clearance("hr", "pending")))
-                .unwrap_err(),
+            clearance_task_scope(
+                &wrong_branch,
+                Operation::Read,
+                Some(&clearance("hr", "pending")),
+            )
+            .unwrap_err(),
         );
     }
 
@@ -1484,9 +1636,13 @@ mod tests {
         assert_eq!(scope.version, 6);
 
         let mut scoped = actor(&["payroll.documents.read", "payroll.documents.manage"]);
-        assert_private(payroll_run_scope(&scoped, Operation::Read, Some(&payroll_run())).unwrap_err());
+        assert_private(
+            payroll_run_scope(&scoped, Operation::Read, Some(&payroll_run())).unwrap_err(),
+        );
         scoped.branch_id = None; // Department selector alone still denies.
-        assert_private(payroll_run_scope(&scoped, Operation::Write, Some(&payroll_run())).unwrap_err());
+        assert_private(
+            payroll_run_scope(&scoped, Operation::Write, Some(&payroll_run())).unwrap_err(),
+        );
 
         // An empty selector is no selector (TypeScript truthiness).
         scoped.branch_id = Some(String::new());
@@ -1496,7 +1652,9 @@ mod tests {
 
         let mut nobody = actor(&[]);
         unscoped(&mut nobody);
-        assert_private(payroll_run_scope(&nobody, Operation::Read, Some(&payroll_run())).unwrap_err());
+        assert_private(
+            payroll_run_scope(&nobody, Operation::Read, Some(&payroll_run())).unwrap_err(),
+        );
     }
 
     fn advance(status: &str, is_self: i64) -> PayrollAdvanceFacts {
@@ -1513,9 +1671,13 @@ mod tests {
     #[test]
     fn payroll_advance_self_and_manager_rules() {
         let self_only = actor(&[]);
-        assert!(payroll_advance_scope(&self_only, Operation::Read, Some(&advance("approved", 1))).is_ok());
         assert!(
-            payroll_advance_scope(&self_only, Operation::Write, Some(&advance("pending", 1))).is_ok()
+            payroll_advance_scope(&self_only, Operation::Read, Some(&advance("approved", 1)))
+                .is_ok()
+        );
+        assert!(
+            payroll_advance_scope(&self_only, Operation::Write, Some(&advance("pending", 1)))
+                .is_ok()
         );
         assert_private(
             payroll_advance_scope(&self_only, Operation::Write, Some(&advance("approved", 1)))
@@ -1528,7 +1690,8 @@ mod tests {
 
         let manager = actor(&["payroll.documents.read", "payroll.documents.manage"]);
         assert!(
-            payroll_advance_scope(&manager, Operation::Write, Some(&advance("approved", 0))).is_ok()
+            payroll_advance_scope(&manager, Operation::Write, Some(&advance("approved", 0)))
+                .is_ok()
         );
 
         let mut wrong_dept = manager;
@@ -1600,9 +1763,7 @@ mod tests {
         owned.is_owner = 1;
         let owner = actor(&["talent.documents.read"]);
         assert!(talent_candidate_scope(&owner, Operation::Read, Some(&owned)).is_ok());
-        assert_private(
-            talent_candidate_scope(&owner, Operation::Write, Some(&owned)).unwrap_err(),
-        );
+        assert_private(talent_candidate_scope(&owner, Operation::Write, Some(&owned)).unwrap_err());
 
         // Owner scope is compared against the owner Branch/Department.
         let mut wrong = owner.clone();
@@ -1647,7 +1808,9 @@ mod tests {
         assert_private(talent_offer_scope(&owner, Operation::Write, Some(&offer(0))).unwrap_err());
         let mut stranger = owner.clone();
         stranger.user_id = "user-9".into();
-        assert_private(talent_offer_scope(&stranger, Operation::Read, Some(&offer(0))).unwrap_err());
+        assert_private(
+            talent_offer_scope(&stranger, Operation::Read, Some(&offer(0))).unwrap_err(),
+        );
         assert_private(talent_offer_scope(&manager, Operation::Read, None).unwrap_err());
     }
 
@@ -1664,13 +1827,14 @@ mod tests {
     fn learning_course_learner_reads_only_published_or_retired() {
         let learner = actor(&[]);
         for status in ["published", "retired"] {
-            let scope = learning_course_scope(&learner, Operation::Read, Some(&course(status, 1)))
-                .unwrap();
+            let scope =
+                learning_course_scope(&learner, Operation::Read, Some(&course(status, 1))).unwrap();
             assert_eq!(scope.branch_id, None);
             assert_eq!(scope.department_id, None);
         }
         assert_private(
-            learning_course_scope(&learner, Operation::Read, Some(&course("draft", 1))).unwrap_err(),
+            learning_course_scope(&learner, Operation::Read, Some(&course("draft", 1)))
+                .unwrap_err(),
         );
         assert_private(
             learning_course_scope(&learner, Operation::Write, Some(&course("published", 1)))
@@ -1678,7 +1842,9 @@ mod tests {
         );
 
         let manager = actor(&["learning.documents.read", "learning.documents.manage"]);
-        assert!(learning_course_scope(&manager, Operation::Read, Some(&course("draft", 0))).is_ok());
+        assert!(
+            learning_course_scope(&manager, Operation::Read, Some(&course("draft", 0))).is_ok()
+        );
         assert!(
             learning_course_scope(&manager, Operation::Write, Some(&course("draft", 0))).is_ok()
         );
@@ -1700,8 +1866,12 @@ mod tests {
     fn learning_assignment_learner_write_statuses() {
         let learner = actor(&[]);
         assert!(
-            learning_assignment_scope(&learner, Operation::Read, Some(&assignment("not_started", 1)))
-                .is_ok()
+            learning_assignment_scope(
+                &learner,
+                Operation::Read,
+                Some(&assignment("not_started", 1))
+            )
+            .is_ok()
         );
         for status in ["in_progress", "completed"] {
             assert!(
@@ -1711,20 +1881,32 @@ mod tests {
             );
         }
         assert_private(
-            learning_assignment_scope(&learner, Operation::Write, Some(&assignment("not_started", 1)))
-                .unwrap_err(),
+            learning_assignment_scope(
+                &learner,
+                Operation::Write,
+                Some(&assignment("not_started", 1)),
+            )
+            .unwrap_err(),
         );
 
         let manager = actor(&["learning.documents.manage"]);
         assert!(
-            learning_assignment_scope(&manager, Operation::Write, Some(&assignment("not_started", 0)))
-                .is_ok()
+            learning_assignment_scope(
+                &manager,
+                Operation::Write,
+                Some(&assignment("not_started", 0))
+            )
+            .is_ok()
         );
         let mut wrong_dept = manager;
         wrong_dept.department_id = Some("other-dept".into());
         assert_private(
-            learning_assignment_scope(&wrong_dept, Operation::Write, Some(&assignment("in_progress", 1)))
-                .unwrap_err(),
+            learning_assignment_scope(
+                &wrong_dept,
+                Operation::Write,
+                Some(&assignment("in_progress", 1)),
+            )
+            .unwrap_err(),
         );
     }
 
@@ -1740,17 +1922,21 @@ mod tests {
     #[test]
     fn benefit_plan_employee_reads_only_published_or_retired() {
         let employee = actor(&[]);
-        assert!(benefit_plan_scope(&employee, Operation::Read, Some(&plan("published", 1))).is_ok());
+        assert!(
+            benefit_plan_scope(&employee, Operation::Read, Some(&plan("published", 1))).is_ok()
+        );
         assert!(benefit_plan_scope(&employee, Operation::Read, Some(&plan("retired", 1))).is_ok());
         assert_private(
             benefit_plan_scope(&employee, Operation::Read, Some(&plan("draft", 1))).unwrap_err(),
         );
         assert_private(
-            benefit_plan_scope(&employee, Operation::Write, Some(&plan("published", 1))).unwrap_err(),
+            benefit_plan_scope(&employee, Operation::Write, Some(&plan("published", 1)))
+                .unwrap_err(),
         );
 
         let manager = actor(&["benefits.documents.read", "benefits.documents.manage"]);
-        let scope = benefit_plan_scope(&manager, Operation::Write, Some(&plan("draft", 0))).unwrap();
+        let scope =
+            benefit_plan_scope(&manager, Operation::Write, Some(&plan("draft", 0))).unwrap();
         assert_eq!(scope.branch_id, None);
         assert_private(benefit_plan_scope(&manager, Operation::Read, None).unwrap_err());
     }
@@ -1774,11 +1960,16 @@ mod tests {
                 .is_ok()
         );
         assert!(
-            benefit_dependent_scope(&owner, Operation::Write, Some(&dependent("pending", 1))).is_ok()
+            benefit_dependent_scope(&owner, Operation::Write, Some(&dependent("pending", 1)))
+                .is_ok()
         );
         assert_private(
-            benefit_dependent_scope(&owner, Operation::Write, Some(&dependent("acknowledged", 1)))
-                .unwrap_err(),
+            benefit_dependent_scope(
+                &owner,
+                Operation::Write,
+                Some(&dependent("acknowledged", 1)),
+            )
+            .unwrap_err(),
         );
         assert_private(
             benefit_dependent_scope(&owner, Operation::Read, Some(&dependent("pending", 0)))
@@ -1787,14 +1978,22 @@ mod tests {
 
         let manager = actor(&["benefits.documents.manage"]);
         assert!(
-            benefit_dependent_scope(&manager, Operation::Write, Some(&dependent("acknowledged", 0)))
-                .is_ok()
+            benefit_dependent_scope(
+                &manager,
+                Operation::Write,
+                Some(&dependent("acknowledged", 0))
+            )
+            .is_ok()
         );
         let mut wrong_branch = manager;
         wrong_branch.branch_id = Some("other-branch".into());
         assert_private(
-            benefit_dependent_scope(&wrong_branch, Operation::Write, Some(&dependent("pending", 1)))
-                .unwrap_err(),
+            benefit_dependent_scope(
+                &wrong_branch,
+                Operation::Write,
+                Some(&dependent("pending", 1)),
+            )
+            .unwrap_err(),
         );
     }
 
@@ -1814,58 +2013,108 @@ mod tests {
         let owner = actor(&[]);
         // Self read: election_document at any status.
         assert!(
-            benefit_election_scope(&owner, "election_document", Operation::Read, Some(&election("elected", 1)))
-                .is_ok()
+            benefit_election_scope(
+                &owner,
+                "election_document",
+                Operation::Read,
+                Some(&election("elected", 1))
+            )
+            .is_ok()
         );
         // Self read: provider_proof only acknowledged/released.
         for status in ["acknowledged", "released"] {
             assert!(
-                benefit_election_scope(&owner, "provider_proof", Operation::Read, Some(&election(status, 1)))
-                    .is_ok(),
+                benefit_election_scope(
+                    &owner,
+                    "provider_proof",
+                    Operation::Read,
+                    Some(&election(status, 1))
+                )
+                .is_ok(),
                 "{status}"
             );
         }
         assert_private(
-            benefit_election_scope(&owner, "provider_proof", Operation::Read, Some(&election("elected", 1)))
-                .unwrap_err(),
+            benefit_election_scope(
+                &owner,
+                "provider_proof",
+                Operation::Read,
+                Some(&election("elected", 1)),
+            )
+            .unwrap_err(),
         );
         assert_private(
-            benefit_election_scope(&owner, "other_purpose", Operation::Read, Some(&election("released", 1)))
-                .unwrap_err(),
+            benefit_election_scope(
+                &owner,
+                "other_purpose",
+                Operation::Read,
+                Some(&election("released", 1)),
+            )
+            .unwrap_err(),
         );
         // Self write: election_document while elected/submitted only.
         for status in ["elected", "submitted"] {
             assert!(
-                benefit_election_scope(&owner, "election_document", Operation::Write, Some(&election(status, 1)))
-                    .is_ok(),
+                benefit_election_scope(
+                    &owner,
+                    "election_document",
+                    Operation::Write,
+                    Some(&election(status, 1))
+                )
+                .is_ok(),
                 "{status}"
             );
         }
         assert_private(
-            benefit_election_scope(&owner, "election_document", Operation::Write, Some(&election("acknowledged", 1)))
-                .unwrap_err(),
+            benefit_election_scope(
+                &owner,
+                "election_document",
+                Operation::Write,
+                Some(&election("acknowledged", 1)),
+            )
+            .unwrap_err(),
         );
         assert_private(
-            benefit_election_scope(&owner, "provider_proof", Operation::Write, Some(&election("elected", 1)))
-                .unwrap_err(),
+            benefit_election_scope(
+                &owner,
+                "provider_proof",
+                Operation::Write,
+                Some(&election("elected", 1)),
+            )
+            .unwrap_err(),
         );
 
         // Managers decide independently of purpose and status.
         let manager = actor(&["benefits.documents.read", "benefits.documents.manage"]);
         assert!(
-            benefit_election_scope(&manager, "provider_proof", Operation::Write, Some(&election("elected", 0)))
-                .is_ok()
+            benefit_election_scope(
+                &manager,
+                "provider_proof",
+                Operation::Write,
+                Some(&election("elected", 0))
+            )
+            .is_ok()
         );
         assert!(
-            benefit_election_scope(&manager, "other_purpose", Operation::Read, Some(&election("draft", 0)))
-                .is_ok()
+            benefit_election_scope(
+                &manager,
+                "other_purpose",
+                Operation::Read,
+                Some(&election("draft", 0))
+            )
+            .is_ok()
         );
 
         let mut wrong_dept = manager;
         wrong_dept.department_id = Some("other-dept".into());
         assert_private(
-            benefit_election_scope(&wrong_dept, "election_document", Operation::Read, Some(&election("elected", 1)))
-                .unwrap_err(),
+            benefit_election_scope(
+                &wrong_dept,
+                "election_document",
+                Operation::Read,
+                Some(&election("elected", 1)),
+            )
+            .unwrap_err(),
         );
         assert_private(
             benefit_election_scope(&owner, "election_document", Operation::Read, None).unwrap_err(),

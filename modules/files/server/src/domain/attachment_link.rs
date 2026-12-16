@@ -201,7 +201,11 @@ mod tests {
         assert_eq!(error.code, "ATTACHMENT_MEDIA_TYPE");
         let error = assert_attachment_media(policy, "image/jpeg", 0).unwrap_err();
         assert_eq!(error.code, "ATTACHMENT_SIZE");
-        assert!(error.message.starts_with("Files for this purpose must be at most "));
+        assert!(
+            error
+                .message
+                .starts_with("Files for this purpose must be at most ")
+        );
     }
 
     fn source() -> SourceLinkRow {
@@ -212,9 +216,7 @@ mod tests {
             component_kind: "record".into(),
             purpose_key: "product_image".into(),
             classification: "internal".into(),
-            audience_json: Some(
-                "{\"classification\":\"internal\",\"policyVersion\":1}".into(),
-            ),
+            audience_json: Some("{\"classification\":\"internal\",\"policyVersion\":1}".into()),
             state: "bound".into(),
             attachment_id: "att-1".into(),
             source_state: "available".into(),

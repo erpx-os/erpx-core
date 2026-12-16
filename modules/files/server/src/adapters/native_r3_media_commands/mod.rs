@@ -13,12 +13,14 @@ mod http;
 mod postgres;
 
 pub use application::{
-    CommandContext, CommandFuture, CommandTarget, PublicationCommandStore, approve, reorder,
-    revoke,
+    AllowPublicationCommands, CommandContext, CommandFuture, CommandOperation, CommandTarget,
+    PublicationCommandAuthorize, PublicationCommandStore, approve, reorder, revoke,
 };
 pub use domain::{
     OrderInput, OrderItem, approval_event_id, can_review, order_event_id, parse_order,
     parse_reason, request_hash, revocation_event_id,
 };
-pub use http::{media_commands_router, media_commands_router_for_holdings};
+pub use http::{
+    media_commands_router, media_commands_router_bundle, media_commands_router_for_holdings,
+};
 pub use postgres::PgPublicationCommandStore;

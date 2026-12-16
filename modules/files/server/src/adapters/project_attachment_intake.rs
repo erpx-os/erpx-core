@@ -17,12 +17,12 @@ use crate::public::project_attachment::{
     PROJECT_ATTACHMENT_PURPOSES, ProjectAttachmentLinkRead, ProjectAttachmentScanRead,
     ProjectAttachmentSetRead,
 };
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_projects_server::public::project_attachment::{
     ProjectAttachmentActor, authorize_project_attachment_read_with_connection,
     authorize_project_attachment_stage_with_connection,
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
@@ -1008,7 +1008,6 @@ pub async fn complete_project_attachment_upload(
     upload_id: &str,
     content_type: &str,
     bytes: Vec<u8>,
-    expected_set_id: Option<&str>,
     availability: ProjectAttachmentIntakeAvailability,
     now: i64,
 ) -> Result<ProjectAttachmentUploadCompletion, Error> {
@@ -1033,17 +1032,6 @@ pub async fn complete_project_attachment_upload(
     .fetch_optional(&mut *connection)
     .await?
     .ok_or_else(upload_missing)?;
-    if expected_set_id.is_some_and(|expected| {
-        expected != row.get::<String, _>("attachment_set_id")
-            || row.get::<String, _>("target_type") != "project"
-    }) {
-        return Err(BusinessError::new(
-            FailureKind::NotFound,
-            "ATTACHMENT_UPLOAD_NOT_FOUND",
-            "Upload intent not found.",
-        )
-        .into());
-    }
     let target_type: String = row.get("owner_type");
     let target: String = row.get("owner_id");
     let component: String = row.get("component_kind");

@@ -11,16 +11,16 @@
 //! resolver stays a composition seam (session resolution is not Files-owned);
 //! its default fails loud so an unbound backend can never mint an actor.
 use crate::adapters::document_derivative_authority::PgExpenseDerivativeAuthority;
-use crate::adapters::document_derivative_http::{
-    unique_header, DerivativeHttpFuture, DocumentDerivativeBackend, DocumentDerivativeReply,
-    DocumentDerivativeSaveRequest,
-};
 use crate::adapters::document_derivative_byte_store::UnavailableDocumentDerivativeByteStore;
+use crate::adapters::document_derivative_http::{
+    DerivativeHttpFuture, DocumentDerivativeBackend, DocumentDerivativeReply,
+    DocumentDerivativeSaveRequest, unique_header,
+};
 use crate::adapters::document_derivative_postgres::PgDocumentDerivativePorts;
 use crate::application::document_derivative::{
-    save_document_page, DocumentDerivativeByteStore, SaveDocumentPage,
+    DocumentDerivativeByteStore, SaveDocumentPage, save_document_page,
 };
-use erpx_platform_runtime_server::public::http_support::{header, HeaderName};
+use erpx_platform_runtime_server::public::http_support::{HeaderName, header};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -244,10 +244,10 @@ mod tests {
     async fn backend_new_wiring_compiles_with_real_resolver_and_store_types() {
         use crate::adapters::document_derivative_byte_store::InMemoryDocumentDerivativeByteStore;
         use crate::adapters::document_derivative_http::{
-            document_derivative_router, DocumentDerivativeTarget,
+            DocumentDerivativeTarget, document_derivative_router,
         };
         use erpx_platform_runtime_server::public::postgres::{
-            connect_pool, DatabaseConfig, PoolLimits,
+            DatabaseConfig, PoolLimits, connect_pool,
         };
         use std::time::Duration;
 

@@ -2,15 +2,17 @@
 //! The shared core also hosts the private shared owner content ingresses,
 //! including the Generic link-content route.
 pub use crate::adapters::attachment_http::{
-    AttachmentCommandHttpWithdrawRequest,
+    AttachmentBareUploadHttpRequest, AttachmentCommandHttpWithdrawRequest,
     AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest,
-    AttachmentContentHttpReply, AttachmentCreateSetHttpRequest, AttachmentLinkHttpRequest, AttachmentReadHttpBackend, AttachmentReadHttpFuture,
+    AttachmentContentHttpReply, AttachmentCreateSetHttpRequest, AttachmentGenericBindHttpRequest,
+    AttachmentLinkHttpRequest, AttachmentReadHttpBackend, AttachmentReadHttpFuture,
     AttachmentReadHttpListRequest, AttachmentReadHttpReply, AttachmentReadHttpStatusRequest,
-    AttachmentReadHttpTarget, AttachmentReserveFileHttpRequest, AttachmentUploadHttpRequest, PmsRecordBindHttpError, PmsRecordBindHttpRequest,
-    attachment_content_router, attachment_create_set_router,
-    attachment_link_router, attachment_list_content_router,
+    AttachmentReadHttpTarget, AttachmentReserveFileHttpRequest, AttachmentSetUploadHttpRequest,
+    AttachmentUploadHttpRequest, PmsRecordBindHttpError, PmsRecordBindHttpRequest,
+    attachment_bare_upload_router, attachment_content_router, attachment_create_set_router,
+    attachment_generic_bind_router, attachment_link_router, attachment_list_content_router,
     attachment_read_router, attachment_read_router_without_withdraw,
-    attachment_reserve_file_router, attachment_upload_router,
+    attachment_reserve_file_router, attachment_set_upload_router, attachment_upload_router,
     attachment_withdraw_router, content_http_reply, pms_record_bind_router,
 };
 

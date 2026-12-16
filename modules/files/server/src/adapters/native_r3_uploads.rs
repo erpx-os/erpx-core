@@ -706,17 +706,6 @@ where
     )
     .await?;
     Ok(match outcome {
-        CompleteGenericUploadOutcome::Direct(_) => {
-            // Direct plans are server-side only (plan_direct_upload);
-            // the bare route plans via plan_generic_upload inside the
-            // executor, so this arm is unreachable unless mis-wired.
-            // Fail closed rather than answering as non-compatibility.
-            return Err(PgTransactionError::Business(BusinessError::new(
-                FailureKind::Unavailable,
-                "ATTACHMENT_UPLOAD_UNAVAILABLE",
-                "This upload owner is not yet served by the native generic upload.",
-            )));
-        }
         CompleteGenericUploadOutcome::NonCompatibility(data)
         | CompleteGenericUploadOutcome::CompatibilityStage(data) => {
             CompleteStep::Done(202, serde_json::json!({"data": data}))

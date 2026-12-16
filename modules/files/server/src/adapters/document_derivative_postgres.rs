@@ -6,11 +6,11 @@
 //! authority sits behind [`ExpenseDerivativeAuthority`] (in-crate
 //! implementation: `document_derivative_authority`); this adapter never
 //! grants preparation and never opens, commits or retries a transaction.
-use crate::application::document_derivative::{DocumentDerivativePorts, SaveDocumentPage};
 use crate::adapters::document_derivative_authority_sql::{
     CLAIM_GUARD_CONDITION, EVIDENCE_V1_GUARD_CONDITION, EVIDENCE_V2_BOUND_GUARD_CONDITION,
     EVIDENCE_V2_DRAFT_GUARD_CONDITION, PAYMENT_GUARD_CONDITION,
 };
+use crate::application::document_derivative::{DocumentDerivativePorts, SaveDocumentPage};
 use crate::domain::document_derivative::{
     DERIVATIVE_OPERATION, DerivativeAuthority, DocumentDerivativeResult, DocumentPageSource,
     EvidenceVariant,
@@ -18,7 +18,9 @@ use crate::domain::document_derivative::{
 use crate::domain::files_wave1b::{
     FILES_GUARD_DOCUMENT_PAGE_COUNT, FILES_GUARD_DOCUMENT_STORAGE, guard_statement,
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_workflow_server::public::commands::CommandActor;
 use sha2::{Digest, Sha256};
@@ -129,7 +131,11 @@ async fn eval_guard(
     condition: &str,
     binds: &[GuardBind],
 ) -> Result<bool, Error> {
-    debug_assert_eq!(condition.matches('?').count(), binds.len(), "guard bind drift");
+    debug_assert_eq!(
+        condition.matches('?').count(),
+        binds.len(),
+        "guard bind drift"
+    );
     if condition.matches('?').count() != binds.len() {
         return Err(PgTransactionError::Business(unavailable()));
     }
@@ -211,13 +217,12 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         attachment_id: &'a str,
     ) -> PgWorkFuture<'a, Option<DocumentPageSource>, BusinessError> {
         Box::pin(async move {
-            let row: Option<(String, String, String, String)> =
-                sqlx::query_as(ATTACHMENT_SQL)
-                    .bind(attachment_id)
-                    .bind(company_id)
-                    .fetch_optional(&mut *c)
-                    .await
-                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            let row: Option<(String, String, String, String)> = sqlx::query_as(ATTACHMENT_SQL)
+                .bind(attachment_id)
+                .bind(company_id)
+                .fetch_optional(&mut *c)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
             Ok(row.map(
                 |(owner_type, owner_id, checksum_sha256, media_type)| DocumentPageSource {
                     owner_type,
@@ -239,11 +244,11 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
             // Retained `people_payroll_rd_expense_payment_draft_expense_id`:
             // SELECT expense_id FROM expense_payment_drafts WHERE id=? AND company_id=?
             let row: Option<String> = sqlx::query_scalar(PAYMENT_EXPENSE_SQL)
-            .bind(payment_id)
-            .bind(company_id)
-            .fetch_optional(&mut *c)
-            .await
-            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                .bind(payment_id)
+                .bind(company_id)
+                .fetch_optional(&mut *c)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
             Ok(row)
         })
     }
@@ -276,9 +281,10 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
             if operation != DERIVATIVE_OPERATION || request_hash != fingerprint {
                 return Err(PgTransactionError::Business(conflict()));
             }
-            let result_json = result_json.ok_or_else(|| PgTransactionError::Business(unavailable()))?;
-            let value: serde_json::Value =
-                serde_json::from_str(&result_json).map_err(|_| PgTransactionError::Business(unavailable()))?;
+            let result_json =
+                result_json.ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+            let value: serde_json::Value = serde_json::from_str(&result_json)
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
             let id = value
                 .get("id")
                 .and_then(serde_json::Value::as_str)
@@ -364,9 +370,10 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
                 return Err(source_changed().into());
             }
             if let Some(payment_version) = authority.payment_version {
-                let payment_id = authority.payment_id.clone().ok_or_else(|| {
-                    PgTransactionError::Business(unavailable())
-                })?;
+                let payment_id = authority
+                    .payment_id
+                    .clone()
+                    .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
                 let payment_ok = eval_guard(
                     c,
                     PAYMENT_GUARD_CONDITION,
@@ -447,8 +454,11 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
                 )
                 .into());
             }
-            let authority_json = actor.receipt_authority().map_err(|_| PgTransactionError::Business(unavailable()))?;
-            let result_json = serde_json::to_string(result).map_err(|_| PgTransactionError::Business(unavailable()))?;
+            let authority_json = actor
+                .receipt_authority()
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            let result_json = serde_json::to_string(result)
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
             let stored: String = sqlx::query_scalar(RECEIPT_INSERT_SQL)
                 .bind(command.key)
                 .bind(DERIVATIVE_OPERATION)

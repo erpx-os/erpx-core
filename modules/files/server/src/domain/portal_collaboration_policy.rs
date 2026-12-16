@@ -337,8 +337,7 @@ pub fn support_incident_scope(
     row: &SupportIncidentFacts,
 ) -> Result<PortalCollaborationScope, BusinessError> {
     let manager = actor.support_manage && row.reviewer_eligible > 0;
-    let assigned =
-        actor.support_work && row.owner_id == actor.user_id && row.owner_eligible > 0;
+    let assigned = actor.support_work && row.owner_id == actor.user_id && row.owner_eligible > 0;
     if !manager && !assigned {
         return Err(incident_forbidden());
     }
@@ -472,7 +471,10 @@ mod tests {
             target_kind("support_incident"),
             Some(PortalTargetKind::SupportIncident)
         );
-        assert_eq!(target_kind("social_post"), Some(PortalTargetKind::SocialPost));
+        assert_eq!(
+            target_kind("social_post"),
+            Some(PortalTargetKind::SocialPost)
+        );
         assert_eq!(target_kind("support_ticket"), None);
         assert_eq!(target_kind(""), None);
 
@@ -547,15 +549,14 @@ mod tests {
     fn external_customer_writes_and_reads_without_staff_permission() {
         let actor = external("binding-1");
         let row = binding();
-        let write = portal_binding_scope(&actor, "binding-1", Operation::Write, Some(&row))
-            .unwrap();
+        let write =
+            portal_binding_scope(&actor, "binding-1", Operation::Write, Some(&row)).unwrap();
         assert!(write.editable);
         assert_eq!(write.company_id, "company");
         assert_eq!(write.branch_id.as_deref(), Some("branch"));
         assert_eq!(write.version, 4);
 
-        let read =
-            portal_binding_scope(&actor, "binding-1", Operation::Read, Some(&row)).unwrap();
+        let read = portal_binding_scope(&actor, "binding-1", Operation::Read, Some(&row)).unwrap();
         assert!(!read.editable);
     }
 
@@ -565,8 +566,7 @@ mod tests {
         let mut actor = external("binding-1");
         actor.assignment_id = "customer-portal:binding-2".into();
         assert_err(
-            portal_binding_scope(&actor, "binding-1", Operation::Write, Some(&row))
-                .unwrap_err(),
+            portal_binding_scope(&actor, "binding-1", Operation::Write, Some(&row)).unwrap_err(),
             FailureKind::Forbidden,
             "PORTAL_ATTACHMENT_FORBIDDEN",
             "Only the verified customer may add evidence to this request.",
@@ -583,8 +583,7 @@ mod tests {
         let mut actor = staff();
         actor.support_read = false;
         actor.commerce_read = true;
-        let read = portal_binding_scope(&actor, "binding-1", Operation::Read, Some(&row))
-            .unwrap();
+        let read = portal_binding_scope(&actor, "binding-1", Operation::Read, Some(&row)).unwrap();
         assert!(!read.editable);
 
         actor.commerce_read = false;
@@ -599,8 +598,7 @@ mod tests {
         writer.commerce_read = true;
         writer.support_read = true;
         assert_err(
-            portal_binding_scope(&writer, "binding-1", Operation::Bind, Some(&row))
-                .unwrap_err(),
+            portal_binding_scope(&writer, "binding-1", Operation::Bind, Some(&row)).unwrap_err(),
             FailureKind::Forbidden,
             "PORTAL_ATTACHMENT_FORBIDDEN",
             "Only the verified customer may add evidence to this request.",
@@ -620,8 +618,13 @@ mod tests {
         let mut wrong_branch = staff();
         wrong_branch.branch_id = Some("other-branch".into());
         assert_err(
-            portal_binding_scope(&wrong_branch, "binding-1", Operation::Read, Some(&binding()))
-                .unwrap_err(),
+            portal_binding_scope(
+                &wrong_branch,
+                "binding-1",
+                Operation::Read,
+                Some(&binding()),
+            )
+            .unwrap_err(),
             FailureKind::NotFound,
             "PORTAL_ATTACHMENT_TARGET_NOT_FOUND",
             "Customer evidence is unavailable in this selected work scope.",
@@ -630,8 +633,13 @@ mod tests {
         let mut wrong_department = staff();
         wrong_department.department_id = Some("other-dept".into());
         assert_err(
-            portal_binding_scope(&wrong_department, "binding-1", Operation::Read, Some(&binding()))
-                .unwrap_err(),
+            portal_binding_scope(
+                &wrong_department,
+                "binding-1",
+                Operation::Read,
+                Some(&binding()),
+            )
+            .unwrap_err(),
             FailureKind::NotFound,
             "PORTAL_ATTACHMENT_TARGET_NOT_FOUND",
             "Customer evidence is unavailable in this selected work scope.",
@@ -641,14 +649,16 @@ mod tests {
         let mut unscoped = staff();
         unscoped.branch_id = Some(String::new());
         unscoped.department_id = None;
-        assert!(portal_binding_scope(&unscoped, "binding-1", Operation::Read, Some(&binding()))
-            .is_ok());
+        assert!(
+            portal_binding_scope(&unscoped, "binding-1", Operation::Read, Some(&binding())).is_ok()
+        );
 
         // The external customer is exempt from the staff selected-scope check.
         let mut customer = external("binding-1");
         customer.branch_id = Some("elsewhere".into());
-        assert!(portal_binding_scope(&customer, "binding-1", Operation::Read, Some(&binding()))
-            .is_ok());
+        assert!(
+            portal_binding_scope(&customer, "binding-1", Operation::Read, Some(&binding())).is_ok()
+        );
     }
 
     #[test]

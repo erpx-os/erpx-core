@@ -18,8 +18,8 @@
 pub use crate::application::asset_descriptor_policy::{
     AssetDescriptorFactsPort, authorize_asset_descriptor_attachment_target,
 };
-pub use crate::domain::quality_hold_policy::Operation as AssetDescriptorOperation;
 pub use crate::domain::asset_descriptor_policy::{
     AssetActor, AssetDescriptorFacts, AssetDescriptorScope, AssetTargetKind,
     asset_descriptor_required_permission, asset_descriptor_scope, target_kind as asset_target_kind,
 };
+pub use crate::domain::quality_hold_policy::Operation as AssetDescriptorOperation;

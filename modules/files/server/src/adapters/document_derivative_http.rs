@@ -6,8 +6,8 @@
 //! remain composition responsibilities behind [`DocumentDerivativeBackend`].
 use crate::domain::document_derivative::MAX_PAGE_BYTES;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::post, serde_json,
+    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -78,9 +78,9 @@ fn configuration_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -408,7 +408,11 @@ mod tests {
         stream.write_all(body).await.unwrap();
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.unwrap();
-        let split = bytes.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+        let split = bytes
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap()
+            + 4;
         let text = String::from_utf8_lossy(&bytes[..split]).to_ascii_lowercase();
         assert!(text.contains("200 ok"), "{text}");
         let reply: serde_json::Value = serde_json::from_slice(&bytes[split..]).unwrap();
@@ -472,7 +476,11 @@ mod tests {
         stream.write_all(request).await.unwrap();
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.unwrap();
-        let split = bytes.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+        let split = bytes
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap()
+            + 4;
         let status = String::from_utf8_lossy(&bytes[..split]).to_ascii_lowercase();
         let value: serde_json::Value = serde_json::from_slice(&bytes[split..]).unwrap();
         (status, value)
@@ -500,7 +508,9 @@ mod tests {
             "ATTACHMENT_CONFIGURATION_INVALID"
         );
         assert_eq!(
-            document_derivative_router(vec![target("", backend)]).unwrap_err().code,
+            document_derivative_router(vec![target("", backend)])
+                .unwrap_err()
+                .code,
             "ATTACHMENT_CONFIGURATION_INVALID"
         );
     }
@@ -551,11 +561,9 @@ mod tests {
 
     #[tokio::test]
     async fn denied_backend_authority_returns_forbidden() {
-        let router = document_derivative_router(vec![target(
-            "acme.example.test",
-            Arc::new(DenyBackend),
-        )])
-        .unwrap();
+        let router =
+            document_derivative_router(vec![target("acme.example.test", Arc::new(DenyBackend))])
+                .unwrap();
         let addr = spawn(router).await;
         let (status, value) = raw_post(
             addr,

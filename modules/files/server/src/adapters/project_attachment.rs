@@ -5,6 +5,8 @@
 //! version step inside the caller's retained serializable transaction. It never
 //! creates, scans, stores or reads attachment bytes and never commits.
 use crate::application::canonical_original::OriginalByteStore;
+use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, TimestampMillis};
 use erpx_projects_server::public::project_attachment::{
     PgProjectAttachmentFacts, ProjectAttachmentActor, ProjectAttachmentBindingCommand,
     ProjectAttachmentBindingReceipt, ProjectAttachmentFactsRepository, ProjectAttachmentFilesPort,
@@ -12,8 +14,6 @@ use erpx_projects_server::public::project_attachment::{
     ProjectAttachmentTargetFacts, ProjectAttachmentTargetType,
     authorize_project_attachment_read_with_connection, bind_project_attachment,
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, TimestampMillis};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, Row};

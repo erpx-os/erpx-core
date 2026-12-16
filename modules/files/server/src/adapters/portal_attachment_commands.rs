@@ -140,9 +140,11 @@ fn command_key_error() -> BusinessError {
 fn business<E: Into<TxError>>(error: E) -> BusinessError {
     match error.into() {
         TxError::Business(error) => error,
-        TxError::Persistence(error) => {
-            BusinessError::new(FailureKind::Unavailable, error.code, "The customer file backend is unavailable.")
-        }
+        TxError::Persistence(error) => BusinessError::new(
+            FailureKind::Unavailable,
+            error.code,
+            "The customer file backend is unavailable.",
+        ),
     }
 }
 
@@ -276,13 +278,15 @@ impl<A: PortalAttachmentAuthority> AttachmentCreateSetAuthority for CreateAuthor
         // Portal sets are never leave_request targets, so the generic
         // create use case never calls this; stay fail-closed if it does.
         Box::pin(async move {
-            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "LEAVE_ATTACHMENT_ADAPTER_UNAVAILABLE",
-                    "Leave evidence access is not ready.",
+            Err(
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    BusinessError::new(
+                        FailureKind::Unavailable,
+                        "LEAVE_ATTACHMENT_ADAPTER_UNAVAILABLE",
+                        "Leave evidence access is not ready.",
+                    ),
                 ),
-            ))
+            )
         })
     }
 
@@ -364,7 +368,10 @@ fn target_facts<'a>(
     }
 }
 
-fn portal_facts<'a>(work: &'a PortalAttachmentWorkActor, target_id: &'a str) -> PortalAttachmentTargetFacts<'a> {
+fn portal_facts<'a>(
+    work: &'a PortalAttachmentWorkActor,
+    target_id: &'a str,
+) -> PortalAttachmentTargetFacts<'a> {
     target_facts(
         work,
         PORTAL_TARGET_TYPE,
@@ -438,10 +445,7 @@ impl<A: PortalAttachmentAuthority, W> PgPortalAttachmentCommands<A, W> {
         }
     }
 
-    pub fn with_clock(
-        mut self,
-        clock: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>,
-    ) -> Self {
+    pub fn with_clock(mut self, clock: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         self.clock = clock;
         self
     }
@@ -471,7 +475,11 @@ impl<A: PortalAttachmentAuthority, W> PgPortalAttachmentCommands<A, W> {
                 "The attachment platform is not enabled for this release.",
             ));
         }
-        let readiness = self.authority.intake_readiness(true).await.map_err(business)?;
+        let readiness = self
+            .authority
+            .intake_readiness(true)
+            .await
+            .map_err(business)?;
         if !readiness.ready || !readiness.enabled || !readiness.preview_ready {
             return Err(unavailable(
                 "ATTACHMENT_SCANNER_UNAVAILABLE",
@@ -650,7 +658,10 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             return Err(command_key_error());
         }
         if !valid_reserve_file_body(body) {
-            return Err(invalid("ATTACHMENT_REQUEST_INVALID", "Review the file request."));
+            return Err(invalid(
+                "ATTACHMENT_REQUEST_INVALID",
+                "Review the file request.",
+            ));
         }
         if !valid_holding_id(&self.holding_id) {
             return Err(changed());
@@ -693,7 +704,11 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             &token[token.len().saturating_sub(32)..]
         );
         let filename = js_trim(&body.filename);
-        let caption = body.caption.as_deref().map(js_trim).filter(|value| !value.is_empty());
+        let caption = body
+            .caption
+            .as_deref()
+            .map(js_trim)
+            .filter(|value| !value.is_empty());
         let recorded: Option<(
             String,
             String,
@@ -743,7 +758,11 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
                 return Err(idempotency_conflict());
             }
             let facts = portal_facts(work, &target_id);
-            let scope = self.authority.authorize_read(c, &facts).await.map_err(business)?;
+            let scope = self
+                .authority
+                .authorize_read(c, &facts)
+                .await
+                .map_err(business)?;
             if scope.company_id.as_str() != company {
                 return Err(cross_company());
             }
@@ -751,7 +770,11 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             return Ok(reserve_reply(&token, &link, expires_at));
         }
         let facts = portal_facts(work, &target_id);
-        let scope = self.authority.authorize_write(c, &facts).await.map_err(business)?;
+        let scope = self
+            .authority
+            .authorize_write(c, &facts)
+            .await
+            .map_err(business)?;
         if scope.company_id.as_str() != company {
             return Err(cross_company());
         }
@@ -772,7 +795,10 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
             || filename.encode_utf16().count() > 255
             || caption.is_some_and(|value| value.encode_utf16().count() > 1000)
         {
-            return Err(invalid("ATTACHMENT_METADATA", "Check the filename and caption."));
+            return Err(invalid(
+                "ATTACHMENT_METADATA",
+                "Check the filename and caption.",
+            ));
         }
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM attachment_links WHERE set_id=$1 AND state IN ('draft','bound')",
@@ -817,7 +843,9 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         {
             return Err(invalid("STORAGE_QUOTA", "Company file storage is full."));
         }
-        let expires_at = now.checked_add(ATTACHMENT_RESERVATION_MS).ok_or_else(changed)?;
+        let expires_at = now
+            .checked_add(ATTACHMENT_RESERVATION_MS)
+            .ok_or_else(changed)?;
         let object_key = format!("{}/quarantine/{token}/original", self.holding_id);
         sqlx::query(
             "INSERT INTO attachment_links(id,set_id,caption,state,supersedes_link_id,created_by,\
@@ -915,7 +943,11 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         if !exact {
             return Err(changed());
         }
-        let after = self.authority.authorize_write(c, &facts).await.map_err(business)?;
+        let after = self
+            .authority
+            .authorize_write(c, &facts)
+            .await
+            .map_err(business)?;
         if after != scope {
             return Err(changed());
         }
@@ -980,9 +1012,15 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         let expected = row.get::<i64, _>("expected_target_version");
         let facts = portal_facts(work, &target);
         let before = if replay {
-            self.authority.authorize_read(c, &facts).await.map_err(business)?
+            self.authority
+                .authorize_read(c, &facts)
+                .await
+                .map_err(business)?
         } else {
-            self.authority.authorize_write(c, &facts).await.map_err(business)?
+            self.authority
+                .authorize_write(c, &facts)
+                .await
+                .map_err(business)?
         };
         if before.company_id.as_str() != company {
             return Err(cross_company());
@@ -1224,7 +1262,11 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         if !exact {
             return Err(upload_conflict());
         }
-        let after = self.authority.authorize_write(c, &facts).await.map_err(business)?;
+        let after = self
+            .authority
+            .authorize_write(c, &facts)
+            .await
+            .map_err(business)?;
         if after != before {
             return Err(changed());
         }
@@ -1233,8 +1275,8 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
     }
 }
 
-impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
-    PortalAttachmentCommands for PgPortalAttachmentCommands<A, W>
+impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter> PortalAttachmentCommands
+    for PgPortalAttachmentCommands<A, W>
 {
     fn sets_metadata<'a>(
         &'a self,
@@ -1243,7 +1285,8 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         expected_target_version: Option<i64>,
     ) -> PortalAttachmentCommandsFuture<'a, serde_json::Value> {
         Box::pin(async move {
-            self.sets_metadata_inner(work, target_id, expected_target_version).await
+            self.sets_metadata_inner(work, target_id, expected_target_version)
+                .await
         })
     }
     fn link_status<'a>(
@@ -1286,7 +1329,10 @@ impl<A: PortalAttachmentAuthority, W: PortalAttachmentQuarantineWriter>
         content_type: Option<&'a str>,
         bytes: &'a [u8],
     ) -> PortalAttachmentCommandsFuture<'a, serde_json::Value> {
-        Box::pin(async move { self.upload_inner(work, upload_id, content_type, bytes).await })
+        Box::pin(async move {
+            self.upload_inner(work, upload_id, content_type, bytes)
+                .await
+        })
     }
 }
 
@@ -1337,27 +1383,41 @@ mod tests {
         let bytes = b"a,b\n1,2\n";
         let checksum = hex::encode(Sha256::digest(bytes));
         let first = writer
-            .put_once("holding-1/quarantine/up-1/original", bytes, "text/csv", &checksum, 1_000)
+            .put_once(
+                "holding-1/quarantine/up-1/original",
+                bytes,
+                "text/csv",
+                &checksum,
+                1_000,
+            )
             .await
             .expect("first put");
         assert_eq!(first, PortalAttachmentPutOutcome::Stored);
         let second = writer
-            .put_once("holding-1/quarantine/up-1/original", bytes, "text/csv", &checksum, 1_001)
+            .put_once(
+                "holding-1/quarantine/up-1/original",
+                bytes,
+                "text/csv",
+                &checksum,
+                1_001,
+            )
             .await
             .expect("identical replay put");
         assert_eq!(second, PortalAttachmentPutOutcome::AlreadyStored);
         // Different bytes under the same key are an error, never an overwrite.
         let other = b"x,y\n9,9\n";
         let other_checksum = hex::encode(Sha256::digest(other));
-        assert!(writer
-            .put_once(
-                "holding-1/quarantine/up-1/original",
-                other,
-                "text/csv",
-                &other_checksum,
-                1_002,
-            )
-            .await
-            .is_err());
+        assert!(
+            writer
+                .put_once(
+                    "holding-1/quarantine/up-1/original",
+                    other,
+                    "text/csv",
+                    &other_checksum,
+                    1_002,
+                )
+                .await
+                .is_err()
+        );
     }
 }

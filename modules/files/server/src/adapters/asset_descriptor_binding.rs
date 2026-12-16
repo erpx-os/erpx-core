@@ -41,10 +41,7 @@ pub struct AssetDescriptorFacts {
 /// and rechecks it after the Files reads.
 pub trait AssetDescriptorEvidence<C>: Send {
     fn data(&self) -> Option<&AssetDescriptorFacts>;
-    fn require_current<'a>(
-        &'a self,
-        c: &'a mut C,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+    fn require_current<'a>(&'a self, c: &'a mut C) -> PgWorkFuture<'a, (), BusinessError>;
 }
 
 /// The owner port. Implemented once at the composition root with the Assets

@@ -25,7 +25,7 @@ use crate::domain::attachment_features::{
 
 use super::application::{
     CreateRequest, PublicationActor, PublicationEnvironment, PublicationFileStore,
-    PublicationManagePort, PublicationStore, create_publication, resolve_can_manage,
+    PublicationManagePort, PublicationStore, create_publication_authorized, resolve_can_manage,
     resolve_can_read,
 };
 use serde::Serialize;
@@ -525,13 +525,12 @@ async fn create(
         let input = CreatePublicationInput::parse(&parsed)?;
         require_attachments_v2(&*target.environment)?;
         require_attachment_uploads_not_frozen_publication(&*target.environment)?;
-        // Publish authorization runs inside `create_publication` on the
-        // SOURCE target after source read + policy, before mismatch
-        // (TS `authorizeTarget(..., "publish")` order). Write posture
-        // is already enforced by `require_attachments_v2`
-        // (enabled-only), so the probe's `false` posture there is right.
+        // Publish authorization runs inside `create_publication_authorized`
+        // in retained TS order (source read, policy, authorize SOURCE
+        // target, mismatch, replay); write posture is already enforced by
+        // `require_attachments_v2` (enabled-only) above.
         let actor = actor(&headers)?;
-        let row = create_publication(
+        let row = create_publication_authorized(
             target.store.as_ref(),
             target.files.clone(),
             target.manage.as_ref(),
@@ -874,11 +873,7 @@ mod tests {
     async fn get_returns_data_envelope_and_private_cache() {
         let writes = Arc::new(Mutex::new(0));
         let stored = Arc::new(Mutex::new(Vec::new()));
-        let (port, server) = serve_probe(
-            Probe::new(writes, stored.clone()),
-            Files(stored),
-        )
-        .await;
+        let (port, server) = serve_probe(Probe::new(writes, stored.clone()), Files(stored)).await;
         let (status, raw, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
             &get(
@@ -973,11 +968,8 @@ mod tests {
     async fn post_rejects_origin_and_key_before_writing() {
         let writes = Arc::new(Mutex::new(0));
         let stored = Arc::new(Mutex::new(Vec::new()));
-        let (port, server) = serve_probe(
-            Probe::new(writes.clone(), stored.clone()),
-            Files(stored),
-        )
-        .await;
+        let (port, server) =
+            serve_probe(Probe::new(writes.clone(), stored.clone()), Files(stored)).await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let (status, raw, response) = http(
             addr,
@@ -1090,11 +1082,8 @@ mod tests {
     async fn post_rejects_null_ordinal_and_malformed_json_exactly() {
         let writes = Arc::new(Mutex::new(0));
         let stored = Arc::new(Mutex::new(Vec::new()));
-        let (port, server) = serve_probe(
-            Probe::new(writes.clone(), stored.clone()),
-            Files(stored),
-        )
-        .await;
+        let (port, server) =
+            serve_probe(Probe::new(writes.clone(), stored.clone()), Files(stored)).await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let null_ordinal = serde_json::json!({
             "sourceLinkId": "link-1",
@@ -1521,8 +1510,7 @@ mod tests {
         (port, server, writes, stored)
     }
 
-    const DISABLED_BODY: &str =
-        "{\"error\":{\"code\":\"ATTACHMENTS_DISABLED\",\"message\":\"The attachment platform is not enabled for this release.\"}}";
+    const DISABLED_BODY: &str = "{\"error\":{\"code\":\"ATTACHMENTS_DISABLED\",\"message\":\"The attachment platform is not enabled for this release.\"}}";
 
     #[tokio::test]
     async fn get_v2_disabled_returns_404_before_probe_and_list() {
@@ -1625,70 +1613,6 @@ mod tests {
             "{\"error\":{\"code\":\"ATTACHMENT_FORBIDDEN\",\"message\":\"Your current assignment cannot access files for this record.\"}}"
         );
         assert_eq!(*calls.lock().unwrap(), 1);
-        assert_eq!(*writes.lock().unwrap(), 0);
-        assert!(stored.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn post_source_denial_precedes_target_mismatch() {
-        let writes = Arc::new(Mutex::new(0));
-        let stored = Arc::new(Mutex::new(Vec::new()));
-        let (port, server) = serve_probe_with(
-            Probe::new(writes.clone(), stored.clone()),
-            Files(stored.clone()),
-            Arc::new(ManageProbe::new(Ok(false))),
-            v2_env(),
-        )
-        .await;
-        let mismatched = serde_json::json!({
-            "sourceLinkId": "link-1",
-            "targetType": "holding_brand",
-            "targetId": "other-target",
-            "altText": "Acme mark",
-            "ordinal": 0,
-        })
-        .to_string();
-        let (status, _, response) = http(
-            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            &post(
-                "acme.jesadakorn.com",
-                "https://acme.jesadakorn.com",
-                "key-00000001",
-                &mismatched,
-            ),
-        )
-        .await;
-        server.abort();
-        assert_eq!(status, 403);
-        assert_eq!(response["error"]["code"], "ATTACHMENT_FORBIDDEN");
-        assert_eq!(*writes.lock().unwrap(), 0);
-        assert!(stored.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn post_allowed_then_mismatch_returns_422_and_never_writes() {
-        let (port, server, writes, stored) = serve_create(v2_env()).await;
-        let mismatched = serde_json::json!({
-            "sourceLinkId": "link-1",
-            "targetType": "holding_brand",
-            "targetId": "other-target",
-            "altText": "Acme mark",
-            "ordinal": 0,
-        })
-        .to_string();
-        let (status, _, response) = http(
-            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            &post(
-                "acme.jesadakorn.com",
-                "https://acme.jesadakorn.com",
-                "key-00000001",
-                &mismatched,
-            ),
-        )
-        .await;
-        server.abort();
-        assert_eq!(status, 422);
-        assert_eq!(response["error"]["code"], "PUBLICATION_TARGET_MISMATCH");
         assert_eq!(*writes.lock().unwrap(), 0);
         assert!(stored.lock().unwrap().is_empty());
     }

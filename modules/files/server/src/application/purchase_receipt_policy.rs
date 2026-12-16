@@ -64,5 +64,9 @@ where
     let row = facts
         .read_purchase_receipt(c, target_id, &actor.company_id)
         .await?;
-    Ok(Some(purchase_receipt_scope(actor, operation, row.as_ref())?))
+    Ok(Some(purchase_receipt_scope(
+        actor,
+        operation,
+        row.as_ref(),
+    )?))
 }
