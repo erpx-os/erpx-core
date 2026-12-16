@@ -209,6 +209,7 @@ try {
       catch (error) { if (attempt === 4) throw error; await Bun.sleep(5000); }
     }
   }
+  env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, host: pdaHosts.h001, holdingSlug: 'acme', origin: `https://${pdaHosts.h001}`, timeoutMs: 15000 });
   if (existing && phase.phase === 'complete') await runMigrate();
   else {
     await runMigrate();
