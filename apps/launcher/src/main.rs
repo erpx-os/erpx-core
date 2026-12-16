@@ -10,6 +10,7 @@ mod crm;
 mod customer;
 mod legal;
 mod it;
+mod people;
 
 #[cfg(all(feature = "blitz", target_arch = "wasm32"))]
 fn main() {
@@ -40,6 +41,8 @@ fn main() {
         dioxus::native::launch_cfg(legal::LegalStandalone, vec![], vec![Box::new(config)]);
     } else if it::selected() {
         dioxus::native::launch_cfg(it::ItStandalone, vec![], vec![Box::new(config)]);
+    } else if people::selected() {
+        dioxus::native::launch_cfg(people::PeopleStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -75,6 +78,8 @@ fn main() {
         dioxus::native::launch_cfg(legal::LegalStandalone, vec![], vec![Box::new(config)]);
     } else if it::selected() {
         dioxus::native::launch_cfg(it::ItStandalone, vec![], vec![Box::new(config)]);
+    } else if people::selected() {
+        dioxus::native::launch_cfg(people::PeopleStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -106,6 +111,8 @@ fn main() {
         dioxus::launch(legal::LegalStandalone);
     } else if it::selected() {
         dioxus::launch(it::ItStandalone);
+    } else if people::selected() {
+        dioxus::launch(people::PeopleStandalone);
     } else {
         dioxus::launch(erpx_ui::FoundationScreen);
     }
