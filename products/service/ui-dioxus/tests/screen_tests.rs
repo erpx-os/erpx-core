@@ -7,8 +7,8 @@ use erpx_service_product_ui::port::{
     Exception, ExceptionPage, Fut, HttpServicePort, Job, JobPage, ServiceError, ServicePort,
 };
 use erpx_service_product_ui::screens::{
-    Pick, error_line, exception_rows, find_exception, find_job, job_rows, pick_exception,
-    pick_job, retryable, stamp,
+    Pick, error_line, exception_rows, find_exception, find_job, job_rows, pick_exception, pick_job,
+    retryable, stamp,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -185,12 +185,9 @@ fn mock_list_then_record_selection() {
     assert_eq!(rows[0].title, "Compressor fault");
     assert_eq!(rows[0].sub, "Plant 2 · tech1");
     assert_eq!(rows[0].tag, "open");
-    assert_eq!(rows[1].title, "job2");
+    assert_eq!(rows[1].title, "");
     assert_eq!(pick_job(&page, "job2"), Pick::Show("job2".to_owned()));
-    assert_eq!(
-        pick_job(&page, "gone"),
-        Pick::Missing("gone".to_owned())
-    );
+    assert_eq!(pick_job(&page, "gone"), Pick::Missing("gone".to_owned()));
     let found = run(mock.get_job("job1")).expect("job read");
     assert_eq!(found.map(|job| job.site), Some("Plant 2".to_owned()));
     let absent = run(mock.get_job("gone")).expect("missing read");
@@ -207,10 +204,7 @@ fn mock_exception_list_then_record_selection() {
     assert_eq!(rows[0].title, "Visit overdue");
     assert_eq!(rows[0].sub, "No visit recorded · field_service · open");
     assert_eq!(rows[0].tag, "high");
-    assert_eq!(
-        pick_exception(&page, "exc1"),
-        Pick::Show("exc1".to_owned())
-    );
+    assert_eq!(pick_exception(&page, "exc1"), Pick::Show("exc1".to_owned()));
     assert_eq!(
         pick_exception(&page, "nope"),
         Pick::Missing("nope".to_owned())
@@ -222,12 +216,8 @@ fn mock_exception_list_then_record_selection() {
 
 #[test]
 fn empty_pages_have_no_rows() {
-    let jobs = JobPage {
-        items: Vec::new(),
-    };
-    let exceptions = ExceptionPage {
-        items: Vec::new(),
-    };
+    let jobs = JobPage { items: Vec::new() };
+    let exceptions = ExceptionPage { items: Vec::new() };
     assert!(job_rows(&jobs).is_empty());
     assert!(exception_rows(&exceptions).is_empty());
     assert_eq!(pick_job(&jobs, "x"), Pick::Missing("x".to_owned()));
@@ -278,10 +268,7 @@ fn http(transport: Rec) -> HttpServicePort<Rec> {
         "acme",
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-            (
-                "x-erpx-context-company".to_owned(),
-                "stale".to_owned(),
-            ),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
         ],
         transport,
     )
@@ -331,7 +318,7 @@ fn http_list_jobs_request_shape() {
 fn http_list_jobs_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"orders":[{"id":"job1","version":3,"status":"open","technician_id":"tech1","created_by":"u1","updated_at":1700000000000,"scheduled_at":1700003600000,"technician_eligible":1,"can_review":0,"can_work":1,"can_release_billing":0,"issue":"Compressor fault","site":"Plant 2","exception_reason":null},{"version":1,"status":"open"}]},"context":{}}"#,
+        r#"{"data":{"orders":[{"id":"job1","version":3,"status":"open","technician_id":"tech1","created_by":"u1","updated_at":1700000000000,"scheduled_at":1700003600000,"technician_eligible":1,"can_review":0,"can_work":1,"can_release_billing":0,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}]},"context":{}}"#,
     );
     let port = http(rec);
     let page = run(port.list_jobs()).expect("page");
@@ -424,12 +411,12 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Job not found"}}"#,
+        r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Service order not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_job("job9")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Exception not found"}}"#,
+        r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_exception("exc9")).expect("read"), None);
     let port = http(Rec::new(
@@ -460,6 +447,198 @@ fn http_unavailable_on_transport_and_server_errors() {
 }
 
 #[test]
+fn http_generic_404_detail_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_job("job9")).expect_err("generic 404 must fail"),
+        ServiceError::NotFound
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Service order not found in this scope."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_exception("exc9")).expect_err("foreign code must fail"),
+        ServiceError::NotFound
+    );
+    let port = http(Rec::new(404, r#"{"error":{"message":"gone"}}"#));
+    assert_eq!(
+        run(port.get_exception("exc9")).expect_err("codeless 404 must fail"),
+        ServiceError::NotFound
+    );
+}
+
+#[test]
+fn http_denied_and_invalid_details_stay_errors() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"denied"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_job("job1")).expect_err("denied job must fail"),
+        ServiceError::Unauthorized
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"FIELD_SERVICE_WORKSPACE_DETAIL_INVALID","message":"bad request"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_exception("exc1")).expect_err("invalid exception must fail"),
+        ServiceError::Invalid("bad request".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_job("job1")).expect_err("transport must fail"),
+        ServiceError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_jobs()).expect_err("denied list must fail"),
+        ServiceError::Unauthorized
+    );
+}
+
+#[test]
+fn http_list_jobs_malformed_is_unavailable() {
+    let job = r#"{"id":"job1","version":3,"status":"open","technician_id":"tech1","scheduled_at":1700003600000,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}"#;
+    let cases = [
+        r#"{"data":{}}"#.to_owned(),
+        r#"{"data":{"items":[]}}"#.to_owned(),
+        r#"{"data":{"orders":{}}}"#.to_owned(),
+        r#"{"data":[]}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"job1","version":3,"state":"open","technician_id":"tech1","scheduled_at":1700003600000,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"job1","version":3,"status":"open","technicianId":"tech1","scheduled_at":1700003600000,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"job1","version":3,"status":"open","technician_id":"tech1","scheduledAt":1700003600000,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"job1","version":3,"status":"open","technician_id":"tech1","scheduled_at":1700003600000,"issue":"Compressor fault","site":"Plant 2","exceptionReason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"job1","version":"3","status":"open","technician_id":"tech1","scheduled_at":1700003600000,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"","version":3,"status":"open","technician_id":"tech1","scheduled_at":1700003600000,"issue":"Compressor fault","site":"Plant 2","exception_reason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{{"id":"job1","version":3,"status":"open","technician_id":"tech1","scheduled_at":"soon","issue":"Compressor fault","site":"Plant 2","exception_reason":null}}]}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"orders":[{job},{{"id":"job2","version":1,"status":"open","technician_id":"tech2","scheduled_at":null,"site":"Depot","exception_reason":null}}]}}}}"#
+        ),
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.list_jobs()).expect_err("malformed job list must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_list_exceptions_malformed_is_unavailable() {
+    let cases = [
+        r#"{"data":{}}"#,
+        r#"{"data":{"items":[]}}"#,
+        r#"{"data":{"exceptions":{}}}"#,
+        r#"{"data":{"exceptions":[{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","state":"open","source_id":"job1","version":2}]}}"#,
+        r#"{"data":{"exceptions":[{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","sourceId":"job1","version":2}]}}"#,
+        r#"{"data":{"exceptions":[{"id":"exc1","title":"","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}]}}"#,
+        r#"{"data":{"exceptions":[{"id":"exc1","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}]}}"#,
+        r#"{"data":{"exceptions":[{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1"}]}}"#,
+        r#"{"data":{"exceptions":[{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":7,"status":"open","source_id":"job1","version":2}]}}"#,
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_exceptions()).expect_err("malformed exception list must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_job_malformed_is_unavailable() {
+    let order = r#"{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null}"#;
+    let tail = r#""spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null"#;
+    let cases = [
+        r#"{"data":{}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"order":{{"id":"other","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null}},{tail}}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"order":{order},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"order":{order},"spares":{{"stock":[]}},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"order":{order},"spares":{{"stock":[],"lots":[]}},"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"order":{order},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[],"billing":null}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"order":{order},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":"none"}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"order":{{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000}},{tail}}}}}"#
+        ),
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.get_job("job1")).expect_err("malformed job detail must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
+fn http_get_exception_malformed_is_unavailable() {
+    let row = r#"{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}"#;
+    let cases = [
+        r#"{"data":{}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"row":{{"id":"other","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}},"history":[],"source":{{"kind":"field_service_order","id":"job1"}},"canWrite":true,"canReview":false}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"row":{row},"source":{{"kind":"field_service_order","id":"job1"}},"canWrite":true,"canReview":false}}}}"#
+        ),
+        format!(r#"{{"data":{{"row":{row},"history":[],"canWrite":true,"canReview":false}}}}"#),
+        format!(
+            r#"{{"data":{{"row":{row},"history":[],"source":{{"kind":"field_service_order","id":"job1"}},"canReview":false}}}}"#
+        ),
+        format!(
+            r#"{{"data":{{"row":{row},"history":[],"source":{{"kind":"field_service_order","id":"job1"}},"canWrite":"yes","canReview":false}}}}"#
+        ),
+    ];
+    for body in cases {
+        let port = http(Rec::new(200, &body));
+        let err =
+            run(port.get_exception("exc1")).expect_err("malformed exception detail must fail");
+        assert!(
+            matches!(err, ServiceError::Unavailable(_)),
+            "{body} gave {err:?}"
+        );
+    }
+}
+
+#[test]
 fn http_validation_errors_stay_local() {
     let rec = Rec::new(200, "{}");
     let port = HttpServicePort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
@@ -471,10 +650,7 @@ fn http_validation_errors_stay_local() {
     assert!(rec.calls().is_empty());
     let port = http(Rec::new(200, "{}"));
     let err = run(port.get_job("")).expect_err("empty id must fail");
-    assert_eq!(
-        err,
-        ServiceError::Invalid("job id is required".to_owned())
-    );
+    assert_eq!(err, ServiceError::Invalid("job id is required".to_owned()));
     let err = run(port.get_exception("")).expect_err("empty id must fail");
     assert_eq!(
         err,

@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::port::{
-    Exception, ExceptionPage, Job, JobPage, ServiceError, ServicePort,
-};
+use crate::port::{Exception, ExceptionPage, Job, JobPage, ServiceError, ServicePort};
 
 const CSS: &str = include_str!("service.css");
 const SIGN_IN_TEXT: &str =
@@ -56,12 +54,7 @@ pub fn stamp(at: &Option<i64>) -> String {
 }
 
 pub fn job_title(job: &Job) -> String {
-    let issue = job.issue.trim();
-    if issue.is_empty() {
-        job.id.clone()
-    } else {
-        issue.to_owned()
-    }
+    job.issue.trim().to_owned()
 }
 
 pub fn job_row(job: &Job) -> Row {
@@ -74,12 +67,7 @@ pub fn job_row(job: &Job) -> Row {
 }
 
 pub fn exception_title(exc: &Exception) -> String {
-    let title = exc.title.trim();
-    if title.is_empty() {
-        exc.id.clone()
-    } else {
-        title.to_owned()
-    }
+    exc.title.trim().to_owned()
 }
 
 pub fn exception_row(exc: &Exception) -> Row {
@@ -227,10 +215,10 @@ pub fn ServiceHome(port: Arc<dyn ServicePort>, holding_slug: String) -> Element 
         page.items.len()
     });
     let got_exceptions = exceptions.read();
-    let (exc_value, exc_caption) = tile(
-        view((*got_exceptions).as_ref()),
-        |page: &ExceptionPage| page.items.len(),
-    );
+    let (exc_value, exc_caption) =
+        tile(view((*got_exceptions).as_ref()), |page: &ExceptionPage| {
+            page.items.len()
+        });
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -346,23 +334,13 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn JobRecord(
-    port: Arc<dyn ServicePort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_job(&want).await
-            }
-        }
+        async move { p.get_job(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -471,23 +449,13 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
 }
 
 #[allow(non_snake_case)]
-pub fn ExceptionRecord(
-    port: Arc<dyn ServicePort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_exception(&want).await
-            }
-        }
+        async move { p.get_exception(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -509,4 +477,3 @@ pub fn ExceptionRecord(
         }
     }
 }
-

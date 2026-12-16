@@ -121,10 +121,7 @@ impl<T: Transport> HttpServicePort<T> {
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -154,25 +151,42 @@ impl<T: Transport> HttpServicePort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, ServiceError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(ServiceError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(ServiceError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, ServiceError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, ServiceError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, ServiceError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(ServiceError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
     }
 
@@ -187,13 +201,30 @@ impl<T: Transport> HttpServicePort<T> {
     }
 }
 
-fn map_status(status: u16, body: &str) -> ServiceError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => ServiceError::Unauthorized,
-        404 => ServiceError::NotFound,
-        400 | 422 => ServiceError::Invalid(message),
-        _ => ServiceError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> ServiceError {
+        match self {
+            FetchError::Transport(message) => ServiceError::Unavailable(message),
+            FetchError::Invalid(message) => ServiceError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => ServiceError::Unauthorized,
+                404 => ServiceError::NotFound,
+                400 | 422 => ServiceError::Invalid(message),
+                _ => ServiceError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -203,6 +234,11 @@ fn error_message(body: &str) -> Option<String> {
         .get("message")?
         .as_str()
         .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -218,80 +254,88 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_default()
+fn req_text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn int_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn req_int(row: &Value, key: &str) -> Option<i64> {
+    row.get(key).and_then(Value::as_i64)
 }
 
-fn stamp_of(row: &Value, keys: &[&str]) -> Option<i64> {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
+fn opt_text(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => Some(String::new()),
+        _ => None,
+    }
+}
+
+fn opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::Number(number)) => number.as_i64().map(Some),
+        _ => None,
+    }
 }
 
 fn job_of(row: &Value) -> Option<Job> {
-    let id = text_of(row, &["id"]);
-    if id.is_empty() {
+    let id = req_text(row, "id")?;
+    let issue = req_text(row, "issue")?;
+    if id.is_empty() || issue.is_empty() {
         return None;
     }
     Some(Job {
         id,
-        issue: text_of(row, &["issue"]),
-        site: text_of(row, &["site"]),
-        status: text_of(row, &["status", "state"]),
-        technician: text_of(row, &["technician_id", "technicianId"]),
-        scheduled_at: stamp_of(row, &["scheduled_at", "scheduledAt"]),
-        version: int_of(row, &["version"]),
-        exception_reason: text_of(row, &["exception_reason", "exceptionReason"]),
+        issue,
+        site: req_text(row, "site")?,
+        status: req_text(row, "status")?,
+        technician: req_text(row, "technician_id")?,
+        scheduled_at: opt_int(row, "scheduled_at")?,
+        version: req_int(row, "version")?,
+        exception_reason: opt_text(row, "exception_reason")?,
     })
 }
 
 fn exception_of(row: &Value) -> Option<Exception> {
-    let id = text_of(row, &["id"]);
-    if id.is_empty() {
+    let id = req_text(row, "id")?;
+    let title = req_text(row, "title")?;
+    if id.is_empty() || title.is_empty() {
         return None;
     }
     Some(Exception {
         id,
-        title: text_of(row, &["title"]),
-        issue: text_of(row, &["issue"]),
-        status: text_of(row, &["status", "state"]),
-        priority: text_of(row, &["priority"]),
-        area: text_of(row, &["area"]),
-        source_id: text_of(row, &["source_id", "sourceId"]),
-        version: int_of(row, &["version"]),
+        title,
+        issue: req_text(row, "issue")?,
+        status: req_text(row, "status")?,
+        priority: req_text(row, "priority")?,
+        area: req_text(row, "area")?,
+        source_id: req_text(row, "source_id")?,
+        version: req_int(row, "version")?,
     })
 }
 
 fn data_of(body: &str) -> Result<Value, ServiceError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| ServiceError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| ServiceError::Unavailable("missing data envelope".into()))
+    match root.get("data") {
+        Some(value) if value.is_object() => Ok(value.clone()),
+        Some(_) => Err(ServiceError::Unavailable("data is not an object".into())),
+        None => Err(ServiceError::Unavailable("missing data envelope".into())),
+    }
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
+fn array_of(parent: &Value, key: &str) -> Result<(), ServiceError> {
+    match parent.get(key) {
+        Some(Value::Array(_)) => Ok(()),
+        _ => Err(ServiceError::Unavailable(format!("missing {key}"))),
+    }
 }
 
-fn rows_of<'a>(data: &'a Value, keys: &[&str]) -> Vec<&'a Value> {
-    if let Some(rows) = data.as_array() {
-        return rows.iter().collect();
+fn bool_of(parent: &Value, key: &str) -> Result<(), ServiceError> {
+    match parent.get(key) {
+        Some(Value::Bool(_)) => Ok(()),
+        _ => Err(ServiceError::Unavailable(format!("missing {key}"))),
     }
-    for key in keys {
-        if let Some(rows) = data.get(*key).and_then(Value::as_array) {
-            return rows.iter().collect();
-        }
-    }
-    Vec::new()
 }
 
 impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
@@ -299,10 +343,18 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         Box::pin(async move {
             let reply = self.get("/workspace")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, &["orders", "items"])
+            let rows = data
+                .get("orders")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ServiceError::Unavailable("missing orders in Service response".into())
+                })?;
+            let items = rows
                 .iter()
-                .filter_map(|row| job_of(row))
-                .collect();
+                .map(|row| {
+                    job_of(row).ok_or_else(|| ServiceError::Unavailable("malformed job row".into()))
+                })
+                .collect::<Result<Vec<Job>, ServiceError>>()?;
             Ok(JobPage { items })
         })
     }
@@ -311,11 +363,34 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         Box::pin(async move {
             self.check_record(id, "job id is required")?;
             let suffix = format!("/orders/{}/detail", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["FIELD_SERVICE_ORDER_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(job_of(nested(&data, "order")))
+            let raw = data
+                .get("order")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| ServiceError::Unavailable("missing order".into()))?;
+            let spares = data
+                .get("spares")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| ServiceError::Unavailable("missing spares".into()))?;
+            array_of(spares, "stock")?;
+            array_of(spares, "lots")?;
+            for key in ["parts", "consumptions", "history"] {
+                array_of(&data, key)?;
+            }
+            match data.get("billing") {
+                Some(Value::Null) | Some(Value::Object(_)) => {}
+                _ => return Err(ServiceError::Unavailable("missing billing".into())),
+            }
+            bool_of(&data, "canEditVisitFiles")?;
+            let job =
+                job_of(raw).ok_or_else(|| ServiceError::Unavailable("malformed job".into()))?;
+            if job.id != id {
+                return Err(ServiceError::Unavailable("job id mismatch".into()));
+            }
+            Ok(Some(job))
         })
     }
 
@@ -323,10 +398,19 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         Box::pin(async move {
             let reply = self.get("/operations")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, &["exceptions", "items"])
+            let rows = data
+                .get("exceptions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ServiceError::Unavailable("missing exceptions in Service response".into())
+                })?;
+            let items = rows
                 .iter()
-                .filter_map(|row| exception_of(row))
-                .collect();
+                .map(|row| {
+                    exception_of(row)
+                        .ok_or_else(|| ServiceError::Unavailable("malformed exception row".into()))
+                })
+                .collect::<Result<Vec<Exception>, ServiceError>>()?;
             Ok(ExceptionPage { items })
         })
     }
@@ -335,11 +419,27 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         Box::pin(async move {
             self.check_record(id, "exception id is required")?;
             let suffix = format!("/operations/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["OPERATIONS_EXCEPTION_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(exception_of(nested(&data, "row")))
+            let raw = data
+                .get("row")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| ServiceError::Unavailable("missing row".into()))?;
+            array_of(&data, "history")?;
+            match data.get("source") {
+                Some(Value::Object(_)) => {}
+                _ => return Err(ServiceError::Unavailable("missing source".into())),
+            }
+            bool_of(&data, "canWrite")?;
+            bool_of(&data, "canReview")?;
+            let exception = exception_of(raw)
+                .ok_or_else(|| ServiceError::Unavailable("malformed exception".into()))?;
+            if exception.id != id {
+                return Err(ServiceError::Unavailable("exception id mismatch".into()));
+            }
+            Ok(Some(exception))
         })
     }
 }
