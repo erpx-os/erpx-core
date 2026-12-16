@@ -569,7 +569,16 @@
       "class": "R3-ts-read",
       "catchAll": false,
       "deleteReady": true,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/explorer-detail",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/explorer-detail/route.ts"
       ],
