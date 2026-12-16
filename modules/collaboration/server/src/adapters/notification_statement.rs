@@ -12,7 +12,8 @@ type Error = PgTransactionError<BusinessError>;
 const INSERT: &str = "INSERT INTO staff_notifications(id,company_id,user_id,record_type,\
  record_id,record_version,message,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING";
 const OPERATIONS_HANDOVER_VIEW_T_FROM: &str = "FROM (SELECT \"id\", \"company_id\", \"branch_id\", \"department_id\", \"title\", \"description\", \"creator_user_id\", \"assignee_user_id\", \"due_at\", \"project_id\", \"completion_note\", \"start_approvers_json\", \"completion_approvers_json\", \"state\", \"blocked_reason\", \"revision\", \"version\", \"template_id\", \"template_version\", \"schedule_id\", \"occurrence_at\", \"created_at\", \"updated_at\" FROM staff_tasks) t";
-const SOCIAL_HANDOVER_TASK_ORIGIN_ABSENT: &str = "AND NOT EXISTS(SELECT 1 FROM social_task_origins o WHERE o.task_id=t.id)";
+const SOCIAL_HANDOVER_TASK_ORIGIN_ABSENT: &str =
+    "AND NOT EXISTS(SELECT 1 FROM social_task_origins o WHERE o.task_id=t.id)";
 const PMS_HOME_SOURCE_ACCESS: &str = "EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    )))))";
 
 /// Rendered `sourceAccessSql("p", ...)` without the current-assignment
@@ -352,7 +353,10 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) => {
                 let ids = values.len().saturating_sub(2);
-                let placeholders = std::iter::repeat("?").take(ids).collect::<Vec<_>>().join(",");
+                let placeholders = std::iter::repeat("?")
+                    .take(ids)
+                    .collect::<Vec<_>>()
+                    .join(",");
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "SELECT user_id FROM social_handover_acknowledgements\n    WHERE post_id=? AND post_version=? AND user_id IN ({placeholders})"
@@ -388,7 +392,10 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) if values.len() >= 2 => {
                 let ids = values.len() - 1;
-                let placeholders = std::iter::repeat("?").take(ids).collect::<Vec<_>>().join(",");
+                let placeholders = std::iter::repeat("?")
+                    .take(ids)
+                    .collect::<Vec<_>>()
+                    .join(",");
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "SELECT t.id,t.version {OPERATIONS_HANDOVER_VIEW_T_FROM}\n    WHERE t.company_id=? AND t.id IN ({placeholders})\n    {SOCIAL_HANDOVER_TASK_ORIGIN_ABSENT}"
@@ -406,7 +413,10 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) if values.len() >= 8 => {
                 let ids = values.len() - 7;
-                let placeholders = std::iter::repeat("?").take(ids).collect::<Vec<_>>().join(",");
+                let placeholders = std::iter::repeat("?")
+                    .take(ids)
+                    .collect::<Vec<_>>()
+                    .join(",");
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "SELECT p.id FROM social_posts p WHERE p.id IN ({placeholders})\n    AND p.company_id=? AND p.state='published' AND (?::text IS NULL OR p.branch_id IS NULL OR p.branch_id=?) AND {PMS_HOME_SOURCE_ACCESS}"
@@ -559,7 +569,7 @@ pub fn plan_values_statement(
             Err(_) => Some(Err(invalid())),
         };
     }
-    // Inbox candidates page read (inbox.ts). The owner owns the native-rows /
+    // Inbox candidates page read (native `inbox_candidates_*`). The owner owns the native-rows /
     // legacy-rows CTE head, candidate source, field-push fence, combined union
     // and order tail for the sixteen closed variants (view x category x
     // search x cursor); the caller supplies only the fixed finance clock
@@ -597,7 +607,9 @@ pub fn plan_values_statement(
                 {
                     return Some(Err(invalid()));
                 }
-                let view_pred = if kind.starts_with("inbox_candidates_all_") || kind == "inbox_candidates_all" {
+                let view_pred = if kind.starts_with("inbox_candidates_all_")
+                    || kind == "inbox_candidates_all"
+                {
                     ""
                 } else {
                     "AND d.read_at IS NULL"
@@ -1143,10 +1155,18 @@ pub fn plan_values_statement(
                     " WHERE e.id=? AND e.at>=? AND e.at<? LIMIT 1".to_owned()
                 } else {
                     let mut tail = " WHERE e.at>=? AND e.at<?".to_owned();
-                    if matches!(kind, "social_activity_evidence_search_q1c0" | "social_activity_evidence_search_q1c1") {
+                    if matches!(
+                        kind,
+                        "social_activity_evidence_search_q1c0"
+                            | "social_activity_evidence_search_q1c1"
+                    ) {
                         tail.push_str(" AND position(lower(?) in lower(concat_ws(' ',e.id,e.source_id,e.source_type,e.title,e.activity_actor,e.thread_id)))>0");
                     }
-                    if matches!(kind, "social_activity_evidence_search_q0c1" | "social_activity_evidence_search_q1c1") {
+                    if matches!(
+                        kind,
+                        "social_activity_evidence_search_q0c1"
+                            | "social_activity_evidence_search_q1c1"
+                    ) {
                         tail.push_str(" AND (e.at,e.id)<(?,?)");
                     }
                     tail.push_str(" ORDER BY e.at DESC,e.id DESC LIMIT ?");
@@ -1232,493 +1252,1279 @@ pub fn plan_values_statement(
         };
     }
     let sql = match kind {
-        "legal_draft_set" => "INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,\
+        "legal_draft_set" => {
+            "INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,\
  component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,\
  audience_json,retention_policy_key,required_count,max_files,state,created_by,created_at,updated_at) \
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'draft',?,?,?)",
-        "legal_draft_link" => "INSERT INTO attachment_links(id,set_id,state,created_by,created_at,expires_at) VALUES(?,?,'draft',?,?,?)",
-        "legal_uploaded_intent" => "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,\
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'draft',?,?,?)"
+        }
+        "legal_draft_link" => {
+            "INSERT INTO attachment_links(id,set_id,state,created_by,created_at,expires_at) VALUES(?,?,'draft',?,?,?)"
+        }
+        "legal_uploaded_intent" => {
+            "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,\
  declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,status,created_by,expires_at,\
  created_at,updated_at,owner_version,attachment_set_id,attachment_link_id,company_id,\
- detected_media_type,quarantine_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,'uploaded',?,?,?,?,?,?,?,?,?,?)",
-        "legal_feature_history" => "INSERT INTO legal_feature_history(id,item_id,feature_id,category,version,snapshot,\
- actor_id,reason,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?,?)",
-        "legal_advance_record" => "UPDATE legal_items SET version=version+1,updated_at=? WHERE id=?",
-        "legal_feature_event" => "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) VALUES(?,?,?,?,?,?,?)",
+ detected_media_type,quarantine_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,'uploaded',?,?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_feature_history" => {
+            "INSERT INTO legal_feature_history(id,item_id,feature_id,category,version,snapshot,\
+ actor_id,reason,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?,?)"
+        }
+        "legal_advance_record" => {
+            "UPDATE legal_items SET version=version+1,updated_at=? WHERE id=?"
+        }
+        "legal_feature_event" => {
+            "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) VALUES(?,?,?,?,?,?,?)"
+        }
         "legal_approval_lock" => "UPDATE legal_documents SET locked=true WHERE id=?",
-        "legal_approval_retain_route" => "INSERT INTO legal_approval_routes(item_id,instance_id,document_id,document_hash,signers,\
+        "legal_approval_retain_route" => {
+            "INSERT INTO legal_approval_routes(item_id,instance_id,document_id,document_hash,signers,\
  source_version,created_by,source_hash) VALUES(?,?,?,?,?::jsonb,?,?,?) ON CONFLICT(item_id) DO UPDATE \
  SET instance_id=excluded.instance_id,document_id=excluded.document_id,document_hash=excluded.document_hash,\
- signers=excluded.signers,source_version=excluded.source_version,created_by=excluded.created_by,source_hash=excluded.source_hash",
-        "legal_approval_record" => "INSERT INTO legal_approvals VALUES(?,?,?,?,?::jsonb,?,'approved',?)",
-        "legal_approval_advance" => "UPDATE legal_items SET state=?,version=version+1,updated_at=? WHERE id=?",
-        "legal_approval_event" => "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) VALUES(?,?,?,?,?,?,?)",
-        "legal_executed_review" => "INSERT INTO legal_executed_reviews(id,executed_copy_id,item_version,decision,checks,\
- reason,reviewer_id,created_at) VALUES(?,?,?,?,?::jsonb,?,?,?)",
-        "legal_executed_copy_state" => "UPDATE legal_executed_copies SET state=?,reviewed_by=?,reviewed_at=?,\
- version=version+1 WHERE id=?",
-        "legal_signer_view" => "UPDATE legal_signers SET viewed_at=? WHERE envelope_id=? AND user_id=?",
-        "legal_item_state_advance" => "UPDATE legal_items SET version=version+1,state=?,updated_at=? WHERE id=?",
-        "legal_native_reference" => "INSERT INTO legal_native_references(item_id,target_module,target_id,ordinal,\
- created_by,created_at) VALUES(?,?,?,(SELECT coalesce(max(ordinal),-1)+1 FROM legal_native_references WHERE item_id=?),?,?) ON CONFLICT DO NOTHING",
-        "legal_trust_addition" => "INSERT INTO legal_trust_material(id,company_id,kind,name,source,content,checksum,\
- state,created_by,created_at) VALUES(?,?,?,?,?,?,?,'proposed',?,?)",
-        "legal_trust_decision" => "UPDATE legal_trust_material SET state=?,approved_by=?,version=version+1 WHERE id=?",
-        "legal_processing_job" => "INSERT INTO legal_processing_jobs(id,company_id,item_id,document_id,checksum,kind,\
- state,actor_json,created_by,created_at) VALUES(?,?,?,?,?,?,'queued',?,?,?)",
+ signers=excluded.signers,source_version=excluded.source_version,created_by=excluded.created_by,source_hash=excluded.source_hash"
+        }
+        "legal_approval_record" => {
+            "INSERT INTO legal_approvals VALUES(?,?,?,?,?::jsonb,?,'approved',?)"
+        }
+        "legal_approval_advance" => {
+            "UPDATE legal_items SET state=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "legal_approval_event" => {
+            "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) VALUES(?,?,?,?,?,?,?)"
+        }
+        "legal_executed_review" => {
+            "INSERT INTO legal_executed_reviews(id,executed_copy_id,item_version,decision,checks,\
+ reason,reviewer_id,created_at) VALUES(?,?,?,?,?::jsonb,?,?,?)"
+        }
+        "legal_executed_copy_state" => {
+            "UPDATE legal_executed_copies SET state=?,reviewed_by=?,reviewed_at=?,\
+ version=version+1 WHERE id=?"
+        }
+        "legal_signer_view" => {
+            "UPDATE legal_signers SET viewed_at=? WHERE envelope_id=? AND user_id=?"
+        }
+        "legal_item_state_advance" => {
+            "UPDATE legal_items SET version=version+1,state=?,updated_at=? WHERE id=?"
+        }
+        "legal_native_reference" => {
+            "INSERT INTO legal_native_references(item_id,target_module,target_id,ordinal,\
+ created_by,created_at) VALUES(?,?,?,(SELECT coalesce(max(ordinal),-1)+1 FROM legal_native_references WHERE item_id=?),?,?) ON CONFLICT DO NOTHING"
+        }
+        "legal_trust_addition" => {
+            "INSERT INTO legal_trust_material(id,company_id,kind,name,source,content,checksum,\
+ state,created_by,created_at) VALUES(?,?,?,?,?,?,?,'proposed',?,?)"
+        }
+        "legal_trust_decision" => {
+            "UPDATE legal_trust_material SET state=?,approved_by=?,version=version+1 WHERE id=?"
+        }
+        "legal_processing_job" => {
+            "INSERT INTO legal_processing_jobs(id,company_id,item_id,document_id,checksum,kind,\
+ state,actor_json,created_by,created_at) VALUES(?,?,?,?,?,?,'queued',?,?,?)"
+        }
         "legal_access_event" => "INSERT INTO legal_access_events VALUES(?,?,?,?,?,?)",
-        "legal_intake_form_create" => "INSERT INTO legal_intake_forms(id,company_id,name,fields,sla_days,created_by) VALUES(?,?,?,?::jsonb,?,?)",
-        "legal_intake_form_approve" => "UPDATE legal_intake_forms SET state='approved',approved_by=?,version=version+1 WHERE id=?",
-        "legal_intake_apply" => "UPDATE legal_items SET intake_form_id=?,intake_answers=?::jsonb,sla_started_at=?,\
+        "legal_intake_form_create" => {
+            "INSERT INTO legal_intake_forms(id,company_id,name,fields,sla_days,created_by) VALUES(?,?,?,?::jsonb,?,?)"
+        }
+        "legal_intake_form_approve" => {
+            "UPDATE legal_intake_forms SET state='approved',approved_by=?,version=version+1 WHERE id=?"
+        }
+        "legal_intake_apply" => {
+            "UPDATE legal_items SET intake_form_id=?,intake_answers=?::jsonb,sla_started_at=?,\
  sla_due_at=floor(extract(epoch FROM ((clock_timestamp() AT TIME ZONE timezone + (? || ' days')::interval) AT TIME ZONE timezone))*1000)::bigint,\
- escalation_owner=? WHERE id=?",
-        "legal_authority_create" => "INSERT INTO legal_authorities(id,item_id,company_id,user_id,document_id,currency,\
- limit_minor,valid_from,valid_until,state,created_by) VALUES(?,?,?,?,?,?,?,?,?,'proposed',?)",
-        "legal_authority_decide" => "UPDATE legal_authorities SET state=?,approved_by=?,version=version+1 WHERE id=?",
-        "legal_retention_policy_create" => "INSERT INTO legal_retention_policies(id,company_id,name,days,basis,state,created_by,created_at) VALUES(?,?,?,?,?,'draft',?,?)",
-        "legal_retention_assign" => "INSERT INTO legal_retention_assignments(item_id,policy_id,policy_version,eligible_at,\
- assigned_by,created_at) VALUES(?,?,?,(extract(epoch FROM (((to_timestamp(?::double precision/1000) AT TIME ZONE ?)::date + ?::int)::timestamp AT TIME ZONE ?))*1000)::bigint,?,?) ON CONFLICT(item_id) DO UPDATE SET policy_id=excluded.policy_id,policy_version=excluded.policy_version,eligible_at=excluded.eligible_at,assigned_by=excluded.assigned_by",
-        "legal_retention_change" => "UPDATE legal_destructions SET state=?,approved_by=coalesce(?,approved_by),\
- approved_at=coalesce(?,approved_at),version=version+1,error=NULL,attempts=0 WHERE id=?",
-        "legal_saved_view" => "INSERT INTO legal_saved_views VALUES(?,?,?,?::jsonb) ON CONFLICT(company_id,user_id,name) DO UPDATE SET query=excluded.query",
-        "legal_derived_link" => "INSERT INTO legal_links VALUES(?,?,'derived') ON CONFLICT DO NOTHING",
-        "legal_ai_document" => "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,\
- created_by,created_at) VALUES(?,?,?,?,'text/plain',?,?,?,?,?)",
-        "legal_document_inspection" => "INSERT INTO legal_document_inspections SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM legal_destructions WHERE item_id=? AND state IN ('executing','completed'))",
-        "legal_executed_copy_retain" => "INSERT INTO legal_executed_copies(id,item_id,document_id,approved_cycle,\
- approved_document_id,approved_hash,executed_hash,metadata,imported_by,imported_at) VALUES(?,?,?,?,?,?,?,?::jsonb,?,?)",
-        "legal_canonical_document_insert" => "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,object_key,\
- created_by,created_at,attachment_link_id,attachment_source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        "legal_stored_document_insert" => "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,object_key,\
- created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        "legal_source_chunk_insert" => "INSERT INTO legal_source_chunks(id,company_id,item_id,document_id,document_checksum,\
- revision_id,text_review_id,page,page_mapping,section,text,text_checksum) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        "legal_law_source_register" => "INSERT INTO legal_law_sources(id,company_id,rule_id,title,source_url,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
-        "legal_law_revision_import" => "INSERT INTO legal_law_revisions(id,company_id,rule_id,source_id,document_id,document_checksum,\
+ escalation_owner=? WHERE id=?"
+        }
+        "legal_authority_create" => {
+            "INSERT INTO legal_authorities(id,item_id,company_id,user_id,document_id,currency,\
+ limit_minor,valid_from,valid_until,state,created_by) VALUES(?,?,?,?,?,?,?,?,?,'proposed',?)"
+        }
+        "legal_authority_decide" => {
+            "UPDATE legal_authorities SET state=?,approved_by=?,version=version+1 WHERE id=?"
+        }
+        "legal_retention_policy_create" => {
+            "INSERT INTO legal_retention_policies(id,company_id,name,days,basis,state,created_by,created_at) VALUES(?,?,?,?,?,'draft',?,?)"
+        }
+        "legal_retention_assign" => {
+            "INSERT INTO legal_retention_assignments(item_id,policy_id,policy_version,eligible_at,\
+ assigned_by,created_at) VALUES(?,?,?,(extract(epoch FROM (((to_timestamp(?::double precision/1000) AT TIME ZONE ?)::date + ?::int)::timestamp AT TIME ZONE ?))*1000)::bigint,?,?) ON CONFLICT(item_id) DO UPDATE SET policy_id=excluded.policy_id,policy_version=excluded.policy_version,eligible_at=excluded.eligible_at,assigned_by=excluded.assigned_by"
+        }
+        "legal_retention_change" => {
+            "UPDATE legal_destructions SET state=?,approved_by=coalesce(?,approved_by),\
+ approved_at=coalesce(?,approved_at),version=version+1,error=NULL,attempts=0 WHERE id=?"
+        }
+        "legal_saved_view" => {
+            "INSERT INTO legal_saved_views VALUES(?,?,?,?::jsonb) ON CONFLICT(company_id,user_id,name) DO UPDATE SET query=excluded.query"
+        }
+        "legal_derived_link" => {
+            "INSERT INTO legal_links VALUES(?,?,'derived') ON CONFLICT DO NOTHING"
+        }
+        "legal_ai_document" => {
+            "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,\
+ created_by,created_at) VALUES(?,?,?,?,'text/plain',?,?,?,?,?)"
+        }
+        "legal_document_inspection" => {
+            "INSERT INTO legal_document_inspections SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM legal_destructions WHERE item_id=? AND state IN ('executing','completed'))"
+        }
+        "legal_executed_copy_retain" => {
+            "INSERT INTO legal_executed_copies(id,item_id,document_id,approved_cycle,\
+ approved_document_id,approved_hash,executed_hash,metadata,imported_by,imported_at) VALUES(?,?,?,?,?,?,?,?::jsonb,?,?)"
+        }
+        "legal_canonical_document_insert" => {
+            "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,object_key,\
+ created_by,created_at,attachment_link_id,attachment_source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_stored_document_insert" => {
+            "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,object_key,\
+ created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_source_chunk_insert" => {
+            "INSERT INTO legal_source_chunks(id,company_id,item_id,document_id,document_checksum,\
+ revision_id,text_review_id,page,page_mapping,section,text,text_checksum) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_law_source_register" => {
+            "INSERT INTO legal_law_sources(id,company_id,rule_id,title,source_url,created_by,created_at) VALUES(?,?,?,?,?,?,?)"
+        }
+        "legal_law_revision_import" => {
+            "INSERT INTO legal_law_revisions(id,company_id,rule_id,source_id,document_id,document_checksum,\
  revision_label,published_on,effective_from,effective_until,extraction_method,inspection_id,created_by,created_at) \
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "legal_source_check_bind" => "UPDATE legal_law_source_checks SET candidate_revision_id=? WHERE id=?",
-        "legal_text_review_import" => "INSERT INTO legal_text_reviews(id,company_id,item_id,document_id,document_checksum,\
- extraction_method,inspection_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        "legal_applicability_propose" => "INSERT INTO legal_law_applicability(id,company_id,rule_id,revision_id,applies,basis,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)",
-        "legal_applicability_approve" => "UPDATE legal_law_applicability SET state='approved',reviewed_by=?,reviewed_at=?,version=version+1 WHERE id=?",
-        "legal_source_check_review" => "UPDATE legal_law_source_checks SET state='reviewed' WHERE candidate_revision_id=? AND state='pending_review'",
-        "legal_settings_configure" => "INSERT INTO legal_settings(company_id,enabled,ai_enabled,reminder_days) VALUES(?,?,?,coalesce(?::jsonb,'[90,60,30,7,1]'::jsonb)) ON CONFLICT(company_id) DO UPDATE SET enabled=excluded.enabled,ai_enabled=excluded.ai_enabled,reminder_days=coalesce(?::jsonb,legal_settings.reminder_days),version=legal_settings.version+1",
-        "legal_item_create" => "INSERT INTO legal_items(id,company_id,branch_id,department_id,kind,title,description,\
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_source_check_bind" => {
+            "UPDATE legal_law_source_checks SET candidate_revision_id=? WHERE id=?"
+        }
+        "legal_text_review_import" => {
+            "INSERT INTO legal_text_reviews(id,company_id,item_id,document_id,document_checksum,\
+ extraction_method,inspection_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_applicability_propose" => {
+            "INSERT INTO legal_law_applicability(id,company_id,rule_id,revision_id,applies,basis,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)"
+        }
+        "legal_applicability_approve" => {
+            "UPDATE legal_law_applicability SET state='approved',reviewed_by=?,reviewed_at=?,version=version+1 WHERE id=?"
+        }
+        "legal_source_check_review" => {
+            "UPDATE legal_law_source_checks SET state='reviewed' WHERE candidate_revision_id=? AND state='pending_review'"
+        }
+        "legal_settings_configure" => {
+            "INSERT INTO legal_settings(company_id,enabled,ai_enabled,reminder_days) VALUES(?,?,?,coalesce(?::jsonb,'[90,60,30,7,1]'::jsonb)) ON CONFLICT(company_id) DO UPDATE SET enabled=excluded.enabled,ai_enabled=excluded.ai_enabled,reminder_days=coalesce(?::jsonb,legal_settings.reminder_days),version=legal_settings.version+1"
+        }
+        "legal_item_create" => {
+            "INSERT INTO legal_items(id,company_id,branch_id,department_id,kind,title,description,\
  classification,country,jurisdiction,language,currency,timezone,priority,due_date,owner_id,created_by,created_at,updated_at) \
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
         "legal_member_add" => "INSERT INTO legal_members VALUES(?,?,'edit')",
-        "legal_member_retain" => "INSERT INTO legal_members VALUES(?,?,'edit') ON CONFLICT(item_id,user_id) DO UPDATE SET access='edit'",
-        "legal_item_update" => "UPDATE legal_items SET title=?,description=?,classification=?,country=?,jurisdiction=?,\
- language=?,currency=?,timezone=?,priority=?,due_date=?,owner_id=? WHERE id=?",
-        "legal_destruction_block" => "UPDATE legal_destructions SET state='blocked',error='HOLD_OR_RETENTION_POLICY_CHANGED' WHERE id=?",
-        "legal_destruction_start" => "UPDATE legal_destructions SET state='executing',started_at=? WHERE id=?",
-        "legal_retention_started_event" => "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) SELECT ?,id,'retention.started','system:legal',?,version,? FROM legal_items WHERE id=?",
-        "legal_destruction_count_attempt" => "UPDATE legal_destructions SET attempts=attempts+1 WHERE id=?",
-        "legal_destruction_retain_executing" => "UPDATE legal_destructions SET state='executing' WHERE id=?",
-        "legal_disposal_retain" => "INSERT INTO legal_disposals VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+        "legal_member_retain" => {
+            "INSERT INTO legal_members VALUES(?,?,'edit') ON CONFLICT(item_id,user_id) DO UPDATE SET access='edit'"
+        }
+        "legal_item_update" => {
+            "UPDATE legal_items SET title=?,description=?,classification=?,country=?,jurisdiction=?,\
+ language=?,currency=?,timezone=?,priority=?,due_date=?,owner_id=? WHERE id=?"
+        }
+        "legal_destruction_block" => {
+            "UPDATE legal_destructions SET state='blocked',error='HOLD_OR_RETENTION_POLICY_CHANGED' WHERE id=?"
+        }
+        "legal_destruction_start" => {
+            "UPDATE legal_destructions SET state='executing',started_at=? WHERE id=?"
+        }
+        "legal_retention_started_event" => {
+            "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) SELECT ?,id,'retention.started','system:legal',?,version,? FROM legal_items WHERE id=?"
+        }
+        "legal_destruction_count_attempt" => {
+            "UPDATE legal_destructions SET attempts=attempts+1 WHERE id=?"
+        }
+        "legal_destruction_retain_executing" => {
+            "UPDATE legal_destructions SET state='executing' WHERE id=?"
+        }
+        "legal_disposal_retain" => {
+            "INSERT INTO legal_disposals VALUES(?,?,?,?) ON CONFLICT DO NOTHING"
+        }
         "legal_document_erase" => "UPDATE legal_documents SET body='',object_key=NULL WHERE id=?",
-        "legal_processing_retire" => "UPDATE legal_processing_jobs SET state='failed',result_json=NULL,error='CONTENT_DESTROYED',lease_token=NULL,lease_until=NULL WHERE item_id=?",
-        "legal_inspections_erase" => "DELETE FROM legal_document_inspections WHERE document_id IN (SELECT id FROM legal_documents WHERE item_id=?)",
-        "legal_ai_retire" => "UPDATE legal_ai_proposals SET proposal=NULL,question='[disposed under retention policy]',state='disposed' WHERE item_id=?",
-        "legal_shares_revoke" => "UPDATE legal_shares SET revoked_at=? WHERE item_id=? AND revoked_at IS NULL",
-        "legal_destruction_complete" => "UPDATE legal_destructions SET state='completed',completed_at=?,error=NULL,version=version+1 WHERE id=?",
-        "legal_retention_destroyed_event" => "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) VALUES(?,?,'retention.destroyed','system:legal',?,?,?)",
-        "legal_destruction_require_review" => "UPDATE legal_destructions SET state=CASE WHEN started_at IS NULL THEN 'failed' ELSE 'executing' END,error='DESTRUCTION_REQUIRES_REVIEW',attempts=attempts+1 WHERE id=? AND state!='completed'",
+        "legal_processing_retire" => {
+            "UPDATE legal_processing_jobs SET state='failed',result_json=NULL,error='CONTENT_DESTROYED',lease_token=NULL,lease_until=NULL WHERE item_id=?"
+        }
+        "legal_inspections_erase" => {
+            "DELETE FROM legal_document_inspections WHERE document_id IN (SELECT id FROM legal_documents WHERE item_id=?)"
+        }
+        "legal_ai_retire" => {
+            "UPDATE legal_ai_proposals SET proposal=NULL,question='[disposed under retention policy]',state='disposed' WHERE item_id=?"
+        }
+        "legal_shares_revoke" => {
+            "UPDATE legal_shares SET revoked_at=? WHERE item_id=? AND revoked_at IS NULL"
+        }
+        "legal_destruction_complete" => {
+            "UPDATE legal_destructions SET state='completed',completed_at=?,error=NULL,version=version+1 WHERE id=?"
+        }
+        "legal_retention_destroyed_event" => {
+            "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) VALUES(?,?,'retention.destroyed','system:legal',?,?,?)"
+        }
+        "legal_destruction_require_review" => {
+            "UPDATE legal_destructions SET state=CASE WHEN started_at IS NULL THEN 'failed' ELSE 'executing' END,error='DESTRUCTION_REQUIRES_REVIEW',attempts=attempts+1 WHERE id=? AND state!='completed'"
+        }
         "legal_portal_access_event" => "INSERT INTO legal_access_events VALUES(?,?,?,?,?,?)",
-        "legal_portal_accept_share" => "UPDATE legal_shares SET user_id=?,version=version+1 WHERE id=?",
-        "legal_portal_external_comment" => "INSERT INTO legal_comments(id,item_id,document_id,body,visibility,created_by,created_at) VALUES(?,?,?,?,'external',?,?)",
-        "legal_portal_counsel_entry" => "INSERT INTO legal_counsel_entries(id,item_id,category,title,owner_id,state,version,data,created_by,updated_by,updated_at) VALUES(?,?,'counsel_entry',?,?,'submitted',1,?::jsonb,?,?,?)",
-        "legal_portal_counsel_history" => "INSERT INTO legal_feature_history(id,item_id,feature_id,category,version,snapshot,actor_id,reason,created_at) VALUES(?,?,?,'counsel_entry',1,?::jsonb,?,'External counsel submission',?)",
-        "legal_portal_interaction_event" => "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) SELECT ?,id,?,?,?,version,? FROM legal_items WHERE id=?",
+        "legal_portal_accept_share" => {
+            "UPDATE legal_shares SET user_id=?,version=version+1 WHERE id=?"
+        }
+        "legal_portal_external_comment" => {
+            "INSERT INTO legal_comments(id,item_id,document_id,body,visibility,created_by,created_at) VALUES(?,?,?,?,'external',?,?)"
+        }
+        "legal_portal_counsel_entry" => {
+            "INSERT INTO legal_counsel_entries(id,item_id,category,title,owner_id,state,version,data,created_by,updated_by,updated_at) VALUES(?,?,'counsel_entry',?,?,'submitted',1,?::jsonb,?,?,?)"
+        }
+        "legal_portal_counsel_history" => {
+            "INSERT INTO legal_feature_history(id,item_id,feature_id,category,version,snapshot,actor_id,reason,created_at) VALUES(?,?,?,'counsel_entry',1,?::jsonb,?,'External counsel submission',?)"
+        }
+        "legal_portal_interaction_event" => {
+            "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) SELECT ?,id,?,?,?,version,? FROM legal_items WHERE id=?"
+        }
         "legal_portal_receipt" => "INSERT INTO legal_portal_receipts VALUES(?,?,?,?,?)",
-        "legal_portal_external_upload" => "INSERT INTO legal_external_uploads(id,share_id,object_key,checksum,name,media_type,bytes,created_by,created_at,attachment_link_id,attachment_source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "legal_portal_advance_upload" => "UPDATE legal_items SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?",
-        "legal_portal_upload_event" => "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) SELECT ?,id,'portal.upload',?,?,version,? FROM legal_items WHERE id=?",
-        "finance_book_adjustment_create" => "INSERT INTO finance_book_adjustments(id,company_id,chart_id,primary_journal_id,source_version,content_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_book_adjustment_decide" => "UPDATE finance_book_adjustments SET status=?,version=?,reviewed_by=?,journal_id=?,updated_at=? WHERE id=?",
-        "finance_book_adjustment_reverse" => "UPDATE finance_book_adjustments SET status='reversed',version=version+1,reversal_journal_id=?,reason=?,updated_at=? WHERE id=?",
-        "finance_plan_edition_create" => "INSERT INTO finance_plan_editions(id,company_id,chart_id,kind,name,parent_id,edition,content_json,content_hash,prepared_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_plan_edition_review" => "UPDATE finance_plan_editions SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?",
-        "finance_report_snapshot" => "INSERT INTO finance_report_snapshots(id,company_id,definition_id,start_date,end_date,result_json,source_hash,created_by,created_at,export_content,export_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_reversal_journal" => "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,created_by,posted_by,posted_at,created_at,updated_at) SELECT ?,company_id,chart_id,?,?,?,currency,fx_rate_micros,?,id,?,'posted',?,?,?,?,? FROM finance_journals WHERE id=?",
-        "finance_reversal_lines" => "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) SELECT ?||'-'||ordinal,?,account_id,description,credit_minor,debit_minor,base_credit_minor,base_debit_minor,dimension_json,ordinal FROM finance_journal_lines WHERE journal_id=?",
-        "finance_journal_reverse" => "UPDATE finance_journals SET status='reversed',version=version+1,reversed_by=?,reversed_at=?,updated_at=? WHERE id=?",
-        "finance_tax_identity_upsert" => "INSERT INTO finance_tax_identities(id,company_id,party_id,legal_name,tax_id,address,branch_code,entity_kind,vat_registered,vat_registration_evidence,effective_from,effective_to,previous_identity_id,signer_name,signer_authority,rule_pack_version,evidence_ref,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_tax_identity_supersede" => "UPDATE finance_tax_identities SET status='superseded',version=version+1,updated_at=? WHERE id=?",
-        "finance_tax_identity_decide" => "UPDATE finance_tax_identities SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,signature_link_id=?,signature_sha256=?,signature_media_type=?,signature_data_uri=?,version=version+1,updated_at=? WHERE id=?",
-        "finance_due_draft_schedule" => "INSERT INTO finance_due_drafts(id,company_id,holding_id,kind,source_id,run_on,source_version,input_json,input_hash,delegated_by,assignment_id,assignment_version,role,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_due_draft_decide" => "UPDATE finance_due_drafts SET status=?,version=version+1,next_attempt_at=0,last_code=NULL,last_message=NULL,updated_at=? WHERE id=?",
-        "finance_intercompany_pair_create" => "INSERT INTO finance_intercompany_document_pairs(id,holding_id,company_id,reference,source_company_id,source_journal_id,source_account_id,target_company_id,target_journal_id,target_account_id,currency,amount_minor,source_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_intercompany_claim" => "INSERT INTO finance_intercompany_pair_claims(pair_id,journal_id,account_id) VALUES(?,?,?)",
-        "finance_intercompany_pair_decide" => "UPDATE finance_intercompany_document_pairs SET status=?,reviewed_by=?,version=version+1,updated_at=? WHERE id=?",
-        "finance_intercompany_claims_clear" => "DELETE FROM finance_intercompany_pair_claims WHERE pair_id=?",
-        "payroll_deduction_consumption" => "INSERT INTO hr_payroll_deduction_consumptions(id,company_id,repayment_id,source_version,run_id,item_id,journal_id,receivable_account_id,amount_minor,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "payroll_repayment_collect" => "UPDATE hr_payroll_advance_repayments SET status='collected',payroll_run_id=?,version=version+1 WHERE id=? AND company_id=? AND version=? AND status IN ('open','reserved')",
-        "payroll_advances_close" => "UPDATE hr_payroll_advances a SET status='closed',version=version+1,updated_at=? WHERE a.company_id=? AND a.status='approved' AND EXISTS(SELECT 1 FROM hr_payroll_deduction_consumptions c JOIN hr_payroll_advance_repayments r ON r.id=c.repayment_id WHERE c.run_id=? AND r.advance_id=a.id) AND NOT EXISTS(SELECT 1 FROM hr_payroll_advance_repayments r WHERE r.advance_id=a.id AND r.status!='collected')",
-        "payroll_final_pay_cancel_event" => "INSERT INTO hr_payroll_final_pay_events(id,preparation_id,task_id,run_id,company_id,action,actor_id,task_version,evidence_json,created_at) VALUES(?,?,?,?,?,'cancelled',?,?,?,?)",
-        "payroll_run_cancel" => "UPDATE hr_payroll_runs SET status='cancelled',version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?",
-        "payroll_final_pay_prep_cancel" => "UPDATE hr_payroll_final_pay_preparations SET status='cancelled',version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?",
-        "finance_sales_defaults_create" => "INSERT INTO finance_sales_defaults(id,company_id,chart_id,currency,receivable_account_id,revenue_account_id,tax_account_id,reason,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_sales_defaults_supersede" => "UPDATE finance_sales_defaults SET status='superseded',version=version+1,updated_at=? WHERE company_id=? AND currency=? AND status='approved'",
-        "finance_sales_defaults_decide" => "UPDATE finance_sales_defaults SET status=?,reviewed_by=?,review_reason=?,version=version+1,updated_at=? WHERE id=?",
-        "payroll_statutory_profile_insert" => "INSERT INTO hr_thai_payroll_profiles(id,company_id,engagement_id,tax_year,effective_from,effective_to,annual_deductions_minor,scheduled_pays,social_security_eligible,social_security_exemption_evidence,opening_through_date,opening_taxable_minor,opening_irregular_minor,opening_withheld_minor,prior_income_complete,evidence_ref,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "payroll_statutory_profile_decide" => "UPDATE hr_thai_payroll_profiles SET status=?,approved_by=CASE WHEN ?='approved' THEN ? ELSE approved_by END,version=version+1,updated_at=? WHERE id=?",
-        "finance_accounting_profile_create" => "INSERT INTO finance_accounting_profiles(id,company_id,statutory_chart_id,standard,fiscal_start_month,effective_date,eligibility_evidence,policy_evidence,tax_basis,inventory_policy,depreciation_policy,prepared_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_accounting_profile_decide" => "UPDATE finance_accounting_profiles SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1 WHERE id=? AND company_id=?",
-        "hospitality_tax_doc_record" => "INSERT INTO hospitality_tax_documents(id,company_id,invoice_id,source_type,issuer,external_reference,issued_on,currency,total_minor,tax_minor,document_total_minor,document_tax_minor,state,version,recorded_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'recorded',1,?,?,?,?)",
-        "finance_pms_party" => "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES(?,?,'customer',?,?,'THB','active',?,?) ON CONFLICT(id) DO NOTHING",
-        "finance_pms_payment" => "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,'receipt',?,?,'THB',?,0,'settled',?,?,?,?,?)",
-        "finance_journal_create" => "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,is_opening,status,created_by,posted_by,posted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_journal_line_create" => "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        "finance_invoice_line_version" => "INSERT INTO finance_invoice_line_versions(id,company_id,invoice_id,source_version,ordinal,description,quantity_millis,unit_price_minor,tax_bps,subtotal_minor,tax_minor,total_minor,currency,account_id,tax_account_id,source_snapshot_json,origin_kind,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_expansion_review_file" => "INSERT INTO finance_expansion_review_files(id,company_id,target_type,target_id,target_version,command_id,manifest_json,manifest_sha256,reviewed_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        "finance_commerce_base_carry" => "UPDATE finance_journal_lines SET base_debit_minor=?,base_credit_minor=? WHERE journal_id=? AND ordinal=? AND account_id=?",
-        "finance_payroll_remittance_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payroll_remittance',matched_id=?,version=version+1 WHERE id=? AND version=?",
-        "finance_pos_party" => "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,phone,notification_email,address_json,created_at,updated_at) VALUES(?,?,'customer',?,?,?,'active',?,?,?::jsonb,?,?)",
-        "finance_payroll_other_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payroll_remittance',matched_id=?,version=version+1 WHERE id=? AND company_id=? AND version=?",
-        "finance_group_edition_prepare" => "INSERT INTO finance_group_report_editions(id,holding_id,company_id,parent_id,root_id,edition,start_date,end_date,currency,content_json,source_json,result_json,source_hash,export_content,export_sha256,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_group_edition_supersede" => "UPDATE finance_group_report_editions SET status='superseded',version=version+1,updated_at=? WHERE id=?",
-        "finance_group_edition_decide" => "UPDATE finance_group_report_editions SET status=?,reviewed_by=?,version=version+1,updated_at=? WHERE id=?",
-        "finance_company_tool_set" => "INSERT INTO finance_company_tools(company_id,tool,enabled,version,changed_by,reason,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(company_id,tool) DO UPDATE SET enabled=excluded.enabled,version=excluded.version,changed_by=excluded.changed_by,reason=excluded.reason,updated_at=excluded.updated_at",
-        "finance_payroll_batch_bank_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payroll_payment',matched_id=?,version=version+1 WHERE id=? AND version=?",
-        "finance_due_draft_complete" => "UPDATE finance_due_drafts SET status='prepared',version=version+1,result_json=?,attempts=attempts+1,last_code=NULL,last_message=NULL,updated_at=? WHERE id=?",
-        "finance_due_draft_block" => "UPDATE finance_due_drafts SET status='blocked',version=version+1,attempts=attempts+1,last_code=?,last_message=?,next_attempt_at=?,updated_at=? WHERE id=? AND status IN ('scheduled','blocked')",
-        "finance_supplier_bill_draft_void" => "UPDATE finance_invoices SET status='voided',outstanding_minor=0,version=version+1,updated_at=? WHERE id=?",
-        "people_self_service_employee" => "INSERT INTO employees(id,person_id,company_id,branch_id,department_id,display_name,status,created_at) VALUES(?,?,?,?,?,?,'active',?)",
-        "people_issued_payslip" => "INSERT INTO hr_issued_payslips(id,company_id,run_id,run_revision,run_version,item_id,engagement_id,person_id,recipient_user_id,pay_date,currency,gross_minor,deductions_minor,net_minor,source_digest,snapshot_json,export_html,export_sha256,issued_by,command_id,issued_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "people_expense_payment_cancel" => "UPDATE expense_payment_drafts SET status='cancelled',version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=? AND status='draft' AND payment_id IS NULL",
-        "people_leave_evidence_manifest" => "INSERT INTO leave_evidence_manifests(id,request_id,company_id,approval_instance_id,decision_command_id,request_version,policy_version_id,reviewer_user_id,manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?,?::jsonb,?)",
-        "people_prep_task_reschedule" => "UPDATE people_preparation_tasks SET due_date=?,assignee_id=?,responsibility=?,version=version+1,updated_at=? WHERE id=? AND company_id=?",
-        "people_prep_task_complete" => "UPDATE people_preparation_tasks SET status=?,completion_reason=?,document_references=?::jsonb,completed_by=?,completed_at=?,version=version+1,updated_at=? WHERE id=? AND company_id=?",
-        "people_statutory_remittance" => "INSERT INTO hr_payroll_statutory_remittances(id,company_id,run_id,kind,amount_minor,liability_account_id,bank_account_id,bank_transaction_id,journal_id,bank_reference,recorded_by,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        "people_assign_level" => "UPDATE hr_engagements SET level_id=?,version=version+1,updated_at=? WHERE id=?",
+        "legal_portal_external_upload" => {
+            "INSERT INTO legal_external_uploads(id,share_id,object_key,checksum,name,media_type,bytes,created_by,created_at,attachment_link_id,attachment_source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "legal_portal_advance_upload" => {
+            "UPDATE legal_items SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?"
+        }
+        "legal_portal_upload_event" => {
+            "INSERT INTO legal_events(id,item_id,action,actor_id,note,version,created_at) SELECT ?,id,'portal.upload',?,?,version,? FROM legal_items WHERE id=?"
+        }
+        "finance_book_adjustment_create" => {
+            "INSERT INTO finance_book_adjustments(id,company_id,chart_id,primary_journal_id,source_version,content_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_book_adjustment_decide" => {
+            "UPDATE finance_book_adjustments SET status=?,version=?,reviewed_by=?,journal_id=?,updated_at=? WHERE id=?"
+        }
+        "finance_book_adjustment_reverse" => {
+            "UPDATE finance_book_adjustments SET status='reversed',version=version+1,reversal_journal_id=?,reason=?,updated_at=? WHERE id=?"
+        }
+        "finance_plan_edition_create" => {
+            "INSERT INTO finance_plan_editions(id,company_id,chart_id,kind,name,parent_id,edition,content_json,content_hash,prepared_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_plan_edition_review" => {
+            "UPDATE finance_plan_editions SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?"
+        }
+        "finance_report_snapshot" => {
+            "INSERT INTO finance_report_snapshots(id,company_id,definition_id,start_date,end_date,result_json,source_hash,created_by,created_at,export_content,export_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_reversal_journal" => {
+            "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,created_by,posted_by,posted_at,created_at,updated_at) SELECT ?,company_id,chart_id,?,?,?,currency,fx_rate_micros,?,id,?,'posted',?,?,?,?,? FROM finance_journals WHERE id=?"
+        }
+        "finance_reversal_lines" => {
+            "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) SELECT ?||'-'||ordinal,?,account_id,description,credit_minor,debit_minor,base_credit_minor,base_debit_minor,dimension_json,ordinal FROM finance_journal_lines WHERE journal_id=?"
+        }
+        "finance_journal_reverse" => {
+            "UPDATE finance_journals SET status='reversed',version=version+1,reversed_by=?,reversed_at=?,updated_at=? WHERE id=?"
+        }
+        "finance_tax_identity_upsert" => {
+            "INSERT INTO finance_tax_identities(id,company_id,party_id,legal_name,tax_id,address,branch_code,entity_kind,vat_registered,vat_registration_evidence,effective_from,effective_to,previous_identity_id,signer_name,signer_authority,rule_pack_version,evidence_ref,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_tax_identity_supersede" => {
+            "UPDATE finance_tax_identities SET status='superseded',version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_tax_identity_decide" => {
+            "UPDATE finance_tax_identities SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,signature_link_id=?,signature_sha256=?,signature_media_type=?,signature_data_uri=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_due_draft_schedule" => {
+            "INSERT INTO finance_due_drafts(id,company_id,holding_id,kind,source_id,run_on,source_version,input_json,input_hash,delegated_by,assignment_id,assignment_version,role,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_due_draft_decide" => {
+            "UPDATE finance_due_drafts SET status=?,version=version+1,next_attempt_at=0,last_code=NULL,last_message=NULL,updated_at=? WHERE id=?"
+        }
+        "finance_intercompany_pair_create" => {
+            "INSERT INTO finance_intercompany_document_pairs(id,holding_id,company_id,reference,source_company_id,source_journal_id,source_account_id,target_company_id,target_journal_id,target_account_id,currency,amount_minor,source_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_intercompany_claim" => {
+            "INSERT INTO finance_intercompany_pair_claims(pair_id,journal_id,account_id) VALUES(?,?,?)"
+        }
+        "finance_intercompany_pair_decide" => {
+            "UPDATE finance_intercompany_document_pairs SET status=?,reviewed_by=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_intercompany_claims_clear" => {
+            "DELETE FROM finance_intercompany_pair_claims WHERE pair_id=?"
+        }
+        "payroll_deduction_consumption" => {
+            "INSERT INTO hr_payroll_deduction_consumptions(id,company_id,repayment_id,source_version,run_id,item_id,journal_id,receivable_account_id,amount_minor,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "payroll_repayment_collect" => {
+            "UPDATE hr_payroll_advance_repayments SET status='collected',payroll_run_id=?,version=version+1 WHERE id=? AND company_id=? AND version=? AND status IN ('open','reserved')"
+        }
+        "payroll_advances_close" => {
+            "UPDATE hr_payroll_advances a SET status='closed',version=version+1,updated_at=? WHERE a.company_id=? AND a.status='approved' AND EXISTS(SELECT 1 FROM hr_payroll_deduction_consumptions c JOIN hr_payroll_advance_repayments r ON r.id=c.repayment_id WHERE c.run_id=? AND r.advance_id=a.id) AND NOT EXISTS(SELECT 1 FROM hr_payroll_advance_repayments r WHERE r.advance_id=a.id AND r.status!='collected')"
+        }
+        "payroll_final_pay_cancel_event" => {
+            "INSERT INTO hr_payroll_final_pay_events(id,preparation_id,task_id,run_id,company_id,action,actor_id,task_version,evidence_json,created_at) VALUES(?,?,?,?,?,'cancelled',?,?,?,?)"
+        }
+        "payroll_run_cancel" => {
+            "UPDATE hr_payroll_runs SET status='cancelled',version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?"
+        }
+        "payroll_final_pay_prep_cancel" => {
+            "UPDATE hr_payroll_final_pay_preparations SET status='cancelled',version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?"
+        }
+        "finance_sales_defaults_create" => {
+            "INSERT INTO finance_sales_defaults(id,company_id,chart_id,currency,receivable_account_id,revenue_account_id,tax_account_id,reason,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_sales_defaults_supersede" => {
+            "UPDATE finance_sales_defaults SET status='superseded',version=version+1,updated_at=? WHERE company_id=? AND currency=? AND status='approved'"
+        }
+        "finance_sales_defaults_decide" => {
+            "UPDATE finance_sales_defaults SET status=?,reviewed_by=?,review_reason=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "payroll_statutory_profile_insert" => {
+            "INSERT INTO hr_thai_payroll_profiles(id,company_id,engagement_id,tax_year,effective_from,effective_to,annual_deductions_minor,scheduled_pays,social_security_eligible,social_security_exemption_evidence,opening_through_date,opening_taxable_minor,opening_irregular_minor,opening_withheld_minor,prior_income_complete,evidence_ref,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "payroll_statutory_profile_decide" => {
+            "UPDATE hr_thai_payroll_profiles SET status=?,approved_by=CASE WHEN ?='approved' THEN ? ELSE approved_by END,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_accounting_profile_create" => {
+            "INSERT INTO finance_accounting_profiles(id,company_id,statutory_chart_id,standard,fiscal_start_month,effective_date,eligibility_evidence,policy_evidence,tax_basis,inventory_policy,depreciation_policy,prepared_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_accounting_profile_decide" => {
+            "UPDATE finance_accounting_profiles SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1 WHERE id=? AND company_id=?"
+        }
+        "hospitality_tax_doc_record" => {
+            "INSERT INTO hospitality_tax_documents(id,company_id,invoice_id,source_type,issuer,external_reference,issued_on,currency,total_minor,tax_minor,document_total_minor,document_tax_minor,state,version,recorded_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'recorded',1,?,?,?,?)"
+        }
+        "finance_pms_party" => {
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES(?,?,'customer',?,?,'THB','active',?,?) ON CONFLICT(id) DO NOTHING"
+        }
+        "finance_pms_payment" => {
+            "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,'receipt',?,?,'THB',?,0,'settled',?,?,?,?,?)"
+        }
+        "finance_journal_create" => {
+            "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,is_opening,status,created_by,posted_by,posted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_journal_line_create" => {
+            "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) VALUES(?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_invoice_line_version" => {
+            "INSERT INTO finance_invoice_line_versions(id,company_id,invoice_id,source_version,ordinal,description,quantity_millis,unit_price_minor,tax_bps,subtotal_minor,tax_minor,total_minor,currency,account_id,tax_account_id,source_snapshot_json,origin_kind,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_expansion_review_file" => {
+            "INSERT INTO finance_expansion_review_files(id,company_id,target_type,target_id,target_version,command_id,manifest_json,manifest_sha256,reviewed_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_commerce_base_carry" => {
+            "UPDATE finance_journal_lines SET base_debit_minor=?,base_credit_minor=? WHERE journal_id=? AND ordinal=? AND account_id=?"
+        }
+        "finance_payroll_remittance_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payroll_remittance',matched_id=?,version=version+1 WHERE id=? AND version=?"
+        }
+        "finance_pos_party" => {
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,phone,notification_email,address_json,created_at,updated_at) VALUES(?,?,'customer',?,?,?,'active',?,?,?::jsonb,?,?)"
+        }
+        "finance_payroll_other_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payroll_remittance',matched_id=?,version=version+1 WHERE id=? AND company_id=? AND version=?"
+        }
+        "finance_group_edition_prepare" => {
+            "INSERT INTO finance_group_report_editions(id,holding_id,company_id,parent_id,root_id,edition,start_date,end_date,currency,content_json,source_json,result_json,source_hash,export_content,export_sha256,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_group_edition_supersede" => {
+            "UPDATE finance_group_report_editions SET status='superseded',version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_group_edition_decide" => {
+            "UPDATE finance_group_report_editions SET status=?,reviewed_by=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_company_tool_set" => {
+            "INSERT INTO finance_company_tools(company_id,tool,enabled,version,changed_by,reason,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(company_id,tool) DO UPDATE SET enabled=excluded.enabled,version=excluded.version,changed_by=excluded.changed_by,reason=excluded.reason,updated_at=excluded.updated_at"
+        }
+        "finance_payroll_batch_bank_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payroll_payment',matched_id=?,version=version+1 WHERE id=? AND version=?"
+        }
+        "finance_due_draft_complete" => {
+            "UPDATE finance_due_drafts SET status='prepared',version=version+1,result_json=?,attempts=attempts+1,last_code=NULL,last_message=NULL,updated_at=? WHERE id=?"
+        }
+        "finance_due_draft_block" => {
+            "UPDATE finance_due_drafts SET status='blocked',version=version+1,attempts=attempts+1,last_code=?,last_message=?,next_attempt_at=?,updated_at=? WHERE id=? AND status IN ('scheduled','blocked')"
+        }
+        "finance_supplier_bill_draft_void" => {
+            "UPDATE finance_invoices SET status='voided',outstanding_minor=0,version=version+1,updated_at=? WHERE id=?"
+        }
+        "people_self_service_employee" => {
+            "INSERT INTO employees(id,person_id,company_id,branch_id,department_id,display_name,status,created_at) VALUES(?,?,?,?,?,?,'active',?)"
+        }
+        "people_issued_payslip" => {
+            "INSERT INTO hr_issued_payslips(id,company_id,run_id,run_revision,run_version,item_id,engagement_id,person_id,recipient_user_id,pay_date,currency,gross_minor,deductions_minor,net_minor,source_digest,snapshot_json,export_html,export_sha256,issued_by,command_id,issued_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "people_expense_payment_cancel" => {
+            "UPDATE expense_payment_drafts SET status='cancelled',version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=? AND status='draft' AND payment_id IS NULL"
+        }
+        "people_leave_evidence_manifest" => {
+            "INSERT INTO leave_evidence_manifests(id,request_id,company_id,approval_instance_id,decision_command_id,request_version,policy_version_id,reviewer_user_id,manifest_json,created_at) VALUES(?,?,?,?,?,?,?,?,?::jsonb,?)"
+        }
+        "people_prep_task_reschedule" => {
+            "UPDATE people_preparation_tasks SET due_date=?,assignee_id=?,responsibility=?,version=version+1,updated_at=? WHERE id=? AND company_id=?"
+        }
+        "people_prep_task_complete" => {
+            "UPDATE people_preparation_tasks SET status=?,completion_reason=?,document_references=?::jsonb,completed_by=?,completed_at=?,version=version+1,updated_at=? WHERE id=? AND company_id=?"
+        }
+        "people_statutory_remittance" => {
+            "INSERT INTO hr_payroll_statutory_remittances(id,company_id,run_id,kind,amount_minor,liability_account_id,bank_account_id,bank_transaction_id,journal_id,bank_reference,recorded_by,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "people_assign_level" => {
+            "UPDATE hr_engagements SET level_id=?,version=version+1,updated_at=? WHERE id=?"
+        }
         "workflow_command_assertion_clear" => "DELETE FROM command_assertions WHERE command_id=?",
-        "legal_backfill_document_attachment" => "UPDATE legal_documents SET attachment_link_id=?,attachment_source_id=? WHERE id=? AND attachment_source_id IS NULL",
-        "legal_backfill_external_attachment" => "UPDATE legal_external_uploads SET attachment_link_id=?,attachment_source_id=? WHERE id=? AND attachment_source_id IS NULL",
-        "beta_ai_usage_expire" => "UPDATE social_ai_usage SET state='failed' WHERE state='reserved' AND lease_until<?",
-        "beta_ai_draft_expire" => "UPDATE social_ai_drafts SET state='failed',result_json=NULL WHERE (state='pending' AND created_at<?) OR (state='ready' AND expires_at<?)",
-        "people_legacy_leave_employee" => "INSERT INTO employees(id,person_id,company_id,branch_id,department_id,display_name,status,created_at) VALUES(?,?,?,?,?,?,'active',?) ON CONFLICT DO NOTHING",
-        "people_legacy_leave_request" => "INSERT INTO leave_requests(id,number,employee_id,person_id,engagement_id,company_id,branch_id,department_id,start_date,days,handover_note,created_by,created_at,updated_at) VALUES(?,?,(SELECT id FROM employees WHERE person_id=? AND company_id=?),?,?,?,?,?,?,?,?,?,?,?)",
-        "people_beta_person" => "INSERT INTO hr_people(id,user_id,company_id,legal_name,email,country_code,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'TH',?,?,?) ON CONFLICT DO NOTHING",
-        "people_beta_employee" => "INSERT INTO employees(id,user_id,company_id,branch_id,department_id,display_name,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-        "people_beta_engagement" => "INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at,level_id) VALUES(?,?,?,?,?,'employee','salaried','active',to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'),'Team member','THB',?,?,?,?) ON CONFLICT DO NOTHING",
-        "people_org_relocation_engagement" => "UPDATE hr_engagements SET branch_id=?,department_id=?,updated_at=? WHERE company_id=? AND department_id=? AND status IN ('draft','onboarding','active','suspended')",
-        "people_org_relocation_employee" => "UPDATE employees SET branch_id=?,department_id=? WHERE company_id=? AND department_id=? AND status='active'",
-        "people_handoff_person" => "INSERT INTO hr_people(id,company_id,legal_name,email,phone,country_code,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        "people_handoff_engagement" => "INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,pay_group_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'employee','salaried','onboarding',?,?,?,?,?,?,?)",
-        "people_handoff_compensation" => "INSERT INTO hr_compensation_revisions(id,engagement_id,effective_from,pay_frequency,base_amount_minor,currency,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,'draft',?,?,?)",
-        "org_node_team" => "INSERT INTO messaging_teams(id,company_id,name,owner_id,organization_managed,created_at) VALUES(?,?,'Organization','organization',true,?) ON CONFLICT DO NOTHING",
-        "org_node_room_rename" => "UPDATE messaging_rooms SET name=? WHERE company_id=? AND organization_node_id=?",
-        "collaboration_backfill_messaging_attachment" => "UPDATE messaging_files SET attachment_set_id=?,attachment_link_id=?,attachment_source_id=? WHERE id=? AND attachment_source_id IS NULL",
+        "legal_backfill_document_attachment" => {
+            "UPDATE legal_documents SET attachment_link_id=?,attachment_source_id=? WHERE id=? AND attachment_source_id IS NULL"
+        }
+        "legal_backfill_external_attachment" => {
+            "UPDATE legal_external_uploads SET attachment_link_id=?,attachment_source_id=? WHERE id=? AND attachment_source_id IS NULL"
+        }
+        "beta_ai_usage_expire" => {
+            "UPDATE social_ai_usage SET state='failed' WHERE state='reserved' AND lease_until<?"
+        }
+        "beta_ai_draft_expire" => {
+            "UPDATE social_ai_drafts SET state='failed',result_json=NULL WHERE (state='pending' AND created_at<?) OR (state='ready' AND expires_at<?)"
+        }
+        "people_legacy_leave_employee" => {
+            "INSERT INTO employees(id,person_id,company_id,branch_id,department_id,display_name,status,created_at) VALUES(?,?,?,?,?,?,'active',?) ON CONFLICT DO NOTHING"
+        }
+        "people_legacy_leave_request" => {
+            "INSERT INTO leave_requests(id,number,employee_id,person_id,engagement_id,company_id,branch_id,department_id,start_date,days,handover_note,created_by,created_at,updated_at) VALUES(?,?,(SELECT id FROM employees WHERE person_id=? AND company_id=?),?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "people_beta_person" => {
+            "INSERT INTO hr_people(id,user_id,company_id,legal_name,email,country_code,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'TH',?,?,?) ON CONFLICT DO NOTHING"
+        }
+        "people_beta_employee" => {
+            "INSERT INTO employees(id,user_id,company_id,branch_id,department_id,display_name,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING"
+        }
+        "people_beta_engagement" => {
+            "INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at,level_id) VALUES(?,?,?,?,?,'employee','salaried','active',to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'),'Team member','THB',?,?,?,?) ON CONFLICT DO NOTHING"
+        }
+        "people_org_relocation_engagement" => {
+            "UPDATE hr_engagements SET branch_id=?,department_id=?,updated_at=? WHERE company_id=? AND department_id=? AND status IN ('draft','onboarding','active','suspended')"
+        }
+        "people_org_relocation_employee" => {
+            "UPDATE employees SET branch_id=?,department_id=? WHERE company_id=? AND department_id=? AND status='active'"
+        }
+        "people_handoff_person" => {
+            "INSERT INTO hr_people(id,company_id,legal_name,email,phone,country_code,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "people_handoff_engagement" => {
+            "INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,pay_group_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'employee','salaried','onboarding',?,?,?,?,?,?,?)"
+        }
+        "people_handoff_compensation" => {
+            "INSERT INTO hr_compensation_revisions(id,engagement_id,effective_from,pay_frequency,base_amount_minor,currency,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,'draft',?,?,?)"
+        }
+        "org_node_team" => {
+            "INSERT INTO messaging_teams(id,company_id,name,owner_id,organization_managed,created_at) VALUES(?,?,'Organization','organization',true,?) ON CONFLICT DO NOTHING"
+        }
+        "org_node_room_rename" => {
+            "UPDATE messaging_rooms SET name=? WHERE company_id=? AND organization_node_id=?"
+        }
+        "collaboration_backfill_messaging_attachment" => {
+            "UPDATE messaging_files SET attachment_set_id=?,attachment_link_id=?,attachment_source_id=? WHERE id=? AND attachment_source_id IS NULL"
+        }
         "legal_job_health_renew" => "UPDATE legal_runtime_health SET heartbeat_at=? WHERE task=?",
-        "legal_job_health_start" => "INSERT INTO legal_runtime_health(task,heartbeat_at) VALUES(?,?) ON CONFLICT(task) DO UPDATE SET heartbeat_at=excluded.heartbeat_at",
-        "legal_job_health_success" => "UPDATE legal_runtime_health SET heartbeat_at=?,last_success_at=?,failure_count=0,last_error=NULL WHERE task=?",
-        "legal_job_health_failure" => "UPDATE legal_runtime_health SET heartbeat_at=?,failure_count=failure_count+1,last_error=? WHERE task=?",
-        "finance_collection_prepare" => "INSERT INTO finance_collection_cases(id,company_id,invoice_id,invoice_version,as_of_date,stage,amount_minor,currency,message,source_hash,prepared_by,created_at,root_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_collection_supersede" => "UPDATE finance_collection_cases SET status='superseded',version=version+1 WHERE id=?",
-        "finance_collection_revise" => "INSERT INTO finance_collection_cases(id,company_id,invoice_id,invoice_version,as_of_date,stage,amount_minor,currency,message,source_hash,prepared_by,created_at,root_id,revision_number,parent_case_id,parent_version,revision_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_collection_delivery" => "INSERT INTO finance_collection_deliveries(case_id,company_id,adapter,delivered_by,payload_hash,delivered_at) VALUES(?,?,'test',?,?,?)",
-        "finance_collection_decide" => "UPDATE finance_collection_cases SET status=?,version=version+1,reviewed_by=CASE WHEN ?='approved' THEN ? ELSE reviewed_by END,review_reason=CASE WHEN ?='approved' THEN ? ELSE review_reason END,reviewed_at=CASE WHEN ?='approved' THEN ? ELSE reviewed_at END WHERE id=?",
-        "finance_calc_run_prepare" => "INSERT INTO finance_calculation_runs(id,company_id,holding_id,kind,policy_id,policy_version,period_id,currency,currency_scale,source_hash,input_json,result_json,explanation_json,status,version,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'prepared',1,?,?,?)",
-        "finance_calc_event_prepare" => "INSERT INTO finance_calculation_events VALUES(?,?,1,'prepare',?,'Prepared deterministic calculation',?,?)",
-        "finance_calc_event_decide" => "INSERT INTO finance_calculation_events VALUES(?,?,?,?,?,?,?,?)",
-        "finance_close_check" => "INSERT INTO finance_close_checks(id,company_id,period_id,check_key,source_version,status,count_value,detail_json,checked_at,checked_by) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(period_id,check_key,source_version) DO NOTHING",
-        "finance_group_entity" => "INSERT INTO finance_group_entities(id,holding_id,company_id,reporting_name,functional_currency,status,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'active',1,?,?,?)",
-        "finance_intercompany_transaction" => "INSERT INTO finance_intercompany_transactions(id,holding_id,source_company_id,target_company_id,reference,currency,amount_minor,source_journal_id,target_journal_id,status,version,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,'unmatched',1,?,?)",
-        "finance_intercompany_event" => "INSERT INTO finance_intercompany_events(id,transaction_id,holding_id,action,from_status,to_status,actor_id,version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_intercompany_status" => "UPDATE finance_intercompany_transactions SET status=?,version=version+1 WHERE id=? AND holding_id=?",
-        "finance_starter_chart" => "INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES(?,?,?,'THB','Company policy pending review',?,?,?)",
-        "finance_starter_account" => "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',?,?,?,?)",
-        "finance_starter_period" => "INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES(?,?,?,?,?,?)",
-        "finance_starter_dimension" => "INSERT INTO finance_dimension_definitions(id,company_id,code,name,required,created_by,created_at) VALUES(?,?,?,?,0,?,?)",
-        "finance_starter_dimension_value" => "INSERT INTO finance_dimension_values(id,company_id,dimension_id,code,name,created_at) VALUES(?,?,?,?,?,?)",
-        "people_draft_engagement" => "UPDATE hr_engagements SET position_id=?,branch_id=?,department_id=?,level_id=?,manager_person_id=?,job_title=?,version=version+1,updated_at=? WHERE company_id=? AND id=?",
-        "people_draft_employee" => "UPDATE employees SET branch_id=?,department_id=? WHERE company_id=? AND person_id=?",
-        "people_draft_history" => "INSERT INTO staff_organization_history(id,company_id,engagement_id,before_json,after_json,actor_id,reason,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        "finance_statement_package_insert" => "INSERT INTO finance_statement_packages(id,company_id,chart_id,profile_id,profile_version,start_date,end_date,comparative_start_date,comparative_end_date,previous_package_id,edition,source_revision,source_fingerprint,presentation_json,notes_json,snapshot_json,reason,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_statement_event_prepared" => "INSERT INTO finance_statement_events VALUES(?,?,?,'prepared',?,1,?,?,?)",
-        "finance_statement_package_decision" => "UPDATE finance_statement_packages SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,export_html=?,export_sha256=?,version=version+1,updated_at=? WHERE id=?",
-        "finance_statement_event_decision" => "INSERT INTO finance_statement_events VALUES(?,?,?,?,?,?,?,?,?)",
-        "finance_year_closing_insert" => "INSERT INTO finance_year_closings(id,company_id,chart_id,profile_id,profile_version,start_date,end_date,period_id,retained_earnings_account_id,source_revision,source_fingerprint,snapshot_json,profit_minor,reason,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_year_closing_decision" => "UPDATE finance_year_closings SET status=?,journal_id=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?",
-        "inbox_event_insert" => "INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING",
-        "inbox_delivery_insert" => "INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING",
-        "inbox_delivery_state" => "UPDATE inbox_deliveries SET read_at=?,archived_at=? WHERE id=? AND company_id=? AND user_id=?",
-        "inbox_staff_notification_read" => "UPDATE staff_notifications SET read_at=? WHERE id=? AND company_id=? AND user_id=?",
-        "inbox_notice_insert" => "INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?)",
-        "inbox_notice_target_insert" => "INSERT INTO inbox_notice_targets(notice_id,company_id,user_id) VALUES(?,?,?)",
-        "inbox_notice_target_complete" => "UPDATE inbox_notice_targets SET delivered_at=? WHERE notice_id=? AND user_id=? AND delivered_at IS NULL",
-        "finance_accrual_schedule_insert" => "INSERT INTO finance_accrual_schedules(id,company_id,description,debit_account_id,credit_account_id,currency,total_minor,start_date,end_date,next_run_date,frequency,status,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'draft',1,?,?,?)",
-        "finance_accrual_event_created" => "INSERT INTO finance_accrual_schedule_events(id,schedule_id,company_id,action,actor_id,schedule_version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,1,?,?,?)",
-        "finance_accrual_schedule_decision" => "UPDATE finance_accrual_schedules SET status=?,approved_by=CASE WHEN ?='active' THEN ? ELSE approved_by END,version=version+1,updated_at=? WHERE id=?",
-        "finance_accrual_event_decision" => "INSERT INTO finance_accrual_schedule_events(id,schedule_id,company_id,action,actor_id,schedule_version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        "finance_accrual_journal_insert" => "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'draft',?,?,?)",
-        "finance_accrual_journal_lines_insert" => "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) VALUES(?,?,?,?,?,?,?,?,?,0),(?,?,?,?,?,?,?,?,?,1)",
-        "finance_accrual_run_insert" => "INSERT INTO finance_accrual_schedule_runs(id,schedule_id,company_id,period_start,period_end,amount_minor,currency,journal_id,schedule_version,source_hash,status,version,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?, 'prepared',1,?,?,?)",
-        "finance_accrual_event_run" => "INSERT INTO finance_accrual_schedule_events(id,schedule_id,run_id,company_id,action,actor_id,schedule_version,run_version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "finance_accrual_journal_post" => "UPDATE finance_journals SET status='posted',version=version+1,posted_by=?,posted_at=?,updated_at=? WHERE id=? AND status='draft'",
-        "finance_accrual_run_post" => "UPDATE finance_accrual_schedule_runs SET status='posted',posted_by=?,version=version+1,updated_at=? WHERE id=?",
-        "finance_accrual_schedule_post" => "UPDATE finance_accrual_schedules SET next_run_date=?,status=CASE WHEN ? THEN 'completed' ELSE status END,version=version+1,updated_at=? WHERE id=? AND status='active' AND version=?",
-        "pms_finance_party" => "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES(?,?,'customer',?,?,?,'active',?,?) ON CONFLICT(id) DO NOTHING",
-        "pms_finance_invoice" => "INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,tax_account_id,source_type,source_id,status,journal_id,created_by,approved_by,posted_at,created_at,updated_at) VALUES(?,?,?,'receivable',?,?,?,?,?,?,?,?,?,?,?,'pms',?,?,?,?,?,?,?,?)",
-        "pms_finance_payment" => "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,bank_account,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,'settled',?,?,?,?,?)",
-        "pms_finance_allocation_delete" => "DELETE FROM finance_allocations WHERE invoice_id=? AND company_id=?",
-        "pms_finance_invoice_update" => "UPDATE finance_invoices SET outstanding_minor=?,base_outstanding_minor=?,status=CASE WHEN ?=0 THEN 'paid' WHEN ?<total_minor THEN 'partially_paid' ELSE 'posted' END,version=version+1,updated_at=? WHERE id=? AND company_id=?",
-        "pms_finance_allocation_insert" => "INSERT INTO finance_allocations(id,company_id,payment_id,invoice_id,amount_minor,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
-        "pms_finance_bank_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payment',matched_id=?,version=version+1 WHERE id=? AND match_status IN ('unmatched','proposed')",
-        "books_opening_journal" => "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,is_opening,created_by,posted_by,posted_at,created_at,updated_at) SELECT ?,company_id,id,?,?,?,base_currency,1000000,'book_opening',?,'Reviewed secondary book opening','posted',1,?,?,?,?,? FROM finance_charts WHERE id=?",
-        "books_opening_journal_lines" => "INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) SELECT ?,?,secondary_account_id,?,?,?,?,?,? FROM finance_book_account_mappings WHERE rule_id=? AND primary_account_id=?",
-        "books_rule_decision" => "UPDATE finance_book_rules SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?",
-        "books_dimension_definition" => "INSERT INTO finance_dimension_definitions(id,company_id,code,name,required,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
-        "books_dimension_value" => "INSERT INTO finance_dimension_values(id,dimension_id,company_id,code,name,created_at) VALUES(?,?,?,?,?,?)",
-        "books_rule_prepare" => "INSERT INTO finance_book_rules(id,company_id,primary_chart_id,secondary_chart_id,effective_date,prepared_by,reason,opening_json,opening_hash,opening_period_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        "books_account_mapping" => "INSERT INTO finance_book_account_mappings(rule_id,primary_account_id,secondary_account_id) VALUES(?,?,?)",
-        "wh_withholding_consumed" => "UPDATE finance_withholding_assessments SET status='consumed',consumed_at=?,version=version+1,updated_at=? WHERE id=?",
-        "wh_assessment_reversed" => "UPDATE finance_withholding_assessments SET status='reversed',reversal_journal_id=?,version=version+1,updated_at=? WHERE id=?",
-        "wh_thai_document_cancel" => "INSERT INTO finance_thai_document_events(id,document_id,company_id,action,reason,actor_id,command_id,created_at) VALUES(?,?,?,'cancelled',?,?,?,?) ON CONFLICT(document_id,action) DO NOTHING",
-        "wh_assessment_insert" => "INSERT INTO finance_withholding_assessments(id,company_id,payment_id,payment_version,payer_identity_id,payer_identity_version,payee_identity_id,payee_identity_version,liability_account_id,liability_account_version,payment_date,form_kind,gross_minor,income_minor,tax_minor,source_fingerprint,source_snapshot_json,rule_pack_version,rule_pack_digest,classification_evidence,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "wh_income_line_insert" => "INSERT INTO finance_withholding_income_lines(id,assessment_id,company_id,invoice_id,invoice_version,invoice_line_revision,source_line_id,description,category,contract_ref,contract_total_minor,allocated_gross_minor,prior_paid_gross_minor,original_income_minor,income_minor,prior_withheld_minor,rate_bps,tax_minor,source_snapshot_json,ordinal,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "wh_payment_withholding" => "UPDATE finance_payments SET withholding_assessment_id=?,withheld_minor=?,version=version+1,updated_at=? WHERE id=?",
-        "wh_assessment_decision" => "UPDATE finance_withholding_assessments SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?",
-        "thai_doc_sequence_seed" => "INSERT INTO finance_thai_document_sequences(company_id,document_kind,fiscal_year,last_number) VALUES(?,?,?,0) ON CONFLICT DO NOTHING",
-        "thai_doc_sequence_bump" => "UPDATE finance_thai_document_sequences SET last_number=last_number+1 WHERE company_id=? AND document_kind=? AND fiscal_year=? AND last_number=?",
-        "thai_doc_issue" => "INSERT INTO finance_issued_thai_documents(id,company_id,document_kind,document_number,issue_date,payment_id,invoice_id,assessment_id,previous_document_id,edition,payer_identity_id,payee_identity_id,source_fingerprint,snapshot_json,export_html,export_sha256,reason,issued_by,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "thai_doc_event_issued" => "INSERT INTO finance_thai_document_events(id,document_id,company_id,action,reason,actor_id,command_id,created_at) VALUES(?,?,?,'issued',?,?,?,?)",
-        "thai_doc_change_insert" => "INSERT INTO finance_thai_document_changes(id,company_id,document_id,corrected_payer_identity_id,corrected_payee_identity_id,issue_date,reason,source_fingerprint,source_snapshot_json,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        "thai_doc_event_supersede" => "INSERT INTO finance_thai_document_events(id,document_id,company_id,action,replacement_document_id,reason,actor_id,command_id,created_at) VALUES(?,?,?,'superseded',?,?,?,?,?)",
-        "thai_doc_change_decision" => "UPDATE finance_thai_document_changes SET status=?,replacement_document_id=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?",
-        "billing_correction_insert" => "INSERT INTO finance_billing_corrections(id,company_id,billing_run_id,invoice_id,number,entry_date,period_id,input_json,result_json,source_hash,source_json,subtotal_minor,tax_minor,total_minor,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "billing_correction_reject" => "UPDATE finance_billing_corrections SET status='rejected',version=?,reviewed_by=?,review_reason=?,updated_at=? WHERE id=?",
-        "billing_recognition_reverse" => "UPDATE finance_recognition_runs SET status='reversed',version=version+1,reversal_journal_id=?,reason=?,updated_at=? WHERE id=? AND version=? AND status='posted'",
-        "billing_invoice_paid" => "UPDATE finance_invoices SET outstanding_minor=0,base_outstanding_minor=0,status='paid',version=version+1,updated_at=? WHERE id=?",
-        "billing_correction_post" => "UPDATE finance_billing_corrections SET status='posted',version=?,reviewed_by=?,review_reason=?,credit_journal_id=?,replacement_bill_id=?,credited_minor=?,refund_minor=?,updated_at=? WHERE id=?",
-        "billing_refund_obligation" => "INSERT INTO finance_refund_obligations(id,company_id,billing_correction_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,base_amount_minor,base_outstanding_minor,source_credit_journal_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'outgoing',?,?,?,?,?,?,?,?,?,?,?)",
-        "billing_invoice_created_by" => "UPDATE finance_invoices SET created_by=? WHERE id=? AND company_id=? AND status='draft' AND version=1",
-        "billing_run_approve" => "UPDATE finance_business_billing_runs SET no_charge_status='approved',reviewed_by=?,review_reason=?,version=version+1 WHERE id=? AND company_id=? AND no_charge_status='draft'",
-        "asset_event_insert" => "INSERT INTO finance_asset_events(id,asset_id,company_id,event_type,asset_version,command_id,payload_json,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        "asset_insert" => "INSERT INTO finance_assets(id,company_id,asset_number,name,account_id,depreciation_account_id,depreciation_expense_account_id,currency,cost_minor,residual_minor,useful_life_months,in_service_date,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'draft',?,?,?)",
-        "asset_update" => "UPDATE finance_assets SET asset_number=?,name=?,account_id=?,depreciation_account_id=?,depreciation_expense_account_id=?,currency=?,cost_minor=?,residual_minor=?,useful_life_months=?,in_service_date=?,version=?,updated_at=? WHERE id=?",
-        "asset_retire" => "UPDATE finance_assets SET status='retired',version=?,updated_at=? WHERE id=?",
-        "asset_activate" => "UPDATE finance_assets SET status='in_service',activation_journal_id=?,activated_by=?,version=?,updated_at=? WHERE id=?",
-        "asset_depreciation_insert" => "INSERT INTO finance_asset_depreciations(id,asset_id,company_id,depreciation_month,ordinal,period_id,entry_date,amount_minor,journal_id,asset_version,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        "asset_depreciation_update" => "UPDATE finance_assets SET accumulated_depreciation_minor=?,version=?,updated_at=? WHERE id=?",
-        "asset_disposal_insert" => "INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,proceeds_account_id,gain_account_id,loss_account_id,evidence_ref,created_by,created_at,updated_at,policy_source_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "asset_disposal_retire" => "UPDATE finance_assets SET status='retired',version=version+1,updated_at=? WHERE id=?",
-        "asset_disposal_decision" => "UPDATE finance_asset_disposals SET status=?,journal_id=?,decided_by=?,version=?,updated_at=? WHERE id=?",
-        "instrument_edition_insert" => "INSERT INTO finance_instrument_editions(id,company_id,root_id,parent_id,kind,number,name,chart_id,edition,content_json,schedule_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "instrument_edition_supersede" => "UPDATE finance_instrument_editions SET status='superseded',version=version+1,updated_at=? WHERE id=?",
-        "instrument_bank_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='journal',matched_id=?,version=version+1 WHERE id=?",
-        "instrument_edition_decision" => "UPDATE finance_instrument_editions SET status=?,reviewed_by=?,activation_journal_id=?,version=version+1,updated_at=? WHERE id=?",
-        "instrument_run_insert" => "INSERT INTO finance_instrument_runs(id,company_id,instrument_id,kind,ordinal,input_json,result_json,source_hash,bank_transaction_id,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "instrument_bank_match2" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='journal',matched_id=?,version=version+1 WHERE id=?",
-        "instrument_edition_agree" => "UPDATE finance_instrument_editions SET status=?,version=version+1,updated_at=? WHERE id=?",
-        "instrument_run_decision" => "UPDATE finance_instrument_runs SET status=?,reviewed_by=?,journal_id=?,version=version+1,updated_at=? WHERE id=?",
-        "instrument_bank_unmatch" => "UPDATE finance_bank_transactions SET match_status='unmatched',matched_type=NULL,matched_id=NULL,version=version+1 WHERE id=?",
-        "instrument_run_reverse" => "UPDATE finance_instrument_runs SET status='reversed',reversal_journal_id=?,version=version+1,updated_at=? WHERE id=?",
-        "instrument_edition_activate" => "UPDATE finance_instrument_editions SET status='active',version=version+1,updated_at=? WHERE id=?",
-        "refund_obligation_approve" => "UPDATE finance_refund_obligations SET status='approved',beneficiary_name=?,beneficiary_account=?,approval_reason=?,approved_by=?,approved_at=?,version=version+1,updated_at=? WHERE id=?",
-        "refund_instruction_insert" => "INSERT INTO finance_refund_instructions(id,obligation_id,company_id,amount_minor,planned_date,bank_account,cash_account_id,fx_gain_account_id,fx_loss_account_id,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        "refund_obligation_bump" => "UPDATE finance_refund_obligations SET version=version+1,updated_at=? WHERE id=?",
-        "refund_instruction_export" => "UPDATE finance_refund_instructions SET status='exported',export_hash=?,export_command_id=?,exported_at=?,version=version+1,updated_at=? WHERE id=?",
-        "refund_instruction_resolve" => "UPDATE finance_refund_instructions SET status=?,evidence=?,resolved_by=?,version=version+1,updated_at=? WHERE id=?",
-        "refund_obligation_bump2" => "UPDATE finance_refund_obligations SET version=version+1,updated_at=? WHERE id=?",
-        "refund_payment_insert" => "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,bank_account,status,journal_id,fx_rate_micros,base_amount_minor,fx_journal_id,created_by,approved_by,released_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,'settled',?,?,?,?,?,?,?,?,?)",
-        "refund_bank_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payment',matched_id=?,version=version+1 WHERE id=?",
-        "refund_instruction_confirm" => "UPDATE finance_refund_instructions SET status='confirmed',bank_reference=?,evidence=?,payment_id=?,bank_transaction_id=?,resolved_by=?,base_carrying_minor=?,cash_base_minor=?,fx_journal_id=?,version=version+1,updated_at=? WHERE id=?",
-        "refund_obligation_settle" => "UPDATE finance_refund_obligations SET outstanding_minor=outstanding_minor-?,base_outstanding_minor=COALESCE(base_outstanding_minor,?)-?,status=CASE WHEN outstanding_minor=? THEN 'settled' ELSE 'approved' END,version=version+1,updated_at=? WHERE id=?",
-        "wh_package_insert" => "INSERT INTO finance_withholding_packages(id,company_id,month,form_kind,previous_package_id,edition,tax_minor,monthly_tax_minor,chart_id,source_fingerprint,snapshot_json,export_csv,export_sha256,prepared_by,reason,command_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "wh_package_decision" => "UPDATE finance_withholding_packages SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?",
-        "wh_remittance_insert" => "INSERT INTO finance_withholding_remittances(id,company_id,package_id,amount_minor,liability_accounts_json,bank_account_id,bank_transaction_id,journal_id,filing_channel,filing_evidence,bank_reference,recorded_by,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "wh_remittance_item_insert" => "INSERT INTO finance_withholding_remittance_items(remittance_id,assessment_id,company_id,tax_minor) VALUES(?,?,?,?)",
-        "wh_bank_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='withholding_remittance',matched_id=?,version=version+1 WHERE id=?",
-        "wh_package_settle" => "UPDATE finance_withholding_packages SET status='settled',version=version+1,updated_at=? WHERE id=?",
-        "wh_remittance_reverse" => "UPDATE finance_withholding_remittances SET status='reversed',reversal_bank_transaction_id=?,reversal_journal_id=?,reversal_evidence=?,reversed_by=?,reversed_at=?,version=version+1 WHERE id=?",
-        "wh_package_reverse" => "UPDATE finance_withholding_packages SET status='reversed',version=version+1,updated_at=? WHERE id=?",
-        "wh_bank_match2" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='withholding_remittance_reversal',matched_id=?,version=version+1 WHERE id=?",
-        "bank_csv_mapping_insert" => "INSERT INTO finance_bank_csv_mappings(id,company_id,name,columns_json,created_by,created_at) VALUES(?,?,?,?,?,?)",
-        "bank_import_file_insert" => "INSERT INTO finance_bank_import_files(id,company_id,bank_account_id,mapping_id,file_hash,statement_id,created_at) VALUES(?,?,?,?,?,?,?)",
-        "bank_match_group_insert" => "INSERT INTO finance_bank_match_groups(id,company_id,currency,status,source_hash,explanation_json,proposed_by,created_at,updated_at) VALUES(?,?,?,'proposed',?,?,?,?,?)",
-        "bank_match_allocation_insert" => "INSERT INTO finance_bank_match_allocations(id,group_id,bank_transaction_id,target_type,target_id,amount_minor,created_at) VALUES(?,?,?,'journal_line',?,?,?)",
-        "bank_txn_match" => "UPDATE finance_bank_transactions SET match_status='matched',matched_type='group',matched_id=?,version=version+1 WHERE id=?",
-        "bank_match_target_insert" => "INSERT INTO finance_bank_match_targets(journal_line_id,group_id) VALUES(?,?)",
-        "bank_txn_unmatch" => "UPDATE finance_bank_transactions SET match_status='unmatched',matched_type=NULL,matched_id=NULL,version=version+1 WHERE id=?",
+        "legal_job_health_start" => {
+            "INSERT INTO legal_runtime_health(task,heartbeat_at) VALUES(?,?) ON CONFLICT(task) DO UPDATE SET heartbeat_at=excluded.heartbeat_at"
+        }
+        "legal_job_health_success" => {
+            "UPDATE legal_runtime_health SET heartbeat_at=?,last_success_at=?,failure_count=0,last_error=NULL WHERE task=?"
+        }
+        "legal_job_health_failure" => {
+            "UPDATE legal_runtime_health SET heartbeat_at=?,failure_count=failure_count+1,last_error=? WHERE task=?"
+        }
+        "finance_collection_prepare" => {
+            "INSERT INTO finance_collection_cases(id,company_id,invoice_id,invoice_version,as_of_date,stage,amount_minor,currency,message,source_hash,prepared_by,created_at,root_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_collection_supersede" => {
+            "UPDATE finance_collection_cases SET status='superseded',version=version+1 WHERE id=?"
+        }
+        "finance_collection_revise" => {
+            "INSERT INTO finance_collection_cases(id,company_id,invoice_id,invoice_version,as_of_date,stage,amount_minor,currency,message,source_hash,prepared_by,created_at,root_id,revision_number,parent_case_id,parent_version,revision_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_collection_delivery" => {
+            "INSERT INTO finance_collection_deliveries(case_id,company_id,adapter,delivered_by,payload_hash,delivered_at) VALUES(?,?,'test',?,?,?)"
+        }
+        "finance_collection_decide" => {
+            "UPDATE finance_collection_cases SET status=?,version=version+1,reviewed_by=CASE WHEN ?='approved' THEN ? ELSE reviewed_by END,review_reason=CASE WHEN ?='approved' THEN ? ELSE review_reason END,reviewed_at=CASE WHEN ?='approved' THEN ? ELSE reviewed_at END WHERE id=?"
+        }
+        "finance_calc_run_prepare" => {
+            "INSERT INTO finance_calculation_runs(id,company_id,holding_id,kind,policy_id,policy_version,period_id,currency,currency_scale,source_hash,input_json,result_json,explanation_json,status,version,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'prepared',1,?,?,?)"
+        }
+        "finance_calc_event_prepare" => {
+            "INSERT INTO finance_calculation_events VALUES(?,?,1,'prepare',?,'Prepared deterministic calculation',?,?)"
+        }
+        "finance_calc_event_decide" => {
+            "INSERT INTO finance_calculation_events VALUES(?,?,?,?,?,?,?,?)"
+        }
+        "finance_close_check" => {
+            "INSERT INTO finance_close_checks(id,company_id,period_id,check_key,source_version,status,count_value,detail_json,checked_at,checked_by) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(period_id,check_key,source_version) DO NOTHING"
+        }
+        "finance_group_entity" => {
+            "INSERT INTO finance_group_entities(id,holding_id,company_id,reporting_name,functional_currency,status,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'active',1,?,?,?)"
+        }
+        "finance_intercompany_transaction" => {
+            "INSERT INTO finance_intercompany_transactions(id,holding_id,source_company_id,target_company_id,reference,currency,amount_minor,source_journal_id,target_journal_id,status,version,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,'unmatched',1,?,?)"
+        }
+        "finance_intercompany_event" => {
+            "INSERT INTO finance_intercompany_events(id,transaction_id,holding_id,action,from_status,to_status,actor_id,version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_intercompany_status" => {
+            "UPDATE finance_intercompany_transactions SET status=?,version=version+1 WHERE id=? AND holding_id=?"
+        }
+        "finance_starter_chart" => {
+            "INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES(?,?,?,'THB','Company policy pending review',?,?,?)"
+        }
+        "finance_starter_account" => {
+            "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,'THB',?,?,?,?)"
+        }
+        "finance_starter_period" => {
+            "INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES(?,?,?,?,?,?)"
+        }
+        "finance_starter_dimension" => {
+            "INSERT INTO finance_dimension_definitions(id,company_id,code,name,required,created_by,created_at) VALUES(?,?,?,?,0,?,?)"
+        }
+        "finance_starter_dimension_value" => {
+            "INSERT INTO finance_dimension_values(id,company_id,dimension_id,code,name,created_at) VALUES(?,?,?,?,?,?)"
+        }
+        "people_draft_engagement" => {
+            "UPDATE hr_engagements SET position_id=?,branch_id=?,department_id=?,level_id=?,manager_person_id=?,job_title=?,version=version+1,updated_at=? WHERE company_id=? AND id=?"
+        }
+        "people_draft_employee" => {
+            "UPDATE employees SET branch_id=?,department_id=? WHERE company_id=? AND person_id=?"
+        }
+        "people_draft_history" => {
+            "INSERT INTO staff_organization_history(id,company_id,engagement_id,before_json,after_json,actor_id,reason,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_statement_package_insert" => {
+            "INSERT INTO finance_statement_packages(id,company_id,chart_id,profile_id,profile_version,start_date,end_date,comparative_start_date,comparative_end_date,previous_package_id,edition,source_revision,source_fingerprint,presentation_json,notes_json,snapshot_json,reason,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_statement_event_prepared" => {
+            "INSERT INTO finance_statement_events VALUES(?,?,?,'prepared',?,1,?,?,?)"
+        }
+        "finance_statement_package_decision" => {
+            "UPDATE finance_statement_packages SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,export_html=?,export_sha256=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_statement_event_decision" => {
+            "INSERT INTO finance_statement_events VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_year_closing_insert" => {
+            "INSERT INTO finance_year_closings(id,company_id,chart_id,profile_id,profile_version,start_date,end_date,period_id,retained_earnings_account_id,source_revision,source_fingerprint,snapshot_json,profit_minor,reason,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_year_closing_decision" => {
+            "UPDATE finance_year_closings SET status=?,journal_id=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "inbox_event_insert" => {
+            "INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING"
+        }
+        "inbox_delivery_insert" => {
+            "INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING"
+        }
+        "inbox_delivery_state" => {
+            "UPDATE inbox_deliveries SET read_at=?,archived_at=? WHERE id=? AND company_id=? AND user_id=?"
+        }
+        "inbox_staff_notification_read" => {
+            "UPDATE staff_notifications SET read_at=? WHERE id=? AND company_id=? AND user_id=?"
+        }
+        "inbox_notice_insert" => {
+            "INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?)"
+        }
+        "inbox_notice_target_insert" => {
+            "INSERT INTO inbox_notice_targets(notice_id,company_id,user_id) VALUES(?,?,?)"
+        }
+        "inbox_notice_target_complete" => {
+            "UPDATE inbox_notice_targets SET delivered_at=? WHERE notice_id=? AND user_id=? AND delivered_at IS NULL"
+        }
+        "finance_accrual_schedule_insert" => {
+            "INSERT INTO finance_accrual_schedules(id,company_id,description,debit_account_id,credit_account_id,currency,total_minor,start_date,end_date,next_run_date,frequency,status,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'draft',1,?,?,?)"
+        }
+        "finance_accrual_event_created" => {
+            "INSERT INTO finance_accrual_schedule_events(id,schedule_id,company_id,action,actor_id,schedule_version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,1,?,?,?)"
+        }
+        "finance_accrual_schedule_decision" => {
+            "UPDATE finance_accrual_schedules SET status=?,approved_by=CASE WHEN ?='active' THEN ? ELSE approved_by END,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_accrual_event_decision" => {
+            "INSERT INTO finance_accrual_schedule_events(id,schedule_id,company_id,action,actor_id,schedule_version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_accrual_journal_insert" => {
+            "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'draft',?,?,?)"
+        }
+        "finance_accrual_journal_lines_insert" => {
+            "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) VALUES(?,?,?,?,?,?,?,?,?,0),(?,?,?,?,?,?,?,?,?,1)"
+        }
+        "finance_accrual_run_insert" => {
+            "INSERT INTO finance_accrual_schedule_runs(id,schedule_id,company_id,period_start,period_end,amount_minor,currency,journal_id,schedule_version,source_hash,status,version,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?, 'prepared',1,?,?,?)"
+        }
+        "finance_accrual_event_run" => {
+            "INSERT INTO finance_accrual_schedule_events(id,schedule_id,run_id,company_id,action,actor_id,schedule_version,run_version,reason,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "finance_accrual_journal_post" => {
+            "UPDATE finance_journals SET status='posted',version=version+1,posted_by=?,posted_at=?,updated_at=? WHERE id=? AND status='draft'"
+        }
+        "finance_accrual_run_post" => {
+            "UPDATE finance_accrual_schedule_runs SET status='posted',posted_by=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "finance_accrual_schedule_post" => {
+            "UPDATE finance_accrual_schedules SET next_run_date=?,status=CASE WHEN ? THEN 'completed' ELSE status END,version=version+1,updated_at=? WHERE id=? AND status='active' AND version=?"
+        }
+        "pms_finance_party" => {
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES(?,?,'customer',?,?,?,'active',?,?) ON CONFLICT(id) DO NOTHING"
+        }
+        "pms_finance_invoice" => {
+            "INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,tax_account_id,source_type,source_id,status,journal_id,created_by,approved_by,posted_at,created_at,updated_at) VALUES(?,?,?,'receivable',?,?,?,?,?,?,?,?,?,?,?,'pms',?,?,?,?,?,?,?,?)"
+        }
+        "pms_finance_payment" => {
+            "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,bank_account,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,'settled',?,?,?,?,?)"
+        }
+        "pms_finance_allocation_delete" => {
+            "DELETE FROM finance_allocations WHERE invoice_id=? AND company_id=?"
+        }
+        "pms_finance_invoice_update" => {
+            "UPDATE finance_invoices SET outstanding_minor=?,base_outstanding_minor=?,status=CASE WHEN ?=0 THEN 'paid' WHEN ?<total_minor THEN 'partially_paid' ELSE 'posted' END,version=version+1,updated_at=? WHERE id=? AND company_id=?"
+        }
+        "pms_finance_allocation_insert" => {
+            "INSERT INTO finance_allocations(id,company_id,payment_id,invoice_id,amount_minor,created_by,created_at) VALUES(?,?,?,?,?,?,?)"
+        }
+        "pms_finance_bank_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payment',matched_id=?,version=version+1 WHERE id=? AND match_status IN ('unmatched','proposed')"
+        }
+        "books_opening_journal" => {
+            "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,is_opening,created_by,posted_by,posted_at,created_at,updated_at) SELECT ?,company_id,id,?,?,?,base_currency,1000000,'book_opening',?,'Reviewed secondary book opening','posted',1,?,?,?,?,? FROM finance_charts WHERE id=?"
+        }
+        "books_opening_journal_lines" => {
+            "INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) SELECT ?,?,secondary_account_id,?,?,?,?,?,? FROM finance_book_account_mappings WHERE rule_id=? AND primary_account_id=?"
+        }
+        "books_rule_decision" => {
+            "UPDATE finance_book_rules SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?"
+        }
+        "books_dimension_definition" => {
+            "INSERT INTO finance_dimension_definitions(id,company_id,code,name,required,created_by,created_at) VALUES(?,?,?,?,?,?,?)"
+        }
+        "books_dimension_value" => {
+            "INSERT INTO finance_dimension_values(id,dimension_id,company_id,code,name,created_at) VALUES(?,?,?,?,?,?)"
+        }
+        "books_rule_prepare" => {
+            "INSERT INTO finance_book_rules(id,company_id,primary_chart_id,secondary_chart_id,effective_date,prepared_by,reason,opening_json,opening_hash,opening_period_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "books_account_mapping" => {
+            "INSERT INTO finance_book_account_mappings(rule_id,primary_account_id,secondary_account_id) VALUES(?,?,?)"
+        }
+        "wh_withholding_consumed" => {
+            "UPDATE finance_withholding_assessments SET status='consumed',consumed_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_assessment_reversed" => {
+            "UPDATE finance_withholding_assessments SET status='reversed',reversal_journal_id=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_thai_document_cancel" => {
+            "INSERT INTO finance_thai_document_events(id,document_id,company_id,action,reason,actor_id,command_id,created_at) VALUES(?,?,?,'cancelled',?,?,?,?) ON CONFLICT(document_id,action) DO NOTHING"
+        }
+        "wh_assessment_insert" => {
+            "INSERT INTO finance_withholding_assessments(id,company_id,payment_id,payment_version,payer_identity_id,payer_identity_version,payee_identity_id,payee_identity_version,liability_account_id,liability_account_version,payment_date,form_kind,gross_minor,income_minor,tax_minor,source_fingerprint,source_snapshot_json,rule_pack_version,rule_pack_digest,classification_evidence,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "wh_income_line_insert" => {
+            "INSERT INTO finance_withholding_income_lines(id,assessment_id,company_id,invoice_id,invoice_version,invoice_line_revision,source_line_id,description,category,contract_ref,contract_total_minor,allocated_gross_minor,prior_paid_gross_minor,original_income_minor,income_minor,prior_withheld_minor,rate_bps,tax_minor,source_snapshot_json,ordinal,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "wh_payment_withholding" => {
+            "UPDATE finance_payments SET withholding_assessment_id=?,withheld_minor=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_assessment_decision" => {
+            "UPDATE finance_withholding_assessments SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "thai_doc_sequence_seed" => {
+            "INSERT INTO finance_thai_document_sequences(company_id,document_kind,fiscal_year,last_number) VALUES(?,?,?,0) ON CONFLICT DO NOTHING"
+        }
+        "thai_doc_sequence_bump" => {
+            "UPDATE finance_thai_document_sequences SET last_number=last_number+1 WHERE company_id=? AND document_kind=? AND fiscal_year=? AND last_number=?"
+        }
+        "thai_doc_issue" => {
+            "INSERT INTO finance_issued_thai_documents(id,company_id,document_kind,document_number,issue_date,payment_id,invoice_id,assessment_id,previous_document_id,edition,payer_identity_id,payee_identity_id,source_fingerprint,snapshot_json,export_html,export_sha256,reason,issued_by,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "thai_doc_event_issued" => {
+            "INSERT INTO finance_thai_document_events(id,document_id,company_id,action,reason,actor_id,command_id,created_at) VALUES(?,?,?,'issued',?,?,?,?)"
+        }
+        "thai_doc_change_insert" => {
+            "INSERT INTO finance_thai_document_changes(id,company_id,document_id,corrected_payer_identity_id,corrected_payee_identity_id,issue_date,reason,source_fingerprint,source_snapshot_json,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "thai_doc_event_supersede" => {
+            "INSERT INTO finance_thai_document_events(id,document_id,company_id,action,replacement_document_id,reason,actor_id,command_id,created_at) VALUES(?,?,?,'superseded',?,?,?,?,?)"
+        }
+        "thai_doc_change_decision" => {
+            "UPDATE finance_thai_document_changes SET status=?,replacement_document_id=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "billing_correction_insert" => {
+            "INSERT INTO finance_billing_corrections(id,company_id,billing_run_id,invoice_id,number,entry_date,period_id,input_json,result_json,source_hash,source_json,subtotal_minor,tax_minor,total_minor,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "billing_correction_reject" => {
+            "UPDATE finance_billing_corrections SET status='rejected',version=?,reviewed_by=?,review_reason=?,updated_at=? WHERE id=?"
+        }
+        "billing_recognition_reverse" => {
+            "UPDATE finance_recognition_runs SET status='reversed',version=version+1,reversal_journal_id=?,reason=?,updated_at=? WHERE id=? AND version=? AND status='posted'"
+        }
+        "billing_invoice_paid" => {
+            "UPDATE finance_invoices SET outstanding_minor=0,base_outstanding_minor=0,status='paid',version=version+1,updated_at=? WHERE id=?"
+        }
+        "billing_correction_post" => {
+            "UPDATE finance_billing_corrections SET status='posted',version=?,reviewed_by=?,review_reason=?,credit_journal_id=?,replacement_bill_id=?,credited_minor=?,refund_minor=?,updated_at=? WHERE id=?"
+        }
+        "billing_refund_obligation" => {
+            "INSERT INTO finance_refund_obligations(id,company_id,billing_correction_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,base_amount_minor,base_outstanding_minor,source_credit_journal_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'outgoing',?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "billing_invoice_created_by" => {
+            "UPDATE finance_invoices SET created_by=? WHERE id=? AND company_id=? AND status='draft' AND version=1"
+        }
+        "billing_run_approve" => {
+            "UPDATE finance_business_billing_runs SET no_charge_status='approved',reviewed_by=?,review_reason=?,version=version+1 WHERE id=? AND company_id=? AND no_charge_status='draft'"
+        }
+        "asset_event_insert" => {
+            "INSERT INTO finance_asset_events(id,asset_id,company_id,event_type,asset_version,command_id,payload_json,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "asset_insert" => {
+            "INSERT INTO finance_assets(id,company_id,asset_number,name,account_id,depreciation_account_id,depreciation_expense_account_id,currency,cost_minor,residual_minor,useful_life_months,in_service_date,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'draft',?,?,?)"
+        }
+        "asset_update" => {
+            "UPDATE finance_assets SET asset_number=?,name=?,account_id=?,depreciation_account_id=?,depreciation_expense_account_id=?,currency=?,cost_minor=?,residual_minor=?,useful_life_months=?,in_service_date=?,version=?,updated_at=? WHERE id=?"
+        }
+        "asset_retire" => {
+            "UPDATE finance_assets SET status='retired',version=?,updated_at=? WHERE id=?"
+        }
+        "asset_activate" => {
+            "UPDATE finance_assets SET status='in_service',activation_journal_id=?,activated_by=?,version=?,updated_at=? WHERE id=?"
+        }
+        "asset_depreciation_insert" => {
+            "INSERT INTO finance_asset_depreciations(id,asset_id,company_id,depreciation_month,ordinal,period_id,entry_date,amount_minor,journal_id,asset_version,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "asset_depreciation_update" => {
+            "UPDATE finance_assets SET accumulated_depreciation_minor=?,version=?,updated_at=? WHERE id=?"
+        }
+        "asset_disposal_insert" => {
+            "INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,proceeds_account_id,gain_account_id,loss_account_id,evidence_ref,created_by,created_at,updated_at,policy_source_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "asset_disposal_retire" => {
+            "UPDATE finance_assets SET status='retired',version=version+1,updated_at=? WHERE id=?"
+        }
+        "asset_disposal_decision" => {
+            "UPDATE finance_asset_disposals SET status=?,journal_id=?,decided_by=?,version=?,updated_at=? WHERE id=?"
+        }
+        "instrument_edition_insert" => {
+            "INSERT INTO finance_instrument_editions(id,company_id,root_id,parent_id,kind,number,name,chart_id,edition,content_json,schedule_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "instrument_edition_supersede" => {
+            "UPDATE finance_instrument_editions SET status='superseded',version=version+1,updated_at=? WHERE id=?"
+        }
+        "instrument_bank_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='journal',matched_id=?,version=version+1 WHERE id=?"
+        }
+        "instrument_edition_decision" => {
+            "UPDATE finance_instrument_editions SET status=?,reviewed_by=?,activation_journal_id=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "instrument_run_insert" => {
+            "INSERT INTO finance_instrument_runs(id,company_id,instrument_id,kind,ordinal,input_json,result_json,source_hash,bank_transaction_id,prepared_by,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "instrument_bank_match2" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='journal',matched_id=?,version=version+1 WHERE id=?"
+        }
+        "instrument_edition_agree" => {
+            "UPDATE finance_instrument_editions SET status=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "instrument_run_decision" => {
+            "UPDATE finance_instrument_runs SET status=?,reviewed_by=?,journal_id=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "instrument_bank_unmatch" => {
+            "UPDATE finance_bank_transactions SET match_status='unmatched',matched_type=NULL,matched_id=NULL,version=version+1 WHERE id=?"
+        }
+        "instrument_run_reverse" => {
+            "UPDATE finance_instrument_runs SET status='reversed',reversal_journal_id=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "instrument_edition_activate" => {
+            "UPDATE finance_instrument_editions SET status='active',version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_obligation_approve" => {
+            "UPDATE finance_refund_obligations SET status='approved',beneficiary_name=?,beneficiary_account=?,approval_reason=?,approved_by=?,approved_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_instruction_insert" => {
+            "INSERT INTO finance_refund_instructions(id,obligation_id,company_id,amount_minor,planned_date,bank_account,cash_account_id,fx_gain_account_id,fx_loss_account_id,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "refund_obligation_bump" => {
+            "UPDATE finance_refund_obligations SET version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_instruction_export" => {
+            "UPDATE finance_refund_instructions SET status='exported',export_hash=?,export_command_id=?,exported_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_instruction_resolve" => {
+            "UPDATE finance_refund_instructions SET status=?,evidence=?,resolved_by=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_obligation_bump2" => {
+            "UPDATE finance_refund_obligations SET version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_payment_insert" => {
+            "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,bank_account,status,journal_id,fx_rate_micros,base_amount_minor,fx_journal_id,created_by,approved_by,released_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,'settled',?,?,?,?,?,?,?,?,?)"
+        }
+        "refund_bank_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='payment',matched_id=?,version=version+1 WHERE id=?"
+        }
+        "refund_instruction_confirm" => {
+            "UPDATE finance_refund_instructions SET status='confirmed',bank_reference=?,evidence=?,payment_id=?,bank_transaction_id=?,resolved_by=?,base_carrying_minor=?,cash_base_minor=?,fx_journal_id=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "refund_obligation_settle" => {
+            "UPDATE finance_refund_obligations SET outstanding_minor=outstanding_minor-?,base_outstanding_minor=COALESCE(base_outstanding_minor,?)-?,status=CASE WHEN outstanding_minor=? THEN 'settled' ELSE 'approved' END,version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_package_insert" => {
+            "INSERT INTO finance_withholding_packages(id,company_id,month,form_kind,previous_package_id,edition,tax_minor,monthly_tax_minor,chart_id,source_fingerprint,snapshot_json,export_csv,export_sha256,prepared_by,reason,command_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "wh_package_decision" => {
+            "UPDATE finance_withholding_packages SET status=?,reviewed_by=?,review_reason=?,reviewed_at=?,version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_remittance_insert" => {
+            "INSERT INTO finance_withholding_remittances(id,company_id,package_id,amount_minor,liability_accounts_json,bank_account_id,bank_transaction_id,journal_id,filing_channel,filing_evidence,bank_reference,recorded_by,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "wh_remittance_item_insert" => {
+            "INSERT INTO finance_withholding_remittance_items(remittance_id,assessment_id,company_id,tax_minor) VALUES(?,?,?,?)"
+        }
+        "wh_bank_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='withholding_remittance',matched_id=?,version=version+1 WHERE id=?"
+        }
+        "wh_package_settle" => {
+            "UPDATE finance_withholding_packages SET status='settled',version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_remittance_reverse" => {
+            "UPDATE finance_withholding_remittances SET status='reversed',reversal_bank_transaction_id=?,reversal_journal_id=?,reversal_evidence=?,reversed_by=?,reversed_at=?,version=version+1 WHERE id=?"
+        }
+        "wh_package_reverse" => {
+            "UPDATE finance_withholding_packages SET status='reversed',version=version+1,updated_at=? WHERE id=?"
+        }
+        "wh_bank_match2" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='withholding_remittance_reversal',matched_id=?,version=version+1 WHERE id=?"
+        }
+        "bank_csv_mapping_insert" => {
+            "INSERT INTO finance_bank_csv_mappings(id,company_id,name,columns_json,created_by,created_at) VALUES(?,?,?,?,?,?)"
+        }
+        "bank_import_file_insert" => {
+            "INSERT INTO finance_bank_import_files(id,company_id,bank_account_id,mapping_id,file_hash,statement_id,created_at) VALUES(?,?,?,?,?,?,?)"
+        }
+        "bank_match_group_insert" => {
+            "INSERT INTO finance_bank_match_groups(id,company_id,currency,status,source_hash,explanation_json,proposed_by,created_at,updated_at) VALUES(?,?,?,'proposed',?,?,?,?,?)"
+        }
+        "bank_match_allocation_insert" => {
+            "INSERT INTO finance_bank_match_allocations(id,group_id,bank_transaction_id,target_type,target_id,amount_minor,created_at) VALUES(?,?,?,'journal_line',?,?,?)"
+        }
+        "bank_txn_match" => {
+            "UPDATE finance_bank_transactions SET match_status='matched',matched_type='group',matched_id=?,version=version+1 WHERE id=?"
+        }
+        "bank_match_target_insert" => {
+            "INSERT INTO finance_bank_match_targets(journal_line_id,group_id) VALUES(?,?)"
+        }
+        "bank_txn_unmatch" => {
+            "UPDATE finance_bank_transactions SET match_status='unmatched',matched_type=NULL,matched_id=NULL,version=version+1 WHERE id=?"
+        }
         "bank_match_target_delete" => "DELETE FROM finance_bank_match_targets WHERE group_id=?",
-        "bank_match_group_decision" => "UPDATE finance_bank_match_groups SET status=?,version=version+1,confirmed_by=CASE WHEN ?='matched' THEN ? ELSE confirmed_by END,reversed_by=CASE WHEN ?='reversed' THEN ? ELSE reversed_by END,updated_at=? WHERE id=?",
-        "tax_entry_insert" => "INSERT INTO finance_tax_entries(id,company_id,chart_id,financial_event_id,tax_account_id,source_type,source_id,source_version,original_entry_id,direction,document_date,accounting_date,tax_point_date,claim_month,document_reference,treatment,deductible_bps,taxable_minor,tax_minor,deductible_minor,source_hash,evidence_json,prepared_by,created_at,replaces_entry_id,correction_id)\n      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "tax_package_event" => "INSERT INTO finance_statutory_package_events VALUES(?,?,?,?,?,?,?,?)",
-        "tax_entry_decision" => "UPDATE finance_tax_entries SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?",
-        "vat_correction_insert" => "INSERT INTO finance_vat_corrections(id,company_id,chart_id,root_entry_id,family_source_id,reason,family_evidence_json,prepared_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        "tax_entry_correction_decision" => "UPDATE finance_tax_entries SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE correction_id=? AND status='prepared'",
-        "vat_correction_decision" => "UPDATE finance_vat_corrections SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?",
-        "calc_run_insert" => "INSERT INTO finance_calculation_runs(id,company_id,holding_id,kind,policy_version,currency,currency_scale,source_hash,input_json,result_json,explanation_json,status,prepared_by,created_at,updated_at) VALUES(?,?,?,'thai_statutory',1,'THB',2,?,?,?,?,'prepared',?,?,?)",
-        "statutory_package_insert" => "INSERT INTO finance_statutory_packages(id,company_id,jurisdiction,form_code,filing_kind,calculation_run_id,status,schema_version,effective_date,prepared_by,created_at,updated_at,chart_id,filing_month,source_hash,snapshot_json,original_package_id,evidence_json) VALUES(?,?,'TH','PP30',?,?,'prepared','erpx-pp30-workpaper-v1',?,?,?,?,?,?,?,?,?,?)",
-        "statutory_package_approve" => "UPDATE finance_statutory_packages SET status='approved_for_export',version=version+1,reviewed_by=?,approved_by=?,review_reason=?,updated_at=? WHERE id=?",
-        "calc_run_approve" => "UPDATE finance_calculation_runs SET status='approved',version=version+1,reviewed_by=?,approved_by=?,updated_at=? WHERE id=? AND status='prepared'",
-        "statutory_package_export" => "UPDATE finance_statutory_packages SET status='exported',version=version+1,export_content=?,export_hash=?,updated_at=? WHERE id=?",
-        "statutory_package_file" => "UPDATE finance_statutory_packages SET status='filed',version=version+1,filing_reference=?,filed_at=?,evidence_json=(evidence_json::jsonb||?::jsonb)::text,updated_at=? WHERE id=?",
-        "statutory_package_supersede" => "UPDATE finance_statutory_packages SET status='superseded',version=version+1,updated_at=? WHERE id=?",
+        "bank_match_group_decision" => {
+            "UPDATE finance_bank_match_groups SET status=?,version=version+1,confirmed_by=CASE WHEN ?='matched' THEN ? ELSE confirmed_by END,reversed_by=CASE WHEN ?='reversed' THEN ? ELSE reversed_by END,updated_at=? WHERE id=?"
+        }
+        "tax_entry_insert" => {
+            "INSERT INTO finance_tax_entries(id,company_id,chart_id,financial_event_id,tax_account_id,source_type,source_id,source_version,original_entry_id,direction,document_date,accounting_date,tax_point_date,claim_month,document_reference,treatment,deductible_bps,taxable_minor,tax_minor,deductible_minor,source_hash,evidence_json,prepared_by,created_at,replaces_entry_id,correction_id)\n      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        }
+        "tax_package_event" => {
+            "INSERT INTO finance_statutory_package_events VALUES(?,?,?,?,?,?,?,?)"
+        }
+        "tax_entry_decision" => {
+            "UPDATE finance_tax_entries SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?"
+        }
+        "vat_correction_insert" => {
+            "INSERT INTO finance_vat_corrections(id,company_id,chart_id,root_entry_id,family_source_id,reason,family_evidence_json,prepared_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        }
+        "tax_entry_correction_decision" => {
+            "UPDATE finance_tax_entries SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE correction_id=? AND status='prepared'"
+        }
+        "vat_correction_decision" => {
+            "UPDATE finance_vat_corrections SET status=?,version=version+1,reviewed_by=?,review_reason=?,reviewed_at=? WHERE id=?"
+        }
+        "calc_run_insert" => {
+            "INSERT INTO finance_calculation_runs(id,company_id,holding_id,kind,policy_version,currency,currency_scale,source_hash,input_json,result_json,explanation_json,status,prepared_by,created_at,updated_at) VALUES(?,?,?,'thai_statutory',1,'THB',2,?,?,?,?,'prepared',?,?,?)"
+        }
+        "statutory_package_insert" => {
+            "INSERT INTO finance_statutory_packages(id,company_id,jurisdiction,form_code,filing_kind,calculation_run_id,status,schema_version,effective_date,prepared_by,created_at,updated_at,chart_id,filing_month,source_hash,snapshot_json,original_package_id,evidence_json) VALUES(?,?,'TH','PP30',?,?,'prepared','erpx-pp30-workpaper-v1',?,?,?,?,?,?,?,?,?,?)"
+        }
+        "statutory_package_approve" => {
+            "UPDATE finance_statutory_packages SET status='approved_for_export',version=version+1,reviewed_by=?,approved_by=?,review_reason=?,updated_at=? WHERE id=?"
+        }
+        "calc_run_approve" => {
+            "UPDATE finance_calculation_runs SET status='approved',version=version+1,reviewed_by=?,approved_by=?,updated_at=? WHERE id=? AND status='prepared'"
+        }
+        "statutory_package_export" => {
+            "UPDATE finance_statutory_packages SET status='exported',version=version+1,export_content=?,export_hash=?,updated_at=? WHERE id=?"
+        }
+        "statutory_package_file" => {
+            "UPDATE finance_statutory_packages SET status='filed',version=version+1,filing_reference=?,filed_at=?,evidence_json=(evidence_json::jsonb||?::jsonb)::text,updated_at=? WHERE id=?"
+        }
+        "statutory_package_supersede" => {
+            "UPDATE finance_statutory_packages SET status='superseded',version=version+1,updated_at=? WHERE id=?"
+        }
         // Native-owned Company-scoped inbox reads. Byte-identical to the
         // retired TypeScript literals; the caller executes them on its own unit
         // with the same ordered binds, so idempotency stays atomic.
         "inbox_event_by_key" => "SELECT id FROM inbox_events WHERE company_id=? AND event_key=?",
         "inbox_notice_exists" => "SELECT id FROM inbox_notices WHERE id=? AND company_id=?",
-        "inbox_recent_notice_count" => "SELECT count(*)::int n FROM inbox_notices WHERE company_id=? AND sender_user_id=? AND created_at>?",
-        "inbox_pending_targets" => "SELECT notice_id,company_id,user_id FROM inbox_notice_targets WHERE delivered_at IS NULL ORDER BY notice_id,user_id LIMIT 50",
-        "inbox_pending_metrics" => "SELECT count(*)::int count,min(n.created_at) oldest\n    FROM inbox_notice_targets t JOIN inbox_notices n ON n.id=t.notice_id WHERE t.delivered_at IS NULL",
-        "inbox_candidate" => "SELECT d.*,e.source_type,e.source_id,e.source_version,e.category,e.preview FROM inbox_deliveries d\n    JOIN inbox_events e ON e.id=d.event_id WHERE d.id=? AND d.company_id=? AND d.user_id=?",
-        "inbox_delivery_native_owned" => "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=? AND d.company_id=? AND d.user_id=?",
+        "inbox_recent_notice_count" => {
+            "SELECT count(*)::int n FROM inbox_notices WHERE company_id=? AND sender_user_id=? AND created_at>?"
+        }
+        "inbox_pending_targets" => {
+            "SELECT notice_id,company_id,user_id FROM inbox_notice_targets WHERE delivered_at IS NULL ORDER BY notice_id,user_id LIMIT 50"
+        }
+        "inbox_pending_metrics" => {
+            "SELECT count(*)::int count,min(n.created_at) oldest\n    FROM inbox_notice_targets t JOIN inbox_notices n ON n.id=t.notice_id WHERE t.delivered_at IS NULL"
+        }
+        "inbox_candidate" => {
+            "SELECT d.*,e.source_type,e.source_id,e.source_version,e.category,e.preview FROM inbox_deliveries d\n    JOIN inbox_events e ON e.id=d.event_id WHERE d.id=? AND d.company_id=? AND d.user_id=?"
+        }
+        "inbox_delivery_native_owned" => {
+            "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=? AND d.company_id=? AND d.user_id=?"
+        }
         // Fixed page-projection fragments. The owner owns their exact bytes and
         // placeholder order; the caller only supplies its registered dynamic
         // owner predicates and binds around them.
-        "inbox_native_rows_cte" => "WITH native_rows AS (SELECT * FROM jsonb_to_recordset(?::jsonb) AS n(id text,event_id text,company_id text,user_id text,delivered_at bigint,read_at bigint,archived_at bigint,source_type text,source_id text,source_version bigint,category text,preview text,native_field_item jsonb)),legacy_rows AS (",
-        "inbox_candidate_source" => "SELECT d.id,d.event_id,d.company_id,d.user_id,d.delivered_at,d.read_at,d.archived_at,e.source_type,e.source_id,e.source_version,e.category,e.preview,NULL::jsonb AS native_field_item\n  FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id\n  WHERE d.company_id=? AND d.user_id=? AND d.archived_at IS NULL",
-        "inbox_combined_order" => "SELECT * FROM combined ORDER BY delivered_at DESC,id DESC LIMIT 100",
+        "inbox_native_rows_cte" => {
+            "WITH native_rows AS (SELECT * FROM jsonb_to_recordset(?::jsonb) AS n(id text,event_id text,company_id text,user_id text,delivered_at bigint,read_at bigint,archived_at bigint,source_type text,source_id text,source_version bigint,category text,preview text,native_field_item jsonb)),legacy_rows AS ("
+        }
+        "inbox_candidate_source" => {
+            "SELECT d.id,d.event_id,d.company_id,d.user_id,d.delivered_at,d.read_at,d.archived_at,e.source_type,e.source_id,e.source_version,e.category,e.preview,NULL::jsonb AS native_field_item\n  FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id\n  WHERE d.company_id=? AND d.user_id=? AND d.archived_at IS NULL"
+        }
+        "inbox_combined_order" => {
+            "SELECT * FROM combined ORDER BY delivered_at DESC,id DESC LIMIT 100"
+        }
         // Social agent read oracles: byte-identical to the retired TS reads;
         // the caller runs them on its own unit with the same ordered binds.
-        "social_agent_recent_comments" => "SELECT id FROM social_comments WHERE post_id=? AND state='published' AND created_at<=? ORDER BY created_at DESC,id DESC LIMIT 10",
-        "social_agent_post_content" => "SELECT content_json FROM social_posts WHERE id=? AND company_id=? AND state='published'",
-        "social_agent_comment_content" => "SELECT rich_content_json FROM social_comments WHERE id=? AND post_id=? AND state='published'",
-        "social_agent_reply_post" => "SELECT post_id FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=?",
+        "social_agent_recent_comments" => {
+            "SELECT id FROM social_comments WHERE post_id=? AND state='published' AND created_at<=? ORDER BY created_at DESC,id DESC LIMIT 10"
+        }
+        "social_agent_post_content" => {
+            "SELECT content_json FROM social_posts WHERE id=? AND company_id=? AND state='published'"
+        }
+        "social_agent_comment_content" => {
+            "SELECT rich_content_json FROM social_comments WHERE id=? AND post_id=? AND state='published'"
+        }
+        "social_agent_reply_post" => {
+            "SELECT post_id FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=?"
+        }
         // Social home and Work Social fixed reads/guards. Each kind is the
         // exact retired TypeScript statement; callers bind in the same order
         // and execute or assert it on their own serializable unit.
-        "social_home_teams" => "SELECT t.id,t.name FROM messaging_teams t WHERE t.company_id=? AND NOT t.organization_managed\n      AND EXISTS(SELECT 1 FROM messaging_team_members m WHERE m.team_id=t.id AND m.user_id=?) ORDER BY t.name,t.id LIMIT 100",
-        "social_home_team_audience_guard" => "EXISTS(SELECT 1 FROM messaging_teams t JOIN messaging_team_members m ON m.team_id=t.id WHERE t.id=? AND t.company_id=? AND NOT t.organization_managed AND m.user_id=?)",
-        "social_home_draft_comment_exists" => "SELECT 1 FROM social_post_drafts WHERE id=? AND comment_parent_post_id IS NOT NULL",
-        "social_home_draft_rich_exists" => "SELECT 1 FROM social_post_drafts WHERE id=? AND rich_content_json IS NOT NULL",
-        "social_home_draft_version_guard" => "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND version=? AND published_post_id IS NULL)",
-        "social_home_draft_publish_read" => "SELECT * FROM social_post_drafts WHERE id=? AND company_id=? AND author_id=?",
-        "social_home_revisions" => "SELECT prior_version,action,body,created_at FROM social_post_revisions\n    WHERE post_id=? ORDER BY prior_version DESC",
-        "social_home_comment" => "SELECT author_id,author_kind,state,version,rich_content_json,mentions_json FROM social_comments WHERE id=? AND post_id=?",
-        "social_home_own_agent_reply" => "SELECT 1 FROM social_agent_replies WHERE post_id=? AND actor_id=? AND ('reply-' || id)=? AND state='completed'",
-        "social_home_comment_author_guard" => "EXISTS(SELECT 1 FROM social_comments WHERE id=? AND post_id=? AND author_id=? AND author_kind='person' AND state='published' AND version=?)",
-        "social_home_comment_removal_guard" => "EXISTS(SELECT 1 FROM social_comments c WHERE c.id=? AND c.post_id=? AND c.state='published' AND c.version=? AND (c.author_id=? OR EXISTS(SELECT 1 FROM social_agent_replies r WHERE r.post_id=c.post_id AND r.actor_id=? AND ('reply-' || r.id)=c.id AND r.state='completed')))",
-        "social_home_edit_upload_guard" => "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND company_id=? AND edit_post_id=? AND edit_post_version=? AND edit_saved_version IS NULL AND cancelled_at IS NULL)",
-        "social_home_comment_upload_guard" => "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND comment_parent_post_id=? AND published_comment_id IS NULL AND cancelled_at IS NULL)",
-        "social_home_parent_comment" => "SELECT id,author_id,parent_comment_id FROM social_comments WHERE id=? AND post_id=? AND state='published'",
-        "social_home_parent_comment_guard" => "EXISTS(SELECT 1 FROM social_comments WHERE id=? AND post_id=? AND state='published')",
+        "social_home_teams" => {
+            "SELECT t.id,t.name FROM messaging_teams t WHERE t.company_id=? AND NOT t.organization_managed\n      AND EXISTS(SELECT 1 FROM messaging_team_members m WHERE m.team_id=t.id AND m.user_id=?) ORDER BY t.name,t.id LIMIT 100"
+        }
+        "social_home_team_audience_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_teams t JOIN messaging_team_members m ON m.team_id=t.id WHERE t.id=? AND t.company_id=? AND NOT t.organization_managed AND m.user_id=?)"
+        }
+        "social_home_draft_comment_exists" => {
+            "SELECT 1 FROM social_post_drafts WHERE id=? AND comment_parent_post_id IS NOT NULL"
+        }
+        "social_home_draft_rich_exists" => {
+            "SELECT 1 FROM social_post_drafts WHERE id=? AND rich_content_json IS NOT NULL"
+        }
+        "social_home_draft_version_guard" => {
+            "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND version=? AND published_post_id IS NULL)"
+        }
+        "social_home_draft_publish_read" => {
+            "SELECT * FROM social_post_drafts WHERE id=? AND company_id=? AND author_id=?"
+        }
+        "social_home_revisions" => {
+            "SELECT prior_version,action,body,created_at FROM social_post_revisions\n    WHERE post_id=? ORDER BY prior_version DESC"
+        }
+        "social_home_comment" => {
+            "SELECT author_id,author_kind,state,version,rich_content_json,mentions_json FROM social_comments WHERE id=? AND post_id=?"
+        }
+        "social_home_own_agent_reply" => {
+            "SELECT 1 FROM social_agent_replies WHERE post_id=? AND actor_id=? AND ('reply-' || id)=? AND state='completed'"
+        }
+        "social_home_comment_author_guard" => {
+            "EXISTS(SELECT 1 FROM social_comments WHERE id=? AND post_id=? AND author_id=? AND author_kind='person' AND state='published' AND version=?)"
+        }
+        "social_home_comment_removal_guard" => {
+            "EXISTS(SELECT 1 FROM social_comments c WHERE c.id=? AND c.post_id=? AND c.state='published' AND c.version=? AND (c.author_id=? OR EXISTS(SELECT 1 FROM social_agent_replies r WHERE r.post_id=c.post_id AND r.actor_id=? AND ('reply-' || r.id)=c.id AND r.state='completed')))"
+        }
+        "social_home_edit_upload_guard" => {
+            "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND company_id=? AND edit_post_id=? AND edit_post_version=? AND edit_saved_version IS NULL AND cancelled_at IS NULL)"
+        }
+        "social_home_comment_upload_guard" => {
+            "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND comment_parent_post_id=? AND published_comment_id IS NULL AND cancelled_at IS NULL)"
+        }
+        "social_home_parent_comment" => {
+            "SELECT id,author_id,parent_comment_id FROM social_comments WHERE id=? AND post_id=? AND state='published'"
+        }
+        "social_home_parent_comment_guard" => {
+            "EXISTS(SELECT 1 FROM social_comments WHERE id=? AND post_id=? AND state='published')"
+        }
         // Closed-set list reads. Each caller passes one JSON array bind; the
         // owner keeps the original table/predicate/order bytes otherwise.
-        "social_home_task_origins_by_posts" => "SELECT post_id,task_id FROM social_task_origins WHERE post_id IN (SELECT jsonb_array_elements_text(?::jsonb))",
-        "social_home_replies_by_posts" => "SELECT post_id,id,owner_type,owner_id,state,error,error_code,actor_id,requester_name,attempt,('reply-' || id) AS reply_id FROM social_agent_replies WHERE post_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY created_at",
-        "social_home_sources_by_posts" => "SELECT post_id,source_kind,source_id,ordinal FROM social_post_sources WHERE post_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY post_id,ordinal",
-        "social_home_post_counts_by_posts" => "SELECT p.id,(SELECT count(*) FROM social_comments WHERE post_id=p.id AND state='published') AS commentCount,\n      (SELECT count(*) FROM social_reactions WHERE post_id=p.id) AS appreciationCount,\n      EXISTS(SELECT 1 FROM social_reactions WHERE post_id=p.id AND principal_id=?) AS appreciated,\n      EXISTS(SELECT 1 FROM social_follows WHERE target_type='post' AND target_id=p.id AND principal_id=?) AS followed\n      FROM social_posts p WHERE p.id IN (SELECT jsonb_array_elements_text(?::jsonb))",
-        "social_home_comments_by_posts" => "WITH RECURSIVE ranked AS (\n        SELECT c.*,row_number() OVER(PARTITION BY c.post_id ORDER BY c.created_at DESC,c.id DESC) ordinal\n        FROM social_comments c WHERE c.post_id IN (SELECT jsonb_array_elements_text(?::jsonb)) AND c.state='published'\n      ), selected AS (\n        SELECT * FROM ranked WHERE ordinal<=?\n      ), ancestors AS (\n        SELECT parent.* FROM selected child JOIN social_comments parent\n          ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id\n        WHERE parent.state='published'\n        UNION\n        SELECT parent.* FROM ancestors child JOIN social_comments parent ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id WHERE parent.state='published'\n      ), thread_comments AS (\n        SELECT id,post_id,body,author_id,author_name,created_at,mentions_json,rich_content_json,author_kind,parent_comment_id FROM selected\n        UNION\n        SELECT id,post_id,body,author_id,author_name,created_at,mentions_json,rich_content_json,author_kind,parent_comment_id FROM ancestors\n      )\n      SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,\n        parent.author_name AS parent_author_name FROM thread_comments c\n      LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id\n      ORDER BY c.created_at,c.id",
-        "social_home_comment_ancestors" => "WITH RECURSIVE ancestors AS (\n      SELECT parent.* FROM social_comments child JOIN social_comments parent\n        ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id\n      WHERE child.post_id=? AND child.id IN (SELECT jsonb_array_elements_text(?::jsonb)) AND child.state='published'\n      UNION\n      SELECT parent.* FROM ancestors child JOIN social_comments parent ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id WHERE parent.state='published'\n    )\n    SELECT a.id,a.post_id,a.body,a.author_id,a.author_name,a.created_at,a.mentions_json,a.rich_content_json,\n      a.author_kind,a.parent_comment_id,parent.author_name AS parent_author_name\n    FROM ancestors a LEFT JOIN social_comments parent ON parent.id=a.parent_comment_id AND parent.post_id=a.post_id\n    WHERE a.state='published'",
-        "messaging_unbound_files" => "SELECT id,attachment_set_id FROM messaging_files\n           WHERE room_id=? AND created_by=? AND message_id IS NULL\n             AND id IN (SELECT jsonb_array_elements_text(?::jsonb))",
-        "social_source_selected_comments" => "SELECT id,body,author_name,version FROM social_comments WHERE post_id=? AND state='published' AND id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY id",
+        "social_home_task_origins_by_posts" => {
+            "SELECT post_id,task_id FROM social_task_origins WHERE post_id IN (SELECT jsonb_array_elements_text(?::jsonb))"
+        }
+        "social_home_replies_by_posts" => {
+            "SELECT post_id,id,owner_type,owner_id,state,error,error_code,actor_id,requester_name,attempt,('reply-' || id) AS reply_id FROM social_agent_replies WHERE post_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY created_at"
+        }
+        "social_home_sources_by_posts" => {
+            "SELECT post_id,source_kind,source_id,ordinal FROM social_post_sources WHERE post_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY post_id,ordinal"
+        }
+        "social_home_post_counts_by_posts" => {
+            "SELECT p.id,(SELECT count(*) FROM social_comments WHERE post_id=p.id AND state='published') AS commentCount,\n      (SELECT count(*) FROM social_reactions WHERE post_id=p.id) AS appreciationCount,\n      EXISTS(SELECT 1 FROM social_reactions WHERE post_id=p.id AND principal_id=?) AS appreciated,\n      EXISTS(SELECT 1 FROM social_follows WHERE target_type='post' AND target_id=p.id AND principal_id=?) AS followed\n      FROM social_posts p WHERE p.id IN (SELECT jsonb_array_elements_text(?::jsonb))"
+        }
+        "social_home_comments_by_posts" => {
+            "WITH RECURSIVE ranked AS (\n        SELECT c.*,row_number() OVER(PARTITION BY c.post_id ORDER BY c.created_at DESC,c.id DESC) ordinal\n        FROM social_comments c WHERE c.post_id IN (SELECT jsonb_array_elements_text(?::jsonb)) AND c.state='published'\n      ), selected AS (\n        SELECT * FROM ranked WHERE ordinal<=?\n      ), ancestors AS (\n        SELECT parent.* FROM selected child JOIN social_comments parent\n          ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id\n        WHERE parent.state='published'\n        UNION\n        SELECT parent.* FROM ancestors child JOIN social_comments parent ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id WHERE parent.state='published'\n      ), thread_comments AS (\n        SELECT id,post_id,body,author_id,author_name,created_at,mentions_json,rich_content_json,author_kind,parent_comment_id FROM selected\n        UNION\n        SELECT id,post_id,body,author_id,author_name,created_at,mentions_json,rich_content_json,author_kind,parent_comment_id FROM ancestors\n      )\n      SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,\n        parent.author_name AS parent_author_name FROM thread_comments c\n      LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id\n      ORDER BY c.created_at,c.id"
+        }
+        "social_home_comment_ancestors" => {
+            "WITH RECURSIVE ancestors AS (\n      SELECT parent.* FROM social_comments child JOIN social_comments parent\n        ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id\n      WHERE child.post_id=? AND child.id IN (SELECT jsonb_array_elements_text(?::jsonb)) AND child.state='published'\n      UNION\n      SELECT parent.* FROM ancestors child JOIN social_comments parent ON parent.id=child.parent_comment_id AND parent.post_id=child.post_id WHERE parent.state='published'\n    )\n    SELECT a.id,a.post_id,a.body,a.author_id,a.author_name,a.created_at,a.mentions_json,a.rich_content_json,\n      a.author_kind,a.parent_comment_id,parent.author_name AS parent_author_name\n    FROM ancestors a LEFT JOIN social_comments parent ON parent.id=a.parent_comment_id AND parent.post_id=a.post_id\n    WHERE a.state='published'"
+        }
+        "messaging_unbound_files" => {
+            "SELECT id,attachment_set_id FROM messaging_files\n           WHERE room_id=? AND created_by=? AND message_id IS NULL\n             AND id IN (SELECT jsonb_array_elements_text(?::jsonb))"
+        }
+        "social_source_selected_comments" => {
+            "SELECT id,body,author_name,version FROM social_comments WHERE post_id=? AND state='published' AND id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY id"
+        }
         "social_upload_draft" => "SELECT * FROM social_post_drafts WHERE id=? AND company_id=?",
-        "social_upload_published_comment" => "SELECT 1 FROM social_comments WHERE id=? AND post_id=? AND state='published'",
-        "work_social_draft_sources" => "SELECT sources_json,COALESCE(comment_parent_post_id,edit_post_id,published_post_id) post_id FROM social_post_drafts WHERE id=? AND company_id=?",
-        "work_social_draft_target" => "SELECT comment_parent_post_id,edit_post_id,published_post_id FROM social_post_drafts WHERE id=? AND company_id=?",
-        "work_social_draft_post" => "SELECT COALESCE(published_post_id,comment_parent_post_id,edit_post_id) id FROM social_post_drafts WHERE id=? AND company_id=?",
-        "work_social_command_receipt" => "SELECT operation,actor_id,record_id FROM command_receipts WHERE command_id=?",
-        "work_social_ai_phase_identity" => "SELECT jsonb_build_object('draft',(SELECT to_jsonb(d)-ARRAY['state','result_json'] FROM social_ai_drafts d WHERE d.id=?),'usage',(SELECT to_jsonb(u)-ARRAY['state','input_tokens','output_tokens','lease_until'] FROM social_ai_usage u WHERE u.id=?),'reply',(SELECT to_jsonb(r)-ARRAY['state','error','error_code','lease_until','updated_at'] FROM social_agent_replies r WHERE r.id=?))::text image",
+        "social_upload_published_comment" => {
+            "SELECT 1 FROM social_comments WHERE id=? AND post_id=? AND state='published'"
+        }
+        "work_social_draft_sources" => {
+            "SELECT sources_json,COALESCE(comment_parent_post_id,edit_post_id,published_post_id) post_id FROM social_post_drafts WHERE id=? AND company_id=?"
+        }
+        "work_social_draft_target" => {
+            "SELECT comment_parent_post_id,edit_post_id,published_post_id FROM social_post_drafts WHERE id=? AND company_id=?"
+        }
+        "work_social_draft_post" => {
+            "SELECT COALESCE(published_post_id,comment_parent_post_id,edit_post_id) id FROM social_post_drafts WHERE id=? AND company_id=?"
+        }
+        "work_social_command_receipt" => {
+            "SELECT operation,actor_id,record_id FROM command_receipts WHERE command_id=?"
+        }
+        "work_social_ai_phase_identity" => {
+            "SELECT jsonb_build_object('draft',(SELECT to_jsonb(d)-ARRAY['state','result_json'] FROM social_ai_drafts d WHERE d.id=?),'usage',(SELECT to_jsonb(u)-ARRAY['state','input_tokens','output_tokens','lease_until'] FROM social_ai_usage u WHERE u.id=?),'reply',(SELECT to_jsonb(r)-ARRAY['state','error','error_code','lease_until','updated_at'] FROM social_agent_replies r WHERE r.id=?))::text image"
+        }
         "messaging_team_name" => "SELECT name FROM messaging_teams WHERE id=? AND company_id=?",
         "messaging_room_name" => "SELECT name FROM messaging_rooms WHERE id=? AND company_id=?",
         "messaging_team_member_ids" => "SELECT user_id FROM messaging_team_members WHERE team_id=?",
         "messaging_room_member_ids" => "SELECT user_id FROM messaging_room_members WHERE room_id=?",
-        "messaging_team_owner_guard" => "EXISTS(SELECT 1 FROM messaging_teams WHERE id=? AND company_id=? AND owner_id=?)",
-        "messaging_team_owner_version_guard" => "EXISTS(SELECT 1 FROM messaging_teams WHERE id=? AND company_id=? AND owner_id=? AND version=?)",
-        "messaging_room_owner_version_guard" => "EXISTS(SELECT 1 FROM messaging_rooms WHERE id=? AND company_id=? AND owner_id=? AND version=?)",
-        "messaging_file_guard" => "EXISTS(SELECT 1 FROM messaging_files WHERE id=? AND room_id=? AND created_by=? AND message_id IS NULL)",
-        "work_social_source_rows" => "SELECT source_kind kind,source_id id FROM social_post_sources s JOIN social_posts p ON p.id=s.post_id WHERE p.id=? AND p.company_id=? ORDER BY s.ordinal",
+        "messaging_team_owner_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_teams WHERE id=? AND company_id=? AND owner_id=?)"
+        }
+        "messaging_team_owner_version_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_teams WHERE id=? AND company_id=? AND owner_id=? AND version=?)"
+        }
+        "messaging_room_owner_version_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_rooms WHERE id=? AND company_id=? AND owner_id=? AND version=?)"
+        }
+        "messaging_file_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_files WHERE id=? AND room_id=? AND created_by=? AND message_id IS NULL)"
+        }
+        "work_social_source_rows" => {
+            "SELECT source_kind kind,source_id id FROM social_post_sources s JOIN social_posts p ON p.id=s.post_id WHERE p.id=? AND p.company_id=? ORDER BY s.ordinal"
+        }
         // Work Social fixed target, audience, replay and reply-lease reads.
         // Byte-identical to the retired TypeScript statements; callers run
         // them on their own serializable unit with the same ordered binds.
-        "work_social_target_post" => "SELECT to_jsonb(row)::text image FROM social_posts row WHERE id=? AND company_id=?",
-        "work_social_target_draft" => "SELECT to_jsonb(row)::text image FROM social_post_drafts row WHERE id=? AND company_id=?",
-        "work_social_target_story" => "SELECT to_jsonb(row)::text image FROM social_stories row WHERE id=? AND company_id=?",
-        "work_social_audience_by_draft_read" => "SELECT audience_id id FROM social_post_drafts WHERE id=? AND company_id=? AND audience_kind='project' UNION SELECT p.audience_id FROM social_post_drafts d JOIN social_posts p ON p.id=COALESCE(d.published_post_id,d.comment_parent_post_id,d.edit_post_id) AND p.company_id=d.company_id WHERE d.id=? AND d.company_id=? AND p.audience_kind='project'",
-        "work_social_published_replay_read" => "SELECT 1 FROM social_post_drafts draft JOIN social_posts post ON post.id=draft.published_post_id AND post.company_id=draft.company_id WHERE draft.id=? AND draft.company_id=? AND draft.author_id=? AND EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.operation='social.post.publish' AND receipt.record_id=post.id AND receipt.actor_id=draft.author_id AND receipt.result_json::jsonb->>'id'=post.id)",
-        "work_social_handover_author_guard" => "SELECT 1 FROM social_posts WHERE id=? AND company_id=? AND author_id=?",
-        "work_social_ai_reply_lease_guard" => "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND (pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published'))",
-        "work_social_agent_reply_lease_identity" => "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state IN ('running','failed')",
-        "work_social_agent_reply_lease_state_guard" => "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state=? AND (? IN ('reserve','images') OR lease_until=0) AND (?='failure' OR state='completed' OR lease_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)",
-        "work_social_system_post" => "SELECT 1 FROM social_posts WHERE id=? AND company_id=? AND kind='system'",
-        "work_social_typed_handover_post" => "SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))",
+        "work_social_target_post" => {
+            "SELECT to_jsonb(row)::text image FROM social_posts row WHERE id=? AND company_id=?"
+        }
+        "work_social_target_draft" => {
+            "SELECT to_jsonb(row)::text image FROM social_post_drafts row WHERE id=? AND company_id=?"
+        }
+        "work_social_target_story" => {
+            "SELECT to_jsonb(row)::text image FROM social_stories row WHERE id=? AND company_id=?"
+        }
+        "work_social_audience_by_draft_read" => {
+            "SELECT audience_id id FROM social_post_drafts WHERE id=? AND company_id=? AND audience_kind='project' UNION SELECT p.audience_id FROM social_post_drafts d JOIN social_posts p ON p.id=COALESCE(d.published_post_id,d.comment_parent_post_id,d.edit_post_id) AND p.company_id=d.company_id WHERE d.id=? AND d.company_id=? AND p.audience_kind='project'"
+        }
+        "work_social_published_replay_read" => {
+            "SELECT 1 FROM social_post_drafts draft JOIN social_posts post ON post.id=draft.published_post_id AND post.company_id=draft.company_id WHERE draft.id=? AND draft.company_id=? AND draft.author_id=? AND EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.operation='social.post.publish' AND receipt.record_id=post.id AND receipt.actor_id=draft.author_id AND receipt.result_json::jsonb->>'id'=post.id)"
+        }
+        "work_social_handover_author_guard" => {
+            "SELECT 1 FROM social_posts WHERE id=? AND company_id=? AND author_id=?"
+        }
+        "work_social_ai_reply_lease_guard" => {
+            "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND (pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published'))"
+        }
+        "work_social_agent_reply_lease_identity" => {
+            "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state IN ('running','failed')"
+        }
+        "work_social_agent_reply_lease_state_guard" => {
+            "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state=? AND (? IN ('reserve','images') OR lease_until=0) AND (?='failure' OR state='completed' OR lease_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"
+        }
+        "work_social_system_post" => {
+            "SELECT 1 FROM social_posts WHERE id=? AND company_id=? AND kind='system'"
+        }
+        "work_social_typed_handover_post" => {
+            "SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))"
+        }
         // Social-agent and attachment caller-unit guards. The owner owns the
         // exact EXISTS bytes; callers bind and assert them on their own unit.
-        "social_agent_failed_reply_guard" => "EXISTS(SELECT 1 FROM social_agent_replies WHERE id=? AND state='failed')",
-        "social_agent_current_lease_guard" => "EXISTS(SELECT 1 FROM social_agent_replies WHERE id=? AND state='running' AND lease_token=? AND lease_until>?)",
-        "attachment_social_post_version_guard" => "EXISTS(SELECT 1 FROM social_posts WHERE id=? AND company_id=? AND version=? AND state='published')",
-        "attachment_social_draft_version_guard" => "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND company_id=? AND version=?)",
-        "attachment_messaging_room_version_guard" => "EXISTS(SELECT 1 FROM messaging_rooms WHERE id=? AND company_id=? AND version=?)",
-        "operations_handover_draft_read" => "SELECT body,participants_json,sources_json,published_post_id FROM social_post_drafts\n    WHERE id=? AND company_id=? AND author_id=?",
+        "social_agent_failed_reply_guard" => {
+            "EXISTS(SELECT 1 FROM social_agent_replies WHERE id=? AND state='failed')"
+        }
+        "social_agent_current_lease_guard" => {
+            "EXISTS(SELECT 1 FROM social_agent_replies WHERE id=? AND state='running' AND lease_token=? AND lease_until>?)"
+        }
+        "attachment_social_post_version_guard" => {
+            "EXISTS(SELECT 1 FROM social_posts WHERE id=? AND company_id=? AND version=? AND state='published')"
+        }
+        "attachment_social_draft_version_guard" => {
+            "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND company_id=? AND version=?)"
+        }
+        "attachment_messaging_room_version_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_rooms WHERE id=? AND company_id=? AND version=?)"
+        }
+        "operations_handover_draft_read" => {
+            "SELECT body,participants_json,sources_json,published_post_id FROM social_post_drafts\n    WHERE id=? AND company_id=? AND author_id=?"
+        }
         // Next Collaboration read family. Each kind is the exact retired
         // TypeScript statement; callers bind in the same order and execute it
         // on their own serializable unit.
-        "attachment_migration_messaging_backfill" => "SELECT f.id,r.company_id,NULL::text branch_id,NULL::text department_id,r.id target_id,r.version target_version,\n    COALESCE(f.message_id,f.id) component_ref,f.original_name,f.media_type,f.bytes,f.checksum,f.object_key,f.created_by,f.created_at,\n    CASE WHEN f.message_id IS NULL THEN false ELSE true END bound\n    FROM messaging_files f JOIN messaging_rooms r ON r.id=f.room_id WHERE f.attachment_source_id IS NULL ORDER BY f.created_at,f.id",
-        "legacy_attachment_scope_social_draft" => "SELECT company_id,branch_id branch_id,department_id department_id,version FROM social_post_drafts WHERE id=?",
-        "beta_upload_expired" => "SELECT id,revision FROM upload_intents WHERE status IN ('pending','uploaded') AND expires_at<? ORDER BY expires_at LIMIT ?",
+        "attachment_migration_messaging_backfill" => {
+            "SELECT f.id,r.company_id,NULL::text branch_id,NULL::text department_id,r.id target_id,r.version target_version,\n    COALESCE(f.message_id,f.id) component_ref,f.original_name,f.media_type,f.bytes,f.checksum,f.object_key,f.created_by,f.created_at,\n    CASE WHEN f.message_id IS NULL THEN false ELSE true END bound\n    FROM messaging_files f JOIN messaging_rooms r ON r.id=f.room_id WHERE f.attachment_source_id IS NULL ORDER BY f.created_at,f.id"
+        }
+        "legacy_attachment_scope_social_draft" => {
+            "SELECT company_id,branch_id branch_id,department_id department_id,version FROM social_post_drafts WHERE id=?"
+        }
+        "beta_upload_expired" => {
+            "SELECT id,revision FROM upload_intents WHERE status IN ('pending','uploaded') AND expires_at<? ORDER BY expires_at LIMIT ?"
+        }
         "beta_upload_attachment_exists" => "SELECT 1 FROM attachments WHERE upload_id=?",
-        "social_task_origin_post_by_task" => "SELECT post_id FROM social_task_origins WHERE task_id=?",
-        "social_task_origin_task_by_post" => "SELECT task_id FROM social_task_origins WHERE post_id=?",
-        "social_task_ai_provider" => "SELECT provider_json FROM social_ai_drafts WHERE id=? AND actor_id=?",
-        "social_task_ai_draft_guard" => "EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=? AND actor_id=? AND post_id=? AND source_hash=? AND source_version=? AND state='ready' AND kind='task' AND expires_at>?)",
-        "social_ai_prior_draft" => "SELECT actor_json,post_id,kind,source_hash,result_json,state,source_version,comment_ids_json,expires_at,provider_json FROM social_ai_drafts WHERE id=? AND actor_id=?",
-        "messaging_command_receipt_replay" => "SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND actor_id=? AND record_id=? AND authority_json::jsonb->>'companyId'=?",
+        "social_task_origin_post_by_task" => {
+            "SELECT post_id FROM social_task_origins WHERE task_id=?"
+        }
+        "social_task_origin_task_by_post" => {
+            "SELECT task_id FROM social_task_origins WHERE post_id=?"
+        }
+        "social_task_ai_provider" => {
+            "SELECT provider_json FROM social_ai_drafts WHERE id=? AND actor_id=?"
+        }
+        "social_task_ai_draft_guard" => {
+            "EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=? AND actor_id=? AND post_id=? AND source_hash=? AND source_version=? AND state='ready' AND kind='task' AND expires_at>?)"
+        }
+        "social_ai_prior_draft" => {
+            "SELECT actor_json,post_id,kind,source_hash,result_json,state,source_version,comment_ids_json,expires_at,provider_json FROM social_ai_drafts WHERE id=? AND actor_id=?"
+        }
+        "messaging_command_receipt_replay" => {
+            "SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND actor_id=? AND record_id=? AND authority_json::jsonb->>'companyId'=?"
+        }
         // Native Collaboration caller-unit lock plans. The owner returns the
         // exact fixed lock bytes; callers prepare and batch them on their own
         // open unit so lock order and transaction scope stay unchanged.
-        "collaboration_lock_work_social_settlement" => "LOCK TABLE social_task_origins,social_posts,social_post_sources IN SHARE MODE",
-        "collaboration_lock_work_social_sources" => "LOCK TABLE social_posts,social_comments,social_post_sources,social_post_revisions,social_task_origins,social_post_drafts,social_post_participants,social_handover_acknowledgements,social_stories,social_reactions,social_follows,social_reports,social_mentions,social_topics,social_post_topics,social_comment_topics,social_ai_drafts,social_ai_usage,social_agent_replies IN SHARE ROW EXCLUSIVE MODE",
-        "collaboration_lock_messaging_sources" => "LOCK TABLE messaging_teams,messaging_team_members,messaging_rooms,messaging_room_members,messaging_messages,messaging_reads,messaging_files IN SHARE ROW EXCLUSIVE MODE",
-        "collaboration_lock_social_attachment_sources" => "LOCK TABLE social_posts,social_comments,social_post_sources,social_post_revisions,social_task_origins,social_post_drafts,social_post_participants,social_handover_acknowledgements IN SHARE ROW EXCLUSIVE MODE",
-        "collaboration_lock_messaging_attachment_audience" => "LOCK TABLE messaging_teams,messaging_team_members IN SHARE ROW EXCLUSIVE MODE",
-        "collaboration_lock_work_package_obligations" => "LOCK TABLE social_posts,social_post_sources,social_post_participants,social_handover_acknowledgements,social_post_drafts,social_post_revisions,social_task_origins,social_stories,social_ai_drafts,social_ai_usage,social_agent_replies,handbook_articles,handbook_revisions,handbook_settings,handbook_editors,messaging_teams,messaging_team_members,messaging_rooms,messaging_room_members,messaging_messages,messaging_reads,messaging_files,inbox_events,inbox_deliveries,staff_notifications,collaboration_action_cards,collaboration_action_events,command_receipts IN SHARE MODE",
+        "collaboration_lock_work_social_settlement" => {
+            "LOCK TABLE social_task_origins,social_posts,social_post_sources IN SHARE MODE"
+        }
+        "collaboration_lock_work_social_sources" => {
+            "LOCK TABLE social_posts,social_comments,social_post_sources,social_post_revisions,social_task_origins,social_post_drafts,social_post_participants,social_handover_acknowledgements,social_stories,social_reactions,social_follows,social_reports,social_mentions,social_topics,social_post_topics,social_comment_topics,social_ai_drafts,social_ai_usage,social_agent_replies IN SHARE ROW EXCLUSIVE MODE"
+        }
+        "collaboration_lock_messaging_sources" => {
+            "LOCK TABLE messaging_teams,messaging_team_members,messaging_rooms,messaging_room_members,messaging_messages,messaging_reads,messaging_files IN SHARE ROW EXCLUSIVE MODE"
+        }
+        "collaboration_lock_social_attachment_sources" => {
+            "LOCK TABLE social_posts,social_comments,social_post_sources,social_post_revisions,social_task_origins,social_post_drafts,social_post_participants,social_handover_acknowledgements IN SHARE ROW EXCLUSIVE MODE"
+        }
+        "collaboration_lock_messaging_attachment_audience" => {
+            "LOCK TABLE messaging_teams,messaging_team_members IN SHARE ROW EXCLUSIVE MODE"
+        }
+        "collaboration_lock_work_package_obligations" => {
+            "LOCK TABLE social_posts,social_post_sources,social_post_participants,social_handover_acknowledgements,social_post_drafts,social_post_revisions,social_task_origins,social_stories,social_ai_drafts,social_ai_usage,social_agent_replies,handbook_articles,handbook_revisions,handbook_settings,handbook_editors,messaging_teams,messaging_team_members,messaging_rooms,messaging_room_members,messaging_messages,messaging_reads,messaging_files,inbox_events,inbox_deliveries,staff_notifications,collaboration_action_cards,collaboration_action_events,command_receipts IN SHARE MODE"
+        }
         "collaboration_lock_social_quota" => "SELECT pg_advisory_xact_lock(hashtext(?))",
-        "collaboration_lock_work_task_social_sources" => "LOCK TABLE social_posts,social_comments,social_post_sources,social_post_revisions,social_task_origins IN SHARE ROW EXCLUSIVE MODE",
-        "collaboration_lock_work_task_social_audience" => "LOCK TABLE messaging_teams,messaging_team_members IN SHARE MODE",
-        "social_agent_reply_read" => "SELECT * FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=?",
-        "social_agent_comment_identity" => "SELECT id FROM social_comments WHERE id=? AND post_id=? AND state='published'",
+        "collaboration_lock_work_task_social_sources" => {
+            "LOCK TABLE social_posts,social_comments,social_post_sources,social_post_revisions,social_task_origins IN SHARE ROW EXCLUSIVE MODE"
+        }
+        "collaboration_lock_work_task_social_audience" => {
+            "LOCK TABLE messaging_teams,messaging_team_members IN SHARE MODE"
+        }
+        "social_agent_reply_read" => {
+            "SELECT * FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=?"
+        }
+        "social_agent_comment_identity" => {
+            "SELECT id FROM social_comments WHERE id=? AND post_id=? AND state='published'"
+        }
         // Web-push fanout/delivery reads retained on the caller's unit. Their
         // SQL and bind order are byte-identical to the retired TS literals.
         "web_push_subscription_table" => "SELECT to_regclass('push_subscriptions') AS name",
-        "web_push_fanout_subscriptions" => "SELECT s.*,p.* FROM push_subscriptions s JOIN push_preferences p ON p.company_id=s.company_id AND p.user_id=s.user_id WHERE p.enabled=true ORDER BY s.scan_at,s.id LIMIT 25",
-        "web_push_new_deliveries" => "SELECT d.id,d.delivered_at,e.category FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id WHERE d.company_id=? AND d.user_id=? AND NOT erpx_field_push_source(e.source_type,e.source_id,e.company_id) AND (d.delivered_at,d.id)>(?,?) ORDER BY d.delivered_at,d.id LIMIT 50",
-        "web_push_current_delivery" => "SELECT j.*,s.user_id,s.session_id,s.origin,s.inbox_path,s.sealed_subscription,p.enabled,p.work_enabled,p.mention_enabled,p.system_enabled,p.calendar_enabled,p.notice_enabled,p.quiet_start_minute,p.quiet_end_minute,d.read_at,d.archived_at,e.category FROM push_delivery_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN push_preferences p ON p.company_id=s.company_id AND p.user_id=s.user_id JOIN inbox_deliveries d ON d.id=j.inbox_delivery_id JOIN inbox_events e ON e.id=d.event_id WHERE j.id=? AND j.lease_token=?",
+        "web_push_fanout_subscriptions" => {
+            "SELECT s.*,p.* FROM push_subscriptions s JOIN push_preferences p ON p.company_id=s.company_id AND p.user_id=s.user_id WHERE p.enabled=true ORDER BY s.scan_at,s.id LIMIT 25"
+        }
+        "web_push_new_deliveries" => {
+            "SELECT d.id,d.delivered_at,e.category FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id WHERE d.company_id=? AND d.user_id=? AND NOT erpx_field_push_source(e.source_type,e.source_id,e.company_id) AND (d.delivered_at,d.id)>(?,?) ORDER BY d.delivered_at,d.id LIMIT 50"
+        }
+        "web_push_current_delivery" => {
+            "SELECT j.*,s.user_id,s.session_id,s.origin,s.inbox_path,s.sealed_subscription,p.enabled,p.work_enabled,p.mention_enabled,p.system_enabled,p.calendar_enabled,p.notice_enabled,p.quiet_start_minute,p.quiet_end_minute,d.read_at,d.archived_at,e.category FROM push_delivery_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN push_preferences p ON p.company_id=s.company_id AND p.user_id=s.user_id JOIN inbox_deliveries d ON d.id=j.inbox_delivery_id JOIN inbox_events e ON e.id=d.event_id WHERE j.id=? AND j.lease_token=?"
+        }
         // Social-post handover acknowledgement reads, byte-identical to the
         // retired TS literals and run on the caller's own unit.
-        "social_handover_recipients" => "SELECT user_id FROM social_post_participants WHERE post_id=? AND user_id<>?",
-        "social_handover_task_origin_absent" => "AND NOT EXISTS(SELECT 1 FROM social_task_origins o WHERE o.task_id=t.id)",
+        "social_handover_recipients" => {
+            "SELECT user_id FROM social_post_participants WHERE post_id=? AND user_id<>?"
+        }
+        "social_handover_task_origin_absent" => {
+            "AND NOT EXISTS(SELECT 1 FROM social_task_origins o WHERE o.task_id=t.id)"
+        }
         // Social activity fact union. The owner owns each fixed fragment's
         // bytes; the caller only inserts its registered post-scope predicate
         // and binds, then executes the composed statement on its own unit.
-        "social_activity_visible_posts" => "WITH visible_posts AS (\n        SELECT p.id,p.company_id,p.author_name,p.version\n        FROM social_posts p WHERE ",
-        "social_activity_visible_comments" => "\n      ), visible_comments AS (\n        SELECT c.id,c.post_id,c.author_name,c.version,c.created_at,p.id thread_id\n        FROM visible_posts p JOIN social_comments c ON c.post_id=p.id AND c.state='published'\n      ), events AS (\n        ",
-        "social_activity_reply_arm" => "SELECT 'reply:'||c.id id,c.id source_id,'reply'::text source_type,'Conversation reply'::text title,\n          c.created_at at,c.version,c.author_name activity_actor,c.thread_id,'/posts/'||c.thread_id href\n        FROM visible_comments c\n        UNION ALL\n        ",
-        "social_activity_mention_arm" => "SELECT 'mention:'||md5(m.owner_type||':'||m.owner_id||':'||m.target_kind||':'||m.target_id),\n          m.owner_id,'mention'::text,'Conversation mention'::text,m.created_at,\n          COALESCE(c.version,p.version)::bigint,COALESCE(c.author_name,p.author_name),p.id,'/posts/'||p.id\n        FROM social_mentions m\n        LEFT JOIN visible_posts p ON m.owner_type='post' AND m.owner_id=p.id\n        LEFT JOIN visible_comments c ON m.owner_type='comment' AND m.owner_id=c.id\n        WHERE p.id IS NOT NULL OR c.id IS NOT NULL\n      )\n      ",
-        "social_activity_final" => "SELECT e.id,e.source_id,e.source_type,e.title,e.at,e.version,e.activity_actor,e.thread_id,e.href FROM events e",
+        "social_activity_visible_posts" => {
+            "WITH visible_posts AS (\n        SELECT p.id,p.company_id,p.author_name,p.version\n        FROM social_posts p WHERE "
+        }
+        "social_activity_visible_comments" => {
+            "\n      ), visible_comments AS (\n        SELECT c.id,c.post_id,c.author_name,c.version,c.created_at,p.id thread_id\n        FROM visible_posts p JOIN social_comments c ON c.post_id=p.id AND c.state='published'\n      ), events AS (\n        "
+        }
+        "social_activity_reply_arm" => {
+            "SELECT 'reply:'||c.id id,c.id source_id,'reply'::text source_type,'Conversation reply'::text title,\n          c.created_at at,c.version,c.author_name activity_actor,c.thread_id,'/posts/'||c.thread_id href\n        FROM visible_comments c\n        UNION ALL\n        "
+        }
+        "social_activity_mention_arm" => {
+            "SELECT 'mention:'||md5(m.owner_type||':'||m.owner_id||':'||m.target_kind||':'||m.target_id),\n          m.owner_id,'mention'::text,'Conversation mention'::text,m.created_at,\n          COALESCE(c.version,p.version)::bigint,COALESCE(c.author_name,p.author_name),p.id,'/posts/'||p.id\n        FROM social_mentions m\n        LEFT JOIN visible_posts p ON m.owner_type='post' AND m.owner_id=p.id\n        LEFT JOIN visible_comments c ON m.owner_type='comment' AND m.owner_id=c.id\n        WHERE p.id IS NOT NULL OR c.id IS NOT NULL\n      )\n      "
+        }
+        "social_activity_final" => {
+            "SELECT e.id,e.source_id,e.source_type,e.title,e.at,e.version,e.activity_actor,e.thread_id,e.href FROM events e"
+        }
         // Social feed projection. Each fragment is byte-identical to the
         // retired TS literal; the caller inserts only its registered scope,
         // purchase and filter fragments and binds in the original order.
         "social_feed_head" => "SELECT p.*,\n      ",
-        "social_feed_appreciations" => "(SELECT count(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='appreciate') AS appreciation_count,\n      ",
-        "social_feed_comment_count" => "(SELECT count(*) FROM social_comments c WHERE c.post_id=p.id AND c.state='published') AS comment_count,\n      ",
-        "social_feed_appreciated" => "EXISTS(SELECT 1 FROM social_reactions r WHERE r.post_id=p.id AND r.principal_id=? AND r.kind='appreciate') AS appreciated,\n      ",
-        "social_feed_topics" => "COALESCE((SELECT string_agg(pt.tag, ',' ORDER BY pt.tag) FROM social_post_topics pt WHERE pt.post_id=p.id),'') AS topic_list\n    FROM social_posts p WHERE ",
-        "social_following_topic_exists" => "OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag\n      WHERE pt.post_id=p.id AND f.principal_id=?))",
-        "social_feed_comments_by_post" => "SELECT id,post_id,author_id,author_name,body,created_at\n    FROM social_comments WHERE post_id=? AND state='published' ORDER BY created_at LIMIT 50",
-        "social_following_post_exists" => "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)",
-        "social_following_person_exists" => "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)",
+        "social_feed_appreciations" => {
+            "(SELECT count(*) FROM social_reactions r WHERE r.post_id=p.id AND r.kind='appreciate') AS appreciation_count,\n      "
+        }
+        "social_feed_comment_count" => {
+            "(SELECT count(*) FROM social_comments c WHERE c.post_id=p.id AND c.state='published') AS comment_count,\n      "
+        }
+        "social_feed_appreciated" => {
+            "EXISTS(SELECT 1 FROM social_reactions r WHERE r.post_id=p.id AND r.principal_id=? AND r.kind='appreciate') AS appreciated,\n      "
+        }
+        "social_feed_topics" => {
+            "COALESCE((SELECT string_agg(pt.tag, ',' ORDER BY pt.tag) FROM social_post_topics pt WHERE pt.post_id=p.id),'') AS topic_list\n    FROM social_posts p WHERE "
+        }
+        "social_following_topic_exists" => {
+            "OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag\n      WHERE pt.post_id=p.id AND f.principal_id=?))"
+        }
+        "social_feed_comments_by_post" => {
+            "SELECT id,post_id,author_id,author_name,body,created_at\n    FROM social_comments WHERE post_id=? AND state='published' ORDER BY created_at LIMIT 50"
+        }
+        "social_following_post_exists" => {
+            "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)"
+        }
+        "social_following_person_exists" => {
+            "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)"
+        }
         "social_feed_filter_team" => " AND p.kind='team'",
         "social_feed_filter_record" => " AND p.kind='record'",
         "social_feed_filter_following_head" => " AND (\n    ",
         "social_feed_filter_following_or" => "\n    OR ",
         "social_feed_filter_following_topic_head" => "\n    ",
-        "social_feed_filter_following" => " AND (\n    EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)\n    OR EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)\n    OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag\n      WHERE pt.post_id=p.id AND f.principal_id=?))",
-        "social_task_origin_post_exists" => "EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)",
-        "work_task_social_file_revisions_agg" => "(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))",
+        "social_feed_filter_following" => {
+            " AND (\n    EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)\n    OR EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)\n    OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag\n      WHERE pt.post_id=p.id AND f.principal_id=?))"
+        }
+        "social_task_origin_post_exists" => {
+            "EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)"
+        }
+        "work_task_social_file_revisions_agg" => {
+            "(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))"
+        }
         "work_task_social_file_rows_head" => "SELECT t.id,t.company_id,",
         "work_task_social_file_rows_work_social" => " work_social,\n jsonb_build_object('origins',",
-        "work_task_social_file_origins_agg" => "(SELECT jsonb_agg(to_jsonb(origin) ORDER BY origin.post_id) FROM social_task_origins origin WHERE origin.task_id=t.id)",
-        "work_task_social_file_posts_agg_head" => ",\n 'posts',(SELECT jsonb_agg(to_jsonb(post) ORDER BY post.id) FROM social_posts post WHERE post.company_id=t.company_id AND ",
+        "work_task_social_file_origins_agg" => {
+            "(SELECT jsonb_agg(to_jsonb(origin) ORDER BY origin.post_id) FROM social_task_origins origin WHERE origin.task_id=t.id)"
+        }
+        "work_task_social_file_posts_agg_head" => {
+            ",\n 'posts',(SELECT jsonb_agg(to_jsonb(post) ORDER BY post.id) FROM social_posts post WHERE post.company_id=t.company_id AND "
+        }
         "work_task_social_file_posts_agg_close" => "),\n 'comments',",
-        "work_task_social_file_comments_agg_head" => "(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM social_comments comment JOIN social_posts post ON post.id=comment.post_id WHERE post.company_id=t.company_id AND ",
+        "work_task_social_file_comments_agg_head" => {
+            "(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM social_comments comment JOIN social_posts post ON post.id=comment.post_id WHERE post.company_id=t.company_id AND "
+        }
         "work_task_social_file_comments_agg_close" => "),\n 'sources',",
-        "work_task_social_file_sources_agg_head" => "(SELECT jsonb_agg(to_jsonb(source) ORDER BY source.post_id,source.ordinal) FROM social_post_sources source JOIN social_posts post ON post.id=source.post_id WHERE post.company_id=t.company_id AND ",
+        "work_task_social_file_sources_agg_head" => {
+            "(SELECT jsonb_agg(to_jsonb(source) ORDER BY source.post_id,source.ordinal) FROM social_post_sources source JOIN social_posts post ON post.id=source.post_id WHERE post.company_id=t.company_id AND "
+        }
         "work_task_social_file_sources_agg_close" => "),\n 'revisions',",
         "work_task_social_file_rows_close" => ") image\n FROM (",
         "work_task_social_file_rows_from_close" => ") t",
@@ -1732,8 +2538,12 @@ pub fn plan_values_statement(
         "social_purchase_actor_cte_head" => "WITH social_purchase_actor AS MATERIALIZED(SELECT ",
         "social_purchase_actor_cte_close" => ") ",
         "social_purchase_actor_cte_now_where" => " now_ms WHERE ",
-        "social_purchase_actor_cte_unselected_head" => " now_ms FROM assignments g WHERE g.user_id=? AND g.company_id=? AND (?::text IS NULL OR g.id=?) AND iam_assignment_active(g.id,",
-        "work_task_social_purchase_predicate_head" => "EXISTS(SELECT 1 FROM social_task_origins origin JOIN social_posts post ON post.id=origin.post_id AND post.company_id=t.company_id WHERE origin.task_id=t.id AND ",
+        "social_purchase_actor_cte_unselected_head" => {
+            " now_ms FROM assignments g WHERE g.user_id=? AND g.company_id=? AND (?::text IS NULL OR g.id=?) AND iam_assignment_active(g.id,"
+        }
+        "work_task_social_purchase_predicate_head" => {
+            "EXISTS(SELECT 1 FROM social_task_origins origin JOIN social_posts post ON post.id=origin.post_id AND post.company_id=t.company_id WHERE origin.task_id=t.id AND "
+        }
         // Remaining read-tail-sql.ts family (W345): workforce scope exists,
         // project-purchase source absence, PMS post-source guard, PMS source
         // fact existence and the task-origin guard head. The owner owns the
@@ -1744,14 +2554,20 @@ pub fn plan_values_statement(
         // head+post+mid+tail+")", pms fact =
         // head+rows+rows_close+alias+where+alias+id+source_ref+and+alias+company+company_ref+")",
         // task-origin guard = quantifier+head+alias+tail.
-        "workforce_actor_scope_exists_head" => "EXISTS(SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ",
+        "workforce_actor_scope_exists_head" => {
+            "EXISTS(SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE "
+        }
         "messaging_attachment_workforce_and" => " AND ",
         "messaging_attachment_workforce_close" => ")",
         "project_purchase_source_absent_head" => "SELECT 1 FROM (",
         "project_purchase_source_absent_join" => ") source JOIN (",
-        "project_purchase_source_absent_tail" => ") social_project_source ON social_project_source.source_kind=source.kind AND social_project_source.source_id=source.id AND social_project_source.company_id=p.company_id WHERE NOT (",
+        "project_purchase_source_absent_tail" => {
+            ") social_project_source ON social_project_source.source_kind=source.kind AND social_project_source.source_id=source.id AND social_project_source.company_id=p.company_id WHERE NOT ("
+        }
         "project_purchase_source_absent_wrap_head" => "NOT EXISTS(",
-        "social_post_source_pms_guard_head" => "NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=",
+        "social_post_source_pms_guard_head" => {
+            "NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id="
+        }
         "social_post_source_pms_guard_mid" => ".id AND ps.source_kind='pms_record'",
         "social_pms_source_fact_exists_head" => "EXISTS(SELECT 1 FROM (",
         "social_pms_source_fact_exists_rows_close" => ") ",
@@ -1761,158 +2577,339 @@ pub fn plan_values_statement(
         "social_pms_source_fact_exists_company" => ".company_id=",
         "social_task_origin_guard_head" => "SELECT 1 FROM social_task_origins ",
         "social_task_origin_guard_not_exists_head" => "NOT EXISTS(",
-        "social_task_origin_guard_join" => "task_read_origin\n LEFT JOIN social_posts p ON p.id=task_read_origin.post_id AND p.company_id=",
+        "social_task_origin_guard_join" => {
+            "task_read_origin\n LEFT JOIN social_posts p ON p.id=task_read_origin.post_id AND p.company_id="
+        }
         "social_task_origin_guard_where" => "\n WHERE task_read_origin.task_id=",
-        "social_task_origin_guard_body_head" => " AND (p.id IS NULL OR p.state<>'published'\n OR NOT EXISTS(",
+        "social_task_origin_guard_body_head" => {
+            " AND (p.id IS NULL OR p.state<>'published'\n OR NOT EXISTS("
+        }
         // Family-15 social source-access spans (social-source-policy.ts,
         // work-social-read-policy.ts): fixed SELECT-bearing spans split at
         // each alias, registered-rowset, external owner render and caller
         // bind splice; callers splice only those in the original order.
-        "social_source_access_participants_head" => "\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=",
+        "social_source_access_participants_head" => {
+            "\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id="
+        }
         "social_source_access_participants_tail" => ".id AND sp.user_id=a.user_id))",
-        "social_source_access_team_head" => "\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=",
+        "social_source_access_team_head" => {
+            "\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id="
+        }
         "social_source_access_team_mid" => ".audience_id AND mt.company_id=",
-        "social_source_access_team_tail" => ".company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))",
+        "social_source_access_team_tail" => {
+            ".company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))"
+        }
         "social_source_access_pms_tail_head" => "\n    AND NOT EXISTS(SELECT 1 FROM (",
-        "social_source_access_pms_tail_mid" => ") pr WHERE pr.id=ps.source_id\n      AND pr.company_id=",
+        "social_source_access_pms_tail_mid" => {
+            ") pr WHERE pr.id=ps.source_id\n      AND pr.company_id="
+        }
         "social_source_access_pms_tail_company" => ".company_id AND ",
-        "social_source_access_audience_participants_arm" => ".audience_kind='participants' AND EXISTS(",
+        "social_source_access_audience_participants_arm" => {
+            ".audience_kind='participants' AND EXISTS("
+        }
         "social_source_access_audience_team_arm" => ".audience_kind='team' AND EXISTS(",
-        "social_source_access_audience_project_arm" => ".audience_kind='project' AND EXISTS(\n      ",
-        "social_post_source_rows" => "SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id",
+        "social_source_access_audience_project_arm" => {
+            ".audience_kind='project' AND EXISTS(\n      "
+        }
+        "social_post_source_rows" => {
+            "SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id"
+        }
         "social_post_source_absent_head" => "NOT EXISTS(SELECT 1 FROM (",
         "social_post_source_absent_mid" => ") source ",
-        "social_pms_read_tail_head" => "WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (",
-        "social_pms_read_tail_mid" => ") social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND ",
-        "social_operational_handover_cte" => ",social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) ",
-        "social_operational_handover_exists_head" => " OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND ",
+        "social_pms_read_tail_head" => {
+            "WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM ("
+        }
+        "social_pms_read_tail_mid" => {
+            ") social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND "
+        }
+        "social_operational_handover_cte" => {
+            ",social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) "
+        }
+        "social_operational_handover_exists_head" => {
+            " OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND "
+        }
         // Work Social source predicates (operational handover receipt,
         // native-post inclusion, unresolved-source): the owner owns every
         // fixed byte span per code-owned alias; TS callers splice only the
         // alias and the runtime-fetched owner rowsets (Operations project
         // sources, settlement tasks, PMS source facts) in the original order.
-        "operational_handover_bindings_p" => "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)",
-        "operational_handover_bindings_post" => "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id)",
-        "operational_handover_receipt_predicate_p" => "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))",
-        "operational_handover_receipt_predicate_post" => "post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))",
+        "operational_handover_bindings_p" => {
+            "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)"
+        }
+        "operational_handover_bindings_post" => {
+            "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id)"
+        }
+        "operational_handover_receipt_predicate_p" => {
+            "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))"
+        }
+        "operational_handover_receipt_predicate_post" => {
+            "post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))"
+        }
         "work_social_native_post_head" => ".kind<>'system' AND NOT (",
-        "work_social_handover_receipt_close" => ") AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=",
-        "work_social_native_source_exists_mid" => ".id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=",
+        "work_social_handover_receipt_close" => {
+            ") AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id="
+        }
+        "work_social_native_source_exists_mid" => {
+            ".id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id="
+        }
         "work_social_included_project_head" => "EXISTS(SELECT 1 FROM (",
-        "work_social_included_project_tail" => ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=",
-        "work_social_included_project_close" => ".company_id) OR native_source.source_kind='pms_record' AND ",
+        "work_social_included_project_tail" => {
+            ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id="
+        }
+        "work_social_included_project_close" => {
+            ".company_id) OR native_source.source_kind='pms_record' AND "
+        }
         "work_social_native_post_excluded_head" => ".id AND NOT (",
         "work_social_native_post_excluded_close" => ")))",
-        "work_social_unresolved_head" => "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (",
-        "work_social_unresolved_task_tail" => ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM (",
-        "work_social_unresolved_project_tail" => ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND ",
-        "social_home_comments_page" => "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list  ORDER BY page_key DESC,id DESC LIMIT ?",
-        "social_home_comments_page_cursor" => "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list WHERE (page_key,id) < (?,?) ORDER BY page_key DESC,id DESC LIMIT ?",
+        "work_social_unresolved_head" => {
+            "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM ("
+        }
+        "work_social_unresolved_task_tail" => {
+            ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM ("
+        }
+        "work_social_unresolved_project_tail" => {
+            ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND "
+        }
+        "social_home_comments_page" => {
+            "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list  ORDER BY page_key DESC,id DESC LIMIT ?"
+        }
+        "social_home_comments_page_cursor" => {
+            "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list WHERE (page_key,id) < (?,?) ORDER BY page_key DESC,id DESC LIMIT ?"
+        }
         // Work Social guard reads, byte-identical to the retired TS literals
         // and executed on the caller's own unit with the same ordered binds.
-        "work_social_receipts_witness" => "SELECT jsonb_agg(to_jsonb(receipt) ORDER BY receipt.command_id)::text image FROM command_receipts receipt WHERE receipt.command_id IN(?,?,?)",
-        "work_social_draft_read" => "SELECT to_jsonb(d)::text draft,(SELECT to_jsonb(c)::text FROM command_receipts c WHERE c.command_id=? AND c.operation=? AND c.record_id=d.id AND c.actor_id=d.author_id AND c.authority_json::jsonb->>'companyId'=d.company_id AND c.result_json::jsonb->>'id'=d.id) creator,EXISTS(SELECT 1 FROM social_comments c WHERE c.comment_upload_draft_id=d.id) consumed FROM social_post_drafts d WHERE d.id=? AND d.company_id=?",
-        "work_social_ai_phase_row" => "SELECT d.actor_id,d.post_id,d.source_hash,d.actor_json,d.state draft_state,u.company_id,u.actor_id usage_actor,u.state usage_state FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=?",
+        "work_social_receipts_witness" => {
+            "SELECT jsonb_agg(to_jsonb(receipt) ORDER BY receipt.command_id)::text image FROM command_receipts receipt WHERE receipt.command_id IN(?,?,?)"
+        }
+        "work_social_draft_read" => {
+            "SELECT to_jsonb(d)::text draft,(SELECT to_jsonb(c)::text FROM command_receipts c WHERE c.command_id=? AND c.operation=? AND c.record_id=d.id AND c.actor_id=d.author_id AND c.authority_json::jsonb->>'companyId'=d.company_id AND c.result_json::jsonb->>'id'=d.id) creator,EXISTS(SELECT 1 FROM social_comments c WHERE c.comment_upload_draft_id=d.id) consumed FROM social_post_drafts d WHERE d.id=? AND d.company_id=?"
+        }
+        "work_social_ai_phase_row" => {
+            "SELECT d.actor_id,d.post_id,d.source_hash,d.actor_json,d.state draft_state,u.company_id,u.actor_id usage_actor,u.state usage_state FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=?"
+        }
         // Queued-reply / claim guards. Fixed heads and the static source
         // predicate are owner bytes; callers insert only their registered
         // dynamic predicates and bind in the original order. Locked queue
         // reads (FOR UPDATE SKIP LOCKED) stay in the caller.
-        "work_social_published_replay_guard" => "SELECT 1 FROM social_post_drafts draft JOIN social_posts post ON post.id=draft.published_post_id AND post.company_id=draft.company_id WHERE draft.id=? AND draft.company_id=? AND draft.author_id=? AND EXISTS(",
-        "work_social_running_lease_guard" => "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND (",
-        "work_social_claim_guard" => "SELECT 1 FROM social_agent_replies pending WHERE pending.id=? AND pending.state='running' AND pending.lease_token=? AND ",
-        "work_social_question_source_predicate" => "pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published')",
-        "work_social_queued_reply_predicate_head" => "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (",
+        "work_social_published_replay_guard" => {
+            "SELECT 1 FROM social_post_drafts draft JOIN social_posts post ON post.id=draft.published_post_id AND post.company_id=draft.company_id WHERE draft.id=? AND draft.company_id=? AND draft.author_id=? AND EXISTS("
+        }
+        "work_social_running_lease_guard" => {
+            "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND ("
+        }
+        "work_social_claim_guard" => {
+            "SELECT 1 FROM social_agent_replies pending WHERE pending.id=? AND pending.state='running' AND pending.lease_token=? AND "
+        }
+        "work_social_question_source_predicate" => {
+            "pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published')"
+        }
+        "work_social_queued_reply_predicate_head" => {
+            "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND ("
+        }
         "work_social_queued_reply_predicate_exists" => ") AND EXISTS(",
         "work_social_queued_reply_actor_user_id" => "->>'userId' user_id,",
         "work_social_queued_reply_actor_assignment_id" => "->>'assignmentId' assignment_id,",
         "work_social_queued_reply_actor_role_company" => "->>'role' role,pending.company_id,",
         "work_social_queued_reply_access_and" => " AND ",
         "work_social_queued_reply_predicate_close" => "))",
-        "work_social_ai_phase_state_guard" => "SELECT 1 WHERE (?='failure' AND NOT EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=?)) OR EXISTS(SELECT 1 FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=? AND d.actor_id=? AND d.post_id=? AND u.company_id=? AND u.actor_id=? AND d.state=? AND u.state=? AND (?<>'failure' OR d.result_json IS NULL) AND (?<>'reserve' OR d.source_hash=?))",
+        "work_social_ai_phase_state_guard" => {
+            "SELECT 1 WHERE (?='failure' AND NOT EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=?)) OR EXISTS(SELECT 1 FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=? AND d.actor_id=? AND d.post_id=? AND u.company_id=? AND u.actor_id=? AND d.state=? AND u.state=? AND (?<>'failure' OR d.result_json IS NULL) AND (?<>'reserve' OR d.source_hash=?))"
+        }
         // Work Social source-fact and projection image fragments. The owner
         // owns each byte span; callers insert only their registered rowsets and
         // aggregates and bind in the original order on their own unit.
-        "work_social_facts_project" => "jsonb_build_object('project',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.source_kind,p.source_id) FROM (",
-        "work_social_facts_pms" => ") p JOIN requested r ON r.kind=p.source_kind AND r.id=p.source_id WHERE p.company_id=?),'pms',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM (",
-        "work_social_facts_tasks_head" => ") p JOIN requested r ON r.kind='pms_record' AND r.id=p.id WHERE p.company_id=?),'tasks',(SELECT jsonb_agg(jsonb_build_object('task',to_jsonb(t),'social',social.image,'delegations',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM (",
-        "work_social_facts_tasks_from" => ") d WHERE d.task_id=t.id AND d.company_id=t.company_id)) ORDER BY t.id) FROM (",
-        "work_social_facts_tasks_join" => ") t JOIN requested r ON r.kind='staff_task' AND r.id=t.id LEFT JOIN (",
-        "work_social_facts_tail" => ") social ON social.id=t.id AND social.company_id=t.company_id WHERE t.company_id=?))::text image",
-        "work_social_image_head" => "SELECT jsonb_build_object('target',?::text,'post',(SELECT to_jsonb(p) FROM social_posts p WHERE p.id=? AND p.company_id=?),'comments',",
-        "work_social_image_sources" => ",'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.ordinal) FROM social_post_sources s WHERE s.post_id=?),'participants',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.user_id) FROM social_post_participants p WHERE p.post_id=?),'revisions',",
-        "work_social_image_tail" => ",'reactions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.principal_id) FROM social_reactions r WHERE r.post_id=?),'follows',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.principal_id) FROM social_follows f WHERE f.target_type='post' AND f.target_id=?),'drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_post_drafts d WHERE d.company_id=? AND (d.published_post_id=? OR d.comment_parent_post_id=? OR d.edit_post_id=?)),'acknowledgements',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.user_id) FROM social_handover_acknowledgements a WHERE a.post_id=?),'ai_drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_ai_drafts d WHERE d.post_id=?),'ai_usage',(SELECT jsonb_agg(to_jsonb(u) ORDER BY u.id) FROM social_ai_usage u JOIN social_ai_drafts d ON d.id=u.id WHERE d.post_id=?),'agent_replies',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM social_agent_replies r WHERE r.post_id=?))::text image",
-        "work_social_ai_phase_image" => "SELECT jsonb_build_object('draft',(SELECT to_jsonb(d) FROM social_ai_drafts d WHERE d.id=?),'usage',(SELECT to_jsonb(u) FROM social_ai_usage u WHERE u.id=?),'reply',(SELECT to_jsonb(r) FROM social_agent_replies r WHERE r.id=?))::text image",
+        "work_social_facts_project" => {
+            "jsonb_build_object('project',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.source_kind,p.source_id) FROM ("
+        }
+        "work_social_facts_pms" => {
+            ") p JOIN requested r ON r.kind=p.source_kind AND r.id=p.source_id WHERE p.company_id=?),'pms',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM ("
+        }
+        "work_social_facts_tasks_head" => {
+            ") p JOIN requested r ON r.kind='pms_record' AND r.id=p.id WHERE p.company_id=?),'tasks',(SELECT jsonb_agg(jsonb_build_object('task',to_jsonb(t),'social',social.image,'delegations',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM ("
+        }
+        "work_social_facts_tasks_from" => {
+            ") d WHERE d.task_id=t.id AND d.company_id=t.company_id)) ORDER BY t.id) FROM ("
+        }
+        "work_social_facts_tasks_join" => {
+            ") t JOIN requested r ON r.kind='staff_task' AND r.id=t.id LEFT JOIN ("
+        }
+        "work_social_facts_tail" => {
+            ") social ON social.id=t.id AND social.company_id=t.company_id WHERE t.company_id=?))::text image"
+        }
+        "work_social_image_head" => {
+            "SELECT jsonb_build_object('target',?::text,'post',(SELECT to_jsonb(p) FROM social_posts p WHERE p.id=? AND p.company_id=?),'comments',"
+        }
+        "work_social_image_sources" => {
+            ",'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.ordinal) FROM social_post_sources s WHERE s.post_id=?),'participants',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.user_id) FROM social_post_participants p WHERE p.post_id=?),'revisions',"
+        }
+        "work_social_image_tail" => {
+            ",'reactions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.principal_id) FROM social_reactions r WHERE r.post_id=?),'follows',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.principal_id) FROM social_follows f WHERE f.target_type='post' AND f.target_id=?),'drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_post_drafts d WHERE d.company_id=? AND (d.published_post_id=? OR d.comment_parent_post_id=? OR d.edit_post_id=?)),'acknowledgements',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.user_id) FROM social_handover_acknowledgements a WHERE a.post_id=?),'ai_drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_ai_drafts d WHERE d.post_id=?),'ai_usage',(SELECT jsonb_agg(to_jsonb(u) ORDER BY u.id) FROM social_ai_usage u JOIN social_ai_drafts d ON d.id=u.id WHERE d.post_id=?),'agent_replies',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM social_agent_replies r WHERE r.post_id=?))::text image"
+        }
+        "work_social_ai_phase_image" => {
+            "SELECT jsonb_build_object('draft',(SELECT to_jsonb(d) FROM social_ai_drafts d WHERE d.id=?),'usage',(SELECT to_jsonb(u) FROM social_ai_usage u WHERE u.id=?),'reply',(SELECT to_jsonb(r) FROM social_agent_replies r WHERE r.id=?))::text image"
+        }
         // Audience and attachment source-witness reads. Owner bytes only;
         // callers insert their registered root/aggregate fragments and bind
         // in the original order. Locked queue reads stay in the caller.
-        "work_social_audience_by_post" => "SELECT audience_id id FROM social_posts WHERE id=? AND company_id=? AND audience_kind='project'",
-        "work_social_audience_by_draft" => " UNION SELECT p.audience_id FROM social_post_drafts d JOIN social_posts p ON p.id=COALESCE(d.published_post_id,d.comment_parent_post_id,d.edit_post_id) AND p.company_id=d.company_id WHERE d.id=? AND d.company_id=? AND p.audience_kind='project'",
-        "work_social_witness_drafts" => "drafts AS(SELECT d.* FROM social_post_drafts d WHERE d.id=? AND d.company_id=? AND ?='social_draft'),",
-        "work_social_witness_post_ids" => "post_ids AS(SELECT ?::text id WHERE ?='social_post' UNION SELECT published_post_id FROM drafts UNION SELECT edit_post_id FROM drafts UNION SELECT comment_parent_post_id FROM drafts),",
-        "work_social_witness_posts" => "posts AS(SELECT p.* FROM social_posts p JOIN post_ids selected ON selected.id=p.id WHERE p.company_id=?),",
-        "work_social_witness_native_sources" => "native_sources AS(SELECT source.source_kind kind,source.source_id id FROM social_post_sources source JOIN posts p ON p.id=source.post_id\n UNION SELECT element->>'kind',element->>'id' FROM drafts d CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(d.sources_json,'jsonb') THEN CASE WHEN jsonb_typeof(d.sources_json::jsonb)='array' THEN d.sources_json::jsonb ELSE '[]'::jsonb END ELSE '[]'::jsonb END) element WHERE element->>'kind' IN('staff_task','staff_project','pms_record') AND length(element->>'id')>0)",
-        "work_social_witness_image_head" => " SELECT jsonb_build_object('root',(SELECT image FROM native_root),'posts',",
-        "work_social_witness_participants" => " 'participants',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.post_id,member.user_id) FROM social_post_participants member JOIN posts p ON p.id=member.post_id),\n",
-        "work_social_witness_teams" => " 'teams',(SELECT jsonb_agg(jsonb_build_object('team',to_jsonb(team),'members',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.user_id) FROM messaging_team_members member WHERE member.team_id=team.id)) ORDER BY team.id) FROM messaging_teams team WHERE team.company_id=? AND EXISTS(SELECT 1 FROM posts p WHERE p.audience_kind='team' AND p.audience_id=team.id)),\n ",
-        "work_social_witness_sources" => " COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'id',id) ORDER BY kind,id) FROM native_sources),'[]'::jsonb)::text sources",
+        "work_social_audience_by_post" => {
+            "SELECT audience_id id FROM social_posts WHERE id=? AND company_id=? AND audience_kind='project'"
+        }
+        "work_social_audience_by_draft" => {
+            " UNION SELECT p.audience_id FROM social_post_drafts d JOIN social_posts p ON p.id=COALESCE(d.published_post_id,d.comment_parent_post_id,d.edit_post_id) AND p.company_id=d.company_id WHERE d.id=? AND d.company_id=? AND p.audience_kind='project'"
+        }
+        "work_social_witness_drafts" => {
+            "drafts AS(SELECT d.* FROM social_post_drafts d WHERE d.id=? AND d.company_id=? AND ?='social_draft'),"
+        }
+        "work_social_witness_post_ids" => {
+            "post_ids AS(SELECT ?::text id WHERE ?='social_post' UNION SELECT published_post_id FROM drafts UNION SELECT edit_post_id FROM drafts UNION SELECT comment_parent_post_id FROM drafts),"
+        }
+        "work_social_witness_posts" => {
+            "posts AS(SELECT p.* FROM social_posts p JOIN post_ids selected ON selected.id=p.id WHERE p.company_id=?),"
+        }
+        "work_social_witness_native_sources" => {
+            "native_sources AS(SELECT source.source_kind kind,source.source_id id FROM social_post_sources source JOIN posts p ON p.id=source.post_id\n UNION SELECT element->>'kind',element->>'id' FROM drafts d CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(d.sources_json,'jsonb') THEN CASE WHEN jsonb_typeof(d.sources_json::jsonb)='array' THEN d.sources_json::jsonb ELSE '[]'::jsonb END ELSE '[]'::jsonb END) element WHERE element->>'kind' IN('staff_task','staff_project','pms_record') AND length(element->>'id')>0)"
+        }
+        "work_social_witness_image_head" => {
+            " SELECT jsonb_build_object('root',(SELECT image FROM native_root),'posts',"
+        }
+        "work_social_witness_participants" => {
+            " 'participants',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.post_id,member.user_id) FROM social_post_participants member JOIN posts p ON p.id=member.post_id),\n"
+        }
+        "work_social_witness_teams" => {
+            " 'teams',(SELECT jsonb_agg(jsonb_build_object('team',to_jsonb(team),'members',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.user_id) FROM messaging_team_members member WHERE member.team_id=team.id)) ORDER BY team.id) FROM messaging_teams team WHERE team.company_id=? AND EXISTS(SELECT 1 FROM posts p WHERE p.audience_kind='team' AND p.audience_id=team.id)),\n "
+        }
+        "work_social_witness_sources" => {
+            " COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'id',id) ORDER BY kind,id) FROM native_sources),'[]'::jsonb)::text sources"
+        }
         // Private messaging attachment image. Owner owns the fixed SQL spans;
         // the caller inserts only its registered member/team aggregates and
         // binds the link, room and Company ids in the original order.
         // Messaging attachment purchase witness and guard. Owner bytes only;
         // the caller inserts its registered aggregates and scope predicates.
-        "messaging_attachment_witness_head" => "SELECT r.id,r.company_id,jsonb_build_object('room',to_jsonb(r)-ARRAY['version','last_seq'],'members',",
-        "messaging_attachment_witness_tail" => "))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?",
+        "messaging_attachment_witness_head" => {
+            "SELECT r.id,r.company_id,jsonb_build_object('room',to_jsonb(r)-ARRAY['version','last_seq'],'members',"
+        }
+        "messaging_attachment_witness_tail" => {
+            "))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?"
+        }
         "messaging_attachment_guard_head" => "EXISTS(SELECT 1 FROM (",
-        "messaging_attachment_guard_room" => ") message_file_source WHERE witness=? AND EXISTS(SELECT 1 FROM messaging_rooms r WHERE r.id=message_file_source.id AND r.company_id=message_file_source.company_id AND ",
+        "messaging_attachment_guard_room" => {
+            ") message_file_source WHERE witness=? AND EXISTS(SELECT 1 FROM messaging_rooms r WHERE r.id=message_file_source.id AND r.company_id=message_file_source.company_id AND "
+        }
         // Work package-obligation fact arms. Each static span is owner-owned
         // byte-for-byte; the caller inserts only its registered owner rowsets
         // and predicates and binds in the original order. Advisory/FOR UPDATE
         // locks stay in the caller.
-        "work_obligation_handbook_source" => "OR (n.source_type IN ('handbook','handbook_article') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM handbook_articles article WHERE article.id=n.source_id AND article.company_id=n.company_id))",
-        "work_obligation_calendar_source" => "OR (n.source_type IN ('calendar_appointment','appointment') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM appointments a WHERE a.id=n.source_id))),",
-        "work_obligation_notification_fact" => "SELECT 'notification' kind,n.id,n.source_version version,CASE WHEN n.read_at IS NULL AND n.archived_at IS NULL THEN 'waiting' ELSE 'reviewed' END state,n.image,n.read_at IS NULL AND n.archived_at IS NULL pending FROM notice_sources n",
-        "work_obligation_handbook_fact" => "UNION ALL SELECT 'handbook',article.id,article.version,CASE WHEN article.archived=1 THEN 'archived' ELSE 'available' END,to_jsonb(article),article.archived<>1 OR NOT EXISTS(SELECT 1 FROM handbook_revisions revision WHERE revision.article_id=article.id AND revision.company_id=article.company_id AND revision.revision=article.draft_revision) FROM handbook_articles article CROSS JOIN scope WHERE scope.package_id='work' AND article.company_id=scope.company_id",
-        "work_obligation_social_draft_fact" => "UNION ALL SELECT 'social-draft',draft.id,draft.version,CASE WHEN draft.published_post_id IS NULL THEN 'draft' ELSE 'published' END,to_jsonb(draft),draft.published_post_id IS NULL AND length(trim(draft.body))>0 FROM social_post_drafts draft CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND draft.company_id=scope.company_id AND draft.purpose<>'handover'",
-        "work_obligation_social_story_fact" => "UNION ALL SELECT 'social-story',story.id,story.version,story.state,to_jsonb(story),story.state='published' FROM social_stories story CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND story.company_id=scope.company_id",
-        "work_obligation_social_ai_draft_fact" => "UNION ALL SELECT 'social-ai-draft',draft.id,draft.source_version,draft.state,to_jsonb(draft),(draft.state='pending' OR draft.state='ready' AND draft.expires_at>scope.now_ms) FROM social_ai_drafts draft JOIN posts p ON p.id=draft.post_id CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines')",
-        "work_obligation_final" => ") SELECT kind,id,version,state,image,COALESCE(pending,true) pending FROM facts ORDER BY kind,id",
+        "work_obligation_handbook_source" => {
+            "OR (n.source_type IN ('handbook','handbook_article') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM handbook_articles article WHERE article.id=n.source_id AND article.company_id=n.company_id))"
+        }
+        "work_obligation_calendar_source" => {
+            "OR (n.source_type IN ('calendar_appointment','appointment') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM appointments a WHERE a.id=n.source_id))),"
+        }
+        "work_obligation_notification_fact" => {
+            "SELECT 'notification' kind,n.id,n.source_version version,CASE WHEN n.read_at IS NULL AND n.archived_at IS NULL THEN 'waiting' ELSE 'reviewed' END state,n.image,n.read_at IS NULL AND n.archived_at IS NULL pending FROM notice_sources n"
+        }
+        "work_obligation_handbook_fact" => {
+            "UNION ALL SELECT 'handbook',article.id,article.version,CASE WHEN article.archived=1 THEN 'archived' ELSE 'available' END,to_jsonb(article),article.archived<>1 OR NOT EXISTS(SELECT 1 FROM handbook_revisions revision WHERE revision.article_id=article.id AND revision.company_id=article.company_id AND revision.revision=article.draft_revision) FROM handbook_articles article CROSS JOIN scope WHERE scope.package_id='work' AND article.company_id=scope.company_id"
+        }
+        "work_obligation_social_draft_fact" => {
+            "UNION ALL SELECT 'social-draft',draft.id,draft.version,CASE WHEN draft.published_post_id IS NULL THEN 'draft' ELSE 'published' END,to_jsonb(draft),draft.published_post_id IS NULL AND length(trim(draft.body))>0 FROM social_post_drafts draft CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND draft.company_id=scope.company_id AND draft.purpose<>'handover'"
+        }
+        "work_obligation_social_story_fact" => {
+            "UNION ALL SELECT 'social-story',story.id,story.version,story.state,to_jsonb(story),story.state='published' FROM social_stories story CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND story.company_id=scope.company_id"
+        }
+        "work_obligation_social_ai_draft_fact" => {
+            "UNION ALL SELECT 'social-ai-draft',draft.id,draft.source_version,draft.state,to_jsonb(draft),(draft.state='pending' OR draft.state='ready' AND draft.expires_at>scope.now_ms) FROM social_ai_drafts draft JOIN posts p ON p.id=draft.post_id CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines')"
+        }
+        "work_obligation_final" => {
+            ") SELECT kind,id,version,state,image,COALESCE(pending,true) pending FROM facts ORDER BY kind,id"
+        }
         // Next Collaboration read family 2: fixed Messaging room/team reads and
         // member guards, plus fixed Social tag/source/Home-count reads. Each
         // kind is the exact retired TypeScript statement; callers bind in the
         // same order and execute it on their own serializable unit.
-        "messaging_room_read" => "SELECT r.* FROM messaging_rooms r WHERE r.id=? AND r.company_id=? AND EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=r.company_id AND a.user_id=? AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND ((r.organization_node_id IS NULL AND ((r.kind IN ('direct','group') AND EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?)) OR (r.kind='channel' AND EXISTS(SELECT 1 FROM messaging_team_members t WHERE t.team_id=r.team_id AND t.user_id=?) AND (NOT r.private OR EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?))))) OR (r.organization_node_id IS NOT NULL AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=r.organization_node_id AND n.company_id=r.company_id AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id\n    WHERE op.company_id=n.company_id AND op.user_id=? AND op.status='active' AND op.merged_into_id IS NULL\n    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))\n    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1\n    AND (n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))\n    AND EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))))",
-        "messaging_room_access_guard" => "EXISTS(SELECT 1 FROM messaging_rooms r WHERE r.id=? AND r.company_id=? AND EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=r.company_id AND a.user_id=? AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND ((r.organization_node_id IS NULL AND ((r.kind IN ('direct','group') AND EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?)) OR (r.kind='channel' AND EXISTS(SELECT 1 FROM messaging_team_members t WHERE t.team_id=r.team_id AND t.user_id=?) AND (NOT r.private OR EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?))))) OR (r.organization_node_id IS NOT NULL AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=r.organization_node_id AND n.company_id=r.company_id AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id\n    WHERE op.company_id=n.company_id AND op.user_id=? AND op.status='active' AND op.merged_into_id IS NULL\n    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))\n    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1\n    AND (n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))\n    AND EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))))))",
-        "messaging_team_read" => "SELECT t.* FROM messaging_teams t WHERE t.id=? AND t.company_id=? AND ((NOT t.organization_managed AND EXISTS(SELECT 1 FROM messaging_team_members m WHERE m.team_id=t.id AND m.user_id=?)) OR (t.organization_managed AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.company_id=t.company_id AND n.kind='company' AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id\n    WHERE op.company_id=n.company_id AND op.user_id=? AND op.status='active' AND op.merged_into_id IS NULL\n    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))\n    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1\n    AND (n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))\n    AND EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))))",
-        "messaging_member_access_guard" => "EXISTS(SELECT 1 FROM assignments WHERE company_id=? AND user_id=? AND revoked_at IS NULL AND valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)",
-        "messaging_team_member_access_guard" => "EXISTS(SELECT 1 FROM assignments WHERE company_id=? AND user_id=? AND revoked_at IS NULL AND valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM messaging_team_members WHERE team_id=? AND user_id=?)",
-        "social_text_tag_suggestions" => "SELECT DISTINCT t.tag FROM social_topics t WHERE lower(t.tag) LIKE ? AND EXISTS(SELECT 1 FROM social_posts p WHERE p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (EXISTS(SELECT 1 FROM social_post_topics pt WHERE pt.post_id=p.id AND pt.tag=t.tag) OR EXISTS(SELECT 1 FROM social_comment_topics ct JOIN social_comments c ON c.id=ct.comment_id WHERE c.post_id=p.id AND c.state='published' AND ct.tag=t.tag))) ORDER BY t.tag LIMIT 12",
-        "social_source_published_guard" => "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND p.version=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))))",
-        "work_social_published_audience_guard" => "SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    )))))",
-        "front_unread_home_count" => "SELECT count(*) AS count FROM social_posts p\n    WHERE p.company_id=? AND p.state='published' AND p.linked_module IS NULL\n    AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    )))))\n    AND (?::text IS NULL OR p.branch_id=? OR p.branch_id IS NULL)\n    AND p.author_id<>? AND p.created_at<=?\n    AND p.created_at>COALESCE((SELECT read_through FROM home_read_cursors WHERE company_id=? AND user_id=? AND workspace_base=?),0)",
+        "messaging_room_read" => {
+            "SELECT r.* FROM messaging_rooms r WHERE r.id=? AND r.company_id=? AND EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=r.company_id AND a.user_id=? AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND ((r.organization_node_id IS NULL AND ((r.kind IN ('direct','group') AND EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?)) OR (r.kind='channel' AND EXISTS(SELECT 1 FROM messaging_team_members t WHERE t.team_id=r.team_id AND t.user_id=?) AND (NOT r.private OR EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?))))) OR (r.organization_node_id IS NOT NULL AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=r.organization_node_id AND n.company_id=r.company_id AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id\n    WHERE op.company_id=n.company_id AND op.user_id=? AND op.status='active' AND op.merged_into_id IS NULL\n    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))\n    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1\n    AND (n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))\n    AND EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))))"
+        }
+        "messaging_room_access_guard" => {
+            "EXISTS(SELECT 1 FROM messaging_rooms r WHERE r.id=? AND r.company_id=? AND EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=r.company_id AND a.user_id=? AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND ((r.organization_node_id IS NULL AND ((r.kind IN ('direct','group') AND EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?)) OR (r.kind='channel' AND EXISTS(SELECT 1 FROM messaging_team_members t WHERE t.team_id=r.team_id AND t.user_id=?) AND (NOT r.private OR EXISTS(SELECT 1 FROM messaging_room_members m WHERE m.room_id=r.id AND m.user_id=?))))) OR (r.organization_node_id IS NOT NULL AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=r.organization_node_id AND n.company_id=r.company_id AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id\n    WHERE op.company_id=n.company_id AND op.user_id=? AND op.status='active' AND op.merged_into_id IS NULL\n    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))\n    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1\n    AND (n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))\n    AND EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))))))"
+        }
+        "messaging_team_read" => {
+            "SELECT t.* FROM messaging_teams t WHERE t.id=? AND t.company_id=? AND ((NOT t.organization_managed AND EXISTS(SELECT 1 FROM messaging_team_members m WHERE m.team_id=t.id AND m.user_id=?)) OR (t.organization_managed AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.company_id=t.company_id AND n.kind='company' AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id\n    WHERE op.company_id=n.company_id AND op.user_id=? AND op.status='active' AND op.merged_into_id IS NULL\n    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))\n    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1\n    AND (n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))\n    AND EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))))"
+        }
+        "messaging_member_access_guard" => {
+            "EXISTS(SELECT 1 FROM assignments WHERE company_id=? AND user_id=? AND revoked_at IS NULL AND valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"
+        }
+        "messaging_team_member_access_guard" => {
+            "EXISTS(SELECT 1 FROM assignments WHERE company_id=? AND user_id=? AND revoked_at IS NULL AND valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM messaging_team_members WHERE team_id=? AND user_id=?)"
+        }
+        "social_text_tag_suggestions" => {
+            "SELECT DISTINCT t.tag FROM social_topics t WHERE lower(t.tag) LIKE ? AND EXISTS(SELECT 1 FROM social_posts p WHERE p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (EXISTS(SELECT 1 FROM social_post_topics pt WHERE pt.post_id=p.id AND pt.tag=t.tag) OR EXISTS(SELECT 1 FROM social_comment_topics ct JOIN social_comments c ON c.id=ct.comment_id WHERE c.post_id=p.id AND c.state='published' AND ct.tag=t.tag))) ORDER BY t.tag LIMIT 12"
+        }
+        "social_source_published_guard" => {
+            "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND p.version=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))))"
+        }
+        "work_social_published_audience_guard" => {
+            "SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    )))))"
+        }
+        "front_unread_home_count" => {
+            "SELECT count(*) AS count FROM social_posts p\n    WHERE p.company_id=? AND p.state='published' AND p.linked_module IS NULL\n    AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    )))))\n    AND (?::text IS NULL OR p.branch_id=? OR p.branch_id IS NULL)\n    AND p.author_id<>? AND p.created_at<=?\n    AND p.created_at>COALESCE((SELECT read_through FROM home_read_cursors WHERE company_id=? AND user_id=? AND workspace_base=?),0)"
+        }
         // Next Collaboration read family 3: fixed Work Social source/image/
         // witness/capability reads, private Messaging witness and purchase
         // images, Profile post ids, and Work package-obligation facts. Each
         // kind is the exact retired TypeScript statement; callers bind in the
         // same order and execute it on their own serializable unit.
-        "profile_posts_department_assignment" => "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.department_id=? OR (p.department_id IS NULL AND (p.branch_id IS NULL OR p.branch_id=?)))\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9",
-        "profile_posts_department" => "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.department_id=? OR (p.department_id IS NULL AND (p.branch_id IS NULL OR p.branch_id=?)))\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9",
-        "profile_posts_branch_assignment" => "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.branch_id IS NULL OR ?::text IS NULL OR p.branch_id=?)\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9",
-        "profile_posts_branch" => "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.branch_id IS NULL OR ?::text IS NULL OR p.branch_id=?)\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9",
-        "messaging_attachment_witness" => "SELECT r.id,r.company_id,jsonb_build_object('room',to_jsonb(r)-ARRAY['version','last_seq'],'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'team',(SELECT to_jsonb(t)-'version' FROM messaging_teams t WHERE t.id=r.team_id AND t.company_id=r.company_id),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=r.team_id))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?",
-        "messaging_purchase_image_team" => "SELECT jsonb_build_object('team',(SELECT to_jsonb(t) FROM messaging_teams t WHERE t.id=? AND t.company_id=?),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=?),'rooms',(SELECT jsonb_agg(jsonb_build_object('room',to_jsonb(r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'messages',(SELECT jsonb_agg(to_jsonb(msg) ORDER BY msg.seq) FROM messaging_messages msg WHERE msg.room_id=r.id),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM messaging_files f WHERE f.room_id=r.id)) ORDER BY r.id) FROM messaging_rooms r WHERE r.team_id=? AND r.company_id=?))::text image",
-        "messaging_purchase_image_company" => "SELECT jsonb_build_object('team',(SELECT to_jsonb(t) FROM messaging_teams t WHERE t.id=(SELECT team_id FROM messaging_rooms WHERE id=?) AND t.company_id=?),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=(SELECT team_id FROM messaging_rooms WHERE id=?)),'rooms',(SELECT jsonb_agg(jsonb_build_object('room',to_jsonb(r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'messages',(SELECT jsonb_agg(to_jsonb(msg) ORDER BY msg.seq) FROM messaging_messages msg WHERE msg.room_id=r.id),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM messaging_files f WHERE f.room_id=r.id)) ORDER BY r.id) FROM messaging_rooms r WHERE r.company_id=? AND r.company_id=?))::text image",
-        "messaging_purchase_image_room" => "SELECT jsonb_build_object('team',(SELECT to_jsonb(t) FROM messaging_teams t WHERE t.id=(SELECT team_id FROM messaging_rooms WHERE id=?) AND t.company_id=?),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=(SELECT team_id FROM messaging_rooms WHERE id=?)),'rooms',(SELECT jsonb_agg(jsonb_build_object('room',to_jsonb(r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'messages',(SELECT jsonb_agg(to_jsonb(msg) ORDER BY msg.seq) FROM messaging_messages msg WHERE msg.room_id=r.id),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM messaging_files f WHERE f.room_id=r.id)) ORDER BY r.id) FROM messaging_rooms r WHERE r.id=? AND r.company_id=?))::text image",
-        "work_social_source_facts" => "WITH requested AS(SELECT kind,id FROM jsonb_to_recordset(?::jsonb) AS r(kind text,id text)) SELECT jsonb_build_object('project',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.source_kind,p.source_id) FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) p JOIN requested r ON r.kind=p.source_kind AND r.id=p.source_id WHERE p.company_id=?),'pms',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) p JOIN requested r ON r.kind='pms_record' AND r.id=p.id WHERE p.company_id=?),'tasks',(SELECT jsonb_agg(jsonb_build_object('task',to_jsonb(t),'social',social.image,'delegations',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM (SELECT * FROM staff_task_delegations) d WHERE d.task_id=t.id AND d.company_id=t.company_id)) ORDER BY t.id) FROM (SELECT * FROM staff_tasks) t JOIN requested r ON r.kind='staff_task' AND r.id=t.id LEFT JOIN (SELECT t.id,t.company_id,EXISTS(SELECT 1 FROM social_task_origins origin JOIN social_posts post ON post.id=origin.post_id AND post.company_id=t.company_id WHERE origin.task_id=t.id AND post.kind<>'system' AND NOT (post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=post.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=post.id AND NOT (EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=post.company_id) OR native_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) included_pms WHERE included_pms.id=native_source.source_id AND included_pms.company_id=post.company_id))))) work_social,\n jsonb_build_object('origins',(SELECT jsonb_agg(to_jsonb(origin) ORDER BY origin.post_id) FROM social_task_origins origin WHERE origin.task_id=t.id),\n 'posts',(SELECT jsonb_agg(to_jsonb(post) ORDER BY post.id) FROM social_posts post WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)),\n 'comments',(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM social_comments comment JOIN social_posts post ON post.id=comment.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)),\n 'sources',(SELECT jsonb_agg(to_jsonb(source) ORDER BY source.post_id,source.ordinal) FROM social_post_sources source JOIN social_posts post ON post.id=source.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)),\n 'revisions',(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))) image\n FROM (SELECT * FROM staff_tasks) t) social ON social.id=t.id AND social.company_id=t.company_id WHERE t.company_id=?))::text image",
-        "work_social_image" => "SELECT jsonb_build_object('target',?::text,'post',(SELECT to_jsonb(p) FROM social_posts p WHERE p.id=? AND p.company_id=?),'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM social_comments c WHERE c.post_id=?),'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.ordinal) FROM social_post_sources s WHERE s.post_id=?),'participants',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.user_id) FROM social_post_participants p WHERE p.post_id=?),'revisions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM social_post_revisions r WHERE r.post_id=?),'reactions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.principal_id) FROM social_reactions r WHERE r.post_id=?),'follows',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.principal_id) FROM social_follows f WHERE f.target_type='post' AND f.target_id=?),'drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_post_drafts d WHERE d.company_id=? AND (d.published_post_id=? OR d.comment_parent_post_id=? OR d.edit_post_id=?)),'acknowledgements',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.user_id) FROM social_handover_acknowledgements a WHERE a.post_id=?),'ai_drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_ai_drafts d WHERE d.post_id=?),'ai_usage',(SELECT jsonb_agg(to_jsonb(u) ORDER BY u.id) FROM social_ai_usage u JOIN social_ai_drafts d ON d.id=u.id WHERE d.post_id=?),'agent_replies',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM social_agent_replies r WHERE r.post_id=?))::text image",
-        "work_social_witness_image_draft" => "WITH native_root AS(SELECT to_jsonb(root) image FROM social_post_drafts root WHERE root.id=? AND root.company_id=?),\n drafts AS(SELECT d.* FROM social_post_drafts d WHERE d.id=? AND d.company_id=? AND ?='social_draft'),\n post_ids AS(SELECT ?::text id WHERE ?='social_post' UNION SELECT published_post_id FROM drafts UNION SELECT edit_post_id FROM drafts UNION SELECT comment_parent_post_id FROM drafts),\n posts AS(SELECT p.* FROM social_posts p JOIN post_ids selected ON selected.id=p.id WHERE p.company_id=?),\n native_sources AS(SELECT source.source_kind kind,source.source_id id FROM social_post_sources source JOIN posts p ON p.id=source.post_id\n UNION SELECT element->>'kind',element->>'id' FROM drafts d CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(d.sources_json,'jsonb') THEN CASE WHEN jsonb_typeof(d.sources_json::jsonb)='array' THEN d.sources_json::jsonb ELSE '[]'::jsonb END ELSE '[]'::jsonb END) element WHERE element->>'kind' IN('staff_task','staff_project','pms_record') AND length(element->>'id')>0)\n  SELECT jsonb_build_object('root',(SELECT image FROM native_root),'posts',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM posts p),\n 'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM social_comments c JOIN posts p ON p.id=c.post_id),\n 'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.post_id,s.ordinal) FROM social_post_sources s JOIN posts p ON p.id=s.post_id),\n  'participants',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.post_id,member.user_id) FROM social_post_participants member JOIN posts p ON p.id=member.post_id),\n\n  'teams',(SELECT jsonb_agg(jsonb_build_object('team',to_jsonb(team),'members',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.user_id) FROM messaging_team_members member WHERE member.team_id=team.id)) ORDER BY team.id) FROM messaging_teams team WHERE team.company_id=? AND EXISTS(SELECT 1 FROM posts p WHERE p.audience_kind='team' AND p.audience_id=team.id)),\n \n 'revisions',(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN posts p ON p.id=revision.post_id))::text image,\n  COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'id',id) ORDER BY kind,id) FROM native_sources),'[]'::jsonb)::text sources",
-        "work_social_witness_image_post" => "WITH native_root AS(SELECT to_jsonb(root) image FROM social_posts root WHERE root.id=? AND root.company_id=?),\n drafts AS(SELECT d.* FROM social_post_drafts d WHERE d.id=? AND d.company_id=? AND ?='social_draft'),\n post_ids AS(SELECT ?::text id WHERE ?='social_post' UNION SELECT published_post_id FROM drafts UNION SELECT edit_post_id FROM drafts UNION SELECT comment_parent_post_id FROM drafts),\n posts AS(SELECT p.* FROM social_posts p JOIN post_ids selected ON selected.id=p.id WHERE p.company_id=?),\n native_sources AS(SELECT source.source_kind kind,source.source_id id FROM social_post_sources source JOIN posts p ON p.id=source.post_id\n UNION SELECT element->>'kind',element->>'id' FROM drafts d CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(d.sources_json,'jsonb') THEN CASE WHEN jsonb_typeof(d.sources_json::jsonb)='array' THEN d.sources_json::jsonb ELSE '[]'::jsonb END ELSE '[]'::jsonb END) element WHERE element->>'kind' IN('staff_task','staff_project','pms_record') AND length(element->>'id')>0)\n  SELECT jsonb_build_object('root',(SELECT image FROM native_root),'posts',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM posts p),\n 'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM social_comments c JOIN posts p ON p.id=c.post_id),\n 'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.post_id,s.ordinal) FROM social_post_sources s JOIN posts p ON p.id=s.post_id),\n  'participants',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.post_id,member.user_id) FROM social_post_participants member JOIN posts p ON p.id=member.post_id),\n\n  'teams',(SELECT jsonb_agg(jsonb_build_object('team',to_jsonb(team),'members',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.user_id) FROM messaging_team_members member WHERE member.team_id=team.id)) ORDER BY team.id) FROM messaging_teams team WHERE team.company_id=? AND EXISTS(SELECT 1 FROM posts p WHERE p.audience_kind='team' AND p.audience_id=team.id)),\n \n 'revisions',(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN posts p ON p.id=revision.post_id))::text image,\n  COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'id',id) ORDER BY kind,id) FROM native_sources),'[]'::jsonb)::text sources",
-        "work_social_capability_sources" => "WITH requested AS(SELECT kind,id FROM jsonb_to_recordset(?::jsonb) AS r(kind text,id text)) SELECT r.kind,r.id,p.project_id,(r.kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) s WHERE s.id=r.id AND s.company_id=?)) pms,t.id task_id,t.template_id FROM requested r LEFT JOIN (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) p ON p.source_kind=r.kind AND p.source_id=r.id AND p.company_id=? LEFT JOIN (SELECT * FROM staff_tasks) t ON r.kind='staff_task' AND t.id=r.id AND t.company_id=?",
-        "work_package_obligation_facts" => "WITH scope AS(SELECT ?::text company_id,?::text package_id,?::bigint now_ms,to_char(to_timestamp(?::bigint/1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD') today),\n tasks AS MATERIALIZED(SELECT t.* FROM (SELECT * FROM staff_tasks)t CROSS JOIN scope WHERE t.company_id=scope.company_id AND t.project_id IS NULL),\n templates AS MATERIALIZED(SELECT t.* FROM (SELECT * FROM routine_templates)t CROSS JOIN scope WHERE t.company_id=scope.company_id AND t.project_id IS NULL),\n posts AS MATERIALIZED(SELECT p.* FROM social_posts p CROSS JOIN scope WHERE p.company_id=scope.company_id AND (\n scope.package_id IN ('work','work-social') AND p.kind<>'system' AND NOT (p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id AND NOT (EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=p.company_id) OR native_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) included_pms WHERE included_pms.id=native_source.source_id AND included_pms.company_id=p.company_id))))\n OR scope.package_id IN ('work','work-routines') AND (p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)) OR scope.package_id='work-routines' AND p.kind<>'system' AND NOT (p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id AND NOT (EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=p.company_id) OR native_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) included_pms WHERE included_pms.id=native_source.source_id AND included_pms.company_id=p.company_id))))) AND EXISTS(SELECT 1 FROM social_post_sources routine_source JOIN (SELECT * FROM staff_tasks) routine_task ON routine_task.id=routine_source.source_id AND routine_task.company_id=p.company_id WHERE routine_source.post_id=p.id AND routine_source.source_kind='staff_task' AND routine_task.project_id IS NULL AND (scope.package_id='work' OR routine_task.template_id IS NOT NULL)))),\n appointments AS MATERIALIZED(SELECT a.* FROM (SELECT * FROM calendar_appointments)a CROSS JOIN scope WHERE a.company_id=scope.company_id),\n withdrawn_files AS MATERIALIZED(SELECT withdrawn.* FROM (SELECT l.id link_id,s.id set_id,l.attachment_id source_id,s.company_id,s.target_id room_id,s.component_ref file_id,l.created_by,l.withdrawn_by,l.withdrawn_at,l.withdrawal_reason\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id\n JOIN attachments source ON source.id=l.attachment_id AND source.company_id=s.company_id\n WHERE s.target_type='messaging_room' AND s.component_kind='message' AND s.purpose_key='message_attachment' AND l.state='withdrawn'\n AND s.state='draft' AND l.created_by=s.created_by AND l.withdrawn_by=l.created_by AND l.withdrawn_at IS NOT NULL\n AND EXISTS(SELECT 1 FROM attachment_events event WHERE event.company_id=s.company_id AND event.link_id=l.id AND event.set_id=s.id AND event.attachment_id=l.attachment_id AND event.actor_id=l.withdrawn_by AND event.action='link.withdrawn' AND event.created_at=l.withdrawn_at AND event.details_json::jsonb->>'reason'=l.withdrawal_reason)) withdrawn CROSS JOIN scope WHERE withdrawn.company_id=scope.company_id),\n deliveries AS(SELECT d.id,d.company_id,e.source_type,e.source_id,e.source_version,d.read_at,d.archived_at,jsonb_build_object('delivery',to_jsonb(d),'event',to_jsonb(e)) image FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id CROSS JOIN scope WHERE d.company_id=scope.company_id\n UNION ALL SELECT n.id,n.company_id,n.record_type,n.record_id,n.record_version,n.read_at,NULL::bigint,to_jsonb(n) FROM staff_notifications n CROSS JOIN scope WHERE n.company_id=scope.company_id AND NOT EXISTS(SELECT 1 FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=n.id AND d.company_id=n.company_id AND e.source_type=n.record_type AND e.source_id=n.record_id)),\n notice_sources AS(SELECT n.* FROM deliveries n CROSS JOIN scope WHERE\n (n.source_type IN ('task','staff_task') AND (EXISTS(SELECT 1 FROM tasks t WHERE t.id=n.source_id AND (scope.package_id='work' OR scope.package_id='work-routines' AND t.template_id IS NOT NULL OR scope.package_id='work-social' AND EXISTS(SELECT 1 FROM social_task_origins o JOIN posts post ON post.id=o.post_id WHERE o.task_id=t.id))) OR scope.package_id='work' AND NOT EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks)t WHERE t.id=n.source_id AND t.company_id=n.company_id)))\n OR (n.source_type IN ('routine','routine_template') AND scope.package_id IN ('work','work-routines') AND (EXISTS(SELECT 1 FROM templates t WHERE t.id=n.source_id) OR NOT EXISTS(SELECT 1 FROM (SELECT * FROM routine_templates)t WHERE t.id=n.source_id AND t.company_id=n.company_id)))\n OR (n.source_type IN ('post','social_post') AND scope.package_id IN ('work','work-social','work-routines') AND (EXISTS(SELECT 1 FROM posts p WHERE p.id=n.source_id) OR scope.package_id IN ('work','work-social') AND NOT EXISTS(SELECT 1 FROM social_posts p WHERE p.id=n.source_id AND p.company_id=n.company_id)))\n OR (n.source_type IN ('message','messaging_message') AND scope.package_id IN ('work','work-messages') AND EXISTS(SELECT 1 FROM messaging_messages msg JOIN messaging_rooms room ON room.id=msg.room_id WHERE msg.id=n.source_id AND room.company_id=n.company_id))\n OR (n.source_type='messaging_room' AND scope.package_id IN ('work','work-messages') AND EXISTS(SELECT 1 FROM messaging_rooms room WHERE room.id=n.source_id AND room.company_id=n.company_id))\n OR (n.source_type IN ('handbook','handbook_article') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM handbook_articles article WHERE article.id=n.source_id AND article.company_id=n.company_id))\n OR (n.source_type IN ('calendar_appointment','appointment') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM appointments a WHERE a.id=n.source_id))),\n facts AS(\n SELECT 'notification' kind,n.id,n.source_version version,CASE WHEN n.read_at IS NULL AND n.archived_at IS NULL THEN 'waiting' ELSE 'reviewed' END state,n.image,n.read_at IS NULL AND n.archived_at IS NULL pending FROM notice_sources n\n UNION ALL SELECT 'action-card',card.id,card.version,card.status,to_jsonb(card),card.status='open' FROM collaboration_action_cards card CROSS JOIN scope LEFT JOIN tasks t ON t.id=card.source_id WHERE scope.package_id='work' AND card.company_id=scope.company_id AND card.source_type='staff_task' AND (t.id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks)other_task WHERE other_task.id=card.source_id AND other_task.company_id=card.company_id))\n UNION ALL SELECT 'handbook',article.id,article.version,CASE WHEN article.archived=1 THEN 'archived' ELSE 'available' END,to_jsonb(article),article.archived<>1 OR NOT EXISTS(SELECT 1 FROM handbook_revisions revision WHERE revision.article_id=article.id AND revision.company_id=article.company_id AND revision.revision=article.draft_revision) FROM handbook_articles article CROSS JOIN scope WHERE scope.package_id='work' AND article.company_id=scope.company_id\n UNION ALL SELECT 'calendar-appointment',a.id,a.version,a.status,to_jsonb(a),a.status='scheduled' AND (a.ends_at>=scope.now_ms OR EXISTS(SELECT 1 FROM (SELECT * FROM calendar_series)series WHERE series.appointment_id=a.id AND series.company_id=a.company_id AND (series.end_kind<>'until' OR series.until_date>=scope.today))) FROM appointments a CROSS JOIN scope WHERE scope.package_id='work'\n UNION ALL SELECT 'calendar-series',series.appointment_id,series.version,series.end_kind,to_jsonb(series),a.id IS NULL FROM (SELECT * FROM calendar_series)series CROSS JOIN scope LEFT JOIN appointments a ON a.id=series.appointment_id WHERE scope.package_id='work' AND series.company_id=scope.company_id\n UNION ALL SELECT 'calendar-reminder',r.appointment_id||':'||r.occurrence_key||':'||r.user_id,COALESCE(a.version,0),CASE WHEN r.delivered_at IS NULL THEN 'waiting' ELSE 'delivered' END,to_jsonb(r),r.delivered_at IS NULL OR a.id IS NULL FROM (SELECT * FROM calendar_reminder_deliveries)r CROSS JOIN scope LEFT JOIN appointments a ON a.id=r.appointment_id WHERE scope.package_id='work' AND r.company_id=scope.company_id\n UNION ALL SELECT 'calendar-announcement',a.id,a.version,a.status,to_jsonb(a),a.status<>'withdrawn' AND a.end_date>=scope.today FROM (SELECT * FROM calendar_announcements)a CROSS JOIN scope WHERE scope.package_id='work' AND a.company_id=scope.company_id\n UNION ALL SELECT 'social-draft',draft.id,draft.version,CASE WHEN draft.published_post_id IS NULL THEN 'draft' ELSE 'published' END,to_jsonb(draft),draft.published_post_id IS NULL AND length(trim(draft.body))>0 FROM social_post_drafts draft CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND draft.company_id=scope.company_id AND draft.purpose<>'handover'\n UNION ALL SELECT 'social-post',p.id,p.version,p.state,to_jsonb(p),EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks) source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) source_pms WHERE source_pms.id=unresolved_source.source_id AND source_pms.company_id=p.company_id))) OR NOT EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.operation='social.post.publish' AND receipt.record_id=p.id AND receipt.actor_id=p.author_id AND receipt.result_json::jsonb->>'id'=p.id) FROM posts p CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines')\n UNION ALL SELECT 'handover',p.id,p.version,p.state,to_jsonb(p),p.state='published' AND EXISTS(SELECT 1 FROM social_post_participants recipient WHERE recipient.post_id=p.id AND recipient.user_id<>p.author_id AND NOT EXISTS(SELECT 1 FROM social_handover_acknowledgements acknowledgement WHERE acknowledgement.post_id=p.id AND acknowledgement.user_id=recipient.user_id AND acknowledgement.post_version=p.version)) FROM posts p CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines') AND p.purpose='handover'\n UNION ALL SELECT 'social-story',story.id,story.version,story.state,to_jsonb(story),story.state='published' FROM social_stories story CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND story.company_id=scope.company_id\n UNION ALL SELECT 'social-ai-usage',usage.id,1,usage.state,to_jsonb(usage),usage.state='reserved' FROM social_ai_usage usage CROSS JOIN scope LEFT JOIN social_ai_drafts draft ON draft.id=usage.id WHERE usage.company_id=scope.company_id AND (EXISTS(SELECT 1 FROM posts p WHERE p.id=draft.post_id) OR scope.package_id IN ('work','work-social') AND draft.id IS NULL)\n UNION ALL SELECT 'social-ai-draft',draft.id,draft.source_version,draft.state,to_jsonb(draft),(draft.state='pending' OR draft.state='ready' AND draft.expires_at>scope.now_ms) FROM social_ai_drafts draft JOIN posts p ON p.id=draft.post_id CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines')\n UNION ALL SELECT 'social-agent-reply',reply.id,reply.attempt,reply.state,to_jsonb(reply),reply.state IN ('pending','running') FROM social_agent_replies reply CROSS JOIN scope WHERE reply.company_id=scope.company_id AND (EXISTS(SELECT 1 FROM posts p WHERE p.id=reply.post_id) OR scope.package_id IN ('work','work-social') AND NOT EXISTS(SELECT 1 FROM social_posts p WHERE p.id=reply.post_id AND p.company_id=reply.company_id))\n UNION ALL SELECT 'message',msg.id,room.version,'posted',to_jsonb(msg),msg.seq<1 OR msg.seq>room.last_seq OR NOT EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.operation='messaging.send' AND receipt.record_id=room.id AND receipt.actor_id=msg.sender_id AND receipt.authority_json::jsonb->>'companyId'=room.company_id AND receipt.result_json::jsonb->>'id'=msg.id) FROM messaging_messages msg JOIN messaging_rooms room ON room.id=msg.room_id CROSS JOIN scope WHERE scope.package_id IN ('work','work-messages') AND room.company_id=scope.company_id\n UNION ALL SELECT 'message-file',file.id,room.version,CASE WHEN file.message_id IS NOT NULL THEN 'bound' WHEN withdrawn.link_id IS NOT NULL THEN 'withdrawn' ELSE 'pending' END,jsonb_build_object('file',to_jsonb(file),'withdrawal',to_jsonb(withdrawn)),CASE WHEN file.message_id IS NULL THEN withdrawn.link_id IS NULL ELSE NOT EXISTS(SELECT 1 FROM messaging_messages msg WHERE msg.id=file.message_id AND msg.room_id=file.room_id) END FROM messaging_files file JOIN messaging_rooms room ON room.id=file.room_id CROSS JOIN scope LEFT JOIN withdrawn_files withdrawn ON withdrawn.file_id=file.id AND withdrawn.company_id=room.company_id AND withdrawn.room_id=room.id AND withdrawn.set_id=file.attachment_set_id AND withdrawn.link_id=file.attachment_link_id AND withdrawn.source_id=file.attachment_source_id AND withdrawn.created_by=file.created_by WHERE scope.package_id IN ('work','work-messages') AND room.company_id=scope.company_id\n UNION ALL SELECT 'message-file-intake',intake.link_id,COALESCE(room.version,0),intake.state,intake.image,intake.pending OR room.id IS NULL FROM (SELECT l.id link_id,s.id set_id,s.company_id,s.target_id room_id,l.attachment_id source_id,l.created_by,l.state,\n jsonb_build_object('set',to_jsonb(s),'link',to_jsonb(l),'source',to_jsonb(source),'intent',to_jsonb(intent),'withdrawal',to_jsonb(withdrawn),'scans',(SELECT jsonb_agg(to_jsonb(scan) ORDER BY scan.id) FROM attachment_scan_attempts scan WHERE scan.attachment_id=source.id)) image,\n withdrawn.link_id IS NULL OR source.id IS NULL OR source.source_state<>'available' OR intent.id IS NULL OR intent.status NOT IN ('uploaded','ready') OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=source.id AND scan.state IN ('pending','running')) pending\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id\n LEFT JOIN attachments source ON source.id=l.attachment_id AND source.company_id=s.company_id\n LEFT JOIN upload_intents intent ON intent.id=source.upload_id AND intent.company_id=s.company_id AND intent.attachment_set_id=s.id AND intent.attachment_link_id=l.id\n LEFT JOIN (SELECT l.id link_id,s.id set_id,l.attachment_id source_id,s.company_id,s.target_id room_id,s.component_ref file_id,l.created_by,l.withdrawn_by,l.withdrawn_at,l.withdrawal_reason\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id\n JOIN attachments source ON source.id=l.attachment_id AND source.company_id=s.company_id\n WHERE s.target_type='messaging_room' AND s.component_kind='message' AND s.purpose_key='message_attachment' AND l.state='withdrawn'\n AND s.state='draft' AND l.created_by=s.created_by AND l.withdrawn_by=l.created_by AND l.withdrawn_at IS NOT NULL\n AND EXISTS(SELECT 1 FROM attachment_events event WHERE event.company_id=s.company_id AND event.link_id=l.id AND event.set_id=s.id AND event.attachment_id=l.attachment_id AND event.actor_id=l.withdrawn_by AND event.action='link.withdrawn' AND event.created_at=l.withdrawn_at AND event.details_json::jsonb->>'reason'=l.withdrawal_reason)) withdrawn ON withdrawn.link_id=l.id AND withdrawn.set_id=s.id AND withdrawn.source_id=source.id AND withdrawn.company_id=s.company_id AND withdrawn.room_id=s.target_id\n WHERE s.target_type='messaging_room') intake CROSS JOIN scope LEFT JOIN messaging_rooms room ON room.id=intake.room_id AND room.company_id=intake.company_id WHERE scope.package_id IN ('work','work-messages') AND intake.company_id=scope.company_id AND NOT EXISTS(SELECT 1 FROM messaging_files native_file JOIN messaging_rooms native_room ON native_room.id=native_file.room_id AND native_room.company_id=intake.company_id WHERE native_file.room_id=intake.room_id AND native_file.attachment_link_id=intake.link_id AND native_file.attachment_set_id=intake.set_id AND native_file.attachment_source_id=intake.source_id AND native_file.created_by=intake.created_by)\n ) SELECT kind,id,version,state,image,COALESCE(pending,true) pending FROM facts ORDER BY kind,id",
+        "profile_posts_department_assignment" => {
+            "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.department_id=? OR (p.department_id IS NULL AND (p.branch_id IS NULL OR p.branch_id=?)))\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9"
+        }
+        "profile_posts_department" => {
+            "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.department_id=? OR (p.department_id IS NULL AND (p.branch_id IS NULL OR p.branch_id=?)))\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9"
+        }
+        "profile_posts_branch_assignment" => {
+            "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)\n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.branch_id IS NULL OR ?::text IS NULL OR p.branch_id=?)\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9"
+        }
+        "profile_posts_branch" => {
+            "SELECT p.id FROM social_posts p WHERE p.author_id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (\n    (p.branch_id IS NULL AND p.department_id IS NULL)\n    OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)\n    OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (\n      a.scope_kind='holding'\n      OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)\n      OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=p.branch_id))\n    ))\n  ) AND (\n    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))\n  ) \n  AND (p.purpose<>'handover' OR NOT EXISTS(\n    SELECT 1 FROM (SELECT \"post_id\",\"ordinal\",\"source_kind\",\"source_id\" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (\n      (hs.source_kind='staff_task' AND NOT EXISTS(\n        SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id\n          AND NOT EXISTS(SELECT 1 FROM (SELECT \"post_id\",\"task_id\",\"source_version\",\"source_hash\",\"ai_draft_id\",\"created_by\",\"created_at\" FROM social_task_origins) ho WHERE ho.task_id=ht.id)\n          AND (iam_same_person(ht.creator_user_id,a.user_id,ht.company_id)\n    OR iam_same_person(ht.assignee_user_id,a.user_id,ht.company_id)\n    OR EXISTS(SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))\n    OR EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)\n    OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='task' AND ai.record_id=ht.id AND ai.company_id=ht.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,a.user_id,ai.company_id))))))\n      OR (hs.source_kind='staff_project' AND NOT EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))))\n    ))) AND NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=a.user_id AND pa.company_id=pr.company_id\n    AND pa.id=a.id\n    AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND pa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND pa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n    AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id))\n    AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active')\n    AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) AND (\n      (pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance')))\n      OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier')))\n      OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n      OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id)))\n      OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id)))\n      OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))\n      OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))\n    ))))) AND (p.branch_id IS NULL OR ?::text IS NULL OR p.branch_id=?)\n      AND (?::bigint IS NULL OR p.created_at<? OR (p.created_at=? AND (?::text IS NULL OR p.id<?)))\n      ORDER BY p.created_at DESC,p.id DESC LIMIT 9"
+        }
+        "messaging_attachment_witness" => {
+            "SELECT r.id,r.company_id,jsonb_build_object('room',to_jsonb(r)-ARRAY['version','last_seq'],'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'team',(SELECT to_jsonb(t)-'version' FROM messaging_teams t WHERE t.id=r.team_id AND t.company_id=r.company_id),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=r.team_id))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?"
+        }
+        "messaging_purchase_image_team" => {
+            "SELECT jsonb_build_object('team',(SELECT to_jsonb(t) FROM messaging_teams t WHERE t.id=? AND t.company_id=?),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=?),'rooms',(SELECT jsonb_agg(jsonb_build_object('room',to_jsonb(r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'messages',(SELECT jsonb_agg(to_jsonb(msg) ORDER BY msg.seq) FROM messaging_messages msg WHERE msg.room_id=r.id),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM messaging_files f WHERE f.room_id=r.id)) ORDER BY r.id) FROM messaging_rooms r WHERE r.team_id=? AND r.company_id=?))::text image"
+        }
+        "messaging_purchase_image_company" => {
+            "SELECT jsonb_build_object('team',(SELECT to_jsonb(t) FROM messaging_teams t WHERE t.id=(SELECT team_id FROM messaging_rooms WHERE id=?) AND t.company_id=?),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=(SELECT team_id FROM messaging_rooms WHERE id=?)),'rooms',(SELECT jsonb_agg(jsonb_build_object('room',to_jsonb(r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'messages',(SELECT jsonb_agg(to_jsonb(msg) ORDER BY msg.seq) FROM messaging_messages msg WHERE msg.room_id=r.id),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM messaging_files f WHERE f.room_id=r.id)) ORDER BY r.id) FROM messaging_rooms r WHERE r.company_id=? AND r.company_id=?))::text image"
+        }
+        "messaging_purchase_image_room" => {
+            "SELECT jsonb_build_object('team',(SELECT to_jsonb(t) FROM messaging_teams t WHERE t.id=(SELECT team_id FROM messaging_rooms WHERE id=?) AND t.company_id=?),'teamMembers',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_team_members m WHERE m.team_id=(SELECT team_id FROM messaging_rooms WHERE id=?)),'rooms',(SELECT jsonb_agg(jsonb_build_object('room',to_jsonb(r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM messaging_room_members m WHERE m.room_id=r.id),'messages',(SELECT jsonb_agg(to_jsonb(msg) ORDER BY msg.seq) FROM messaging_messages msg WHERE msg.room_id=r.id),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM messaging_files f WHERE f.room_id=r.id)) ORDER BY r.id) FROM messaging_rooms r WHERE r.id=? AND r.company_id=?))::text image"
+        }
+        "work_social_source_facts" => {
+            "WITH requested AS(SELECT kind,id FROM jsonb_to_recordset(?::jsonb) AS r(kind text,id text)) SELECT jsonb_build_object('project',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.source_kind,p.source_id) FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) p JOIN requested r ON r.kind=p.source_kind AND r.id=p.source_id WHERE p.company_id=?),'pms',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) p JOIN requested r ON r.kind='pms_record' AND r.id=p.id WHERE p.company_id=?),'tasks',(SELECT jsonb_agg(jsonb_build_object('task',to_jsonb(t),'social',social.image,'delegations',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM (SELECT * FROM staff_task_delegations) d WHERE d.task_id=t.id AND d.company_id=t.company_id)) ORDER BY t.id) FROM (SELECT * FROM staff_tasks) t JOIN requested r ON r.kind='staff_task' AND r.id=t.id LEFT JOIN (SELECT t.id,t.company_id,EXISTS(SELECT 1 FROM social_task_origins origin JOIN social_posts post ON post.id=origin.post_id AND post.company_id=t.company_id WHERE origin.task_id=t.id AND post.kind<>'system' AND NOT (post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=post.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=post.id AND NOT (EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=post.company_id) OR native_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) included_pms WHERE included_pms.id=native_source.source_id AND included_pms.company_id=post.company_id))))) work_social,\n jsonb_build_object('origins',(SELECT jsonb_agg(to_jsonb(origin) ORDER BY origin.post_id) FROM social_task_origins origin WHERE origin.task_id=t.id),\n 'posts',(SELECT jsonb_agg(to_jsonb(post) ORDER BY post.id) FROM social_posts post WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)),\n 'comments',(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM social_comments comment JOIN social_posts post ON post.id=comment.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)),\n 'sources',(SELECT jsonb_agg(to_jsonb(source) ORDER BY source.post_id,source.ordinal) FROM social_post_sources source JOIN social_posts post ON post.id=source.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)),\n 'revisions',(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))) image\n FROM (SELECT * FROM staff_tasks) t) social ON social.id=t.id AND social.company_id=t.company_id WHERE t.company_id=?))::text image"
+        }
+        "work_social_image" => {
+            "SELECT jsonb_build_object('target',?::text,'post',(SELECT to_jsonb(p) FROM social_posts p WHERE p.id=? AND p.company_id=?),'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM social_comments c WHERE c.post_id=?),'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.ordinal) FROM social_post_sources s WHERE s.post_id=?),'participants',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.user_id) FROM social_post_participants p WHERE p.post_id=?),'revisions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM social_post_revisions r WHERE r.post_id=?),'reactions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.principal_id) FROM social_reactions r WHERE r.post_id=?),'follows',(SELECT jsonb_agg(to_jsonb(f) ORDER BY f.principal_id) FROM social_follows f WHERE f.target_type='post' AND f.target_id=?),'drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_post_drafts d WHERE d.company_id=? AND (d.published_post_id=? OR d.comment_parent_post_id=? OR d.edit_post_id=?)),'acknowledgements',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.user_id) FROM social_handover_acknowledgements a WHERE a.post_id=?),'ai_drafts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM social_ai_drafts d WHERE d.post_id=?),'ai_usage',(SELECT jsonb_agg(to_jsonb(u) ORDER BY u.id) FROM social_ai_usage u JOIN social_ai_drafts d ON d.id=u.id WHERE d.post_id=?),'agent_replies',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM social_agent_replies r WHERE r.post_id=?))::text image"
+        }
+        "work_social_witness_image_draft" => {
+            "WITH native_root AS(SELECT to_jsonb(root) image FROM social_post_drafts root WHERE root.id=? AND root.company_id=?),\n drafts AS(SELECT d.* FROM social_post_drafts d WHERE d.id=? AND d.company_id=? AND ?='social_draft'),\n post_ids AS(SELECT ?::text id WHERE ?='social_post' UNION SELECT published_post_id FROM drafts UNION SELECT edit_post_id FROM drafts UNION SELECT comment_parent_post_id FROM drafts),\n posts AS(SELECT p.* FROM social_posts p JOIN post_ids selected ON selected.id=p.id WHERE p.company_id=?),\n native_sources AS(SELECT source.source_kind kind,source.source_id id FROM social_post_sources source JOIN posts p ON p.id=source.post_id\n UNION SELECT element->>'kind',element->>'id' FROM drafts d CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(d.sources_json,'jsonb') THEN CASE WHEN jsonb_typeof(d.sources_json::jsonb)='array' THEN d.sources_json::jsonb ELSE '[]'::jsonb END ELSE '[]'::jsonb END) element WHERE element->>'kind' IN('staff_task','staff_project','pms_record') AND length(element->>'id')>0)\n  SELECT jsonb_build_object('root',(SELECT image FROM native_root),'posts',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM posts p),\n 'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM social_comments c JOIN posts p ON p.id=c.post_id),\n 'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.post_id,s.ordinal) FROM social_post_sources s JOIN posts p ON p.id=s.post_id),\n  'participants',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.post_id,member.user_id) FROM social_post_participants member JOIN posts p ON p.id=member.post_id),\n\n  'teams',(SELECT jsonb_agg(jsonb_build_object('team',to_jsonb(team),'members',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.user_id) FROM messaging_team_members member WHERE member.team_id=team.id)) ORDER BY team.id) FROM messaging_teams team WHERE team.company_id=? AND EXISTS(SELECT 1 FROM posts p WHERE p.audience_kind='team' AND p.audience_id=team.id)),\n \n 'revisions',(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN posts p ON p.id=revision.post_id))::text image,\n  COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'id',id) ORDER BY kind,id) FROM native_sources),'[]'::jsonb)::text sources"
+        }
+        "work_social_witness_image_post" => {
+            "WITH native_root AS(SELECT to_jsonb(root) image FROM social_posts root WHERE root.id=? AND root.company_id=?),\n drafts AS(SELECT d.* FROM social_post_drafts d WHERE d.id=? AND d.company_id=? AND ?='social_draft'),\n post_ids AS(SELECT ?::text id WHERE ?='social_post' UNION SELECT published_post_id FROM drafts UNION SELECT edit_post_id FROM drafts UNION SELECT comment_parent_post_id FROM drafts),\n posts AS(SELECT p.* FROM social_posts p JOIN post_ids selected ON selected.id=p.id WHERE p.company_id=?),\n native_sources AS(SELECT source.source_kind kind,source.source_id id FROM social_post_sources source JOIN posts p ON p.id=source.post_id\n UNION SELECT element->>'kind',element->>'id' FROM drafts d CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(d.sources_json,'jsonb') THEN CASE WHEN jsonb_typeof(d.sources_json::jsonb)='array' THEN d.sources_json::jsonb ELSE '[]'::jsonb END ELSE '[]'::jsonb END) element WHERE element->>'kind' IN('staff_task','staff_project','pms_record') AND length(element->>'id')>0)\n  SELECT jsonb_build_object('root',(SELECT image FROM native_root),'posts',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM posts p),\n 'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM social_comments c JOIN posts p ON p.id=c.post_id),\n 'sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.post_id,s.ordinal) FROM social_post_sources s JOIN posts p ON p.id=s.post_id),\n  'participants',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.post_id,member.user_id) FROM social_post_participants member JOIN posts p ON p.id=member.post_id),\n\n  'teams',(SELECT jsonb_agg(jsonb_build_object('team',to_jsonb(team),'members',(SELECT jsonb_agg(to_jsonb(member) ORDER BY member.user_id) FROM messaging_team_members member WHERE member.team_id=team.id)) ORDER BY team.id) FROM messaging_teams team WHERE team.company_id=? AND EXISTS(SELECT 1 FROM posts p WHERE p.audience_kind='team' AND p.audience_id=team.id)),\n \n 'revisions',(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN posts p ON p.id=revision.post_id))::text image,\n  COALESCE((SELECT jsonb_agg(jsonb_build_object('kind',kind,'id',id) ORDER BY kind,id) FROM native_sources),'[]'::jsonb)::text sources"
+        }
+        "work_social_capability_sources" => {
+            "WITH requested AS(SELECT kind,id FROM jsonb_to_recordset(?::jsonb) AS r(kind text,id text)) SELECT r.kind,r.id,p.project_id,(r.kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) s WHERE s.id=r.id AND s.company_id=?)) pms,t.id task_id,t.template_id FROM requested r LEFT JOIN (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) p ON p.source_kind=r.kind AND p.source_id=r.id AND p.company_id=? LEFT JOIN (SELECT * FROM staff_tasks) t ON r.kind='staff_task' AND t.id=r.id AND t.company_id=?"
+        }
+        "work_package_obligation_facts" => {
+            "WITH scope AS(SELECT ?::text company_id,?::text package_id,?::bigint now_ms,to_char(to_timestamp(?::bigint/1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD') today),\n tasks AS MATERIALIZED(SELECT t.* FROM (SELECT * FROM staff_tasks)t CROSS JOIN scope WHERE t.company_id=scope.company_id AND t.project_id IS NULL),\n templates AS MATERIALIZED(SELECT t.* FROM (SELECT * FROM routine_templates)t CROSS JOIN scope WHERE t.company_id=scope.company_id AND t.project_id IS NULL),\n posts AS MATERIALIZED(SELECT p.* FROM social_posts p CROSS JOIN scope WHERE p.company_id=scope.company_id AND (\n scope.package_id IN ('work','work-social') AND p.kind<>'system' AND NOT (p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id AND NOT (EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=p.company_id) OR native_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) included_pms WHERE included_pms.id=native_source.source_id AND included_pms.company_id=p.company_id))))\n OR scope.package_id IN ('work','work-routines') AND (p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)) OR scope.package_id='work-routines' AND p.kind<>'system' AND NOT (p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id AND NOT (EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=p.company_id) OR native_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) included_pms WHERE included_pms.id=native_source.source_id AND included_pms.company_id=p.company_id))))) AND EXISTS(SELECT 1 FROM social_post_sources routine_source JOIN (SELECT * FROM staff_tasks) routine_task ON routine_task.id=routine_source.source_id AND routine_task.company_id=p.company_id WHERE routine_source.post_id=p.id AND routine_source.source_kind='staff_task' AND routine_task.project_id IS NULL AND (scope.package_id='work' OR routine_task.template_id IS NOT NULL)))),\n appointments AS MATERIALIZED(SELECT a.* FROM (SELECT * FROM calendar_appointments)a CROSS JOIN scope WHERE a.company_id=scope.company_id),\n withdrawn_files AS MATERIALIZED(SELECT withdrawn.* FROM (SELECT l.id link_id,s.id set_id,l.attachment_id source_id,s.company_id,s.target_id room_id,s.component_ref file_id,l.created_by,l.withdrawn_by,l.withdrawn_at,l.withdrawal_reason\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id\n JOIN attachments source ON source.id=l.attachment_id AND source.company_id=s.company_id\n WHERE s.target_type='messaging_room' AND s.component_kind='message' AND s.purpose_key='message_attachment' AND l.state='withdrawn'\n AND s.state='draft' AND l.created_by=s.created_by AND l.withdrawn_by=l.created_by AND l.withdrawn_at IS NOT NULL\n AND EXISTS(SELECT 1 FROM attachment_events event WHERE event.company_id=s.company_id AND event.link_id=l.id AND event.set_id=s.id AND event.attachment_id=l.attachment_id AND event.actor_id=l.withdrawn_by AND event.action='link.withdrawn' AND event.created_at=l.withdrawn_at AND event.details_json::jsonb->>'reason'=l.withdrawal_reason)) withdrawn CROSS JOIN scope WHERE withdrawn.company_id=scope.company_id),\n deliveries AS(SELECT d.id,d.company_id,e.source_type,e.source_id,e.source_version,d.read_at,d.archived_at,jsonb_build_object('delivery',to_jsonb(d),'event',to_jsonb(e)) image FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id CROSS JOIN scope WHERE d.company_id=scope.company_id\n UNION ALL SELECT n.id,n.company_id,n.record_type,n.record_id,n.record_version,n.read_at,NULL::bigint,to_jsonb(n) FROM staff_notifications n CROSS JOIN scope WHERE n.company_id=scope.company_id AND NOT EXISTS(SELECT 1 FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=n.id AND d.company_id=n.company_id AND e.source_type=n.record_type AND e.source_id=n.record_id)),\n notice_sources AS(SELECT n.* FROM deliveries n CROSS JOIN scope WHERE\n (n.source_type IN ('task','staff_task') AND (EXISTS(SELECT 1 FROM tasks t WHERE t.id=n.source_id AND (scope.package_id='work' OR scope.package_id='work-routines' AND t.template_id IS NOT NULL OR scope.package_id='work-social' AND EXISTS(SELECT 1 FROM social_task_origins o JOIN posts post ON post.id=o.post_id WHERE o.task_id=t.id))) OR scope.package_id='work' AND NOT EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks)t WHERE t.id=n.source_id AND t.company_id=n.company_id)))\n OR (n.source_type IN ('routine','routine_template') AND scope.package_id IN ('work','work-routines') AND (EXISTS(SELECT 1 FROM templates t WHERE t.id=n.source_id) OR NOT EXISTS(SELECT 1 FROM (SELECT * FROM routine_templates)t WHERE t.id=n.source_id AND t.company_id=n.company_id)))\n OR (n.source_type IN ('post','social_post') AND scope.package_id IN ('work','work-social','work-routines') AND (EXISTS(SELECT 1 FROM posts p WHERE p.id=n.source_id) OR scope.package_id IN ('work','work-social') AND NOT EXISTS(SELECT 1 FROM social_posts p WHERE p.id=n.source_id AND p.company_id=n.company_id)))\n OR (n.source_type IN ('message','messaging_message') AND scope.package_id IN ('work','work-messages') AND EXISTS(SELECT 1 FROM messaging_messages msg JOIN messaging_rooms room ON room.id=msg.room_id WHERE msg.id=n.source_id AND room.company_id=n.company_id))\n OR (n.source_type='messaging_room' AND scope.package_id IN ('work','work-messages') AND EXISTS(SELECT 1 FROM messaging_rooms room WHERE room.id=n.source_id AND room.company_id=n.company_id))\n OR (n.source_type IN ('handbook','handbook_article') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM handbook_articles article WHERE article.id=n.source_id AND article.company_id=n.company_id))\n OR (n.source_type IN ('calendar_appointment','appointment') AND scope.package_id='work' AND EXISTS(SELECT 1 FROM appointments a WHERE a.id=n.source_id))),\n facts AS(\n SELECT 'notification' kind,n.id,n.source_version version,CASE WHEN n.read_at IS NULL AND n.archived_at IS NULL THEN 'waiting' ELSE 'reviewed' END state,n.image,n.read_at IS NULL AND n.archived_at IS NULL pending FROM notice_sources n\n UNION ALL SELECT 'action-card',card.id,card.version,card.status,to_jsonb(card),card.status='open' FROM collaboration_action_cards card CROSS JOIN scope LEFT JOIN tasks t ON t.id=card.source_id WHERE scope.package_id='work' AND card.company_id=scope.company_id AND card.source_type='staff_task' AND (t.id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks)other_task WHERE other_task.id=card.source_id AND other_task.company_id=card.company_id))\n UNION ALL SELECT 'handbook',article.id,article.version,CASE WHEN article.archived=1 THEN 'archived' ELSE 'available' END,to_jsonb(article),article.archived<>1 OR NOT EXISTS(SELECT 1 FROM handbook_revisions revision WHERE revision.article_id=article.id AND revision.company_id=article.company_id AND revision.revision=article.draft_revision) FROM handbook_articles article CROSS JOIN scope WHERE scope.package_id='work' AND article.company_id=scope.company_id\n UNION ALL SELECT 'calendar-appointment',a.id,a.version,a.status,to_jsonb(a),a.status='scheduled' AND (a.ends_at>=scope.now_ms OR EXISTS(SELECT 1 FROM (SELECT * FROM calendar_series)series WHERE series.appointment_id=a.id AND series.company_id=a.company_id AND (series.end_kind<>'until' OR series.until_date>=scope.today))) FROM appointments a CROSS JOIN scope WHERE scope.package_id='work'\n UNION ALL SELECT 'calendar-series',series.appointment_id,series.version,series.end_kind,to_jsonb(series),a.id IS NULL FROM (SELECT * FROM calendar_series)series CROSS JOIN scope LEFT JOIN appointments a ON a.id=series.appointment_id WHERE scope.package_id='work' AND series.company_id=scope.company_id\n UNION ALL SELECT 'calendar-reminder',r.appointment_id||':'||r.occurrence_key||':'||r.user_id,COALESCE(a.version,0),CASE WHEN r.delivered_at IS NULL THEN 'waiting' ELSE 'delivered' END,to_jsonb(r),r.delivered_at IS NULL OR a.id IS NULL FROM (SELECT * FROM calendar_reminder_deliveries)r CROSS JOIN scope LEFT JOIN appointments a ON a.id=r.appointment_id WHERE scope.package_id='work' AND r.company_id=scope.company_id\n UNION ALL SELECT 'calendar-announcement',a.id,a.version,a.status,to_jsonb(a),a.status<>'withdrawn' AND a.end_date>=scope.today FROM (SELECT * FROM calendar_announcements)a CROSS JOIN scope WHERE scope.package_id='work' AND a.company_id=scope.company_id\n UNION ALL SELECT 'social-draft',draft.id,draft.version,CASE WHEN draft.published_post_id IS NULL THEN 'draft' ELSE 'published' END,to_jsonb(draft),draft.published_post_id IS NULL AND length(trim(draft.body))>0 FROM social_post_drafts draft CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND draft.company_id=scope.company_id AND draft.purpose<>'handover'\n UNION ALL SELECT 'social-post',p.id,p.version,p.state,to_jsonb(p),EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks) source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM (SELECT 'staff_project'::text source_kind,p.id source_id,p.company_id,p.id project_id,p.owner_user_id,jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text source_image\n FROM staff_projects p UNION ALL SELECT 'staff_task',t.id,t.company_id,p.id,p.owner_user_id,jsonb_build_object('task',to_jsonb(t),'project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text\n FROM (SELECT * FROM staff_tasks) t JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id) source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) source_pms WHERE source_pms.id=unresolved_source.source_id AND source_pms.company_id=p.company_id))) OR NOT EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.operation='social.post.publish' AND receipt.record_id=p.id AND receipt.actor_id=p.author_id AND receipt.result_json::jsonb->>'id'=p.id) FROM posts p CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines')\n UNION ALL SELECT 'handover',p.id,p.version,p.state,to_jsonb(p),p.state='published' AND EXISTS(SELECT 1 FROM social_post_participants recipient WHERE recipient.post_id=p.id AND recipient.user_id<>p.author_id AND NOT EXISTS(SELECT 1 FROM social_handover_acknowledgements acknowledgement WHERE acknowledgement.post_id=p.id AND acknowledgement.user_id=recipient.user_id AND acknowledgement.post_version=p.version)) FROM posts p CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines') AND p.purpose='handover'\n UNION ALL SELECT 'social-story',story.id,story.version,story.state,to_jsonb(story),story.state='published' FROM social_stories story CROSS JOIN scope WHERE scope.package_id IN ('work','work-social') AND story.company_id=scope.company_id\n UNION ALL SELECT 'social-ai-usage',usage.id,1,usage.state,to_jsonb(usage),usage.state='reserved' FROM social_ai_usage usage CROSS JOIN scope LEFT JOIN social_ai_drafts draft ON draft.id=usage.id WHERE usage.company_id=scope.company_id AND (EXISTS(SELECT 1 FROM posts p WHERE p.id=draft.post_id) OR scope.package_id IN ('work','work-social') AND draft.id IS NULL)\n UNION ALL SELECT 'social-ai-draft',draft.id,draft.source_version,draft.state,to_jsonb(draft),(draft.state='pending' OR draft.state='ready' AND draft.expires_at>scope.now_ms) FROM social_ai_drafts draft JOIN posts p ON p.id=draft.post_id CROSS JOIN scope WHERE scope.package_id IN ('work','work-social','work-routines')\n UNION ALL SELECT 'social-agent-reply',reply.id,reply.attempt,reply.state,to_jsonb(reply),reply.state IN ('pending','running') FROM social_agent_replies reply CROSS JOIN scope WHERE reply.company_id=scope.company_id AND (EXISTS(SELECT 1 FROM posts p WHERE p.id=reply.post_id) OR scope.package_id IN ('work','work-social') AND NOT EXISTS(SELECT 1 FROM social_posts p WHERE p.id=reply.post_id AND p.company_id=reply.company_id))\n UNION ALL SELECT 'message',msg.id,room.version,'posted',to_jsonb(msg),msg.seq<1 OR msg.seq>room.last_seq OR NOT EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.operation='messaging.send' AND receipt.record_id=room.id AND receipt.actor_id=msg.sender_id AND receipt.authority_json::jsonb->>'companyId'=room.company_id AND receipt.result_json::jsonb->>'id'=msg.id) FROM messaging_messages msg JOIN messaging_rooms room ON room.id=msg.room_id CROSS JOIN scope WHERE scope.package_id IN ('work','work-messages') AND room.company_id=scope.company_id\n UNION ALL SELECT 'message-file',file.id,room.version,CASE WHEN file.message_id IS NOT NULL THEN 'bound' WHEN withdrawn.link_id IS NOT NULL THEN 'withdrawn' ELSE 'pending' END,jsonb_build_object('file',to_jsonb(file),'withdrawal',to_jsonb(withdrawn)),CASE WHEN file.message_id IS NULL THEN withdrawn.link_id IS NULL ELSE NOT EXISTS(SELECT 1 FROM messaging_messages msg WHERE msg.id=file.message_id AND msg.room_id=file.room_id) END FROM messaging_files file JOIN messaging_rooms room ON room.id=file.room_id CROSS JOIN scope LEFT JOIN withdrawn_files withdrawn ON withdrawn.file_id=file.id AND withdrawn.company_id=room.company_id AND withdrawn.room_id=room.id AND withdrawn.set_id=file.attachment_set_id AND withdrawn.link_id=file.attachment_link_id AND withdrawn.source_id=file.attachment_source_id AND withdrawn.created_by=file.created_by WHERE scope.package_id IN ('work','work-messages') AND room.company_id=scope.company_id\n UNION ALL SELECT 'message-file-intake',intake.link_id,COALESCE(room.version,0),intake.state,intake.image,intake.pending OR room.id IS NULL FROM (SELECT l.id link_id,s.id set_id,s.company_id,s.target_id room_id,l.attachment_id source_id,l.created_by,l.state,\n jsonb_build_object('set',to_jsonb(s),'link',to_jsonb(l),'source',to_jsonb(source),'intent',to_jsonb(intent),'withdrawal',to_jsonb(withdrawn),'scans',(SELECT jsonb_agg(to_jsonb(scan) ORDER BY scan.id) FROM attachment_scan_attempts scan WHERE scan.attachment_id=source.id)) image,\n withdrawn.link_id IS NULL OR source.id IS NULL OR source.source_state<>'available' OR intent.id IS NULL OR intent.status NOT IN ('uploaded','ready') OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=source.id AND scan.state IN ('pending','running')) pending\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id\n LEFT JOIN attachments source ON source.id=l.attachment_id AND source.company_id=s.company_id\n LEFT JOIN upload_intents intent ON intent.id=source.upload_id AND intent.company_id=s.company_id AND intent.attachment_set_id=s.id AND intent.attachment_link_id=l.id\n LEFT JOIN (SELECT l.id link_id,s.id set_id,l.attachment_id source_id,s.company_id,s.target_id room_id,s.component_ref file_id,l.created_by,l.withdrawn_by,l.withdrawn_at,l.withdrawal_reason\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id\n JOIN attachments source ON source.id=l.attachment_id AND source.company_id=s.company_id\n WHERE s.target_type='messaging_room' AND s.component_kind='message' AND s.purpose_key='message_attachment' AND l.state='withdrawn'\n AND s.state='draft' AND l.created_by=s.created_by AND l.withdrawn_by=l.created_by AND l.withdrawn_at IS NOT NULL\n AND EXISTS(SELECT 1 FROM attachment_events event WHERE event.company_id=s.company_id AND event.link_id=l.id AND event.set_id=s.id AND event.attachment_id=l.attachment_id AND event.actor_id=l.withdrawn_by AND event.action='link.withdrawn' AND event.created_at=l.withdrawn_at AND event.details_json::jsonb->>'reason'=l.withdrawal_reason)) withdrawn ON withdrawn.link_id=l.id AND withdrawn.set_id=s.id AND withdrawn.source_id=source.id AND withdrawn.company_id=s.company_id AND withdrawn.room_id=s.target_id\n WHERE s.target_type='messaging_room') intake CROSS JOIN scope LEFT JOIN messaging_rooms room ON room.id=intake.room_id AND room.company_id=intake.company_id WHERE scope.package_id IN ('work','work-messages') AND intake.company_id=scope.company_id AND NOT EXISTS(SELECT 1 FROM messaging_files native_file JOIN messaging_rooms native_room ON native_room.id=native_file.room_id AND native_room.company_id=intake.company_id WHERE native_file.room_id=intake.room_id AND native_file.attachment_link_id=intake.link_id AND native_file.attachment_set_id=intake.set_id AND native_file.attachment_source_id=intake.source_id AND native_file.created_by=intake.created_by)\n ) SELECT kind,id,version,state,image,COALESCE(pending,true) pending FROM facts ORDER BY kind,id"
+        }
         _ => return None,
     };
     Some(
         values_from_json(input)
-            .map(|values| NotificationStatement { sql: sql.to_owned(), values })
+            .map(|values| NotificationStatement {
+                sql: sql.to_owned(),
+                values,
+            })
             .map_err(|_| invalid()),
     )
 }
@@ -1950,8 +2947,16 @@ mod tests {
         .unwrap();
         assert_eq!(planned.values.len(), 4);
         assert_eq!(planned.sql.matches('?').count(), 4);
-        assert!(planned.sql.contains("scan.attachment_id=source.id)) image,"));
-        assert!(!planned.sql.contains("scan.attachment_id=source.id))) image"));
+        assert!(
+            planned
+                .sql
+                .contains("scan.attachment_id=source.id)) image,")
+        );
+        assert!(
+            !planned
+                .sql
+                .contains("scan.attachment_id=source.id))) image")
+        );
         let mut depth: i32 = 0;
         let mut in_str = false;
         let mut chars = planned.sql.chars().peekable();
@@ -2008,18 +3013,22 @@ mod tests {
             )
         );
         assert_eq!(pms.values.len(), 10);
-        assert!(plan_values_statement(
-            "operations_handover_view_versions",
-            &variable_input("operations_handover_view_versions", r#"["c"]"#)
-        )
-        .unwrap()
-        .is_err());
-        assert!(plan_values_statement(
-            "pms_home_readable_posts",
-            &variable_input("pms_home_readable_posts", r#"["c"]"#)
-        )
-        .unwrap()
-        .is_err());
+        assert!(
+            plan_values_statement(
+                "operations_handover_view_versions",
+                &variable_input("operations_handover_view_versions", r#"["c"]"#)
+            )
+            .unwrap()
+            .is_err()
+        );
+        assert!(
+            plan_values_statement(
+                "pms_home_readable_posts",
+                &variable_input("pms_home_readable_posts", r#"["c"]"#)
+            )
+            .unwrap()
+            .is_err()
+        );
     }
     #[test]
     fn insert_shape_matches_legacy_writer() {
@@ -2140,7 +3149,10 @@ mod tests {
                 assert_eq!(actual.as_str(), Some(*expected), "{kind}");
             }
         }
-        assert!(super::plan_values_statement("inbox.unknown", &read_input("inbox.unknown", &[])).is_none());
+        assert!(
+            super::plan_values_statement("inbox.unknown", &read_input("inbox.unknown", &[]))
+                .is_none()
+        );
     }
 
     #[test]
@@ -2225,7 +3237,11 @@ mod tests {
                 "inbox_candidate_source" => 2,
                 _ => 0,
             };
-            assert_eq!(planned.sql.matches('?').count(), expected_placeholders, "{kind}");
+            assert_eq!(
+                planned.sql.matches('?').count(),
+                expected_placeholders,
+                "{kind}"
+            );
         }
 
         let agent_values = ["post-1", "company-1"];
@@ -2565,17 +3581,47 @@ mod tests {
             (
                 "work_social_ai_reply_lease_guard",
                 "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND (pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published'))",
-                vec!["reply-1", "company-1", "user-1", "post-1", "lease-1", "{}", "post", "post-1"],
+                vec![
+                    "reply-1",
+                    "company-1",
+                    "user-1",
+                    "post-1",
+                    "lease-1",
+                    "{}",
+                    "post",
+                    "post-1",
+                ],
             ),
             (
                 "work_social_agent_reply_lease_identity",
                 "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state IN ('running','failed')",
-                vec!["reply-1", "company-1", "user-1", "post-1", "lease-1", "{}", "post", "post-1"],
+                vec![
+                    "reply-1",
+                    "company-1",
+                    "user-1",
+                    "post-1",
+                    "lease-1",
+                    "{}",
+                    "post",
+                    "post-1",
+                ],
             ),
             (
                 "work_social_agent_reply_lease_state_guard",
                 "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state=? AND (? IN ('reserve','images') OR lease_until=0) AND (?='failure' OR state='completed' OR lease_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)",
-                vec!["reply-1", "company-1", "user-1", "post-1", "lease-1", "{}", "post", "post-1", "running", "reserve", "reserve"],
+                vec![
+                    "reply-1",
+                    "company-1",
+                    "user-1",
+                    "post-1",
+                    "lease-1",
+                    "{}",
+                    "post",
+                    "post-1",
+                    "running",
+                    "reserve",
+                    "reserve",
+                ],
             ),
             (
                 "work_social_system_post",
@@ -2840,7 +3886,14 @@ mod tests {
         // second assignment element (the retired TS spread bound it too).
         let kind = "social_source_published_post_with_assignment";
         let values = vec![
-            "user-1", "post-1", "company-1", "user-1", "111", "222", "assign-1", "assign-2",
+            "user-1",
+            "post-1",
+            "company-1",
+            "user-1",
+            "111",
+            "222",
+            "assign-1",
+            "assign-2",
         ];
         let mut input = read_input(kind, &values);
         input.cte_prefix =
@@ -2849,15 +3902,19 @@ mod tests {
         let planned = super::plan_values_statement(kind, &input)
             .expect("registered kind")
             .expect("planned statement");
-        assert!(planned
-            .sql
-            .starts_with("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) "));
+        assert!(
+            planned
+                .sql
+                .starts_with("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ")
+        );
         assert!(planned
             .sql
             .contains("SELECT p.* FROM social_posts p WHERE p.id=? AND p.company_id=? AND p.state='published' AND EXISTS(SELECT 1 FROM assignments a"));
-        assert!(planned
-            .sql
-            .ends_with(" AND EXISTS(SELECT 1 FROM social_purchase_actor)"));
+        assert!(
+            planned
+                .sql
+                .ends_with(" AND EXISTS(SELECT 1 FROM social_purchase_actor)")
+        );
         assert_eq!(planned.sql.matches('?').count(), values.len() - 1);
         assert_eq!(planned.values.len(), values.len());
         // The empty-value kind carries no assignment fence.
@@ -3024,16 +4081,8 @@ mod tests {
                 "),\n 'revisions',",
                 0,
             ),
-            (
-                "work_task_social_file_rows_close",
-                ") image\n FROM (",
-                0,
-            ),
-            (
-                "work_task_social_file_rows_from_close",
-                ") t",
-                0,
-            ),
+            ("work_task_social_file_rows_close", ") image\n FROM (", 0),
+            ("work_task_social_file_rows_from_close", ") t", 0),
             (
                 "social_home_comments_page",
                 "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list  ORDER BY page_key DESC,id DESC LIMIT ?",
@@ -3128,7 +4177,10 @@ mod tests {
                 "social_post_source_pms_guard_mid",
                 ".id AND ps.source_kind='pms_record'",
             ),
-            ("social_pms_source_fact_exists_head", "EXISTS(SELECT 1 FROM ("),
+            (
+                "social_pms_source_fact_exists_head",
+                "EXISTS(SELECT 1 FROM (",
+            ),
             ("social_pms_source_fact_exists_rows_close", ") "),
             ("social_pms_source_fact_exists_where", " WHERE "),
             ("social_pms_source_fact_exists_id", ".id="),
@@ -3138,19 +4190,55 @@ mod tests {
                 "social_task_origin_guard_head",
                 "SELECT 1 FROM social_task_origins ",
             ),
-            ("operational_handover_bindings_p", "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)"),
-            ("operational_handover_bindings_post", "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id)"),
-            ("operational_handover_receipt_predicate_p", "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))"),
-            ("operational_handover_receipt_predicate_post", "post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))"),
+            (
+                "operational_handover_bindings_p",
+                "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)",
+            ),
+            (
+                "operational_handover_bindings_post",
+                "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id)",
+            ),
+            (
+                "operational_handover_receipt_predicate_p",
+                "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))",
+            ),
+            (
+                "operational_handover_receipt_predicate_post",
+                "post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))",
+            ),
             ("work_social_native_post_head", ".kind<>'system' AND NOT ("),
-            ("work_social_handover_receipt_close", ") AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id="),
-            ("work_social_native_source_exists_mid", ".id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id="),
-            ("work_social_included_project_head", "EXISTS(SELECT 1 FROM ("),
-            ("work_social_included_project_tail", ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id="),
-            ("work_social_included_project_close", ".company_id) OR native_source.source_kind='pms_record' AND "),
-            ("work_social_unresolved_head", "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM ("),
-            ("work_social_unresolved_task_tail", ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM ("),
-            ("work_social_unresolved_project_tail", ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND "),
+            (
+                "work_social_handover_receipt_close",
+                ") AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=",
+            ),
+            (
+                "work_social_native_source_exists_mid",
+                ".id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=",
+            ),
+            (
+                "work_social_included_project_head",
+                "EXISTS(SELECT 1 FROM (",
+            ),
+            (
+                "work_social_included_project_tail",
+                ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=",
+            ),
+            (
+                "work_social_included_project_close",
+                ".company_id) OR native_source.source_kind='pms_record' AND ",
+            ),
+            (
+                "work_social_unresolved_head",
+                "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (",
+            ),
+            (
+                "work_social_unresolved_task_tail",
+                ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM (",
+            ),
+            (
+                "work_social_unresolved_project_tail",
+                ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND ",
+            ),
         ];
         let mut planned = Vec::new();
         for (kind, sql) in cases {
@@ -3230,7 +4318,10 @@ mod tests {
                 "social_post_source_rows",
                 "SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id",
             ),
-            ("social_post_source_absent_head", "NOT EXISTS(SELECT 1 FROM ("),
+            (
+                "social_post_source_absent_head",
+                "NOT EXISTS(SELECT 1 FROM (",
+            ),
             ("social_post_source_absent_mid", ") source "),
             (
                 "social_pms_read_tail_head",
@@ -3252,10 +4343,7 @@ mod tests {
                 "work_social_queued_reply_predicate_head",
                 "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (",
             ),
-            (
-                "work_social_queued_reply_predicate_exists",
-                ") AND EXISTS(",
-            ),
+            ("work_social_queued_reply_predicate_exists", ") AND EXISTS("),
         ];
         let mut planned = Vec::new();
         for (kind, sql) in cases {
@@ -3369,7 +4457,16 @@ mod tests {
             (
                 "work_social_running_lease_guard",
                 "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND (",
-                vec!["reply-1", "company-1", "user-1", "post-1", "lease", "actor-json", "post", "post-1"],
+                vec![
+                    "reply-1",
+                    "company-1",
+                    "user-1",
+                    "post-1",
+                    "lease",
+                    "actor-json",
+                    "post",
+                    "post-1",
+                ],
             ),
             (
                 "work_social_claim_guard",
@@ -3384,7 +4481,20 @@ mod tests {
             (
                 "work_social_ai_phase_state_guard",
                 "SELECT 1 WHERE (?='failure' AND NOT EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=?)) OR EXISTS(SELECT 1 FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=? AND d.actor_id=? AND d.post_id=? AND u.company_id=? AND u.actor_id=? AND d.state=? AND u.state=? AND (?<>'failure' OR d.result_json IS NULL) AND (?<>'reserve' OR d.source_hash=?))",
-                vec!["finish", "reservation-1", "reservation-1", "user-1", "post-1", "company-1", "user-1", "ready", "succeeded", "finish", "finish", "hash"],
+                vec![
+                    "finish",
+                    "reservation-1",
+                    "reservation-1",
+                    "user-1",
+                    "post-1",
+                    "company-1",
+                    "user-1",
+                    "ready",
+                    "succeeded",
+                    "finish",
+                    "finish",
+                    "hash",
+                ],
             ),
         ];
         for (kind, sql, values) in cases {
@@ -3433,10 +4543,7 @@ mod tests {
         }
         // Social feed following filter with placeholder splices:
         assert_eq!(
-            format!(
-                "{}{}{}{}{}",
-                planned[2], "F0", planned[3], "F1", planned[4]
-            ),
+            format!("{}{}{}{}{}", planned[2], "F0", planned[3], "F1", planned[4]),
             " AND (\n    F0\n    OR F1\n    "
         );
         // Native-post NOT tail for the short alias:
@@ -3649,7 +4756,11 @@ mod tests {
                 "))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?",
                 2,
             ),
-            ("messaging_attachment_guard_head", "EXISTS(SELECT 1 FROM (", 0),
+            (
+                "messaging_attachment_guard_head",
+                "EXISTS(SELECT 1 FROM (",
+                0,
+            ),
             (
                 "messaging_attachment_guard_room",
                 ") message_file_source WHERE witness=? AND EXISTS(SELECT 1 FROM messaging_rooms r WHERE r.id=message_file_source.id AND r.company_id=message_file_source.company_id AND ",
@@ -3738,12 +4849,26 @@ mod tests {
             ),
             (
                 "staff_notification_page_unread_cursor_desc",
-                &["[]", "company-1", "user-1", "1700000000000", "notice-1", "10"],
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "1700000000000",
+                    "notice-1",
+                    "10",
+                ],
                 "AND read_at IS NULL),combined AS (SELECT * FROM legacy_rows UNION ALL SELECT * FROM native_rows) SELECT * FROM combined WHERE (page_key,id) < (?,?) ORDER BY page_key DESC,id DESC LIMIT ?",
             ),
             (
                 "staff_notification_page_unread_cursor_asc",
-                &["[]", "company-1", "user-1", "1700000000000", "notice-1", "10"],
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "1700000000000",
+                    "notice-1",
+                    "10",
+                ],
                 "AND read_at IS NULL),combined AS (SELECT * FROM legacy_rows UNION ALL SELECT * FROM native_rows) SELECT * FROM combined WHERE (page_key,id) > (?,?) ORDER BY page_key ASC,id ASC LIMIT ?",
             ),
             (
@@ -3753,12 +4878,26 @@ mod tests {
             ),
             (
                 "staff_notification_page_all_cursor_desc",
-                &["[]", "company-1", "user-1", "1700000000000", "notice-1", "10"],
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "1700000000000",
+                    "notice-1",
+                    "10",
+                ],
                 "),combined AS (SELECT * FROM legacy_rows UNION ALL SELECT * FROM native_rows) SELECT * FROM combined WHERE (page_key,id) < (?,?) ORDER BY page_key DESC,id DESC LIMIT ?",
             ),
             (
                 "staff_notification_page_all_cursor_asc",
-                &["[]", "company-1", "user-1", "1700000000000", "notice-1", "10"],
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "1700000000000",
+                    "notice-1",
+                    "10",
+                ],
                 "),combined AS (SELECT * FROM legacy_rows UNION ALL SELECT * FROM native_rows) SELECT * FROM combined WHERE (page_key,id) > (?,?) ORDER BY page_key ASC,id ASC LIMIT ?",
             ),
         ];
@@ -3787,7 +4926,10 @@ mod tests {
                 planned.sql.contains("legacy_rows AS (WITH finance_notice_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT id,company_id"),
                 "{kind} clock"
             );
-            assert!(planned.sql.contains(" AND TRUE AND TRUE "), "{kind} predicates");
+            assert!(
+                planned.sql.contains(" AND TRUE AND TRUE "),
+                "{kind} predicates"
+            );
         }
         // Unknown clocks and malformed predicate fragments are rejected.
         for (clock, predicates) in [
@@ -3845,7 +4987,8 @@ mod tests {
         }
         // An enforced purchase fragment splices verbatim into the fixed
         // predicate wrapper ahead of the cycle access tail.
-        let enforced = "TRUE AND (EXISTS(SELECT 1 FROM social_purchase_actor WHERE TRUE)) AND TRUE AND TRUE";
+        let enforced =
+            "TRUE AND (EXISTS(SELECT 1 FROM social_purchase_actor WHERE TRUE)) AND TRUE AND TRUE";
         let mut input = read_input("work_social_queue_claim_guard", &["reply-1", "token-1"]);
         input.runtime_predicate = Some(enforced.into());
         let planned = super::plan_values_statement("work_social_queue_claim_guard", &input)
@@ -3854,9 +4997,9 @@ mod tests {
         assert!(planned.sql.starts_with(
             "SELECT 1 FROM social_agent_replies pending WHERE pending.id=? AND pending.state='running' AND pending.lease_token=? AND EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (pending.owner_type='post' AND pending.owner_id=p.id"
         ));
-        assert!(planned
-            .sql
-            .contains(&format!("WHERE {enforced} AND EXISTS(SELECT 1 FROM assignments a")));
+        assert!(planned.sql.contains(&format!(
+            "WHERE {enforced} AND EXISTS(SELECT 1 FROM assignments a"
+        )));
         assert!(planned.sql.ends_with("))"), "claim guard tail");
         // Missing or malformed runtime fragments are rejected, never spliced.
         for fragment in ["", "TRUE; SELECT 2"] {
@@ -3880,22 +5023,130 @@ mod tests {
         // scope predicates, binds native json, company and user plus the
         // optional category/search/cursor tail binds in caller order.
         let cases: &[(&str, &[&str], &str)] = &[
-            ("inbox_candidates_unread", &["[]", "company-1", "user-1"], "0039d715c6c9d041e67095786eae30cf8d8f6eace16051021c305cb4ad8efaa5"),
-            ("inbox_candidates_unread_cursor", &["[]", "company-1", "user-1", "1700000000000", "delivery-1"], "3e2bca23fab284a0fd470c98b48ede197e5abb641dbd685a8b12c562a6783af4"),
-            ("inbox_candidates_unread_search", &["[]", "company-1", "user-1", "needle"], "59ea7359ffcae4aee56e8d473c43f36baad9fd24f40aefccee4780f6ced2c273"),
-            ("inbox_candidates_unread_search_cursor", &["[]", "company-1", "user-1", "needle", "1700000000000", "delivery-1"], "bf65a7198908c2698d091d8852049739356578a082c9c06a54dcfbd0d82877b3"),
-            ("inbox_candidates_unread_category", &["[]", "company-1", "user-1", "work"], "9ce15d44358dad3fbe53f777b892a173d3c4f2b337029bafd4ae188b04a85117"),
-            ("inbox_candidates_unread_category_cursor", &["[]", "company-1", "user-1", "work", "1700000000000", "delivery-1"], "5e3523c687bc524178e1cf592c29ac7a63ea1fef01413a47276c374a949b8a6e"),
-            ("inbox_candidates_unread_category_search", &["[]", "company-1", "user-1", "work", "needle"], "26705e4d66f54124336c1e46a56a0efa939f86254d6e6d03b759102112510c19"),
-            ("inbox_candidates_unread_category_search_cursor", &["[]", "company-1", "user-1", "work", "needle", "1700000000000", "delivery-1"], "5d6136f6913ca107ca9c9faa8ac0dd11211bdbada2dc202ae7aa8895a75e95b7"),
-            ("inbox_candidates_all", &["[]", "company-1", "user-1"], "257156adc5fecdb7a90666cbf742acf2a80076b75135e54ee8aae63474e5160e"),
-            ("inbox_candidates_all_cursor", &["[]", "company-1", "user-1", "1700000000000", "delivery-1"], "ab9b4ca07369ba8c86da3971b72b4170ba885504e8b5fcc9c13d18562606ef8d"),
-            ("inbox_candidates_all_search", &["[]", "company-1", "user-1", "needle"], "07f3a088bffa3c26c374a820932bddad82be968e6cadbdb5f424a945066ef38e"),
-            ("inbox_candidates_all_search_cursor", &["[]", "company-1", "user-1", "needle", "1700000000000", "delivery-1"], "a463bfab58200b31876ed0228c046490c09c654c155ad473ff6f05d94ed406ed"),
-            ("inbox_candidates_all_category", &["[]", "company-1", "user-1", "work"], "d8bb30d2de7017f06c1506b41f2f499cb9f81a0e860aa9194e7486bd62b32186"),
-            ("inbox_candidates_all_category_cursor", &["[]", "company-1", "user-1", "work", "1700000000000", "delivery-1"], "3fb9f20fd6ddd142e9db9f433704c7ef979243f30d810158e1eea3b25513bdea"),
-            ("inbox_candidates_all_category_search", &["[]", "company-1", "user-1", "work", "needle"], "8b8541a5818e9da77a8df1b1db56d44442dd348544aa559687f15b6ab263b54a"),
-            ("inbox_candidates_all_category_search_cursor", &["[]", "company-1", "user-1", "work", "needle", "1700000000000", "delivery-1"], "e1f92d8083d3312dd72f01a010cfd854fdc9560407005120b4baab5786a18535"),
+            (
+                "inbox_candidates_unread",
+                &["[]", "company-1", "user-1"],
+                "0039d715c6c9d041e67095786eae30cf8d8f6eace16051021c305cb4ad8efaa5",
+            ),
+            (
+                "inbox_candidates_unread_cursor",
+                &["[]", "company-1", "user-1", "1700000000000", "delivery-1"],
+                "3e2bca23fab284a0fd470c98b48ede197e5abb641dbd685a8b12c562a6783af4",
+            ),
+            (
+                "inbox_candidates_unread_search",
+                &["[]", "company-1", "user-1", "needle"],
+                "59ea7359ffcae4aee56e8d473c43f36baad9fd24f40aefccee4780f6ced2c273",
+            ),
+            (
+                "inbox_candidates_unread_search_cursor",
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "needle",
+                    "1700000000000",
+                    "delivery-1",
+                ],
+                "bf65a7198908c2698d091d8852049739356578a082c9c06a54dcfbd0d82877b3",
+            ),
+            (
+                "inbox_candidates_unread_category",
+                &["[]", "company-1", "user-1", "work"],
+                "9ce15d44358dad3fbe53f777b892a173d3c4f2b337029bafd4ae188b04a85117",
+            ),
+            (
+                "inbox_candidates_unread_category_cursor",
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "work",
+                    "1700000000000",
+                    "delivery-1",
+                ],
+                "5e3523c687bc524178e1cf592c29ac7a63ea1fef01413a47276c374a949b8a6e",
+            ),
+            (
+                "inbox_candidates_unread_category_search",
+                &["[]", "company-1", "user-1", "work", "needle"],
+                "26705e4d66f54124336c1e46a56a0efa939f86254d6e6d03b759102112510c19",
+            ),
+            (
+                "inbox_candidates_unread_category_search_cursor",
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "work",
+                    "needle",
+                    "1700000000000",
+                    "delivery-1",
+                ],
+                "5d6136f6913ca107ca9c9faa8ac0dd11211bdbada2dc202ae7aa8895a75e95b7",
+            ),
+            (
+                "inbox_candidates_all",
+                &["[]", "company-1", "user-1"],
+                "257156adc5fecdb7a90666cbf742acf2a80076b75135e54ee8aae63474e5160e",
+            ),
+            (
+                "inbox_candidates_all_cursor",
+                &["[]", "company-1", "user-1", "1700000000000", "delivery-1"],
+                "ab9b4ca07369ba8c86da3971b72b4170ba885504e8b5fcc9c13d18562606ef8d",
+            ),
+            (
+                "inbox_candidates_all_search",
+                &["[]", "company-1", "user-1", "needle"],
+                "07f3a088bffa3c26c374a820932bddad82be968e6cadbdb5f424a945066ef38e",
+            ),
+            (
+                "inbox_candidates_all_search_cursor",
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "needle",
+                    "1700000000000",
+                    "delivery-1",
+                ],
+                "a463bfab58200b31876ed0228c046490c09c654c155ad473ff6f05d94ed406ed",
+            ),
+            (
+                "inbox_candidates_all_category",
+                &["[]", "company-1", "user-1", "work"],
+                "d8bb30d2de7017f06c1506b41f2f499cb9f81a0e860aa9194e7486bd62b32186",
+            ),
+            (
+                "inbox_candidates_all_category_cursor",
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "work",
+                    "1700000000000",
+                    "delivery-1",
+                ],
+                "3fb9f20fd6ddd142e9db9f433704c7ef979243f30d810158e1eea3b25513bdea",
+            ),
+            (
+                "inbox_candidates_all_category_search",
+                &["[]", "company-1", "user-1", "work", "needle"],
+                "8b8541a5818e9da77a8df1b1db56d44442dd348544aa559687f15b6ab263b54a",
+            ),
+            (
+                "inbox_candidates_all_category_search_cursor",
+                &[
+                    "[]",
+                    "company-1",
+                    "user-1",
+                    "work",
+                    "needle",
+                    "1700000000000",
+                    "delivery-1",
+                ],
+                "e1f92d8083d3312dd72f01a010cfd854fdc9560407005120b4baab5786a18535",
+            ),
         ];
         for (kind, values, expected_sha) in cases {
             let mut input = read_input(kind, values);
@@ -3912,7 +5163,14 @@ mod tests {
         // fence; binds keep caller order ahead of the optional tail binds.
         let kind = "inbox_candidates_unread_category_search_cursor";
         let values = vec![
-            "[]", "company-1", "user-1", "arg-1", "work", "needle", "1700000000000", "delivery-1",
+            "[]",
+            "company-1",
+            "user-1",
+            "arg-1",
+            "work",
+            "needle",
+            "1700000000000",
+            "delivery-1",
         ];
         let mut input = read_input(kind, &values);
         input.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
@@ -3946,7 +5204,13 @@ mod tests {
             );
         }
         // Unknown kinds stay unregistered.
-        assert!(super::plan_values_statement("inbox_candidates_bogus", &read_input("inbox_candidates_bogus", &[])).is_none());
+        assert!(
+            super::plan_values_statement(
+                "inbox_candidates_bogus",
+                &read_input("inbox_candidates_bogus", &[])
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -3967,7 +5231,15 @@ mod tests {
             ),
             (
                 "social_home_posts_by_ids",
-                vec!["post-1", "post-2", "company-1", "user-1", "111", "222", "assign-1"],
+                vec![
+                    "post-1",
+                    "post-2",
+                    "company-1",
+                    "user-1",
+                    "111",
+                    "222",
+                    "assign-1",
+                ],
                 "587d7cf457c9729ec713c5870753ebbf34b2faecdec8b018b59a4c7c44dd5d7c",
             ),
             (
@@ -4006,7 +5278,14 @@ mod tests {
         // count from the binds left after the prefix placeholders.
         let kind = "social_home_posts_by_ids";
         let values = vec![
-            "user-1", "post-1", "post-2", "company-1", "user-1", "111", "222", "assign-1",
+            "user-1",
+            "post-1",
+            "post-2",
+            "company-1",
+            "user-1",
+            "111",
+            "222",
+            "assign-1",
         ];
         let mut input = read_input(kind, &values);
         input.cte_prefix =
@@ -4015,18 +5294,40 @@ mod tests {
         let planned = super::plan_values_statement(kind, &input)
             .expect("registered kind")
             .expect("planned statement");
-        assert!(planned.sql.contains("WHERE p.id IN (?,?) AND p.company_id=?"), "posts ids");
-        assert!(planned
-            .sql
-            .ends_with(" AND EXISTS(SELECT 1 FROM social_purchase_actor)"));
+        assert!(
+            planned
+                .sql
+                .contains("WHERE p.id IN (?,?) AND p.company_id=?"),
+            "posts ids"
+        );
+        assert!(
+            planned
+                .sql
+                .ends_with(" AND EXISTS(SELECT 1 FROM social_purchase_actor)")
+        );
         assert_eq!(planned.sql.matches('?').count(), values.len());
         assert_eq!(planned.values.len(), values.len());
         // Malformed fragments or too few binds are rejected, never spliced.
         for (kind, values, prefix, where_clause) in [
-            ("social_home_posts_by_ids", vec!["post-1"], "WITH x AS (SELECT ?)", "TRUE"),
+            (
+                "social_home_posts_by_ids",
+                vec!["post-1"],
+                "WITH x AS (SELECT ?)",
+                "TRUE",
+            ),
             ("social_home_feed_ids", feed_values.clone(), "", ""),
-            ("social_home_revision_author", vec!["post-1", "company-1", "user-1", "111", "222"], "WITH x AS (SELECT 1); SELECT 2", "TRUE"),
-            ("social_home_hidden_replay_access", vec!["post-1", "company-1", "user-1", "111", "222"], "", "TRUE; SELECT 2"),
+            (
+                "social_home_revision_author",
+                vec!["post-1", "company-1", "user-1", "111", "222"],
+                "WITH x AS (SELECT 1); SELECT 2",
+                "TRUE",
+            ),
+            (
+                "social_home_hidden_replay_access",
+                vec!["post-1", "company-1", "user-1", "111", "222"],
+                "",
+                "TRUE; SELECT 2",
+            ),
         ] {
             let mut input = read_input(kind, &values);
             input.cte_prefix = Some(prefix.into());
@@ -4038,7 +5339,13 @@ mod tests {
                 "{kind} {prefix} / {where_clause}"
             );
         }
-        assert!(super::plan_values_statement("social_home_bogus", &read_input("social_home_bogus", &[])).is_none());
+        assert!(
+            super::plan_values_statement(
+                "social_home_bogus",
+                &read_input("social_home_bogus", &[])
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -4070,7 +5377,14 @@ mod tests {
             ),
             (
                 "work_social_presentation_decisions",
-                vec!["[\"post-1\"]", "company-1", "user-1", "111", "222", "assign-1"],
+                vec![
+                    "[\"post-1\"]",
+                    "company-1",
+                    "user-1",
+                    "111",
+                    "222",
+                    "assign-1",
+                ],
                 segment,
                 "17ecf618273f2620ef0ab182ba49a8f563ed41181c746124d03b7c4933a7e4a5",
             ),
@@ -4103,9 +5417,11 @@ mod tests {
         let planned = super::plan_values_statement(kind, &input)
             .expect("registered kind")
             .expect("planned statement");
-        assert!(planned
-            .sql
-            .starts_with("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) "));
+        assert!(
+            planned
+                .sql
+                .starts_with("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ")
+        );
         assert!(planned.sql.contains(
             "SELECT 1 FROM social_posts p WHERE p.id=? AND p.company_id=? AND EXISTS(SELECT 1 FROM social_purchase_actor)"
         ));
@@ -4115,7 +5431,11 @@ mod tests {
         for (kind, prefix, runtime) in [
             ("work_social_presentation_task_ready", "", ""),
             ("work_social_presentation_active", "SELECT 1", "TRUE"),
-            ("work_social_presentation_decisions", "WITH x AS (SELECT 1); SELECT 2", "TRUE"),
+            (
+                "work_social_presentation_decisions",
+                "WITH x AS (SELECT 1); SELECT 2",
+                "TRUE",
+            ),
             ("work_social_require_read", "", "TRUE; SELECT 2"),
         ] {
             let mut input = read_input(kind, &["company-1"]);
@@ -4128,11 +5448,13 @@ mod tests {
                 "{kind} {prefix} / {runtime}"
             );
         }
-        assert!(super::plan_values_statement(
-            "work_social_presentation_bogus",
-            &read_input("work_social_presentation_bogus", &[])
-        )
-        .is_none());
+        assert!(
+            super::plan_values_statement(
+                "work_social_presentation_bogus",
+                &read_input("work_social_presentation_bogus", &[])
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -4161,7 +5483,10 @@ mod tests {
         assert_eq!(planned.sql.matches('?').count(), 4);
         // S2 draft-policy current probe splices prefix + scheduled predicate.
         let planned = plan("work_social_draft_policy_current", &[], "", "TRUE");
-        assert_eq!(planned.sql, "SELECT 1 FROM social_purchase_actor WHERE TRUE");
+        assert_eq!(
+            planned.sql,
+            "SELECT 1 FROM social_purchase_actor WHERE TRUE"
+        );
         let planned = plan(
             "work_social_draft_policy_current",
             &["user-1"],
@@ -4180,9 +5505,9 @@ mod tests {
             "p.company_id=? AND TRUE",
         );
         assert!(planned.sql.starts_with("SELECT p.*,"));
-        assert!(planned
-            .sql
-            .contains(" AS followed,\n      COALESCE((SELECT string_agg(pt.tag, ',' ORDER BY pt.tag)"));
+        assert!(planned.sql.contains(
+            " AS followed,\n      COALESCE((SELECT string_agg(pt.tag, ',' ORDER BY pt.tag)"
+        ));
         assert!(planned.sql.ends_with(
             "FROM social_posts p WHERE p.company_id=? AND TRUE\n    ORDER BY p.created_at DESC LIMIT 30"
         ));
@@ -4201,15 +5526,34 @@ mod tests {
             "",
             "TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?)",
         );
-        assert!(planned
-            .sql
-            .starts_with("EXISTS(SELECT 1 FROM (SELECT r.id,r.company_id,jsonb_build_object("));
-        assert!(planned.sql.contains("))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?"));
-        assert!(planned.sql.ends_with("TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?))"));
+        assert!(
+            planned
+                .sql
+                .starts_with("EXISTS(SELECT 1 FROM (SELECT r.id,r.company_id,jsonb_build_object(")
+        );
+        assert!(
+            planned.sql.contains(
+                "))::text witness FROM messaging_rooms r WHERE r.id=? AND r.company_id=?"
+            )
+        );
+        assert!(
+            planned
+                .sql
+                .ends_with("TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?))")
+        );
         // S6 handover receipts: open purchase census sha, 8 binds.
         let planned = plan(
             "readable_handover_receipts",
-            &["user-1", "user-1", "ids", "company-1", "user-1", "1", "2", "assign-1"],
+            &[
+                "user-1",
+                "user-1",
+                "ids",
+                "company-1",
+                "user-1",
+                "1",
+                "2",
+                "assign-1",
+            ],
             "",
             "TRUE",
         );
@@ -4228,10 +5572,14 @@ mod tests {
         assert!(month.sql.starts_with(
             "SELECT to_char(to_timestamp(e.at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (WITH visible_posts AS ("
         ));
-        assert!(month
-            .sql
-            .contains("WHERE p.company_id=? AND p.state='published'\n      ), visible_comments AS ("));
-        assert!(month.sql.ends_with("WHERE e.at>=? AND e.at<? GROUP BY 1 ORDER BY 1"));
+        assert!(month.sql.contains(
+            "WHERE p.company_id=? AND p.state='published'\n      ), visible_comments AS ("
+        ));
+        assert!(
+            month
+                .sql
+                .ends_with("WHERE e.at>=? AND e.at<? GROUP BY 1 ORDER BY 1")
+        );
         assert_eq!(month.sql.matches('?').count(), 3);
         let default = plan(
             "executive_metric_collaboration_thread_activity_default",
@@ -4239,7 +5587,11 @@ mod tests {
             "",
             "p.company_id=? AND p.state='published'",
         );
-        assert!(default.sql.starts_with("SELECT e.source_type label,count(*)::text value FROM ("));
+        assert!(
+            default
+                .sql
+                .starts_with("SELECT e.source_type label,count(*)::text value FROM (")
+        );
         // Malformed purchase/schedule/scope fragments are rejected, never spliced.
         for (kind, prefix, runtime) in [
             ("work_social_draft_policy_current", "", ""),
@@ -4252,8 +5604,16 @@ mod tests {
             ("messaging_attachment_guard", "", "TRUE; SELECT 2"),
             ("readable_handover_receipts", "", ""),
             ("readable_handover_receipts", "SELECT 1", "TRUE"),
-            ("executive_metric_collaboration_thread_activity_month", "", ""),
-            ("executive_metric_collaboration_thread_activity_default", "", "TRUE; SELECT 2"),
+            (
+                "executive_metric_collaboration_thread_activity_month",
+                "",
+                "",
+            ),
+            (
+                "executive_metric_collaboration_thread_activity_default",
+                "",
+                "TRUE; SELECT 2",
+            ),
         ] {
             let mut input = read_input(kind, &["company-1"]);
             input.cte_prefix = Some(prefix.into());
@@ -4265,11 +5625,13 @@ mod tests {
                 "{kind} {prefix} / {runtime}"
             );
         }
-        assert!(super::plan_values_statement(
-            "social_feed_bogus",
-            &read_input("social_feed_bogus", &[])
-        )
-        .is_none());
+        assert!(
+            super::plan_values_statement(
+                "social_feed_bogus",
+                &read_input("social_feed_bogus", &[])
+            )
+            .is_none()
+        );
     }
 }
 
@@ -7447,9 +8809,7 @@ pub async fn finance_due_draft_decide_statement(
 /// including the workspace-assignment join (mirrors `workspaceAssignment` in
 /// the identity-access collaboration-read-projections) and the
 /// records.write gate. Scope comes from the authorized selection.
-pub fn eligible_people_statement(
-    company: &str,
-) -> Result<NotificationStatement, BusinessError> {
+pub fn eligible_people_statement(company: &str) -> Result<NotificationStatement, BusinessError> {
     if company.is_empty() {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,

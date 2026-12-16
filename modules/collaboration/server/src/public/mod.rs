@@ -14,8 +14,8 @@ pub mod social;
 
 pub mod social_upload_files;
 
-pub mod messaging_native;
 pub mod messaging_attachment_source;
+pub mod messaging_native;
 pub mod work_task_social_classifier;
 
 pub mod messaging_file_discard;
@@ -28,8 +28,9 @@ pub mod messaging_people;
 
 pub mod social_http;
 
+pub mod front_social;
+
 pub mod collaboration_work_http;
-pub mod native_r3_collaboration;
 
 pub mod inbox_http;
 
@@ -87,11 +88,11 @@ pub mod task_source_origin {
 /// (lane 827); successors compose these instead of the TS builders.
 pub mod read_tail_sql {
     pub use crate::adapters::read_tail_sql::{
-        queued_social_reply_actor_exists, project_purchase_source_absent, social_comment_head,
-        social_follow_post_exists, social_pms_source_fact_exists, social_post_revisions_file_agg,
+        SOCIAL_TASK_ORIGIN_POST_EXISTS, project_purchase_source_absent,
+        queued_social_reply_actor_exists, social_comment_head, social_follow_post_exists,
+        social_pms_source_fact_exists, social_post_revisions_file_agg,
         social_post_source_pms_guard, social_purchase_actor_cte, social_purchase_actor_exists,
         social_purchase_actor_feature, social_task_origin_guard, workforce_actor_scope_exists,
-        SOCIAL_TASK_ORIGIN_POST_EXISTS,
     };
 }
 
@@ -105,39 +106,33 @@ pub mod social_source_policy {
 
 /// Native-owned notification statement port.
 pub mod notification_statement {
-    pub use crate::adapters::notification_statement::{plan_values_statement,
-    
-        NotificationStatement, NotificationStatementInput, plan_notification_statement,
-        plan_roster_coverage_statement,
-        WORKFLOW_ASSERTION_CLEAR_SQL,
-        asset_activate_statement,
-        asset_depreciation_insert_statement, asset_depreciation_update_statement,
-        asset_disposal_decision_statement, asset_disposal_insert_statement,
-        asset_disposal_retire_statement, asset_event_insert_statement, asset_insert_statement,
-        asset_retire_statement, asset_update_statement, attachment_access_event_statement,
-        attachment_event_statement, bank_csv_mapping_insert_statement,
-        bank_import_file_insert_statement, bank_match_allocation_insert_statement,
-        bank_match_group_decision_statement, bank_match_group_insert_statement,
-        bank_match_target_delete_statement, bank_match_target_insert_statement,
-        bank_txn_match_statement, bank_txn_unmatch_statement, beta_ai_draft_expire_statement,
-        beta_ai_usage_expire_statement, beta_expire_upload_statement,
-        billing_correction_insert_statement, billing_correction_post_statement,
-        billing_correction_reject_statement, billing_invoice_created_by_statement,
-        billing_invoice_paid_statement, billing_recognition_reverse_statement,
-        billing_refund_obligation_statement, billing_run_approve_statement,
-        books_account_mapping_statement, books_dimension_definition_statement,
-        books_dimension_value_statement, books_opening_journal_lines_statement,
-        books_opening_journal_statement, books_rule_decision_statement,
-        books_rule_prepare_statement, calc_run_approve_statement, calc_run_insert_statement,
-        collaboration_backfill_messaging_attachment_statement, collaboration_org_room_statement,
-        collaboration_org_team_statement, eligible_people_statement,
-        company_acceptance_result_statement,
-        company_acceptance_reviewer_statement, crm_lead_notification_statement,
-        customer_portal_action_statement, customer_portal_notification_statement,
-        plan_customer_portal_notification_statement, plan_customer_portal_action_statement,
-        plan_attachment_access_event_statement,
-        customer_receipt_statement, doc_attachment_record_statement, doc_derivative_statement,
-        doc_storage_ledger_statement, expense_draft_write_statement,
+    pub use crate::adapters::notification_statement::{
+        NotificationStatement, NotificationStatementInput, WORKFLOW_ASSERTION_CLEAR_SQL,
+        asset_activate_statement, asset_depreciation_insert_statement,
+        asset_depreciation_update_statement, asset_disposal_decision_statement,
+        asset_disposal_insert_statement, asset_disposal_retire_statement,
+        asset_event_insert_statement, asset_insert_statement, asset_retire_statement,
+        asset_update_statement, attachment_access_event_statement, attachment_event_statement,
+        bank_csv_mapping_insert_statement, bank_import_file_insert_statement,
+        bank_match_allocation_insert_statement, bank_match_group_decision_statement,
+        bank_match_group_insert_statement, bank_match_target_delete_statement,
+        bank_match_target_insert_statement, bank_txn_match_statement, bank_txn_unmatch_statement,
+        beta_ai_draft_expire_statement, beta_ai_usage_expire_statement,
+        beta_expire_upload_statement, billing_correction_insert_statement,
+        billing_correction_post_statement, billing_correction_reject_statement,
+        billing_invoice_created_by_statement, billing_invoice_paid_statement,
+        billing_recognition_reverse_statement, billing_refund_obligation_statement,
+        billing_run_approve_statement, books_account_mapping_statement,
+        books_dimension_definition_statement, books_dimension_value_statement,
+        books_opening_journal_lines_statement, books_opening_journal_statement,
+        books_rule_decision_statement, books_rule_prepare_statement, calc_run_approve_statement,
+        calc_run_insert_statement, collaboration_backfill_messaging_attachment_statement,
+        collaboration_org_room_statement, collaboration_org_team_statement,
+        company_acceptance_result_statement, company_acceptance_reviewer_statement,
+        crm_lead_notification_statement, customer_portal_action_statement,
+        customer_portal_notification_statement, customer_receipt_statement,
+        doc_attachment_record_statement, doc_derivative_statement, doc_storage_ledger_statement,
+        eligible_people_statement, expense_draft_write_statement,
         expense_revoke_attachment_statement, expense_withdraw_event_statement,
         expense_withdraw_link_statement, explicit_notification_statement,
         finance_accounting_profile_create_statement, finance_accounting_profile_decide_statement,
@@ -263,21 +258,24 @@ pub mod notification_statement {
         people_org_relocation_engagement_statement, people_prep_task_complete_statement,
         people_prep_task_reschedule_statement, people_self_service_employee_statement,
         people_statutory_remittance_statement, people_worker_placement_statement,
-        people_worker_starter_statement, pms_finance_allocation_delete_statement,
+        people_worker_starter_statement, plan_attachment_access_event_statement,
+        plan_customer_portal_action_statement, plan_customer_portal_notification_statement,
+        plan_notification_statement, plan_roster_coverage_statement, plan_values_statement,
+        plan_workflow_notification_statement, pms_finance_allocation_delete_statement,
         pms_finance_allocation_insert_statement, pms_finance_bank_match_statement,
         pms_finance_invoice_statement, pms_finance_invoice_update_statement,
-        pms_finance_party_statement, pms_finance_payment_statement, pos_registers_statement,
-        pos_registers_front_statement, pos_sale_statement, pos_settings_statement,
-        refund_bank_match_statement,
-        refund_instruction_confirm_statement, refund_instruction_export_statement,
-        refund_instruction_insert_statement, refund_instruction_resolve_statement,
-        refund_obligation_approve_statement, refund_obligation_bump_statement,
-        refund_obligation_bump2_statement, refund_obligation_settle_statement,
-        refund_payment_insert_statement, release_event_reviewed_statement,
-        release_event_revoked_statement, release_event_submitted_statement,
-        rfq_notification_statement, roster_coverage_notification_statement,
-        social_agent_reply_statement, social_mention_notice_statement, social_mention_statement,
-        social_task_origin_statement, social_topic_binding_statement, social_topic_statement,
+        pms_finance_party_statement, pms_finance_payment_statement, pos_registers_front_statement,
+        pos_registers_statement, pos_sale_statement, pos_settings_statement,
+        refund_bank_match_statement, refund_instruction_confirm_statement,
+        refund_instruction_export_statement, refund_instruction_insert_statement,
+        refund_instruction_resolve_statement, refund_obligation_approve_statement,
+        refund_obligation_bump_statement, refund_obligation_bump2_statement,
+        refund_obligation_settle_statement, refund_payment_insert_statement,
+        release_event_reviewed_statement, release_event_revoked_statement,
+        release_event_submitted_statement, rfq_notification_statement,
+        roster_coverage_notification_statement, social_agent_reply_statement,
+        social_mention_notice_statement, social_mention_statement, social_task_origin_statement,
+        social_topic_binding_statement, social_topic_statement,
         statutory_package_approve_statement, statutory_package_export_statement,
         statutory_package_file_statement, statutory_package_insert_statement,
         statutory_package_supersede_statement, supplier_bill_notification_statement,
@@ -296,7 +294,7 @@ pub mod notification_statement {
         wh_thai_document_cancel_statement, wh_withholding_consumed_statement,
         workflow_command_assertion_clear_many_statement,
         workflow_command_assertion_clear_statement, workflow_invoicing_notification_statement,
-        plan_workflow_notification_statement, workflow_notification_statement,
+        workflow_notification_statement,
     };
 }
 
@@ -366,4 +364,24 @@ pub mod social_ai {
 
 pub mod beta_drafts_http;
 
+pub mod native_r3_post_ai_drafts;
+
+pub mod native_r3_post_task;
+
+pub mod native_r3_collaboration;
+
 pub mod operations_http;
+
+/// One-post view projection shared with composition bindings
+/// (Organization member-profile view `posts` port).
+pub mod beta_reads {
+    pub use crate::domain::beta_reads::{
+        AiDraftKind, AiDraftRequest, assemble_post_view, parse_ai_request,
+    };
+}
+
+pub mod social_text_suggestions;
+
+pub mod daily_plan_http;
+
+pub mod executive_report_http;

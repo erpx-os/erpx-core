@@ -12,3 +12,6 @@ pub use crate::adapters::collaboration_work_http::{
     merge_collaboration_models, partition_drift, read_card, read_export, read_relation,
     read_workspace, valid_field_collaboration_model, workspace_read_model,
 };
+pub use crate::adapters::field_workspace::{
+    FieldPortWorkspace, FieldWorkspaceBackend, FieldWorkspacePort,
+};

@@ -27,12 +27,18 @@
 //! headers ([`post_task_actor`]); staff-task creation stays behind
 //! the composition-bound [`PostTaskCreator`] (operations owns
 //! `saveTask`), failing closed `503 BETA_TASK_CREATOR_UNAVAILABLE`
-//! while unbound. SQL comes from the retired owner registry
+//! while unbound. [`BetaPostTaskCreator`] prepares that binding
+//! owner-side: one landed `BetaTaskCreator` (the `beta_pg` port,
+//! public as `collaboration.beta_http`) can back both backends, with
+//! the parsed task/source re-serialized by
+//! `domain::native_r3_post_task::task_creator_input`. SQL comes from the retired owner registry
 //! (`plan_values_statement`, the `social_source_*` /
 //! `social_home_task_origins_by_posts` kinds TS renders through
 //! `nativeOwnerRead*`) plus the owner-local `staff_tasks` fact read.
 //! Purchase-scope enforcement (`workSocialReadScope` enforced modes)
 //! fails closed `503` exactly as the beta owner backend does today.
+use crate::adapters::beta_http::BetaActor;
+use crate::adapters::beta_pg::BetaTaskCreator;
 use crate::adapters::collaboration_work_http::canonical_destination_links;
 use crate::adapters::http_ingress::{
     bounded, error_response, request_invalid, unique_header, valid_origin,
@@ -45,6 +51,7 @@ use crate::domain::beta_reads::{
 };
 use crate::domain::native_r3_post_task::{
     PostTaskInput, PostTaskSource, parse_post_task_input, parse_post_task_source,
+    task_creator_input,
 };
 use crate::domain::social::post_not_found;
 use erpx_platform_runtime_server::public::http_support::{
@@ -119,6 +126,19 @@ pub struct PostTaskCreateRequest<'a> {
     pub input: Value,
 }
 
+/// The landed beta actor carries the same five gateway facts.
+impl From<&PostTaskActor> for BetaActor {
+    fn from(actor: &PostTaskActor) -> Self {
+        Self {
+            company_id: actor.company_id.clone(),
+            user_id: actor.user_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            branch_id: actor.branch_id.clone(),
+            department_id: actor.department_id.clone(),
+        }
+    }
+}
+
 /// Operations-owned staff-task creation from a reviewed post
 /// (TS `saveTaskNative`); composition supplies it. This crate never
 /// writes staff tasks.
@@ -132,6 +152,49 @@ pub trait PostTaskCreator: Send + Sync {
         source: &'a PostTaskSource,
         now: i64,
     ) -> PostTaskFuture<'a, Value>;
+}
+
+/// Owner-side binding preparation: adapts the landed
+/// [`BetaTaskCreator`] to [`PostTaskCreator`] so composition binds
+/// one operations creator to both `PgBetaBackend` and
+/// [`PgPostTaskBackend`] instead of writing the actor/body
+/// conversion in the composition root. The inner creator receives
+/// the same actor facts, key and `now`, and the parsed body from
+/// [`task_creator_input`] in place of the raw HTTP `input` the beta
+/// backend forwards (parsing here already matched the TS order).
+pub struct BetaPostTaskCreator {
+    inner: Arc<dyn BetaTaskCreator>,
+}
+
+impl BetaPostTaskCreator {
+    pub fn new(inner: Arc<dyn BetaTaskCreator>) -> Self {
+        Self { inner }
+    }
+}
+
+impl PostTaskCreator for BetaPostTaskCreator {
+    fn create_task<'a>(
+        &'a self,
+        actor: &'a PostTaskActor,
+        post_id: &'a str,
+        key: &'a str,
+        task: &'a PostTaskInput,
+        source: &'a PostTaskSource,
+        now: i64,
+    ) -> PostTaskFuture<'a, Value> {
+        Box::pin(async move {
+            let beta_actor = BetaActor::from(actor);
+            self.inner
+                .create_task(
+                    &beta_actor,
+                    post_id,
+                    key,
+                    task_creator_input(task, source),
+                    now,
+                )
+                .await
+        })
+    }
 }
 
 /// Composition-owned session/scope adapter for the two routes.
@@ -238,6 +301,18 @@ impl PgPostTaskBackend {
             creator: Some(creator),
             scope_modes: None,
         }
+    }
+
+    /// Bind the landed beta creator through [`BetaPostTaskCreator`].
+    pub fn with_beta_creator(pool: DatabasePool, creator: Arc<dyn BetaTaskCreator>) -> Self {
+        Self::with_creator(pool, Arc::new(BetaPostTaskCreator::new(creator)))
+    }
+
+    /// Attach a creator to a backend built by another constructor
+    /// (the `PgBetaBackend::ai_port` builder precedent).
+    pub fn creator(mut self, creator: Arc<dyn PostTaskCreator>) -> Self {
+        self.creator = Some(creator);
+        self
     }
 
     /// Pin the purchase-scope modes instead of resolving the
@@ -394,8 +469,12 @@ impl PgPostTaskBackend {
     }
 
     /// TS `getTask` facts the route consumes (`id`, `state`), with the
-    /// TS source-post readability recheck. Purchase-scope gates stay a
-    /// composition concern (see REPORT).
+    /// TS source-post readability recheck. Not replicated here: the
+    /// operations visibility guard (`readGetTaskRow` participant
+    /// checks) and purchase-access calls, which need operations
+    /// fragments this crate's registry does not carry (see REPORT).
+    /// Enforced purchase modes still fail closed earlier, at the
+    /// `readable_post` planned read on both routes.
     async fn get_task(&self, actor: &PostTaskActor, task_id: &str) -> Result<Value, BusinessError> {
         let row = sqlx::query(
             "SELECT id,state,source_post_id FROM staff_tasks WHERE id=$1 AND company_id=$2",
@@ -683,7 +762,9 @@ async fn create_task(
             .map_err(|_| too_large())?;
         let input: Value = serde_json::from_slice(&bytes)
             .map_err(|_| BusinessError::invalid("INVALID_JSON", "Provide a JSON request."))?;
-        let key = unique_header(&headers, KEY_HEADER).unwrap_or("").to_owned();
+        let key = unique_header(&headers, KEY_HEADER)?
+            .unwrap_or("")
+            .to_owned();
         if !valid_command_key(&key) {
             return Err(command_key_required());
         }
@@ -703,5 +784,275 @@ async fn create_task(
     match result {
         Ok(data) => bounded(canonical_destination_links(&data)),
         Err(error) => post_task_error(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::serve;
+    use std::sync::Mutex;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                HeaderName::from_static(name),
+                header::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        map
+    }
+
+    #[test]
+    fn actor_requires_single_company_and_user() {
+        let map = headers(&[
+            ("x-erpx-context-company", "co1"),
+            ("x-erpx-context-user", "u1"),
+            ("x-erpx-workspace-branch", "b1"),
+        ]);
+        let actor = post_task_actor(&map).unwrap();
+        assert_eq!(actor.company_id, "co1");
+        assert_eq!(actor.user_id, "u1");
+        assert_eq!(actor.branch_id.as_deref(), Some("b1"));
+        assert_eq!(actor.assignment_id, None);
+        for map in [
+            headers(&[("x-erpx-context-user", "u1")]),
+            headers(&[
+                ("x-erpx-context-company", ""),
+                ("x-erpx-context-user", "u1"),
+            ]),
+        ] {
+            let error = post_task_actor(&map).unwrap_err();
+            assert_eq!(error.code, "COLLABORATION_REQUEST_INVALID");
+        }
+    }
+
+    struct Capture {
+        seen: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl BetaTaskCreator for Capture {
+        fn create_task<'a>(
+            &'a self,
+            actor: &'a BetaActor,
+            post_id: &'a str,
+            key: &'a str,
+            input: Value,
+            now: i64,
+        ) -> crate::adapters::beta_pg::BetaTaskCreatorFuture<'a, Value> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(json!({
+                    "company": actor.company_id,
+                    "user": actor.user_id,
+                    "assignment": actor.assignment_id,
+                    "post": post_id,
+                    "key": key,
+                    "now": now,
+                    "input": input,
+                }));
+                Ok(json!({"id": "t1", "state": "ready"}))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn beta_creator_bridge_forwards_actor_and_parsed_body() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let creator = BetaPostTaskCreator::new(Arc::new(Capture { seen: seen.clone() }));
+        let actor = PostTaskActor {
+            company_id: "co1".into(),
+            user_id: "u1".into(),
+            assignment_id: Some("as1".into()),
+            branch_id: None,
+            department_id: Some("d1".into()),
+        };
+        let source = PostTaskSource {
+            post_id: "p1".into(),
+            source_version: 3,
+            source_hash: "a".repeat(64),
+            comment_ids: vec!["c2".into(), "c1".into()],
+            ai_draft_id: None,
+        };
+        let task = PostTaskInput {
+            title: "Follow up".into(),
+            description: String::new(),
+            assignee_user_id: "u9".into(),
+            project_id: None,
+            start_approvers: Vec::new(),
+            completion_approvers: Vec::new(),
+            due_at: None,
+            expected_version: 1,
+            reason: String::new(),
+        };
+        let created = creator
+            .create_task(&actor, "p1", "task-key-0001", &task, &source, 42)
+            .await
+            .unwrap();
+        assert_eq!(created, json!({"id": "t1", "state": "ready"}));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["company"], "co1");
+        assert_eq!(seen[0]["assignment"], "as1");
+        assert_eq!(seen[0]["now"], 42);
+        assert_eq!(
+            seen[0]["input"]["source"]["commentIds"],
+            json!(["c2", "c1"])
+        );
+        assert_eq!(seen[0]["input"]["source"]["aiDraftId"], Value::Null);
+        assert_eq!(seen[0]["input"]["task"]["projectId"], Value::Null);
+    }
+
+    struct Probe {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PostTaskBackend for Probe {
+        fn task_source<'a>(
+            &'a self,
+            request: PostTaskSourceRequest<'a>,
+        ) -> PostTaskFuture<'a, Value> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(format!(
+                    "source:{}:{}",
+                    request.post_id,
+                    request.comment_ids.join(",")
+                ));
+                Ok(json!({"post": {"id": request.post_id}, "hash": "h"}))
+            })
+        }
+
+        fn task<'a>(&'a self, request: PostTaskCreateRequest<'a>) -> PostTaskFuture<'a, Value> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock()
+                    .unwrap()
+                    .push(format!("task:{}:{}", request.post_id, request.key));
+                Ok(json!({"id": "t1", "state": "ready"}))
+            })
+        }
+    }
+
+    fn target(backend: Arc<dyn PostTaskBackend>) -> PostTaskHttpTarget {
+        PostTaskHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }
+    }
+
+    #[test]
+    fn router_rejects_duplicate_and_mismatched_targets() {
+        let probe = || {
+            Arc::new(Probe {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }) as Arc<dyn PostTaskBackend>
+        };
+        assert!(native_r3_post_task_router(vec![target(probe()), target(probe())]).is_err());
+        let mut bad = target(probe());
+        bad.origin = "http://acme.example.test".into();
+        assert!(native_r3_post_task_router(vec![bad]).is_err());
+        assert!(native_r3_post_task_router(vec![target(probe())]).is_ok());
+    }
+
+    async fn start(seen: Arc<Mutex<Vec<String>>>) -> std::net::SocketAddr {
+        let router = native_r3_post_task_router(vec![target(Arc::new(Probe { seen }))]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        addr
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: &str) -> (u16, Value, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(Value::Null),
+            text,
+        )
+    }
+
+    fn post_task(body: &str, key: Option<&str>, origin: Option<&str>) -> String {
+        let mut raw = format!(
+            "POST /api/v1/holdings/acme/posts/p1/task HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        if let Some(key) = key {
+            raw.push_str(&format!("Idempotency-Key: {key}\r\n"));
+        }
+        if let Some(origin) = origin {
+            raw.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(body);
+        raw
+    }
+
+    #[tokio::test]
+    async fn routes_keep_beta_transport_order() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        // GET: every commentId in request order, and no origin gate
+        // (betaBody runs only on non-GET in TS).
+        let raw = "GET /api/v1/holdings/acme/posts/p1/task-source?commentId=c2&commentId=c1 HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://evil.example.test\r\nConnection: close\r\n\r\n";
+        let (status, body, text) = http(addr, raw).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, json!({"data": {"post": {"id": "p1"}, "hash": "h"}}));
+        assert!(text.contains("private, no-store"), "{text}");
+
+        // POST order: origin, size, JSON, then the key rule.
+        let (status, body, _) = http(
+            addr,
+            &post_task("not-json", None, Some("https://evil.example.test")),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
+        let (status, body, _) = http(addr, &post_task("not-json", None, None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "INVALID_JSON");
+        let (status, body, _) = http(addr, &post_task("{}", None, None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        let oversize = format!("{{\"a\":\"{}\"}}", "x".repeat(23_995));
+        let (status, body, _) = http(addr, &post_task(&oversize, None, None)).await;
+        assert_eq!(status, 413);
+        assert_eq!(body["error"]["code"], "INPUT_TOO_LARGE");
+
+        let (status, body, text) = http(
+            addr,
+            &post_task(
+                "{}",
+                Some("task-key-0001"),
+                Some("https://acme.example.test"),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(body, json!({"data": {"id": "t1", "state": "ready"}}));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "source:p1:c2,c1".to_owned(),
+                "task:p1:task-key-0001".to_owned()
+            ]
+        );
     }
 }

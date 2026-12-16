@@ -14,8 +14,8 @@ use crate::application::collaboration_work::{
 };
 use crate::domain::collaboration_work::{
     AuthorizedActor, CardAction, Change, CollaborationExportData, CurrentCard, CurrentRelation,
-    ExportCardRow, ExportRelationRow, OwnerPlan, Receipt, WORKSPACE_SOURCE_TYPES,
-    js_value_string, js_value_string_or_empty,
+    ExportCardRow, ExportRelationRow, OwnerPlan, Receipt, WORKSPACE_SOURCE_TYPES, js_value_string,
+    js_value_string_or_empty,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::record_source_contract::{

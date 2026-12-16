@@ -123,6 +123,51 @@ mod tests {
     }
 
     #[test]
+    fn comment_id_bounds_match_schema() {
+        // At most 20 ids; each 1..=160 UTF-16 units (astral char = 2).
+        let ids: Vec<Value> = (0..20).map(|i| json!(format!("c{i}"))).collect();
+        assert!(
+            parse_command(
+                "p1",
+                "draft-key-0001",
+                &json!({"kind": "task", "commentIds": ids})
+            )
+            .is_ok()
+        );
+        let ids: Vec<Value> = (0..21).map(|i| json!(format!("c{i}"))).collect();
+        let error = parse_command(
+            "p1",
+            "draft-key-0001",
+            &json!({"kind": "task", "commentIds": ids}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
+
+        let exact = "a".repeat(160);
+        assert!(
+            parse_command(
+                "p1",
+                "draft-key-0001",
+                &json!({"kind": "task", "commentIds": [exact]}),
+            )
+            .is_ok()
+        );
+        // 159 ASCII + one astral char = 161 UTF-16 units: over the cap.
+        let astral = format!("{}\u{1F600}", "a".repeat(159));
+        let error = parse_command(
+            "p1",
+            "draft-key-0001",
+            &json!({"kind": "task", "commentIds": [astral]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
+        assert_eq!(
+            error.message,
+            "String must contain at most 160 character(s)"
+        );
+    }
+
+    #[test]
     fn status_remaps_and_port_shape() {
         assert_eq!(status_for_code("INPUT_TOO_LARGE"), Some(413));
         assert_eq!(status_for_code("AI_LIMIT"), Some(429));

@@ -12,6 +12,7 @@ use crate::domain::social::{
     post_tags, require_audience, require_comment_edit, require_comment_removal,
     require_content_matches, require_published_post, text, utf16_len,
     validate_expected_version, content_changed, validate_mentions, validate_post_sources,
+    STORED_VERSION,
 };
 use crate::domain::social_rich_content::validate_rich_content;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -427,11 +428,20 @@ pub async fn execute<P: SocialUnit>(
                 body,
                 mentions: mention_inputs,
             } => {
-                validate_expected_version(expected_version)?;
+                if expected_version != STORED_VERSION {
+                    validate_expected_version(expected_version)?;
+                }
                 let post = p.post(&post_id).await?;
                 require_published_post(&actor, &post)?;
                 let comment = p.comment(&id, &post_id).await?;
                 require_comment_edit(&actor, &comment)?;
+                // TS `postAction` guards with the stored comment version
+                // when the client sends no `expectedVersion`.
+                let expected_version = if expected_version == STORED_VERSION {
+                    comment.version
+                } else {
+                    expected_version
+                };
                 if comment.version != expected_version {
                     return Err(conflict().into());
                 }
@@ -452,11 +462,18 @@ pub async fn execute<P: SocialUnit>(
                 id,
                 expected_version,
             } => {
-                validate_expected_version(expected_version)?;
+                if expected_version != STORED_VERSION {
+                    validate_expected_version(expected_version)?;
+                }
                 let post = p.post(&post_id).await?;
                 require_published_post(&actor, &post)?;
                 let comment = p.comment(&id, &post_id).await?;
                 require_comment_removal(&actor, &comment)?;
+                let expected_version = if expected_version == STORED_VERSION {
+                    comment.version
+                } else {
+                    expected_version
+                };
                 if comment.version != expected_version {
                     return Err(conflict().into());
                 }
@@ -595,9 +612,18 @@ pub async fn execute<P: SocialUnit>(
                 id,
                 expected_version,
             } => {
-                validate_expected_version(expected_version)?;
+                if expected_version != STORED_VERSION {
+                    validate_expected_version(expected_version)?;
+                }
                 let post = p.post(&id).await?;
                 require_published_post(&actor, &post)?;
+                // TS `postAction` retract guards with the stored post
+                // version; the client sends no `expectedVersion`.
+                let expected_version = if expected_version == STORED_VERSION {
+                    post.version
+                } else {
+                    expected_version
+                };
                 if post.author_id != actor.user_id || post.linked_record.is_some() {
                     return Err(BusinessError::new(
                         FailureKind::Forbidden,

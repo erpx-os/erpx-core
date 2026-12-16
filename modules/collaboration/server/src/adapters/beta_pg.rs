@@ -415,13 +415,24 @@ impl PgBetaBackend {
         actor: &BetaActor,
         task_id: &str,
     ) -> Result<Option<Value>, BusinessError> {
-        let row = sqlx::query("SELECT id,state FROM staff_tasks WHERE id=$1 AND company_id=$2")
-            .bind(task_id)
-            .bind(actor.company_id.as_str())
-            .fetch_optional(self.pool.raw())
-            .await
-            .map_err(|_| reads_unavailable())?;
-        Ok(row.as_ref().map(row_value))
+        let row = sqlx::query(
+            "SELECT id,state,source_post_id FROM staff_tasks WHERE id=$1 AND company_id=$2",
+        )
+        .bind(task_id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(self.pool.raw())
+        .await
+        .map_err(|_| reads_unavailable())?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let task = row_value(&row);
+        // Match the dedicated post-task backend: TS `getTask` rechecks
+        // source-post readability before the route answers the task.
+        if let Some(source_post_id) = task.get("source_post_id").and_then(Value::as_str) {
+            self.readable_post(actor, source_post_id).await?;
+        }
+        Ok(Some(task))
     }
 
     async fn post_views(

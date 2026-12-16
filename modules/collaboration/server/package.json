@@ -325,6 +325,7 @@
     "@erpx/finance-ui": "workspace:*",
     "@erpx/identity-access-ui": "workspace:*",
     "@erpx/records-ui": "workspace:*",
+    "@erpx/sales-ui": "workspace:*",
     "@erpx/platform-runtime-ui": "workspace:*",
     "@erpx/platform-shared-ui": "workspace:*",
     "@erpx/work-projection-ui": "workspace:*",

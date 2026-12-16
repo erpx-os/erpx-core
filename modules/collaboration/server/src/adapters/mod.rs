@@ -1,17 +1,16 @@
+pub(crate) mod guided_intake_quota;
 pub(crate) mod legal_hold_notifications;
-pub(crate) mod operations_http;
 pub(crate) mod maintenance_notifications;
-pub(crate) mod notification_statement;
-pub(crate) mod native_command_postgres;
 pub(crate) mod native_command_http;
+pub(crate) mod native_command_postgres;
+pub(crate) mod notification_statement;
 pub(crate) mod notification_statement_http;
 pub(crate) mod social_source_policy;
 pub(crate) mod task_source_origin;
-pub(crate) mod work_task_social_classifier;
 pub(crate) mod web_push_preferences;
 pub(crate) mod wf1a7;
 pub(crate) mod wf1a7_http;
-pub(crate) mod guided_intake_quota;
+pub(crate) mod work_task_social_classifier;
 
 pub(crate) mod field_service_notifications;
 pub(crate) mod service_count_flow_notification;
@@ -34,14 +33,18 @@ pub(crate) mod command_ledger;
 
 pub(crate) mod social;
 
+pub(crate) mod social_text_suggestions;
+
+pub(crate) mod front_social;
+
 pub(crate) mod social_home;
 
 pub(crate) mod social_pg;
 
 pub(crate) mod social_upload_files;
 
-pub(crate) mod messaging_native;
 pub(crate) mod messaging_attachment_source;
+pub(crate) mod messaging_native;
 
 pub(crate) mod messaging_file_discard;
 
@@ -54,6 +57,7 @@ pub(crate) mod inbox_pg;
 pub(crate) mod inbox_targets;
 
 pub(crate) mod inbox_calendar;
+
 pub(crate) mod inbox_qualification;
 
 pub(crate) mod calendar_http;
@@ -104,6 +108,8 @@ pub(crate) mod inbox_workflow;
 
 pub(crate) mod handover_view;
 
+pub(crate) mod operations_http;
+
 pub(crate) mod social_http;
 
 pub(crate) mod social_http_wire;
@@ -115,11 +121,11 @@ pub(crate) mod messaging_http_wire;
 pub(crate) mod messaging_teams;
 
 pub(crate) mod collaboration_work_http;
-pub(crate) mod native_r3_collaboration;
+
+pub(crate) mod field_workspace;
 
 pub(crate) mod inbox_http;
 
-pub mod beta_ai_draft_adapter;
 pub mod operations_notification;
 
 #[cfg(feature = "push-provider")]
@@ -150,17 +156,17 @@ pub(crate) mod support_notification;
 pub(crate) mod roster_position_notifications;
 
 pub(crate) mod customer_portal_notification;
-pub mod pms_social_event;
-pub(crate) mod rfq_notifications;
+pub(crate) mod inbox_post_http;
+pub(crate) mod inbox_write;
 pub mod native_lane_15;
 pub mod native_lane_16;
-pub(crate) mod read_tail_sql;
-pub(crate) mod inbox_write;
-pub(crate) mod inbox_post_http;
-pub(crate) mod push_session_pg;
-pub(crate) mod push_session_http;
-pub(crate) mod push_session_backend;
+pub mod pms_social_event;
 pub(crate) mod push_session_actor;
+pub(crate) mod push_session_backend;
+pub(crate) mod push_session_http;
+pub(crate) mod push_session_pg;
+pub(crate) mod read_tail_sql;
+pub(crate) mod rfq_notifications;
 
 pub(crate) mod beta_http;
 

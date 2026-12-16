@@ -151,9 +151,7 @@ pub fn parse_post_task_source(
         Some(Value::String(text)) => {
             let length = utf16_len(text);
             if length != 64 {
-                return Err(validation(format!(
-                    "String must contain exactly 64 character(s)"
-                )));
+                return Err(validation("String must contain exactly 64 character(s)"));
             }
             text.to_owned()
         }
@@ -230,14 +228,17 @@ fn trimmed(
             let text = text.trim();
             let length = utf16_len(text);
             if length < min {
-                return Err(validation(format!(
-                    "String must contain at least {min} character(s)"
-                )));
+                return Err(validation(match min {
+                    2 => "String must contain at least 2 character(s)",
+                    _ => "String must contain at least 1 character(s)",
+                }));
             }
             if length > max {
-                return Err(validation(format!(
-                    "String must contain at most {max} character(s)"
-                )));
+                return Err(validation(match max {
+                    200 => "String must contain at most 200 character(s)",
+                    2_000 => "String must contain at most 2000 character(s)",
+                    _ => "String must contain at most 10000 character(s)",
+                }));
             }
             Ok(text.to_owned())
         }
@@ -334,22 +335,42 @@ pub fn parse_post_task_input(input: &Value) -> Result<PostTaskInput, BusinessErr
     })
 }
 
+/// The parsed task/source pair as the request body the operations
+/// creator consumes (TS `saveTaskNative` body, and the raw `input`
+/// the landed `BetaTaskCreator` receives): trimmed/defaulted Zod
+/// output under `task`/`source`, absent optionals as JSON null.
+/// Comment order is the parsed order; snapshot normalization is a
+/// `task-source` read concern and does not rewrite this shape.
+pub fn task_creator_input(task: &PostTaskInput, source: &PostTaskSource) -> Value {
+    json!({
+        "source": {
+            "postId": source.post_id,
+            "sourceVersion": source.source_version,
+            "sourceHash": source.source_hash,
+            "commentIds": source.comment_ids,
+            "aiDraftId": source.ai_draft_id,
+        },
+        "task": {
+            "title": task.title,
+            "description": task.description,
+            "assigneeUserId": task.assignee_user_id,
+            "projectId": task.project_id,
+            "startApprovers": task.start_approvers,
+            "completionApprovers": task.completion_approvers,
+            "dueAt": task.due_at,
+            "expectedVersion": task.expected_version,
+            "reason": task.reason,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn valid_task() -> Value {
-        json!({
-            "title": "  Follow up  ",
-            "assigneeUserId": "u1",
-            "source": {
-                "sourceVersion": 3,
-                "sourceHash": "a".repeat(64),
-                "commentIds": ["c1"]
-            },
-            "task": {"title": "ignored-top-level"}
-        })
+    fn valid_task(title: &str, assignee: &str) -> Value {
+        json!({"task": {"title": title, "assigneeUserId": assignee}})
     }
 
     #[test]
@@ -378,16 +399,28 @@ mod tests {
 
     #[test]
     fn task_trims_and_defaults() {
-        let parsed = parse_post_task_input(&valid_task()).unwrap_err();
-        // top-level task object lacks required title2.. actually title present:
-        // title is "ignored-top-level" (trimmed, len>=2) but assignee missing.
-        assert_eq!(parsed.message, "Required");
-        let input = json!({"task": {"title": "  Hi there ", "assigneeUserId": "u9"}});
-        let task = parse_post_task_input(&input).unwrap();
+        let task = parse_post_task_input(&valid_task("  Hi there ", "u9")).unwrap();
         assert_eq!(task.title, "Hi there");
         assert_eq!(task.description, "");
+        assert_eq!(task.project_id, None);
         assert_eq!(task.expected_version, 1);
         assert_eq!(task.due_at, None);
+        assert_eq!(task.reason, "");
+        assert!(task.start_approvers.is_empty());
+        assert!(task.completion_approvers.is_empty());
+        // A missing assignee fails on that field, after title/description.
+        let error = parse_post_task_input(&json!({"task": {"title": "Hi there"}})).unwrap_err();
+        assert_eq!(error.message, "Required");
+        // Title length is measured after trimming.
+        let error = parse_post_task_input(&valid_task("  x ", "u9")).unwrap_err();
+        assert_eq!(error.message, "String must contain at least 2 character(s)");
+        // JS integral floats are valid `z.number().int()` values.
+        let input = json!({"task": {
+            "title": "Dated work",
+            "assigneeUserId": "u9",
+            "expectedVersion": 2.0
+        }});
+        assert_eq!(parse_post_task_input(&input).unwrap().expected_version, 2);
     }
 
     #[test]
@@ -413,5 +446,98 @@ mod tests {
         }});
         let error = parse_post_task_input(&input).unwrap_err();
         assert_eq!(error.message, "Invalid ISO datetime");
+        // Offset and `Z` forms pass; approvers are allowed once dated.
+        let input = json!({"task": {
+            "title": "Gated work",
+            "assigneeUserId": "u9",
+            "startApprovers": ["u2"],
+            "dueAt": "2026-01-02T03:04:05Z"
+        }});
+        let task = parse_post_task_input(&input).unwrap();
+        assert_eq!(task.due_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+        let input = json!({"task": {
+            "title": "Gated work",
+            "assigneeUserId": "u9",
+            "dueAt": "2026-01-02T03:04:05+07:00"
+        }});
+        assert!(parse_post_task_input(&input).is_ok());
+    }
+
+    #[test]
+    fn source_ai_draft_and_comment_order() {
+        let input = json!({"source": {
+            "sourceVersion": 1.5,
+            "sourceHash": "a".repeat(64)
+        }});
+        let error = parse_post_task_source(&input, "p1").unwrap_err();
+        assert_eq!(error.message, "Expected integer, received float");
+        let input = json!({"source": {
+            "sourceVersion": 4,
+            "sourceHash": "a".repeat(64),
+            "commentIds": ["c2", "c1"],
+            "aiDraftId": "d1"
+        }});
+        let source = parse_post_task_source(&input, "p1").unwrap();
+        // Schema parse preserves request order and duplicates; the
+        // snapshot read, not this parse, dedups and sorts.
+        assert_eq!(source.comment_ids, vec!["c2".to_owned(), "c1".to_owned()]);
+        assert_eq!(source.ai_draft_id.as_deref(), Some("d1"));
+    }
+
+    #[test]
+    fn creator_input_is_the_parsed_request_body() {
+        let input = json!({
+            "source": {
+                "sourceVersion": 3,
+                "sourceHash": "a".repeat(64),
+                "commentIds": ["c2", "c1"]
+            },
+            "task": {
+                "title": "  Follow up  ",
+                "assigneeUserId": "u1",
+                "projectId": "pr1",
+                "startApprovers": ["u2"],
+                "dueAt": "2026-01-02T03:04:05Z",
+                "expectedVersion": 2,
+                "reason": "  why  "
+            }
+        });
+        let source = parse_post_task_source(&input, "p9").unwrap();
+        let task = parse_post_task_input(&input).unwrap();
+        assert_eq!(
+            task_creator_input(&task, &source),
+            json!({
+                "source": {
+                    "postId": "p9",
+                    "sourceVersion": 3,
+                    "sourceHash": "a".repeat(64),
+                    "commentIds": ["c2", "c1"],
+                    "aiDraftId": null
+                },
+                "task": {
+                    "title": "Follow up",
+                    "description": "",
+                    "assigneeUserId": "u1",
+                    "projectId": "pr1",
+                    "startApprovers": ["u2"],
+                    "completionApprovers": [],
+                    "dueAt": "2026-01-02T03:04:05Z",
+                    "expectedVersion": 2,
+                    "reason": "why"
+                }
+            })
+        );
+        // Defaults serialize as the Zod output nulls/empties, not omissions.
+        let source = parse_post_task_source(
+            &json!({"source": {"sourceVersion": 1, "sourceHash": "b".repeat(64)}}),
+            "p1",
+        )
+        .unwrap();
+        let task = parse_post_task_input(&valid_task("Plain work", "u9")).unwrap();
+        let body = task_creator_input(&task, &source);
+        assert_eq!(body["task"]["projectId"], Value::Null);
+        assert_eq!(body["task"]["dueAt"], Value::Null);
+        assert_eq!(body["source"]["aiDraftId"], Value::Null);
+        assert_eq!(body["source"]["commentIds"], json!([]));
     }
 }

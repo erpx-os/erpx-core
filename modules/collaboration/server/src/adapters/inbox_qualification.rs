@@ -1,16 +1,17 @@
 //! Signed-read qualification for the Inbox page projection.
 //!
-//! Pure mirror of the retained TypeScript `resolveCandidate` / `inboxPage`
-//! / `changeInboxState` rules in `application/inbox.ts`. The caller (the
-//! PostgreSQL unit) supplies owner-signed proofs evaluated on its own
-//! connection — notice existence, the versioned calendar appointment plus
-//! recipient verdict, and the owning workspace's visible-notification
-//! verdict — and this module decides, row by row, whether a candidate is
-//! shown, dropped, replaced by its native Field item, or fails the read.
+//! Pure mirror of the TypeScript `resolveCandidate` / `inboxPage` /
+//! `changeInboxState` rules (native `qualify_candidate` / `qualify_page`
+//! / `qualify_state_change` in this module). The caller (the PostgreSQL
+//! unit) supplies owner-signed proofs evaluated on its own connection —
+//! notice existence, the versioned calendar appointment plus recipient
+//! verdict, and the owning workspace's visible-notification verdict —
+//! and this module decides, row by row, whether a candidate is shown,
+//! dropped, replaced by its native Field item, or fails the read.
 //! No proof is ever invented here, and no actor module list is consulted:
-//! an employee with `modules=[]` qualifies personal deliveries exactly as
-//! the TypeScript reader does, while owner-only rows stand or fall with
-//! their delegate verdict alone.
+//! an employee with `modules=[]` qualifies personal deliveries exactly
+//! as the TypeScript reader does, while owner-only rows stand or fall
+//! with their delegate verdict alone.
 use crate::adapters::inbox_http::{InboxItemData, js_trim, utf16_window};
 use crate::adapters::inbox_pg::InboxCursor;
 use crate::adapters::inbox_targets::{encode_uri_component, source_record_label};

@@ -19,6 +19,7 @@
 //! `SOCIAL_AI_DRAFT_PORT_UNAVAILABLE` until composition binds the agent
 //! provider port. This router never reserves usage or calls a provider.
 use crate::adapters::beta_http::{BetaAiDraftRequest, BetaBackend};
+use crate::adapters::beta_pg::{BetaAiDraftPort, BetaTaskCreator, PgBetaBackend};
 use crate::adapters::collaboration_work_http::canonical_destination_links;
 use crate::adapters::http_ingress::{bounded, error_response, unique_header, valid_origin};
 use crate::domain::native_r3_post_ai_drafts::{
@@ -28,6 +29,7 @@ use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, routing::post,
 };
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
@@ -41,6 +43,34 @@ pub struct PostAiDraftsTarget {
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BetaBackend>,
+}
+
+impl PostAiDraftsTarget {
+    /// Seam preparation for composition: build the Postgres backend
+    /// with the agent ai-draft port bound. The task creator attaches
+    /// first (`with_task_creator(...).ai_port(...)`) so binding the
+    /// port never resets it to `None` the way the
+    /// `PgBetaBackend::with_ai_port` constructor does; pass `None`
+    /// only when no task route shares this backend instance.
+    pub fn with_ai_port(
+        host: String,
+        holding_slug: String,
+        origin: String,
+        pool: DatabasePool,
+        task_creator: Option<Arc<dyn BetaTaskCreator>>,
+        ai_port: Arc<dyn BetaAiDraftPort>,
+    ) -> Self {
+        let backend = match task_creator {
+            Some(creator) => PgBetaBackend::with_task_creator(pool, creator).ai_port(ai_port),
+            None => PgBetaBackend::with_ai_port(pool, ai_port),
+        };
+        Self {
+            host,
+            holding_slug,
+            origin,
+            backend: Arc::new(backend),
+        }
+    }
 }
 
 pub struct PostAiDraftsState {
@@ -413,6 +443,22 @@ mod tests {
         assert_eq!(
             unbound_port_error().code,
             "SOCIAL_AI_DRAFT_PORT_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn reserve_limit_maps_to_429() {
+        // The reserve phase carries AI_LIMIT as InvalidInput (422 by
+        // kind); the router remaps it to the TS 429 like beta_http.
+        let addr = start_backend(Arc::new(Limited)).await;
+        let (status, body, _) =
+            http(addr, &post("{\"kind\":\"task\"}", Some("draft-key-0001"))).await;
+        assert_eq!(status, 429);
+        assert_eq!(body["error"]["code"], "AI_LIMIT");
+        assert_eq!(
+            body["error"]["message"],
+            "AI quota or request limit reached, or the source changed. \
+             Continue manually or try again later."
         );
     }
 }

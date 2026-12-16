@@ -154,7 +154,7 @@ pub struct PostSource {
 
 /// Exact source version selected by the handover author. These facts must be
 /// rechecked by the Operations/PMS owners inside the command transaction.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HandoverSource {
     pub kind: String,
     pub id: String,
@@ -636,6 +636,13 @@ pub fn validate_expected_version(value: i64) -> Result<(), BusinessError> {
     }
     Ok(())
 }
+
+/// `expected_version` sentinel for post actions whose client sends no
+/// version: the retained TS `postAction` reads the stored post/comment
+/// version and guards with it (retract, delete/edit comment), so the
+/// owner unit resolves `0` to the stored version instead of comparing.
+/// An explicit client version keeps the optimistic-concurrency check.
+pub const STORED_VERSION: i64 = 0;
 
 fn tag_valid(value: &str) -> bool {
     let bytes = value.as_bytes();

@@ -15,3 +15,4 @@ pub(crate) mod inbox_write;
 pub(crate) mod push_session;
 
 pub(crate) mod calendar;
+pub(crate) mod social_text_suggestions;

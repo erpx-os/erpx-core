@@ -3,8 +3,9 @@
 //! Mirrors the retained TypeScript contracts exactly: the `noticeInput`
 //! zod schema (collaboration domain/inbox.ts), the route state-body guard
 //! (422 `INVALID_INBOX_STATE`), the broadcast scope guard and the
-//! read/archived timestamp projection (application/inbox.ts). No axum,
-//! sqlx, pool or I/O lives here.
+//! read/archived timestamp projection (native `broadcast_scope_allowed`
+//! and `project_timestamps` in this module). No axum, sqlx, pool or I/O
+//! lives here.
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -226,7 +227,7 @@ pub struct AudienceNode {
     pub branch_id: Option<String>,
 }
 
-/// Retained broadcast scope guard (application/inbox.ts):
+/// Retained broadcast scope guard (native `broadcast_scope_allowed`):
 /// `!node || kind mismatch || company-audience outside actor company ||
 /// department-scoped actor aiming elsewhere || branch-scoped actor aiming
 /// at company || branch-scoped actor aiming at another branch ||

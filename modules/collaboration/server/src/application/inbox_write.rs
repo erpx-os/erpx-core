@@ -1,11 +1,12 @@
 //! Application use cases for the native Inbox write commands.
 //!
 //! Mirrors the retained `sendPreparedNotice` and `changeInboxState`
-//! sequencing (application/inbox.ts) statement for statement: ledger
-//! replay first, then broadcast permission/scope, the hourly rate limit,
-//! audience resolution, active-recipient validation, the notice/event/
-//! delivery/target writes and the ledger commit; and for state changes,
-//! the native-owned field branch, candidate visibility resolution, the
+//! sequencing (native `send_notice` / `change_inbox_state` below)
+//! statement for statement: ledger replay first, then broadcast
+//! permission/scope, the hourly rate limit, audience resolution,
+//! active-recipient validation, the notice/event/delivery/target
+//! writes and the ledger commit; and for state changes, the
+//! native-owned field branch, candidate visibility resolution, the
 //! timestamp projection and the delivery (+ legacy) updates. The caller
 //! owns the serializable transaction; repositories execute owner SQL on
 //! it and never commit.

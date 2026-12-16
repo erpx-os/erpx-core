@@ -27,7 +27,7 @@ pub use crate::domain::social::{
     DraftSnapshot, FeedCursor, FollowTarget, HandoverAuthority, HandoverRecipientAuthority,
     HandoverSource, HandoverSourceAuthority, LinkedRecord, LinkedRecordInput, Mention,
     MentionInput, MentionKind, OwnerPlan, PostSnapshot, PostSource, PostState, Receipt,
-    SocialActor, attachment_limit, content_changed, handover_bangkok_date, hashtags,
-    normalize_tag, normalize_tags, parse_post_content, plan_receipt, post_not_found, post_tags,
-    require_content_matches, text, validate_post_sources,
+    STORED_VERSION, SocialActor, attachment_limit, content_changed, handover_bangkok_date,
+    hashtags, normalize_tag, normalize_tags, parse_post_content, plan_receipt, post_not_found,
+    post_tags, require_content_matches, text, validate_post_sources,
 };

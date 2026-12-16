@@ -2,7 +2,7 @@
 //! authority; the composition backend resolves the current actor and owner unit.
 use crate::domain::beta_reads::{expected_array, expected_string};
 use crate::domain::social::{
-    Audience, Change, FollowTarget, LinkedRecordInput, MentionInput, MentionKind,
+    Audience, Change, FollowTarget, LinkedRecordInput, MentionInput, MentionKind, STORED_VERSION,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -45,6 +45,34 @@ fn positive(value: &Value, key: &str) -> Result<i64, BusinessError> {
         return Err(invalid());
     }
     Ok(n as i64)
+}
+
+/// Absent/null `expectedVersion` on the TS stored-version actions
+/// (retract, delete/edit comment) decodes to [`STORED_VERSION`]; an
+/// explicit value must still be a positive integer.
+fn stored_version(value: &Value) -> Result<i64, BusinessError> {
+    match value.get("expectedVersion") {
+        None | Some(Value::Null) => Ok(STORED_VERSION),
+        Some(_) => positive(value, "expectedVersion"),
+    }
+}
+
+/// Strip rich mention ranges (`label`/`start`/`end`) the public post
+/// dispatch never forwards: mention resolution keeps only
+/// `kind`/`targetId`, and ranged mentions would trip the strict
+/// rich-input guard in [`decode_social_command`].
+fn plain_mentions(raw: &Value) -> Value {
+    let mut out = raw.clone();
+    if let Some(items) = out.get_mut("mentions").and_then(Value::as_array_mut) {
+        for item in items.iter_mut().filter(|item| item.is_object()) {
+            if let Some(map) = item.as_object_mut() {
+                map.remove("label");
+                map.remove("start");
+                map.remove("end");
+            }
+        }
+    }
+    out
 }
 
 fn boolean(value: &Value, key: &str) -> Result<bool, BusinessError> {
@@ -177,14 +205,14 @@ pub fn decode_social_command(
         "social.comment.edit" => Change::EditComment {
             post_id: post(post_id)?,
             id: comment_id.map(str::to_owned).ok_or_else(invalid)?,
-            expected_version: positive(raw, "expectedVersion")?,
+            expected_version: stored_version(raw)?,
             body: text(raw, "body")?.to_owned(),
             mentions: mentions(raw)?,
         },
         "social.comment.remove" => Change::TombstoneComment {
             post_id: post(post_id)?,
             id: comment_id.map(str::to_owned).ok_or_else(invalid)?,
-            expected_version: positive(raw, "expectedVersion")?,
+            expected_version: stored_version(raw)?,
         },
         "social.post.appreciate" => Change::SetReaction {
             post_id: post(post_id)?,
@@ -302,7 +330,7 @@ pub fn decode_social_command(
         "social.post.hide" => Change::ModeratePost { id: post(post_id)? },
         "social.post.retract" => Change::RetractPost {
             id: post(post_id)?,
-            expected_version: positive(raw, "expectedVersion")?,
+            expected_version: stored_version(raw)?,
         },
         "social.comment.upload.create" => Change::CommentUploadCreate {
             post_id: post(post_id)?,
@@ -540,7 +568,7 @@ pub fn decode_public_post_action(
                 "social.comment.publish",
                 Some(post_id),
                 None,
-                &Value::Object(picked),
+                &plain_mentions(&Value::Object(picked)),
             )
         }
         "report" => decode_social_command(
@@ -583,9 +611,12 @@ fn beta_id(raw: &Value, key: &str) -> Result<(), BusinessError> {
 /// schema from `application/api.ts` (action enum plus the bounded optional
 /// fields, validated in shape order), then the owner mapping for the
 /// comment actions the native dispatch does not claim. Delete/edit comment
-/// keep the TS service `COMMENT_ID_REQUIRED` rule; the version guard stays
-/// the native owner rule (the caller sends `expectedVersion`, as on the
-/// native comment-actions route), where TS read the stored version.
+/// keep the TS service `COMMENT_ID_REQUIRED` rule and the TS stored-version
+/// guard (absent `expectedVersion` decodes to [`STORED_VERSION`]). Beta
+/// `edit_comment` drops `richContent` and mention ranges like the public
+/// `comment` pick above: the owner update stores plain body/mentions and
+/// refuses rich comments (`rich_content_json IS NULL`), so a rich edit
+/// still answers the owner conflict instead of silently rewriting it.
 pub fn decode_beta_post_command(
     raw: &Value,
     post_id: &str,
@@ -705,6 +736,13 @@ pub fn decode_beta_post_command(
             } else {
                 "social.comment.edit"
             };
+            if action == "edit_comment" {
+                let mut plain = plain_mentions(raw);
+                if let Some(map) = plain.as_object_mut() {
+                    map.remove("richContent");
+                }
+                return decode_social_command(operation, Some(post_id), Some(comment_id), &plain);
+            }
             decode_social_command(operation, Some(post_id), Some(comment_id), raw)
         }
         _ => decode_public_post_action(action, post_id, raw),
@@ -908,12 +946,6 @@ mod tests {
             ),
             ("social.comment.publish", None, None, json!({"body":"x"})),
             (
-                "social.comment.edit",
-                Some("p"),
-                Some("c"),
-                json!({"body":"x"}),
-            ),
-            (
                 "social.comment.remove",
                 Some("p"),
                 Some("c"),
@@ -1088,5 +1120,95 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn stored_version_actions_accept_absent_version_and_reject_explicit_zero() {
+        // UI shapes: retract and delete_comment send no version at all.
+        let decoded = decode_beta_post_command(&json!({"action":"retract"}), "post-1").unwrap();
+        assert!(matches!(
+            decoded.change,
+            Change::RetractPost {
+                expected_version: STORED_VERSION,
+                ..
+            }
+        ));
+        let decoded =
+            decode_beta_post_command(&json!({"action":"delete_comment","commentId":"c1"}), "post-1")
+                .unwrap();
+        assert!(matches!(
+            decoded.change,
+            Change::TombstoneComment {
+                expected_version: STORED_VERSION,
+                ..
+            }
+        ));
+        let decoded = decode_social_command(
+            "social.post.retract",
+            Some("post-1"),
+            None,
+            &json!({"expectedVersion": null}),
+        )
+        .unwrap();
+        assert!(matches!(
+            decoded.change,
+            Change::RetractPost {
+                expected_version: STORED_VERSION,
+                ..
+            }
+        ));
+        // An explicit non-positive version is still invalid input.
+        let error = decode_social_command(
+            "social.comment.remove",
+            Some("post-1"),
+            Some("c1"),
+            &json!({"expectedVersion": 0}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "SOCIAL_INPUT_INVALID");
+    }
+
+    #[test]
+    fn beta_edit_comment_drops_rich_input_and_public_comment_strips_ranges() {
+        let decoded = decode_beta_post_command(
+            &json!({
+                "action":"edit_comment","commentId":"c1","body":"Edited",
+                "richContent":{"version":1,"blocks":[]},
+                "mentions":[{"kind":"person","targetId":"u1","label":"User","start":0,"end":4}]
+            }),
+            "post-1",
+        )
+        .unwrap();
+        match decoded.change {
+            Change::EditComment {
+                expected_version,
+                mentions,
+                ..
+            } => {
+                assert_eq!(expected_version, STORED_VERSION);
+                assert_eq!(mentions.len(), 1);
+                assert_eq!(mentions[0].target_id, "u1");
+            }
+            other => panic!("unexpected change {other:?}"),
+        }
+        let decoded = decode_public_post_action(
+            "comment",
+            "post-1",
+            &json!({
+                "action":"comment","body":"Hi",
+                "mentions":[{"kind":"person","targetId":"u1","label":"User","start":0,"end":2}]
+            }),
+        )
+        .unwrap();
+        assert!(matches!(decoded.change, Change::PublishComment { .. }));
+        // The strict native feed decode still refuses rich inputs.
+        let error = decode_social_command(
+            "social.comment.edit",
+            Some("post-1"),
+            Some("c1"),
+            &json!({"body":"Edited","richContent":{"version":1,"blocks":[]}}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "SOCIAL_COMMENT_RICH_UNAVAILABLE");
     }
 }
