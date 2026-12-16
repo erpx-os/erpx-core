@@ -1224,7 +1224,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::BillingCorrectionPrepare {
                 id: id(segments, 1),
             },
-            DUE,
+            PINNED,
         ));
     }
     if s0 == "billing-corrections" && n == 3 {
@@ -1234,7 +1234,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -1243,7 +1243,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::BusinessBillRevision {
                 id: id(segments, 1),
             },
-            DUE,
+            PINNED,
         ));
     }
     if s0 == "recognition-plans" && n == 1 {
@@ -3050,6 +3050,47 @@ mod tests {
             post(&["book-adjustments", "adjustment-1", "approve"]).unwrap_err(),
             not_found()
         );
+    }
+
+    #[test]
+    fn billing_correction_posts_are_native_pinned() {
+        let c = post(&["business-bills", "bill-1", "corrections"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::BillingCorrectionPrepare {
+                id: "bill-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBillingCorrection");
+        for action in ["post", "reject"] {
+            let c = post(&["billing-corrections", "correction-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::BillingCorrectionDecide {
+                    id: "correction-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideBillingCorrection");
+        }
+        let c = post(&["business-bills", "bill-1", "revisions"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::BusinessBillRevision {
+                id: "bill-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBusinessBillingRevision");
+        // `corrections` and `revisions` literals must not fall
+        // through to each other or to the decide arms.
+        assert!(post(&["business-bills", "bill-1", "bogus"]).is_err());
+        assert!(post(&["billing-corrections", "correction-1", "bogus"]).is_err());
     }
 
     #[test]

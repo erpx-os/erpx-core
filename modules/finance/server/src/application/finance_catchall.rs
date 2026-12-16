@@ -276,7 +276,28 @@ mod tests {
         }
         let rust = classify_get(&["planning"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&rust), None);
-        let ts = classify_post(&["business-bills", "bill-1", "corrections"]).unwrap();
+        // C5c: the billing-correction and bill-revision POSTs
+        // flipped TsOnly -> PINNED (gateway-pinned, served by
+        // their PDA-mounted router, so the TS catch-all reports
+        // them unserved like any other pin). The route-level key
+        // gate and actor requirement are unchanged. Recognition
+        // POSTs stay TsOnly here (standalone E1); the TsOnly
+        // example below moved corrections -> recognition-plans.
+        for segments in [
+            &["business-bills", "bill-1", "corrections"][..],
+            &["billing-corrections", "correction-1", "post"][..],
+            &["billing-corrections", "correction-1", "reject"][..],
+            &["business-bills", "bill-1", "revisions"][..],
+        ] {
+            let pinned_c5c = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_c5c), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed C5c post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+        let ts = classify_post(&["recognition-plans"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
         // C5b: the business-contract POSTs flipped TsOnly ->
