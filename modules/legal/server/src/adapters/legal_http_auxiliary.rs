@@ -259,9 +259,14 @@ impl LegalAuxiliaryHttpService {
                 "Not found.",
             ));
         }
-        let path = match split_path(raw_path) {
-            Ok(path) => path,
-            Err(error) => return error_response(error),
+        // Empty path is the exact-root public register read.
+        let path = if raw_path.is_empty() {
+            Vec::new()
+        } else {
+            match split_path(raw_path) {
+                Ok(path) => path,
+                Err(error) => return error_response(error),
+            }
         };
         let Some(read) = parse_auxiliary_path(&path, &wire.pairs()) else {
             return error_response(BusinessError::new(
@@ -303,9 +308,25 @@ impl LegalAuxiliaryHttpService {
 
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
+            .route("/api/v1/holdings/{holding_slug}/legal", get(read_root))
             .route("/api/v1/holdings/{holding_slug}/legal/{*path}", get(read))
             .with_state(self)
     }
+}
+
+/// Exact-root public register read (`GET /legal`): same wire and backend
+/// as the catch-all, with the empty path selecting `Register`.
+async fn read_root(
+    State(service): State<Arc<LegalAuxiliaryHttpService>>,
+    Path(holding_slug): Path<String>,
+    Query(wire): Query<LegalAuxiliaryQueryWire>,
+    headers: HeaderMap,
+) -> Response {
+    let host = unique_header(&headers, header::HOST)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    service.read(host, &holding_slug, &headers, "", wire).await
 }
 
 async fn read(
@@ -376,9 +397,10 @@ pub fn legal_auxiliary_router(
 
 /// The exact action set this router does not serve. Kept next to the router so
 /// a mount cannot accidentally select an unported read. The former four
-/// (`features`, `export`, `evidence`, `hold-preview`) plus `approval` and
-/// `items/{id}/executed-copies` are ported in this slice; only the binary
-/// submission/document downloads stay with their existing owners.
+/// (`features`, `export`, `evidence`, `hold-preview`) plus `approval`,
+/// `items/{id}/executed-copies`, the exact-root register and the
+/// single-segment detail fallback are ported; the binary
+/// submission/document downloads are served by `legal_http_downloads`.
 pub const UNPORTED_READS: [&str; 0] = [];
 
 #[cfg(test)]
@@ -450,6 +472,65 @@ mod tests {
         assert!(split_path("retention//item").is_err());
         assert!(split_path("../item").is_err());
         assert!(split_path("retention/.").is_err());
+    }
+
+    #[tokio::test]
+    async fn root_and_detail_fallback_reach_the_backend() {
+        let (service, backend) = service();
+        let response = service
+            .read(
+                "",
+                "acme",
+                &headers("acme.example"),
+                "",
+                LegalAuxiliaryQueryWire::default(),
+            )
+            .await;
+        assert_eq!(response.into_parts().0.status, StatusCode::OK);
+        assert_eq!(
+            backend.0.lock().unwrap().last().unwrap(),
+            "legal.register.read"
+        );
+        let response = service
+            .read(
+                "",
+                "acme",
+                &headers("acme.example"),
+                "item-one",
+                LegalAuxiliaryQueryWire::default(),
+            )
+            .await;
+        assert_eq!(response.into_parts().0.status, StatusCode::OK);
+        assert_eq!(
+            backend.0.lock().unwrap().last().unwrap(),
+            "legal.detail.read"
+        );
+        // Named single-segment reads still win over the detail fallback.
+        let response = service
+            .read(
+                "",
+                "acme",
+                &headers("acme.example"),
+                "workspace",
+                LegalAuxiliaryQueryWire::default(),
+            )
+            .await;
+        assert_eq!(response.into_parts().0.status, StatusCode::OK);
+        assert_eq!(
+            backend.0.lock().unwrap().last().unwrap(),
+            "legal.workspace.read"
+        );
+        // Binary two-segment paths stay unclaimed by this router.
+        let response = service
+            .read(
+                "",
+                "acme",
+                &headers("acme.example"),
+                "documents/item-one",
+                LegalAuxiliaryQueryWire::default(),
+            )
+            .await;
+        assert_eq!(response.into_parts().0.status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

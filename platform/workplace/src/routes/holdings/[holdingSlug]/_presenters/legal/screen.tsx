@@ -1,7 +1,4 @@
 import { legalPresentationQueries } from "@erpx/legal-server/public/presentation-queries";
-import { nativeLegalFailure, nativeLegalRegister } from "@erpx/legal-ui/lib/native-legal";
-import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { headers } from "next/headers";
 
 import { PageContent } from "@erpx/platform-ui/components/patterns";
 import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
@@ -26,14 +23,10 @@ export default async function LegalPage({
     // "mine"/"deadlines": the workspace tab switch is client-side and must not
     // render an empty register until a full reload.
     retained = await presentation.legalData(a, { ...q, kind: q.kind ?? "request" }),
-    native = await nativeLegalRegister(a, holdingSlug, { ...q, kind: q.kind ?? "request" }, await headers()).catch((error) => {
-      const failure = nativeLegalFailure(error);
-      if (failure) throw new ApiError(failure.status, failure.code, failure.message);
-      throw error;
-    }),
-    initial = native
-      ? { ...retained, items: native.records, total: native.total, page: native.page, counts: native.counts, enabled: native.enabled }
-      : retained;
+    // W-SSR waiver (legal bind): the optional native-register SSR overlay
+    // is removed with the TS handler; the browser register hydrates from
+    // the pinned native GET legal route. Retained read always ran first.
+    initial = retained;
   return (
     <PageContent  data-source="live">
       <LegalWorkspace

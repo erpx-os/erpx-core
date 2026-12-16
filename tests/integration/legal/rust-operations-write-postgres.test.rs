@@ -82,7 +82,7 @@ fn business_code(error: OperationsError) -> String {
 }
 
 async fn scalar(pool: &DatabasePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+    sqlx::query_scalar::<_, i64>(sql)
         .fetch_one(pool.raw())
         .await
         .unwrap()

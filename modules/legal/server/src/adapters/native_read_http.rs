@@ -298,7 +298,10 @@ async fn plan_route(
             .await
             .map_err(|_| invalid())?;
         let envelope: PlanEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if envelope.kind.is_empty() || envelope.kind.len() > 120 || envelope.values.len() > MAX_VALUES {
+        if envelope.kind.is_empty()
+            || envelope.kind.len() > 120
+            || envelope.values.len() > MAX_VALUES
+        {
             return Err(invalid());
         }
         target
@@ -347,8 +350,14 @@ mod tests {
         for kind in LEGAL_RD_KINDS {
             let sql = legal_read_plan_sql(kind).expect("read kind registered");
             let values = null_binds(sql);
-            assert!(plan(LegalPlanBranch::Guard, kind, &values).is_err(), "read kind {kind} on guard branch");
-            assert!(plan(LegalPlanBranch::Write, kind, &values).is_err(), "read kind {kind} on write branch");
+            assert!(
+                plan(LegalPlanBranch::Guard, kind, &values).is_err(),
+                "read kind {kind} on guard branch"
+            );
+            assert!(
+                plan(LegalPlanBranch::Write, kind, &values).is_err(),
+                "read kind {kind} on write branch"
+            );
             if let Ok(out) = plan(LegalPlanBranch::Read, kind, &values) {
                 assert_eq!(out["kind"], *kind);
                 planned += 1;
@@ -359,8 +368,14 @@ mod tests {
         for kind in LEGAL_GUARD_KINDS {
             let sql = legal_guard_plan_sql(kind).expect("guard kind registered");
             let values = null_binds(sql);
-            assert!(plan(LegalPlanBranch::Read, kind, &values).is_err(), "guard kind {kind} on read branch");
-            assert!(plan(LegalPlanBranch::Write, kind, &values).is_err(), "guard kind {kind} on write branch");
+            assert!(
+                plan(LegalPlanBranch::Read, kind, &values).is_err(),
+                "guard kind {kind} on read branch"
+            );
+            assert!(
+                plan(LegalPlanBranch::Write, kind, &values).is_err(),
+                "guard kind {kind} on write branch"
+            );
             if plan(LegalPlanBranch::Guard, kind, &values).is_ok() {
                 planned += 1;
             }
@@ -370,11 +385,20 @@ mod tests {
         for kind in LEGAL_WRITE_KINDS {
             let sql = legal_write_plan_sql(kind).expect("write kind registered");
             let values = null_binds(sql);
-            assert!(plan(LegalPlanBranch::Read, kind, &values).is_err(), "write kind {kind} on read branch");
-            assert!(plan(LegalPlanBranch::Guard, kind, &values).is_err(), "write kind {kind} on guard branch");
+            assert!(
+                plan(LegalPlanBranch::Read, kind, &values).is_err(),
+                "write kind {kind} on read branch"
+            );
+            assert!(
+                plan(LegalPlanBranch::Guard, kind, &values).is_err(),
+                "write kind {kind} on guard branch"
+            );
             let out = plan(LegalPlanBranch::Write, kind, &values).expect("write kind plans");
             assert_eq!(out["statement"]["sql"], sql);
-            assert_eq!(out["statement"]["values"], serde_json::to_value(&values).unwrap());
+            assert_eq!(
+                out["statement"]["values"],
+                serde_json::to_value(&values).unwrap()
+            );
             planned += 1;
         }
         assert_eq!(planned, LEGAL_WRITE_KINDS.len());
@@ -389,7 +413,11 @@ mod tests {
         assert!(plan(LegalPlanBranch::Read, guard_kind, &[]).is_err());
         assert!(plan(LegalPlanBranch::Read, write_kind, &[]).is_err());
         assert!(plan(LegalPlanBranch::Write, read_kind, &[]).is_err());
-        for branch in [LegalPlanBranch::Read, LegalPlanBranch::Guard, LegalPlanBranch::Write] {
+        for branch in [
+            LegalPlanBranch::Read,
+            LegalPlanBranch::Guard,
+            LegalPlanBranch::Write,
+        ] {
             assert!(plan(branch, "legal_kind_does_not_exist", &[]).is_err());
             assert!(plan(branch, "", &[]).is_err());
         }

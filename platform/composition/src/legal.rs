@@ -13,98 +13,74 @@ use erpx_legal_server::public::LegalTrustActor;
 use erpx_legal_server::public::LegalTrustReceipt;
 use erpx_legal_server::public::RustTrustMaterialInspector;
 use erpx_legal_server::public::auxiliary::{
-    LegalAuxiliaryActor, LegalAuxiliaryFuture, LegalAuxiliaryHttpBackend,
-    LegalAuxiliaryHttpFuture, LegalAuxiliaryHttpRequest,
-    LegalAuxiliaryHttpTarget, LegalAuxiliaryRead, LegalPurchaseControlsPort,
-    PgLegalAuxiliaryReads, read_auxiliary,
+    LegalAuxiliaryActor, LegalAuxiliaryHttpBackend, LegalAuxiliaryHttpFuture,
+    LegalAuxiliaryHttpRequest, LegalAuxiliaryHttpTarget, LegalAuxiliaryRead, PgLegalAuxiliaryReads,
+    read_auxiliary,
 };
-use crate::records::package_mode;
-use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
-use erpx_commercial_server::public::purchases::{
-    PackageEnforcementMode, current_package_catalogue,
-};
-
-/// TS `capabilities` (`adapters/purchases.ts:27`), in TS order.
-const LEGAL_PURCHASE_CAPABILITIES: [&str; 5] = [
-    "legal.contracts",
-    "legal.documents",
-    "legal.matters",
-    "legal.obligations",
-    "legal.access",
-];
-
-/// Commercial purchase-controls derivation for the owner auxiliary reads.
-/// The binding site samples one `now` per Holding unit from the service
-/// clock; the company comes from the already-authorized actor.
-struct LegalPurchaseControls {
-    now: TimestampMillis,
-}
-
-impl LegalPurchaseControlsPort for LegalPurchaseControls {
-    fn controls<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        actor: &'a LegalAuxiliaryActor,
-    ) -> LegalAuxiliaryFuture<'a, Value> {
-        Box::pin(async move {
-            let mode = package_mode("ERPX_LEGAL_PACKAGE_ENFORCEMENT")
-                .map_err(PgTransactionError::Business)?;
-            // Unreachable under the owner gate (disabled mode never calls
-            // this port); fail closed if a future mode pin diverges.
-            if mode == PackageEnforcementMode::Disabled {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "LEGAL_PURCHASES_UNAVAILABLE",
-                    "Legal purchase controls are unavailable in this runtime.",
-                )
-                .into());
-            }
-            let catalogue = current_package_catalogue().map_err(PgTransactionError::Business)?;
-            let mut reader =
-                PgCapabilityDecisionReader::new(actor.company_id.clone(), connection, &catalogue);
-            let mut controls = serde_json::Map::with_capacity(LEGAL_PURCHASE_CAPABILITIES.len());
-            for capability in LEGAL_PURCHASE_CAPABILITIES {
-                let access = reader.access(capability, mode, self.now).await?;
-                controls.insert(
-                    capability.to_owned(),
-                    json!({
-                        "newWork": access.new_work,
-                        "settleExisting": access.settle_existing,
-                        "history": access.history,
-                        "revision": access.revision,
-                    }),
-                );
-            }
-            Ok(Value::Object(controls))
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Binding lines: replace HEAD `platform/composition/src/legal.rs:628`
-//   let mut ports = PgLegalAuxiliaryReads::new(connection);
-// inside `LegalService::auxiliary` (the `clock` clone captured at HEAD
-// line 574 is in scope) with:
-//
-
+use erpx_legal_server::public::auxiliary::{LegalPurchaseControlsPort, PgLegalPurchaseControls};
 use erpx_legal_server::public::auxiliary::{
     LegalRetentionActorFuture, LegalRetentionHttpBackend, LegalRetentionHttpCommandRequest,
     LegalRetentionHttpFuture, LegalRetentionHttpSessionRequest, LegalRetentionHttpTarget,
     execute_retention, legal_retention_business_error,
 };
+use erpx_legal_server::public::legal_ai_http::{
+    LegalAiActorFuture, LegalAiHttpBackend, LegalAiHttpCommandRequest, LegalAiHttpFuture,
+    LegalAiHttpSessionRequest, execute_ai, legal_ai_business_error,
+};
+use erpx_legal_server::public::legal_downloads::{
+    LegalByteStore, LegalDownloadFuture, LegalDownloadHttpBackend, LegalDownloadHttpFuture,
+    LegalDownloadHttpRequest, download_document, download_submission,
+};
+use erpx_legal_server::public::legal_features_http::{
+    LegalFeaturesActorFuture, LegalFeaturesHttpBackend, LegalFeaturesHttpCommandRequest,
+    LegalFeaturesHttpFuture, LegalFeaturesHttpSessionRequest, execute_features,
+    legal_features_business_error,
+};
+use erpx_legal_server::public::legal_governance_http::{
+    LegalGovernanceActorFuture, LegalGovernanceHttpBackend, LegalGovernanceHttpCommandRequest,
+    LegalGovernanceHttpFuture, LegalGovernanceHttpSessionRequest, execute_governance,
+    legal_governance_business_error,
+};
+use erpx_legal_server::public::legal_lawcorpus_http::{
+    LegalLawCorpusActorFuture, LegalLawCorpusHttpBackend, LegalLawCorpusHttpCommandRequest,
+    LegalLawCorpusHttpFuture, LegalLawCorpusHttpSessionRequest, execute_lawcorpus,
+    legal_lawcorpus_business_error,
+};
+use erpx_legal_server::public::legal_records::{
+    LegalCommandReply, LegalDetailReply, LegalHoldNotice, LegalHoldNotifier, LegalHttpBackend,
+    LegalHttpCommandRequest, LegalHttpFuture, LegalHttpRead, LegalHttpReadReply,
+    LegalHttpReadRequest, LegalIdentity, LegalRecordsActor, LegalRecordsPorts, LegalRegisterQuery,
+    LegalRegisterReply, LegalRenderedContext, PgLegalFuture, PgLegalRecords, legal_command,
+    legal_detail, legal_register, parse_detail_id,
+};
+use erpx_legal_server::public::legal_records_write_http::{
+    LegalRecordsWriteActorFuture, LegalRecordsWriteHttpBackend,
+    LegalRecordsWriteHttpCommandRequest, LegalRecordsWriteHttpFuture,
+    LegalRecordsWriteHttpSessionRequest, execute_records_write, legal_records_write_business_error,
+};
+use erpx_legal_server::public::legal_references_http::{
+    LegalReferenceTargetReader, LegalReferencesActorFuture, LegalReferencesHttpBackend,
+    LegalReferencesHttpCommandRequest, LegalReferencesHttpFuture,
+    LegalReferencesHttpSessionRequest, execute_references, legal_references_business_error,
+};
+use erpx_legal_server::public::legal_signing_http::{
+    LegalSigningActorFuture, LegalSigningHttpBackend, LegalSigningHttpCommandRequest,
+    LegalSigningHttpFuture, LegalSigningHttpSessionRequest, execute_signing,
+    legal_signing_business_error,
+};
+use erpx_legal_server::public::legal_uploads_http::{
+    FailClosedLegalUploadStagingPorts, LegalUploadHttpCommand, LegalUploadStagingPorts,
+    LegalUploadsActorFuture, LegalUploadsHttpBackend, LegalUploadsHttpCommandRequest,
+    LegalUploadsHttpFuture, LegalUploadsHttpSessionRequest,
+    execute_document_inspect_with_purchase_controls,
+    execute_document_upload_with_purchase_controls,
+    execute_executed_copy_upload_with_purchase_controls,
+};
 use erpx_legal_server::public::operations::{
     LegalOperationsAction, LegalOperationsActorFuture, LegalOperationsHttpBackend,
     LegalOperationsHttpCommandRequest, LegalOperationsHttpFuture,
     LegalOperationsHttpSessionRequest, execute_operations, execute_operations_write,
-    legal_operations_business_error,
-};
-
-use erpx_legal_server::public::legal_records::{
-    LegalCommandReply, LegalDetailReply, LegalExportReply, LegalHoldNotice, LegalHoldNotifier,
-    LegalHttpBackend, LegalHttpCommandRequest, LegalHttpFuture, LegalHttpRead, LegalHttpReadReply,
-    LegalHttpReadRequest, LegalIdentity, LegalRecordsActor, LegalRecordsPorts, LegalRegisterQuery,
-    LegalRegisterReply, LegalRenderedContext, PgLegalFuture, PgLegalRecords, legal_command,
-    legal_detail, legal_export, legal_register, parse_detail_id,
+    execute_saved_view, legal_operations_business_error,
 };
 use erpx_legal_server::public::trust_http::{
     LegalTrustCommandReply, LegalTrustHttpBackend, LegalTrustHttpCommandRequest,
@@ -114,8 +90,8 @@ use erpx_legal_server::public::trust_http::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId,
-    IdentifierSource, TimestampMillis, UserId,
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    IdentifierSource, UserId,
 };
 use erpx_records_server::public::employee_request_save::{SaveEmployeeRequestInput, SaveItem};
 use erpx_workflow_server::public::commands::{
@@ -124,26 +100,6 @@ use erpx_workflow_server::public::commands::{
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use erpx_files_server::public::canonical_original::{
-    CanonicalOriginalFacts, LegalOriginalMediaType, LegalOriginalQuery, ORIGINAL_LIMIT,
-    OriginalReadActor, PgCanonicalOriginalReader, PgOriginalReadPolicy,
-};
-use erpx_identity_access_server::public::effective_authority::{
-    QueuedWorkBinding, WorkPermissionRequirement,
-};
-use erpx_legal_server::public::legal_gate::{
-    LegalDocumentDownloadHttpBackend, LegalDocumentDownloadHttpFuture,
-    LegalDocumentDownloadHttpRequest, LegalDownload, LegalDownloadBytesFuture, LegalDownloadFuture,
-    LegalDownloadOriginalPort, LegalDownloadPorts, LegalDownloadProviderPort, LegalDownloadSource,
-    LegalReleaseCommandKind, LegalReleaseFuture, LegalReleaseHttpBackend, LegalReleaseHttpFuture,
-    LegalReleaseHttpRequest, LegalReleasePorts, PgLegalDownload, attachment_link_required,
-    download_legal_document, review_legal_release, revoke_legal_release, submit_legal_release,
-    LegalSubmissionDownload, LegalSubmissionDownloadBytesFuture, LegalSubmissionDownloadFuture,
-    LegalSubmissionDownloadHttpBackend, LegalSubmissionDownloadHttpFuture,
-    LegalSubmissionDownloadHttpRequest, LegalSubmissionDownloadOriginalPort,
-    LegalSubmissionDownloadPorts, LegalSubmissionDownloadSource, PgLegalSubmissionDownload,
-    download_legal_submission, submission_attachment_link_required,
-};
 use std::sync::Arc;
 
 use crate::records_command::{
@@ -389,7 +345,7 @@ pub struct LegalService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: LegalConfiguration,
     clock: Arc<C>,
-    store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
+    purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
 }
 
 impl<C: Clock + Send + Sync + 'static> LegalService<C> {
@@ -397,14 +353,21 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: LegalConfiguration,
         clock: Arc<C>,
-        store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
     ) -> Self {
+        let clock_dyn: Arc<dyn Clock + Send + Sync> = clock.clone();
+        let purchase_controls = PgLegalPurchaseControls::with_current_catalogue(clock_dyn)
+            .ok()
+            .map(|controls| Arc::new(controls) as Arc<dyn LegalPurchaseControlsPort>);
         Self {
             authorizer,
             configuration,
             clock,
-            store,
+            purchase_controls,
         }
+    }
+
+    pub fn purchase_controls(&self) -> Option<Arc<dyn LegalPurchaseControlsPort>> {
+        self.purchase_controls.clone()
     }
 
     pub fn company(&self) -> &CompanyId {
@@ -529,53 +492,6 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
             .await
     }
 
-    pub async fn export<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        id: String,
-        format: Option<String>,
-    ) -> Result<LegalHttpReadReply, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let holding_slug = self.configuration.holding_slug.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.input(input),
-                Self::access(),
-                LegalSources { records: false },
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let holding_slug = holding_slug.clone();
-                    let id = id.clone();
-                    let format = format.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("legal.export")?;
-                        let actor = legal_actor(current, &holding_slug)?;
-                        let mut ports = PgLegalRecords::new(connection, None, None);
-                        let data = legal_export(&mut ports, &actor, &id, format.as_deref()).await?;
-                        Ok(LegalHttpReadReply::Export(Box::new(LegalExportReply {
-                            data,
-                            context: rendered_context(current),
-                        })))
-                    })
-                },
-            )
-            .await
-    }
-
     pub async fn command<Input>(
         &self,
         host: &str,
@@ -660,6 +576,7 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let purchase_controls = self.purchase_controls.clone();
         let citation = matches!(&read, LegalAuxiliaryRead::Citation { .. });
         self.authorizer
             .execute_with_sources_deferred(
@@ -672,6 +589,7 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let purchase_controls = purchase_controls.clone();
                     let read = read.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -725,18 +643,10 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
                         } else {
                             None
                         };
-                        let purchase_controls: Arc<dyn LegalPurchaseControlsPort> =
-                            Arc::new(LegalPurchaseControls { now: clock.now() });
-                        let runtime_health_feature_predicate: String =
-                            erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
-                                "runtime_legal_settings.company_id",
-                                "legal",
-                            );
-                        let mut ports = PgLegalAuxiliaryReads::new(connection)
-                            .with_purchase_controls(purchase_controls)
-                            .with_runtime_health_feature_predicate(
-                                runtime_health_feature_predicate,
-                            );
+                        let mut ports = PgLegalAuxiliaryReads::new(connection);
+                        if let Some(controls) = &purchase_controls {
+                            ports = ports.with_purchase_controls(controls.clone());
+                        }
                         let data = read_auxiliary(&mut ports, &actor, read, clock.as_ref())
                             .await
                             .map_err(|error| match error {
@@ -799,13 +709,12 @@ fn valid_estimated_cost(value: &str) -> bool {
 }
 
 fn parse_finance_prepare(body: &Value) -> Result<FinancePrepareInput, BusinessError> {
-    let object = body
-        .as_object()
-        .ok_or_else(|| invalid_finance("LEGAL_ACTION_REQUIRED", "Choose a current Legal action."))?;
-    let id = object
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid_finance("LEGAL_RECORD_REQUIRED", "Choose a current Legal record."))?;
+    let object = body.as_object().ok_or_else(|| {
+        invalid_finance("LEGAL_ACTION_REQUIRED", "Choose a current Legal action.")
+    })?;
+    let id = object.get("id").and_then(Value::as_str).ok_or_else(|| {
+        invalid_finance("LEGAL_RECORD_REQUIRED", "Choose a current Legal record.")
+    })?;
     parse_detail_id(id)?;
     let expected_version = object
         .get("expectedVersion")
@@ -833,12 +742,7 @@ fn parse_finance_prepare(body: &Value) -> Result<FinancePrepareInput, BusinessEr
         .get("estimatedCost")
         .and_then(Value::as_str)
         .filter(|value| valid_estimated_cost(value))
-        .ok_or_else(|| {
-            invalid_finance(
-                "LEGAL_FINANCE_COST",
-                "Enter a bounded estimated cost.",
-            )
-        })?
+        .ok_or_else(|| invalid_finance("LEGAL_FINANCE_COST", "Enter a bounded estimated cost."))?
         .to_owned();
     Ok(FinancePrepareInput {
         id: id.to_owned(),
@@ -1093,23 +997,16 @@ async fn prepare_finance_in_unit<C: Clock + Sync>(
             result: json!({}),
             next_version: x.expected_version + 1,
         };
-        let mut ledger = PgCommandLedger::new(
-            company.clone(),
-            connection,
-            &mut authority,
-            clock,
-            &mut ids,
-        );
+        let mut ledger =
+            PgCommandLedger::new(company.clone(), connection, &mut authority, clock, &mut ids);
         if let Some(prior) = ledger.replay(&outer, &mut noop).await? {
             return serde_json::from_str(prior.result.as_str()).map_err(|_| unavailable().into());
         }
     }
     if source.item.kind != "counsel" || source.item.version != x.expected_version {
-        return Err(invalid_finance(
-            "LEGAL_FINANCE_STALE",
-            "Choose the current counsel record.",
-        )
-        .into());
+        return Err(
+            invalid_finance("LEGAL_FINANCE_STALE", "Choose the current counsel record.").into(),
+        );
     }
     if source.data.get("financeReference").is_some() {
         return Err(invalid_finance(
@@ -1200,13 +1097,8 @@ async fn prepare_finance_in_unit<C: Clock + Sync>(
             request_id: &draft.id,
             event_id: &event_id,
         };
-        let mut ledger = PgCommandLedger::new(
-            company.clone(),
-            connection,
-            &mut authority,
-            clock,
-            &mut ids,
-        );
+        let mut ledger =
+            PgCommandLedger::new(company.clone(), connection, &mut authority, clock, &mut ids);
         ledger.execute(&link, &mut effects).await?;
     }
     let result = json!({
@@ -1528,7 +1420,73 @@ impl<C: Clock + Send + Sync + 'static> LegalRetentionHttpBackend for LegalRetent
     }
 }
 
-pub struct LegalOperationsBackend<C> {
+/// Shared session resolution for the bind-ready Legal families (body of
+/// `LegalRetentionBackend::resolve_actor`, legal.rs retention impl).
+async fn resolve_legal_auxiliary_actor(
+    policy: &AccountPolicy,
+    scopes: &Arc<dyn BusinessScopeSlugs>,
+    authorizer: &HoldingWorkAuthorizer,
+    configuration: &LegalConfiguration,
+    host: &str,
+    headers: &HeaderMap,
+) -> Result<LegalAuxiliaryActor, BusinessError> {
+    let inbound = parse_inbound_account_request(policy, headers)?;
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return Err(not_found());
+    }
+    let (branch, department) = scopes.slugs(headers)?;
+    let selection = HoldingWorkspaceRequest {
+        company_id: configuration.company().clone(),
+        branch_slug: branch,
+        department_slug: department,
+        expected: None,
+        mutation: false,
+    };
+    let holding = configuration.holding.clone();
+    let company = configuration.company.clone();
+    authorizer
+        .execute_with_sources_deferred(
+            host,
+            inbound.into_proof(),
+            move || Ok(selection),
+            WorkAuthorizationRequest {
+                permission: "legal.read".into(),
+                module: Some("legal".into()),
+                destination: "legal".into(),
+                api: true,
+            },
+            LegalSources { records: false },
+            move |_, current| {
+                let holding = holding.clone();
+                let company = company.clone();
+                Box::pin(async move {
+                    if current.holding_id() != &holding
+                        || current.selection().workspace().company_id != company
+                    {
+                        return Err(scope().into());
+                    }
+                    let selected = current.selection();
+                    let workspace = selected.workspace();
+                    Ok(LegalAuxiliaryActor {
+                        user_id: current.user_id().clone(),
+                        assignment_id: selected.assignment().id.clone(),
+                        holding_id: current.holding_id().clone(),
+                        company_id: workspace.company_id.clone(),
+                        branch_id: workspace.branch_id.clone(),
+                        department_id: workspace.department_id.clone(),
+                        role: selected.assignment().role.clone(),
+                        permissions: current.command_iam_metadata().permissions.clone(),
+                    })
+                })
+            },
+        )
+        .await
+        .map_err(business)
+}
+
+/// One backend struct serves every bind-ready command family; only the
+/// trait `command` delegation differs (template LegalRetentionBackend).
+pub struct LegalFamilyBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     authorizer: Arc<HoldingWorkAuthorizer>,
@@ -1536,7 +1494,7 @@ pub struct LegalOperationsBackend<C> {
     clock: Arc<C>,
 }
 
-impl<C: Clock + Send + Sync + 'static> LegalOperationsBackend<C> {
+impl<C: Clock + Send + Sync + 'static> LegalFamilyBackend<C> {
     pub fn new(
         policy: Arc<AccountPolicy>,
         scopes: Arc<dyn BusinessScopeSlugs>,
@@ -1552,67 +1510,192 @@ impl<C: Clock + Send + Sync + 'static> LegalOperationsBackend<C> {
             clock,
         }
     }
+
+    async fn resolve(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+    ) -> Result<LegalAuxiliaryActor, BusinessError> {
+        resolve_legal_auxiliary_actor(
+            &self.policy,
+            &self.scopes,
+            &self.authorizer,
+            &self.configuration,
+            host,
+            headers,
+        )
+        .await
+    }
 }
 
-impl<C: Clock + Send + Sync + 'static> LegalOperationsHttpBackend for LegalOperationsBackend<C> {
+impl<C: Clock + Send + Sync + 'static> LegalFeaturesHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalFeaturesHttpSessionRequest<'a>,
+    ) -> LegalFeaturesActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalFeaturesHttpCommandRequest<'a>,
+    ) -> LegalFeaturesHttpFuture<'a> {
+        Box::pin(async move {
+            execute_features(
+                request.pool,
+                request.actor,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+            )
+            .await
+            .map_err(legal_features_business_error)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalGovernanceHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalGovernanceHttpSessionRequest<'a>,
+    ) -> LegalGovernanceActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalGovernanceHttpCommandRequest<'a>,
+    ) -> LegalGovernanceHttpFuture<'a> {
+        Box::pin(async move {
+            execute_governance(
+                request.pool,
+                request.actor,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+            )
+            .await
+            .map_err(legal_governance_business_error)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalLawCorpusHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalLawCorpusHttpSessionRequest<'a>,
+    ) -> LegalLawCorpusActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalLawCorpusHttpCommandRequest<'a>,
+    ) -> LegalLawCorpusHttpFuture<'a> {
+        Box::pin(async move {
+            execute_lawcorpus(
+                request.pool,
+                request.actor,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+            )
+            .await
+            .map_err(legal_lawcorpus_business_error)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalSigningHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalSigningHttpSessionRequest<'a>,
+    ) -> LegalSigningActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalSigningHttpCommandRequest<'a>,
+    ) -> LegalSigningHttpFuture<'a> {
+        Box::pin(async move {
+            execute_signing(
+                request.pool,
+                request.actor,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+            )
+            .await
+            .map_err(legal_signing_business_error)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalAiHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalAiHttpSessionRequest<'a>,
+    ) -> LegalAiActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(&'a self, request: LegalAiHttpCommandRequest<'a>) -> LegalAiHttpFuture<'a> {
+        Box::pin(async move {
+            execute_ai(
+                request.pool,
+                request.actor,
+                request.holding_slug,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+            )
+            .await
+            .map_err(legal_ai_business_error)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalRecordsWriteHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalRecordsWriteHttpSessionRequest<'a>,
+    ) -> LegalRecordsWriteActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalRecordsWriteHttpCommandRequest<'a>,
+    ) -> LegalRecordsWriteHttpFuture<'a> {
+        Box::pin(async move {
+            execute_records_write(
+                request.pool,
+                request.actor,
+                request.holding_slug,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+                Some(Arc::new(LegalHoldNotifierImpl)),
+            )
+            .await
+            .map_err(legal_records_write_business_error)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalOperationsHttpBackend for LegalFamilyBackend<C> {
     fn resolve_actor<'a>(
         &'a self,
         request: LegalOperationsHttpSessionRequest<'a>,
     ) -> LegalOperationsActorFuture<'a> {
-        Box::pin(async move {
-            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
-            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
-                return Err(not_found());
-            }
-            let (branch, department) = self.scopes.slugs(request.headers)?;
-            let selection = HoldingWorkspaceRequest {
-                company_id: self.configuration.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            };
-            let holding = self.configuration.holding.clone();
-            let company = self.configuration.company.clone();
-            self.authorizer
-                .execute_with_sources_deferred(
-                    request.host,
-                    inbound.into_proof(),
-                    move || Ok(selection),
-                    WorkAuthorizationRequest {
-                        permission: "legal.read".into(),
-                        module: Some("legal".into()),
-                        destination: "legal".into(),
-                        api: true,
-                    },
-                    LegalSources { records: false },
-                    move |_, current| {
-                        let holding = holding.clone();
-                        let company = company.clone();
-                        Box::pin(async move {
-                            if current.holding_id() != &holding
-                                || current.selection().workspace().company_id != company
-                            {
-                                return Err(scope().into());
-                            }
-                            let selected = current.selection();
-                            let workspace = selected.workspace();
-                            Ok(LegalAuxiliaryActor {
-                                user_id: current.user_id().clone(),
-                                assignment_id: selected.assignment().id.clone(),
-                                holding_id: current.holding_id().clone(),
-                                company_id: workspace.company_id.clone(),
-                                branch_id: workspace.branch_id.clone(),
-                                department_id: workspace.department_id.clone(),
-                                role: selected.assignment().role.clone(),
-                                permissions: current.command_iam_metadata().permissions.clone(),
-                            })
-                        })
-                    },
-                )
-                .await
-                .map_err(business)
-        })
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
     }
 
     fn command<'a>(
@@ -1620,13 +1703,30 @@ impl<C: Clock + Send + Sync + 'static> LegalOperationsHttpBackend for LegalOpera
         request: LegalOperationsHttpCommandRequest<'a>,
     ) -> LegalOperationsHttpFuture<'a> {
         Box::pin(async move {
-            // The write-composing four take the real Holding slug from the
-            // validated target, never the actor Holding id.
             let result = match request.action {
-                LegalOperationsAction::ImportCommit
-                | LegalOperationsAction::TemplateApply
-                | LegalOperationsAction::RequestConvert
-                | LegalOperationsAction::RevisionCreate => {
+                LegalOperationsAction::ViewSave => {
+                    execute_saved_view(
+                        request.pool,
+                        request.actor,
+                        request.key,
+                        request.request_hash,
+                        request.raw,
+                        request.now,
+                    )
+                    .await
+                }
+                LegalOperationsAction::ImportPreview => {
+                    execute_operations(
+                        request.pool,
+                        request.actor,
+                        request.key,
+                        request.request_hash,
+                        request.raw,
+                        request.now,
+                    )
+                    .await
+                }
+                _ => {
                     execute_operations_write(
                         request.pool,
                         request.actor,
@@ -1638,19 +1738,407 @@ impl<C: Clock + Send + Sync + 'static> LegalOperationsHttpBackend for LegalOpera
                     )
                     .await
                 }
-                LegalOperationsAction::ViewSave | LegalOperationsAction::ImportPreview => {
-                    execute_operations(
+            };
+            result.map_err(legal_operations_business_error)
+        })
+    }
+}
+
+/// References target reader: company-scoped existence projections for
+/// commerce orders and employee requests. Person/expense targets return
+/// `None` (fail-closed per kind) until their deep owner visibility reads
+/// are replicated — waiver W-REFERENCES at family close.
+pub struct LegalReferenceTargetReaderImpl;
+
+impl LegalReferenceTargetReader for LegalReferenceTargetReaderImpl {
+    fn target<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a LegalAuxiliaryActor,
+        kind: erpx_legal_server::public::legal_references_http::LegalReferenceKind,
+        id: &'a str,
+    ) -> erpx_legal_server::public::legal_references_http::ReferencesFuture<
+        'a,
+        Option<erpx_legal_server::public::legal_references_http::ReferenceTargetRow>,
+    > {
+        Box::pin(async move {
+            use sqlx::Row;
+            match kind {
+                erpx_legal_server::public::legal_references_http::LegalReferenceKind::CommerceOrder => {
+                    let row = sqlx::query(
+                        "SELECT number::text AS order_number, version FROM commerce_orders WHERE id::text=$1 AND company_id=$2",
+                    )
+                    .bind(id)
+                    .bind(actor.company_id.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    ?;
+                    Ok(row.map(|row| {
+                        erpx_legal_server::public::legal_references_http::ReferenceTargetRow {
+                            title: None,
+                            legal_name: None,
+                            order_number: row.try_get("order_number").ok(),
+                            version: row.try_get("version").ok(),
+                        }
+                    }))
+                }
+                erpx_legal_server::public::legal_references_http::LegalReferenceKind::EmployeeRequest => {
+                    let row = sqlx::query(
+                        "SELECT version FROM employee_requests WHERE id::text=$1 AND company_id=$2",
+                    )
+                    .bind(id)
+                    .bind(actor.company_id.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    ?;
+                    Ok(row.map(|row| {
+                        erpx_legal_server::public::legal_references_http::ReferenceTargetRow {
+                            title: None,
+                            legal_name: None,
+                            order_number: None,
+                            version: row.try_get("version").ok(),
+                        }
+                    }))
+                }
+                erpx_legal_server::public::legal_references_http::LegalReferenceKind::Person
+                | erpx_legal_server::public::legal_references_http::LegalReferenceKind::Expense => Ok(None),
+            }
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalReferencesHttpBackend for LegalFamilyBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalReferencesHttpSessionRequest<'a>,
+    ) -> LegalReferencesActorFuture<'a> {
+        Box::pin(async move { self.resolve(request.host, request.headers).await })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalReferencesHttpCommandRequest<'a>,
+    ) -> LegalReferencesHttpFuture<'a> {
+        Box::pin(async move {
+            execute_references(
+                request.pool,
+                request.actor,
+                request.key,
+                request.request_hash,
+                request.raw,
+                request.now,
+                Some(Arc::new(LegalReferenceTargetReaderImpl)),
+            )
+            .await
+            .map_err(legal_references_business_error)
+        })
+    }
+}
+
+/// Legal uploads backend. Staging is the fail-closed ports until the
+/// Files generic-upload staging impl lands (waiver W-UPLOAD-STAGING);
+/// inspect never stages and works. Purchase controls wire through when
+/// the PDA fill supplies them.
+pub struct LegalUploadsBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: LegalConfiguration,
+    clock: Arc<C>,
+    staging: Arc<dyn LegalUploadStagingPorts>,
+    purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalUploadsBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: LegalConfiguration,
+        clock: Arc<C>,
+        staging: Arc<dyn LegalUploadStagingPorts>,
+        purchase_controls: Option<Arc<dyn LegalPurchaseControlsPort>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            authorizer,
+            configuration,
+            clock,
+            staging,
+            purchase_controls,
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalUploadsHttpBackend for LegalUploadsBackend<C> {
+    fn resolve_actor<'a>(
+        &'a self,
+        request: LegalUploadsHttpSessionRequest<'a>,
+    ) -> LegalUploadsActorFuture<'a> {
+        Box::pin(async move {
+            resolve_legal_auxiliary_actor(
+                &self.policy,
+                &self.scopes,
+                &self.authorizer,
+                &self.configuration,
+                request.host,
+                request.headers,
+            )
+            .await
+        })
+    }
+
+    fn command<'a>(
+        &'a self,
+        request: LegalUploadsHttpCommandRequest<'a>,
+    ) -> LegalUploadsHttpFuture<'a> {
+        Box::pin(async move {
+            let result = match request.command {
+                LegalUploadHttpCommand::Document {
+                    id,
+                    expected_version,
+                    name,
+                    media_type,
+                    bytes,
+                } => {
+                    execute_document_upload_with_purchase_controls(
+                        request.pool,
+                        self.staging.clone(),
+                        request.actor,
+                        request.holding_slug,
+                        request.key,
+                        id,
+                        *expected_version,
+                        name,
+                        media_type,
+                        bytes,
+                        request.now,
+                        self.purchase_controls.clone(),
+                    )
+                    .await
+                }
+                LegalUploadHttpCommand::ExecutedCopy {
+                    id,
+                    expected_version,
+                    metadata,
+                    name,
+                    media_type,
+                    bytes,
+                } => {
+                    execute_executed_copy_upload_with_purchase_controls(
+                        request.pool,
+                        self.staging.clone(),
+                        request.actor,
+                        request.holding_slug,
+                        request.key,
+                        id,
+                        *expected_version,
+                        metadata,
+                        name,
+                        media_type,
+                        bytes,
+                        request.now,
+                        self.purchase_controls.clone(),
+                    )
+                    .await
+                }
+                LegalUploadHttpCommand::Inspect { document_id, kind } => {
+                    execute_document_inspect_with_purchase_controls(
                         request.pool,
                         request.actor,
+                        request.holding_slug,
                         request.key,
-                        request.request_hash,
-                        request.raw,
+                        document_id,
+                        kind,
                         request.now,
+                        self.purchase_controls.clone(),
                     )
                     .await
                 }
             };
-            result.map_err(legal_operations_business_error)
+            result
+        })
+    }
+}
+
+/// Verified byte store over the Holding original store (portal precedent).
+pub struct FilesLegalByteStore(Arc<crate::files_object_store::HoldingOriginalStore>);
+
+impl FilesLegalByteStore {
+    pub fn new(store: Arc<crate::files_object_store::HoldingOriginalStore>) -> Self {
+        Self(store)
+    }
+}
+
+impl LegalByteStore for FilesLegalByteStore {
+    fn read_verified<'a>(
+        &'a self,
+        key: &'a str,
+        size: usize,
+        checksum: &'a str,
+        limit: usize,
+    ) -> LegalDownloadFuture<'a, Vec<u8>> {
+        use erpx_files_server::public::canonical_original::OriginalByteStore as _;
+        Box::pin(async move {
+            self.0
+                .read_verified(key, size, checksum, limit)
+                .await
+                .map_err(PgTransactionError::from)
+        })
+    }
+}
+
+/// Downloads backend: resolves the current session itself, then runs the
+/// owner download use cases over `PgLegalRecords` + the verified store.
+pub struct LegalDownloadsBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: LegalConfiguration,
+    clock: Arc<C>,
+    store: Arc<dyn LegalByteStore>,
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: LegalConfiguration,
+        clock: Arc<C>,
+        store: Arc<dyn LegalByteStore>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            authorizer,
+            configuration,
+            clock,
+            store,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.configuration.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+
+    async fn run(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        id: &str,
+        format: Option<&str>,
+        submission: bool,
+    ) -> Result<erpx_legal_server::public::legal_downloads::LegalDownloadBytes, BusinessError> {
+        let (proof, selection) = self.context(headers)?;
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let holding_slug = holding_slug.to_owned();
+        let id = id.to_owned();
+        let format = format.map(str::to_owned);
+        let store = self.store.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                move || Ok(selection),
+                WorkAuthorizationRequest {
+                    permission: "legal.read".into(),
+                    module: Some("legal".into()),
+                    destination: "legal".into(),
+                    api: true,
+                },
+                LegalSources { records: false },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let holding_slug = holding_slug.clone();
+                    let id = id.clone();
+                    let format = format.clone();
+                    let store = store.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("legal.read")?;
+                        let actor = legal_actor(current, &holding_slug)?;
+                        let mut ports = PgLegalRecords::new(connection, None, None);
+                        if submission {
+                            download_submission(&mut ports, &actor, &id, store.as_ref())
+                                .await
+                                .map_err(PgTransactionError::from)
+                        } else {
+                            download_document(
+                                &mut ports,
+                                &actor,
+                                &id,
+                                format.as_deref(),
+                                store.as_ref(),
+                            )
+                            .await
+                            .map_err(PgTransactionError::from)
+                        }
+                    })
+                },
+            )
+            .await
+            .map_err(business)
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalDownloadHttpBackend for LegalDownloadsBackend<C> {
+    fn document<'a>(
+        &'a self,
+        request: LegalDownloadHttpRequest<'a>,
+    ) -> LegalDownloadHttpFuture<'a> {
+        Box::pin(async move {
+            self.run(
+                request.host,
+                request.headers,
+                request.holding_slug,
+                request.id,
+                request.format,
+                false,
+            )
+            .await
+        })
+    }
+
+    fn submission<'a>(
+        &'a self,
+        request: LegalDownloadHttpRequest<'a>,
+    ) -> LegalDownloadHttpFuture<'a> {
+        Box::pin(async move {
+            self.run(
+                request.host,
+                request.headers,
+                request.holding_slug,
+                request.id,
+                None,
+                true,
+            )
+            .await
         })
     }
 }
@@ -1747,11 +2235,6 @@ impl<C: Clock + Send + Sync + 'static> LegalHttpBackend for LegalBackend<C> {
                     .detail(request.host, proof, move || Ok(selection), id)
                     .await
                     .map_err(business),
-                LegalHttpRead::Export { id, format } => self
-                    .service
-                    .export(request.host, proof, move || Ok(selection), id, format)
-                    .await
-                    .map_err(business),
             }
         })
     }
@@ -1773,782 +2256,6 @@ impl<C: Clock + Send + Sync + 'static> LegalHttpBackend for LegalBackend<C> {
                     body,
                     key,
                     request_hash,
-                )
-                .await
-                .map_err(business)
-        })
-    }
-}
-
-/// One release command transported from the HTTP backend into the service.
-#[derive(Clone)]
-pub struct LegalReleaseServiceCommand {
-    pub kind: LegalReleaseCommandKind,
-    pub id: Option<String>,
-    pub raw: Value,
-    pub key: CommandKey,
-}
-
-/// Session actor translated to the platform release owner\'s actor facts.
-/// `company_scope` follows the PDA business-readiness precedent (selected
-/// branch/department absent); the Legal application additionally requires
-/// the Company workspace through `release_acceptance_authority`.
-fn legal_release_actor(
-    actor: &LegalAuxiliaryActor,
-) -> erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceActor
-{
-    erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceActor {
-        company_id: actor.company_id.as_str().to_owned(),
-        user_id: actor.user_id.as_str().to_owned(),
-        assignment_id: actor.assignment_id.as_str().to_owned(),
-        company_scope: actor.company_scoped(),
-        permissions: actor.permissions.clone(),
-        software_version: crate::finance_production_release::current_software_version(),
-    }
-}
-
-/// Connection-bound forwards to the platform release owner. The by-id scope
-/// read is the only Legal-local statement; every write executes the
-/// platform owner\'s registered statements and receipt on this transaction.
-struct LegalReleasePgConnection<'c> {
-    connection: &'c mut PgConnection,
-}
-
-impl LegalReleasePorts for LegalReleasePgConnection<'_> {
-    fn scoped_release<'a>(
-        &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        release_id: &'a str,
-    ) -> LegalReleaseFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let scope = sqlx::query_scalar::<_, String>(
-                "SELECT scope_version FROM company_release_acceptances \
-                 WHERE company_id=$1 AND id=$2 ORDER BY created_at DESC,id DESC LIMIT 1",
-            )
-            .bind(actor.company_id.as_str())
-            .bind(release_id)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            Ok(scope)
-        })
-    }
-
-    fn submit<'a>(
-        &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        raw: &'a Value,
-        key: &'a str,
-        new_release_id: &'a str,
-        now: i64,
-    ) -> LegalReleaseFuture<'a, Value> {
-        Box::pin(async move {
-            let actor = legal_release_actor(actor);
-            let mut ports =
-                erpx_platform_administration_server::public::native_release_acceptance_write::PgReleaseAcceptanceWrite::new(
-                    self.connection,
-                );
-            erpx_platform_administration_server::public::native_release_acceptance_write::submit_release_acceptance(
-                &mut ports, &actor, raw, key, new_release_id, now,
-            )
-            .await
-            .map_err(PgTransactionError::Business)
-        })
-    }
-
-    fn review<'a>(
-        &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        release_id: &'a str,
-        raw: &'a Value,
-        key: &'a str,
-        now: i64,
-    ) -> LegalReleaseFuture<'a, Value> {
-        Box::pin(async move {
-            let actor = legal_release_actor(actor);
-            let mut ports =
-                erpx_platform_administration_server::public::native_release_acceptance_write::PgReleaseAcceptanceWrite::new(
-                    self.connection,
-                );
-            erpx_platform_administration_server::public::native_release_acceptance_write::review_release_acceptance(
-                &mut ports, &actor, release_id, raw, key, now,
-            )
-            .await
-            .map_err(PgTransactionError::Business)
-        })
-    }
-
-    fn revoke<'a>(
-        &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        release_id: &'a str,
-        raw: &'a Value,
-        key: &'a str,
-        now: i64,
-    ) -> LegalReleaseFuture<'a, Value> {
-        Box::pin(async move {
-            let actor = legal_release_actor(actor);
-            let mut ports =
-                erpx_platform_administration_server::public::native_release_acceptance_write::PgReleaseAcceptanceWrite::new(
-                    self.connection,
-                );
-            erpx_platform_administration_server::public::native_release_acceptance_write::revoke_release_acceptance(
-                &mut ports, &actor, release_id, raw, key, now,
-            )
-            .await
-            .map_err(PgTransactionError::Business)
-        })
-    }
-}
-
-/// Mirror of the worker bridge selection-revision actor (legal_owner_bridge).
-fn legal_download_original_actor(
-    current: &AuthorizedWorkContext,
-) -> Result<OriginalReadActor, BusinessError> {
-    Ok(OriginalReadActor {
-        holding_id: current.holding_id().clone(),
-        company_id: current.selection().workspace().company_id.clone(),
-        user_id: current.user_id().clone(),
-        selection_revision: QueuedWorkBinding::from_current(current)
-            .to_json()
-            .map(|value| {
-                use sha2::{Digest, Sha256};
-                hex::encode(Sha256::digest(value))
-            })?,
-    })
-}
-
-/// Canonical-original policy for one already-authorized download source.
-/// The Legal source query in the same transaction enforced visibility and
-/// `legal.export`; this policy re-checks the session identity and binds the
-/// Files facts to that exact source before any byte is read.
-struct LegalDownloadOriginalPolicy<'c> {
-    current: &'c AuthorizedWorkContext,
-    holding_id: HoldingId,
-    company_id: CompanyId,
-    source: LegalDownloadSource,
-}
-
-impl PgOriginalReadPolicy for LegalDownloadOriginalPolicy<'_> {
-    async fn prepare(
-        &mut self,
-        _connection: &mut PgConnection,
-        actor: &OriginalReadActor,
-        _query: &LegalOriginalQuery,
-    ) -> Result<(), Error> {
-        if actor != &legal_download_original_actor(self.current)?
-            || actor.holding_id != self.holding_id
-            || actor.company_id != self.company_id
-        {
-            return Err(scope().into());
-        }
-        Ok(())
-    }
-
-    async fn authorize(
-        &mut self,
-        _connection: &mut PgConnection,
-        actor: &OriginalReadActor,
-        query: &LegalOriginalQuery,
-        facts: &CanonicalOriginalFacts,
-    ) -> Result<String, Error> {
-        if actor != &legal_download_original_actor(self.current)? {
-            return Err(scope().into());
-        }
-        self.current.require_permission("legal.export")?;
-        let source = &self.source;
-        if source.attachment_link_id.as_deref() != Some(query.link_id.as_str())
-            || source.attachment_source_id.as_deref() != Some(facts.source_id.as_str())
-            || source.checksum != query.expected_checksum_sha256
-            || source.media_type != query.expected_media_type.as_mime()
-            || source.bytes != facts.bytes
-            || facts.source_owner_type != "legal_item"
-            || facts.source_owner_id != query.item_id.as_str()
-            || facts.source_purpose != "legal_document"
-        {
-            return Err(scope().into());
-        }
-        Ok(actor.selection_revision.clone())
-    }
-}
-
-/// Canonical-original policy for one already-authorized submission source.
-/// The Legal source query in the same transaction enforced visibility and
-/// `legal.export`; this policy re-checks the session identity and binds the
-/// Files facts to that exact source before any byte is read. Portal
-/// submissions bind their link under `legal_portal_submission` with the
-/// upload id as binding_id (the query's document_id slot).
-struct LegalSubmissionDownloadOriginalPolicy<'c> {
-    current: &'c AuthorizedWorkContext,
-    holding_id: HoldingId,
-    company_id: CompanyId,
-    source: LegalSubmissionDownloadSource,
-}
-
-impl PgOriginalReadPolicy for LegalSubmissionDownloadOriginalPolicy<'_> {
-    async fn prepare(
-        &mut self,
-        _connection: &mut PgConnection,
-        actor: &OriginalReadActor,
-        _query: &LegalOriginalQuery,
-    ) -> Result<(), Error> {
-        if actor != &legal_download_original_actor(self.current)?
-            || actor.holding_id != self.holding_id
-            || actor.company_id != self.company_id
-        {
-            return Err(scope().into());
-        }
-        Ok(())
-    }
-
-    async fn authorize(
-        &mut self,
-        _connection: &mut PgConnection,
-        actor: &OriginalReadActor,
-        query: &LegalOriginalQuery,
-        facts: &CanonicalOriginalFacts,
-    ) -> Result<String, Error> {
-        if actor != &legal_download_original_actor(self.current)? {
-            return Err(scope().into());
-        }
-        self.current.require_permission("legal.export")?;
-        let source = &self.source;
-        if source.attachment_link_id.as_deref() != Some(query.link_id.as_str())
-            || source.attachment_source_id.as_deref() != Some(facts.source_id.as_str())
-            || source.checksum != query.expected_checksum_sha256
-            || source.media_type != query.expected_media_type.as_mime()
-            || source.bytes != facts.bytes
-            || facts.source_owner_type != "legal_item"
-            || facts.source_owner_id != query.item_id.as_str()
-            || facts.source_purpose != "legal_portal_submission"
-        {
-            return Err(scope().into());
-        }
-        Ok(actor.selection_revision.clone())
-    }
-}
-
-/// One transaction object for both download port traits: the Legal owner
-/// Postgres source/event reads plus the Files canonical-original bytes.
-/// Methods run sequentially inside the download use case, so a single
-/// connection borrow serves every call.
-struct LegalDownloadPgConnection<'c, C> {
-    ports: PgLegalDownload<'c>,
-    current: &'c AuthorizedWorkContext,
-    holding_id: HoldingId,
-    company_id: CompanyId,
-    store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
-    clock: Arc<C>,
-}
-
-impl<C: Clock + Send + Sync> LegalDownloadPorts for LegalDownloadPgConnection<'_, C> {
-    fn source<'a>(
-        &'a mut self,
-        actor: &'a LegalRecordsActor,
-        id: &'a str,
-    ) -> LegalDownloadFuture<'a, Option<LegalDownloadSource>> {
-        self.ports.source(actor, id)
-    }
-
-    fn record_export<'a>(
-        &'a mut self,
-        actor: &'a LegalRecordsActor,
-        source: &'a LegalDownloadSource,
-        format: Option<&'a str>,
-        now: i64,
-    ) -> LegalDownloadFuture<'a, ()> {
-        self.ports.record_export(actor, source, format, now)
-    }
-}
-
-impl<C: Clock + Send + Sync> LegalDownloadOriginalPort for LegalDownloadPgConnection<'_, C> {
-    fn original<'a>(
-        &'a mut self,
-        _actor: &'a LegalRecordsActor,
-        source: &'a LegalDownloadSource,
-    ) -> LegalDownloadBytesFuture<'a> {
-        Box::pin(async move {
-            let store = self.store.as_ref().ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "LEGAL_STORAGE_UNAVAILABLE",
-                    "Document storage is unavailable.",
-                )
-            })?;
-            let link_id = source
-                .attachment_link_id
-                .clone()
-                .ok_or_else(attachment_link_required)?;
-            let actor = legal_download_original_actor(self.current)?;
-            let query = LegalOriginalQuery {
-                holding_id: self.holding_id.clone(),
-                company_id: self.company_id.clone(),
-                item_id: RecordId::new(source.item_id.clone())?,
-                document_id: RecordId::new(source.id.clone())?,
-                link_id: RecordId::new(link_id)?,
-                expected_checksum_sha256: source.checksum.clone(),
-                expected_media_type: LegalOriginalMediaType::try_from(source.media_type.as_str())?,
-                max_bytes: ORIGINAL_LIMIT,
-            };
-            let mut policy = LegalDownloadOriginalPolicy {
-                current: self.current,
-                holding_id: self.holding_id.clone(),
-                company_id: self.company_id.clone(),
-                source: source.clone(),
-            };
-            let mut ids = crate::legal_owner_bridge::LegalWorkerIdentifiers;
-            let read = PgCanonicalOriginalReader::new(
-                self.holding_id.clone(),
-                self.company_id.clone(),
-                self.ports.connection_mut(),
-                &mut policy,
-                store.as_ref(),
-                self.clock.as_ref(),
-                &mut ids,
-            )
-            .read(&actor, &query)
-            .await
-            .map_err(|error| match error {
-                PgTransactionError::Business(error) => error,
-                PgTransactionError::Persistence(_) => BusinessError::new(
-                    FailureKind::Unavailable,
-                    "LEGAL_DOCUMENT_UNAVAILABLE",
-                    "The original document is unavailable.",
-                ),
-            })?;
-            Ok(read.bytes)
-        })
-    }
-}
-
-/// One transaction object for both submission port traits: the Legal owner
-/// Postgres source/event reads plus the Files canonical-original bytes.
-/// Methods run sequentially inside the submission use case, so a single
-/// connection borrow serves every call.
-struct LegalSubmissionDownloadPgConnection<'c, C> {
-    ports: PgLegalSubmissionDownload<'c>,
-    current: &'c AuthorizedWorkContext,
-    holding_id: HoldingId,
-    company_id: CompanyId,
-    store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
-    clock: Arc<C>,
-}
-
-impl<C: Clock + Send + Sync> LegalSubmissionDownloadPorts for LegalSubmissionDownloadPgConnection<'_, C> {
-    fn source<'a>(
-        &'a mut self,
-        actor: &'a LegalRecordsActor,
-        id: &'a str,
-    ) -> LegalSubmissionDownloadFuture<'a, Option<LegalSubmissionDownloadSource>> {
-        self.ports.source(actor, id)
-    }
-
-    fn require_enabled<'a>(
-        &'a mut self,
-        actor: &'a LegalRecordsActor,
-    ) -> LegalSubmissionDownloadFuture<'a, ()> {
-        self.ports.require_enabled(actor)
-    }
-
-    fn record_submission_read<'a>(
-        &'a mut self,
-        actor: &'a LegalRecordsActor,
-        source: &'a LegalSubmissionDownloadSource,
-        now: i64,
-    ) -> LegalSubmissionDownloadFuture<'a, ()> {
-        self.ports.record_submission_read(actor, source, now)
-    }
-}
-
-impl<C: Clock + Send + Sync> LegalSubmissionDownloadOriginalPort for LegalSubmissionDownloadPgConnection<'_, C> {
-    fn original<'a>(
-        &'a mut self,
-        _actor: &'a LegalRecordsActor,
-        source: &'a LegalSubmissionDownloadSource,
-    ) -> LegalSubmissionDownloadBytesFuture<'a> {
-        Box::pin(async move {
-            let store = self.store.as_ref().ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "LEGAL_STORAGE_UNAVAILABLE",
-                    "Submission storage is unavailable.",
-                )
-            })?;
-            let link_id = source
-                .attachment_link_id
-                .clone()
-                .ok_or_else(submission_attachment_link_required)?;
-            let actor = legal_download_original_actor(self.current)?;
-            let query = LegalOriginalQuery {
-                holding_id: self.holding_id.clone(),
-                company_id: self.company_id.clone(),
-                item_id: RecordId::new(source.item_id.clone())?,
-                // The upload id is the legal_portal_submission binding_id.
-                document_id: RecordId::new(source.id.clone())?,
-                link_id: RecordId::new(link_id)?,
-                expected_checksum_sha256: source.checksum.clone(),
-                expected_media_type: LegalOriginalMediaType::try_from(source.media_type.as_str())?,
-                max_bytes: ORIGINAL_LIMIT,
-            };
-            let mut policy = LegalSubmissionDownloadOriginalPolicy {
-                current: self.current,
-                holding_id: self.holding_id.clone(),
-                company_id: self.company_id.clone(),
-                source: source.clone(),
-            };
-            let mut ids = crate::legal_owner_bridge::LegalWorkerIdentifiers;
-            let read = PgCanonicalOriginalReader::new(
-                self.holding_id.clone(),
-                self.company_id.clone(),
-                self.ports.connection_mut(),
-                &mut policy,
-                store.as_ref(),
-                self.clock.as_ref(),
-                &mut ids,
-            )
-            .read(&actor, &query)
-            .await
-            .map_err(|error| match error {
-                PgTransactionError::Business(error) => error,
-                PgTransactionError::Persistence(_) => BusinessError::new(
-                    FailureKind::Unavailable,
-                    "LEGAL_SUBMISSION_UNAVAILABLE",
-                    "The original submission is unavailable.",
-                ),
-            })?;
-            Ok(read.bytes)
-        })
-    }
-}
-
-/// Fail-closed stored-text provider until composition binds a generator.
-struct LegalDownloadProviderUnavailable;
-
-impl LegalDownloadProviderPort for LegalDownloadProviderUnavailable {
-    fn docx<'a>(&'a self, _body: &'a str) -> LegalDownloadBytesFuture<'a> {
-        Box::pin(async move {
-            Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "LEGAL_DOCUMENT_PROVIDER_UNAVAILABLE",
-                "Document format conversion is unavailable.",
-            ))
-        })
-    }
-
-    fn pdf<'a>(&'a self, _body: &'a str) -> LegalDownloadBytesFuture<'a> {
-        Box::pin(async move {
-            Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "LEGAL_DOCUMENT_PROVIDER_UNAVAILABLE",
-                "Document format conversion is unavailable.",
-            ))
-        })
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> LegalService<C> {
-    /// Release writes authorize inside the owner unit (SelectedAssignment),
-    /// mirroring the PDA business-readiness backend; the Legal application
-    /// and platform use case then require the exact reviewer permission.
-    fn access_release() -> WorkAuthorizationRequest {
-        WorkAuthorizationRequest {
-            permission: WorkPermissionRequirement::SelectedAssignment,
-            module: Some("legal".into()),
-            destination: "legal/release-acceptance".into(),
-            api: true,
-        }
-    }
-
-    pub async fn release_command<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        command: LegalReleaseServiceCommand,
-    ) -> Result<Value, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let clock = self.clock.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.mutation_input(input),
-                Self::access_release(),
-                LegalSources { records: false },
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let clock = clock.clone();
-                    let command = command.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        let selected = current.selection();
-                        let workspace = selected.workspace();
-                        let actor = LegalAuxiliaryActor {
-                            user_id: current.user_id().clone(),
-                            assignment_id: selected.assignment().id.clone(),
-                            holding_id: current.holding_id().clone(),
-                            company_id: workspace.company_id.clone(),
-                            branch_id: workspace.branch_id.clone(),
-                            department_id: workspace.department_id.clone(),
-                            role: selected.assignment().role.clone(),
-                            permissions: current.command_iam_metadata().permissions.clone(),
-                        };
-                        let mut ports = LegalReleasePgConnection { connection };
-                        match command.kind {
-                            LegalReleaseCommandKind::Submit => {
-                                let new_release_id =
-                                    format!("release-{}", uuid::Uuid::new_v4());
-                                submit_legal_release(
-                                    &mut ports,
-                                    &actor,
-                                    &command.raw,
-                                    &command.key,
-                                    &new_release_id,
-                                    clock.as_ref(),
-                                )
-                                .await
-                            }
-                            LegalReleaseCommandKind::Review => {
-                                let release_id = command.id.as_deref().ok_or_else(|| {
-                                    Error::Business(
-                                        erpx_platform_administration_server::public::native_release_acceptance_write::input_invalid(),
-                                    )
-                                })?;
-                                review_legal_release(
-                                    &mut ports,
-                                    &actor,
-                                    release_id,
-                                    &command.raw,
-                                    &command.key,
-                                    clock.as_ref(),
-                                )
-                                .await
-                            }
-                            LegalReleaseCommandKind::Revoke => {
-                                let release_id = command.id.as_deref().ok_or_else(|| {
-                                    Error::Business(
-                                        erpx_platform_administration_server::public::native_release_acceptance_write::input_invalid(),
-                                    )
-                                })?;
-                                revoke_legal_release(
-                                    &mut ports,
-                                    &actor,
-                                    release_id,
-                                    &command.raw,
-                                    &command.key,
-                                    clock.as_ref(),
-                                )
-                                .await
-                            }
-                        }
-                    })
-                },
-            )
-            .await
-    }
-
-    pub async fn submission_download<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        id: String,
-    ) -> Result<LegalSubmissionDownload, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let slug = self.configuration.holding_slug.clone();
-        let clock = self.clock.clone();
-        let store = self.store.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.input(input),
-                Self::access(),
-                LegalSources { records: false },
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let slug = slug.clone();
-                    let clock = clock.clone();
-                    let store = store.clone();
-                    let id = id.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("legal.export")?;
-                        let actor = legal_actor(current, &slug)?;
-                        let mut ports = LegalSubmissionDownloadPgConnection {
-                            ports: PgLegalSubmissionDownload::new(connection),
-                            current,
-                            holding_id: holding.clone(),
-                            company_id: company.clone(),
-                            store,
-                            clock: clock.clone(),
-                        };
-                        download_legal_submission(&mut ports, &actor, &id, clock.as_ref()).await
-                    })
-                },
-            )
-            .await
-    }
-
-    pub async fn document_download<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        id: String,
-        format: Option<String>,
-    ) -> Result<LegalDownload, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let slug = self.configuration.holding_slug.clone();
-        let clock = self.clock.clone();
-        let store = self.store.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.input(input),
-                Self::access(),
-                LegalSources { records: false },
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let slug = slug.clone();
-                    let clock = clock.clone();
-                    let store = store.clone();
-                    let id = id.clone();
-                    let format = format.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("legal.export")?;
-                        let actor = legal_actor(current, &slug)?;
-                        let mut ports = LegalDownloadPgConnection {
-                            ports: PgLegalDownload::new(connection),
-                            current,
-                            holding_id: holding.clone(),
-                            company_id: company.clone(),
-                            store,
-                            clock: clock.clone(),
-                        };
-                        download_legal_document(
-                            &mut ports,
-                            &LegalDownloadProviderUnavailable,
-                            &actor,
-                            &id,
-                            format.as_deref(),
-                            clock.as_ref(),
-                        )
-                        .await
-                    })
-                },
-            )
-            .await
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> LegalBackend<C> {
-    fn context_mutation(
-        &self,
-        headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
-        let inbound = parse_inbound_account_request(&self.policy, headers)?;
-        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
-            return Err(not_found());
-        }
-        let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: true,
-            },
-        ))
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> LegalReleaseHttpBackend for LegalBackend<C> {
-    fn execute<'a>(&'a self, request: LegalReleaseHttpRequest<'a>) -> LegalReleaseHttpFuture<'a> {
-        Box::pin(async move {
-            let (proof, selection) = self.context_mutation(request.headers)?;
-            self.service
-                .release_command(
-                    request.host,
-                    proof,
-                    move || Ok(selection),
-                    LegalReleaseServiceCommand {
-                        kind: request.kind,
-                        id: request.id.map(str::to_owned),
-                        raw: request.raw.clone(),
-                        key: request.key.clone(),
-                    },
-                )
-                .await
-                .map_err(business)
-        })
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> LegalSubmissionDownloadHttpBackend for LegalBackend<C> {
-    fn download<'a>(
-        &'a self,
-        request: LegalSubmissionDownloadHttpRequest<'a>,
-    ) -> LegalSubmissionDownloadHttpFuture<'a> {
-        Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
-            self.service
-                .submission_download(
-                    request.host,
-                    proof,
-                    move || Ok(selection),
-                    request.id.to_owned(),
-                )
-                .await
-                .map_err(business)
-        })
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> LegalDocumentDownloadHttpBackend for LegalBackend<C> {
-    fn download<'a>(
-        &'a self,
-        request: LegalDocumentDownloadHttpRequest<'a>,
-    ) -> LegalDocumentDownloadHttpFuture<'a> {
-        Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
-            self.service
-                .document_download(
-                    request.host,
-                    proof,
-                    move || Ok(selection),
-                    request.id.to_owned(),
-                    request.format.clone(),
                 )
                 .await
                 .map_err(business)

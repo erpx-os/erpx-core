@@ -53,7 +53,10 @@ impl<'c> PgLegalReferences<'c> {
         connection: &'c mut PgConnection,
         targets: Option<Arc<dyn LegalReferenceTargetReader>>,
     ) -> Self {
-        Self { connection, targets }
+        Self {
+            connection,
+            targets,
+        }
     }
 
     pub fn connection(&mut self) -> &mut PgConnection {
@@ -241,10 +244,7 @@ impl LegalReferencePorts for PgLegalReferences<'_> {
         })
     }
 
-    fn reference_limit_guard<'a>(
-        &'a mut self,
-        item_id: &'a str,
-    ) -> ReferencesFuture<'a, ()> {
+    fn reference_limit_guard<'a>(&'a mut self, item_id: &'a str) -> ReferencesFuture<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
             // Frozen `legal_guard_reference_limit` condition.

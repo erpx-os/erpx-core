@@ -3313,10 +3313,6 @@
     },
     {
       "method": "GET",
-      "path": "legal/submissions/{id}"
-    },
-    {
-      "method": "GET",
       "path": "legal/rule-impact/{id}"
     },
     {
@@ -3360,18 +3356,6 @@
       "path": "people/templates"
     },
     {
-      "method": "POST",
-      "path": "people/templates/adopt"
-    },
-    {
-      "method": "POST",
-      "path": "people/templates/preview"
-    },
-    {
-      "method": "POST",
-      "path": "people/templates/publish"
-    },
-    {
       "method": "GET",
       "path": "people/access/tree"
     },
@@ -3394,6 +3378,130 @@
     {
       "method": "GET",
       "path": "iam/user-management"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-adjustments/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-bills/{id}/corrections"
+    },
+    {
+      "method": "POST",
+      "path": "finance/billing-corrections/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/billing-corrections/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-bills/{id}/revisions"
+    },
+    {
+      "method": "POST",
+      "path": "legal"
+    },
+    {
+      "method": "GET",
+      "path": "legal"
+    },
+    {
+      "method": "GET",
+      "path": "legal/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/upload/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/items/{id}/executed-copies"
+    },
+    {
+      "method": "POST",
+      "path": "legal/feature/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/governance/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/law-corpus/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/references/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/signing/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/ai/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/sources/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/records-write/commands"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/executed-copies/{item_id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/trust-materials/approved"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/trust-materials/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/citation-chunk/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/native-lane-26/text-approved/{review}/{document}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/submissions/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "pos/images/upload"
+    },
+    {
+      "method": "GET",
+      "path": "pos/images/{image_id}"
     }
   ],
   "platform": [

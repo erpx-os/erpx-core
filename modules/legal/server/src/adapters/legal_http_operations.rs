@@ -27,16 +27,8 @@ pub const OPERATIONS_BODY_LIMIT: usize = 500_000;
 
 /// The retained POST action families this router does not serve. Kept next to
 /// the router so a mount cannot accidentally select an unported action.
-pub const UNPORTED_OPERATIONS: [&str; 8] = [
-    "ai.apply",
-    "ai.generate",
-    "signing.*",
-    "source.attach",
-    "reference.add",
-    "law.*",
-    "feature.*",
-    "knowledge.document.*",
-];
+pub const UNPORTED_OPERATIONS: [&str; 4] =
+    ["signing.*", "law.*", "feature.*", "knowledge.document.*"];
 
 pub struct LegalOperationsHttpSessionRequest<'a> {
     pub host: &'a str,
@@ -464,10 +456,13 @@ mod tests {
         let unknown = parse_request(origin, &good, &body("ai.apply")).unwrap_err();
         assert_eq!(unknown.code, "NOT_FOUND");
         assert_eq!(unknown.kind, FailureKind::NotFound);
-        assert!(UNPORTED_OPERATIONS.contains(&"ai.apply"));
+        assert!(!UNPORTED_OPERATIONS.contains(&"ai.apply"));
+        assert!(!UNPORTED_OPERATIONS.contains(&"ai.generate"));
         assert!(!UNPORTED_OPERATIONS.contains(&"view.save"));
         assert!(!UNPORTED_OPERATIONS.contains(&"import.preview"));
         assert!(!UNPORTED_OPERATIONS.contains(&"import.commit"));
-        assert_eq!(UNPORTED_OPERATIONS.len(), 8);
+        assert!(!UNPORTED_OPERATIONS.contains(&"reference.add"));
+        assert!(!UNPORTED_OPERATIONS.contains(&"source.attach"));
+        assert_eq!(UNPORTED_OPERATIONS.len(), 4);
     }
 }

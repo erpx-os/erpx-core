@@ -7,7 +7,8 @@
 //! hand to `execute_references`. The router never opens a transaction and
 //! never calls `execute_references` itself.
 use crate::domain::{
-    auxiliary::LegalAuxiliaryActor, legal_records::sha256_hex,
+    auxiliary::LegalAuxiliaryActor,
+    legal_records::sha256_hex,
     legal_references::{LegalReferenceInput, parse_reference_input},
 };
 use erpx_platform_runtime_server::public::http_support::{

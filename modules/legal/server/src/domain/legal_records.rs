@@ -216,6 +216,21 @@ pub struct LegalExport {
     pub requires_provider: bool,
 }
 
+/// External-submission download facts (`legal_rd_document_submission`):
+/// the uploaded file's object key and integrity facts behind one share.
+/// Bytes stay in the composition byte store; this row never carries them.
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+pub struct LegalSubmissionDownload {
+    pub id: String,
+    pub item_id: String,
+    pub object_key: String,
+    pub checksum: String,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: i64,
+    pub attachment_link_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct LegalEvent {
     pub id: String,
@@ -2085,6 +2100,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 pub(crate) fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
+}
+
+/// Fail-closed outcome for a records runtime with no submission port.
+pub(crate) fn provider_unavailable_submission() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "LEGAL_UNAVAILABLE",
+        "External-submission downloads are unavailable in this runtime.",
+    )
 }
 
 pub(crate) fn not_found() -> BusinessError {

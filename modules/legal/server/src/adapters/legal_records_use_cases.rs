@@ -46,6 +46,29 @@ pub trait LegalRecordsPorts {
         request_hash: &'a str,
         plan: &'a LegalCommandPlan,
     ) -> LegalRecordsFuture<'a, Value>;
+    /// External-submission download facts behind one share, under the same
+    /// Company/branch/department/membership visibility as `export`. The
+    /// default fails closed; `PgLegalRecords` overrides it.
+    fn submission<'a>(
+        &'a mut self,
+        _actor: &'a LegalRecordsActor,
+        _id: &'a str,
+    ) -> LegalRecordsFuture<'a, LegalSubmissionDownload> {
+        Box::pin(async move {
+            Err(crate::domain::legal_records::provider_unavailable_submission().into())
+        })
+    }
+    /// The `external-submission.download` audit row, written only after the
+    /// verified bytes were read. The default fails closed.
+    fn record_submission_read<'a>(
+        &'a mut self,
+        _actor: &'a LegalRecordsActor,
+        _facts: &'a LegalSubmissionDownload,
+    ) -> LegalRecordsFuture<'a, ()> {
+        Box::pin(async move {
+            Err(crate::domain::legal_records::provider_unavailable_submission().into())
+        })
+    }
 }
 
 pub async fn legal_register<P: LegalRecordsPorts>(

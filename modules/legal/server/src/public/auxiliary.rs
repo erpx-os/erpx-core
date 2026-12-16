@@ -3,8 +3,8 @@
 //! Composition mounts these owner ports in the exact registered Holding target
 //! and supplies the current Account session plus one serializable Holding unit.
 //! The retained TypeScript GET surface is replaced only for the reads exported
-//! here; `UNPORTED_READS` is now empty for JSON reads — only the binary
-//! submission/document downloads stay with their existing owners.
+//! here; `UNPORTED_READS` is empty for JSON reads — the binary
+//! submission/document downloads live in `public::legal_downloads`.
 pub use crate::adapters::citation_source::{
     CurrentLegalCitationSource, LegalCitationDocument, RetainedLegalCitationAudit,
     inspect_legal_citation_source, lock_legal_citation_sources,
@@ -23,12 +23,16 @@ pub use crate::adapters::legal_http_retention::{
 pub use crate::adapters::postgres_auxiliary_reads::{
     PgLegalAuxiliaryReads, legal_auxiliary_business_error, require_auxiliary_transaction,
 };
+pub use crate::adapters::postgres_purchase_controls::{
+    LEGAL_PURCHASE_CAPABILITIES, PgLegalPurchaseControls,
+};
 pub use crate::adapters::postgres_retention::{
     PgLegalRetention, execute_retention, legal_retention, legal_retention_business_error,
 };
 pub use crate::application::auxiliary::{
     LegalAuxiliaryError, LegalAuxiliaryFuture, LegalAuxiliaryReadPorts, LegalPurchaseControlsPort,
-    parse_auxiliary_path, read_auxiliary, validate_citation_ingress,
+    parse_auxiliary_path, public_register_value, read_auxiliary, validate_citation_ingress,
+    with_purchases,
 };
 pub use crate::application::retention::{
     LegalRetentionPorts, RetentionCommand, RetentionDestructionRow, RetentionError,

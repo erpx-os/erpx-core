@@ -70,7 +70,7 @@ async fn require_transaction(connection: &mut PgConnection) -> Result<(), Operat
 /// slug is supplied by composition at the pool entry; `actor_json` is
 /// rebuilt minimally and is read by `PgLegalRecords` only on the
 /// `document.inspect` job path, which these actions never use.
-fn records_actor(actor: &LegalAuxiliaryActor, holding_slug: &str) -> LegalRecordsActor {
+pub(crate) fn records_actor(actor: &LegalAuxiliaryActor, holding_slug: &str) -> LegalRecordsActor {
     LegalRecordsActor {
         holding_id: actor.holding_id.clone(),
         holding_slug: holding_slug.to_owned(),
@@ -144,7 +144,7 @@ impl<'c> PgLegalOperationsWrite<'c> {
         )
     }
 
-    fn subtype_table(kind: &str) -> Option<&'static str> {
+    pub(crate) fn subtype_table(kind: &str) -> Option<&'static str> {
         Some(match kind {
             "request" => "legal_requests",
             "matter" => "legal_matters",

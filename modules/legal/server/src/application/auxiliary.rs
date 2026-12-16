@@ -9,6 +9,7 @@ use crate::domain::auxiliary::{
     LegalPeopleQuery, authorize_ai_history, authorize_read, bangkok_date, parse_as_of,
     parse_feature_query, parse_identifier, parse_people_query, register_table,
 };
+use crate::domain::legal_records::{LegalRegister, LegalRegisterQuery};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::FailureKind;
 use erpx_platform_shared_server::public::{BusinessError, Clock};
@@ -137,6 +138,32 @@ pub trait LegalAuxiliaryReadPorts {
         actor: &'a LegalAuxiliaryActor,
         item_id: &'a str,
     ) -> LegalAuxiliaryFuture<'a, Value>;
+    /// Public register shell over the records register. The default fails
+    /// closed; `PgLegalAuxiliaryReads` overrides it.
+    fn register<'a>(
+        &'a mut self,
+        _: &'a LegalAuxiliaryActor,
+        _: &'a LegalRegisterQuery,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move { Err(public_read_unavailable().into()) })
+    }
+    /// Public detail merge over the records detail. The default fails
+    /// closed; `PgLegalAuxiliaryReads` overrides it.
+    fn detail<'a>(
+        &'a mut self,
+        _: &'a LegalAuxiliaryActor,
+        _: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move { Err(public_read_unavailable().into()) })
+    }
+}
+
+fn public_read_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "LEGAL_UNAVAILABLE",
+        "Public Legal register reads are unavailable in this runtime.",
+    )
 }
 
 /// Commercial purchase-controls derivation for the public register/detail
@@ -151,6 +178,49 @@ pub trait LegalPurchaseControlsPort: Send + Sync {
         connection: &'a mut sqlx::PgConnection,
         actor: &'a LegalAuxiliaryActor,
     ) -> LegalAuxiliaryFuture<'a, Value>;
+}
+
+/// The retained `legalRecordData` shell merged with the private register:
+/// `{...shell, items, total, page, counts, enabled, purchases?}`. `people`
+/// is the auxiliary people-picker array (self already renamed owner-side).
+pub fn public_register_value(
+    actor: &LegalAuxiliaryActor,
+    register: &LegalRegister,
+    people: Value,
+    purchases: Option<Value>,
+) -> Value {
+    let data = serde_json::json!({
+        "enabled": register.enabled,
+        "permissions": actor
+            .permissions
+            .iter()
+            .filter(|permission| permission.starts_with("legal."))
+            .cloned()
+            .collect::<Vec<_>>(),
+        "userId": actor.user_id.as_str(),
+        "workContext": {
+            "companyId": actor.company_id.as_str(),
+            "branchId": actor.branch_id.as_ref().map(|value| value.as_str()),
+            "departmentId": actor.department_id.as_ref().map(|value| value.as_str()),
+            "assignmentId": actor.assignment_id.as_str(),
+            "userId": actor.user_id.as_str(),
+        },
+        "people": people,
+        "items": serde_json::to_value(&register.records).unwrap_or(Value::Null),
+        "total": register.total,
+        "page": register.page,
+        "counts": serde_json::to_value(&register.counts).unwrap_or(Value::Null),
+    });
+    with_purchases(data, purchases)
+}
+
+/// Merge `purchases` into a public detail object when present (disabled
+/// enforcement omits the key, exactly like the TS `undefined` spread).
+pub fn with_purchases(mut value: Value, purchases: Option<Value>) -> Value {
+    if let (Some(purchases), Some(object)) = (purchases, value.as_object_mut()) {
+        object.insert("purchases".to_owned(), purchases);
+    }
+    value
 }
 
 /// The single read entry point used by the HTTP adapter and composition.
@@ -289,6 +359,42 @@ pub async fn read_auxiliary<P: LegalAuxiliaryReadPorts>(
             let item_id = parse_identifier(&item_id)?;
             ports.executed_copies(actor, &item_id).await
         }
+        LegalAuxiliaryRead::Register {
+            kind,
+            search,
+            state,
+            page,
+            mine,
+        } => {
+            let page = match page.as_deref() {
+                None => 1,
+                Some(raw) => raw.parse().map_err(|_| {
+                    BusinessError::new(
+                        FailureKind::InvalidInput,
+                        "LEGAL_REQUEST_INVALID",
+                        "Choose a current Legal page.",
+                    )
+                })?,
+            };
+            let mine = match mine.as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => {
+                    return Err(BusinessError::new(
+                        FailureKind::InvalidInput,
+                        "LEGAL_REQUEST_INVALID",
+                        "Choose a current Legal scope.",
+                    )
+                    .into());
+                }
+            };
+            let query = LegalRegisterQuery::parse(kind.as_deref(), &search, &state, page, mine)?;
+            ports.register(actor, &query).await
+        }
+        LegalAuxiliaryRead::Detail { item_id } => {
+            let item_id = parse_identifier(&item_id)?;
+            ports.detail(actor, &item_id).await
+        }
     }
 }
 
@@ -360,6 +466,13 @@ pub fn parse_auxiliary_path(
             .map(|(_, value)| value.clone())
     };
     Some(match path {
+        [] => LegalAuxiliaryRead::Register {
+            kind: get("kind"),
+            search: get("search").unwrap_or_default(),
+            state: get("state").unwrap_or_default(),
+            page: get("page"),
+            mine: get("mine"),
+        },
         [one] if one == "workspace" => LegalAuxiliaryRead::Workspace,
         [one] if one == "reports" => LegalAuxiliaryRead::Reports,
         [one] if one == "trust" => LegalAuxiliaryRead::Trust,
@@ -435,6 +548,12 @@ pub fn parse_auxiliary_path(
                 item_id: id.clone(),
             }
         }
+        // Single-segment detail fallback, after every named read above:
+        // the retained route served any other one-segment path as the
+        // public detail read. Two-segment binary paths stay unclaimed here.
+        [one] => LegalAuxiliaryRead::Detail {
+            item_id: one.clone(),
+        },
         _ => return None,
     })
 }
@@ -669,6 +788,28 @@ mod tests {
             self.calls.push("executed_copies");
             self.seen.push(item_id.to_owned());
             Box::pin(async { Ok(serde_json::json!([])) })
+        }
+        fn register<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            query: &'a LegalRegisterQuery,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("register");
+            self.seen.push(format!(
+                "{}|{}",
+                query.kind.as_deref().unwrap_or(""),
+                query.page
+            ));
+            Box::pin(async move { Ok(serde_json::json!({"items": []})) })
+        }
+        fn detail<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            item_id: &'a str,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("detail");
+            self.seen.push(item_id.to_owned());
+            Box::pin(async move { Ok(serde_json::json!({"item": {"id": item_id}})) })
         }
     }
 
@@ -911,6 +1052,103 @@ mod tests {
         assert_eq!(
             parse_auxiliary_path(&["laws".into(), "extra".into()], &query),
             None
+        );
+        // Empty path is the public register; an unnamed single segment is
+        // the public detail fallback (named reads above still win).
+        assert!(matches!(
+            parse_auxiliary_path(&[], &query),
+            Some(LegalAuxiliaryRead::Register { .. })
+        ));
+        assert_eq!(
+            parse_auxiliary_path(&["item-one".into()], &[]),
+            Some(LegalAuxiliaryRead::Detail {
+                item_id: "item-one".to_owned()
+            })
+        );
+        assert_eq!(parse_auxiliary_path(&["citations".into()], &[]), None);
+    }
+
+    #[tokio::test]
+    async fn public_register_and_detail_dispatch_through_validated_ports() {
+        let mut ports = ports();
+        let granted = actor(&["legal.read"]);
+        let register = LegalAuxiliaryRead::Register {
+            kind: Some("contract".into()),
+            search: String::new(),
+            state: String::new(),
+            page: Some("2".into()),
+            mine: Some("true".into()),
+        };
+        assert!(
+            read_auxiliary(&mut ports, &granted, register, &Fixed(0))
+                .await
+                .is_ok()
+        );
+        assert_eq!(ports.calls, vec!["register"]);
+        assert_eq!(ports.seen, vec!["contract|2"]);
+
+        let detail = LegalAuxiliaryRead::Detail {
+            item_id: "item-one".into(),
+        };
+        assert!(
+            read_auxiliary(&mut ports, &granted, detail, &Fixed(0))
+                .await
+                .is_ok()
+        );
+        assert_eq!(ports.calls, vec!["register", "detail"]);
+
+        // Bad register bounds stop before the port.
+        let bad_page = LegalAuxiliaryRead::Register {
+            kind: None,
+            search: String::new(),
+            state: String::new(),
+            page: Some("zero".into()),
+            mine: None,
+        };
+        assert!(
+            read_auxiliary(&mut ports, &granted, bad_page, &Fixed(0))
+                .await
+                .is_err()
+        );
+        assert_eq!(ports.calls, vec!["register", "detail"]);
+    }
+
+    #[test]
+    fn public_register_value_merges_the_retained_shell() {
+        let granted = actor(&["legal.read", "organization.manage", "legal.export"]);
+        let register = LegalRegister {
+            records: Vec::new(),
+            total: 3,
+            page: 2,
+            counts: Vec::new(),
+            enabled: true,
+            can_edit: true,
+            can_hold: false,
+            can_release_hold: false,
+            can_share: false,
+        };
+        let people = serde_json::json!([{"id": "user-one", "name": "Self"}]);
+        let value = public_register_value(&granted, &register, people, None);
+        assert_eq!(value["enabled"], serde_json::json!(true));
+        assert_eq!(
+            value["permissions"],
+            serde_json::json!(["legal.read", "legal.export"])
+        );
+        assert_eq!(value["userId"], serde_json::json!("user-one"));
+        assert_eq!(
+            value["workContext"]["companyId"],
+            serde_json::json!("company-one")
+        );
+        assert_eq!(value["total"], serde_json::json!(3));
+        assert_eq!(value["page"], serde_json::json!(2));
+        assert!(value.get("purchases").is_none());
+        let with = with_purchases(
+            value,
+            Some(serde_json::json!({"legal.matters": {"history": true}})),
+        );
+        assert_eq!(
+            with["purchases"]["legal.matters"]["history"],
+            serde_json::json!(true)
         );
     }
 

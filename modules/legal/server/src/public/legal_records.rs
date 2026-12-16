@@ -1,9 +1,8 @@
 //! Native Legal record reads, document/contract lifecycle, holds and archive.
 pub use crate::adapters::legal_http::{
-    LegalCommandReply, LegalDetailReply, LegalExportReply, LegalHttpBackend,
-    LegalHttpCommandRequest, LegalHttpFuture, LegalHttpRead, LegalHttpReadReply,
-    LegalHttpReadRequest, LegalHttpService, LegalHttpTarget, LegalRegisterReply,
-    LegalRenderedContext, legal_router,
+    LegalCommandReply, LegalDetailReply, LegalHttpBackend, LegalHttpCommandRequest,
+    LegalHttpFuture, LegalHttpRead, LegalHttpReadReply, LegalHttpReadRequest, LegalHttpService,
+    LegalHttpTarget, LegalRegisterReply, LegalRenderedContext, legal_router,
 };
 pub use crate::adapters::legal_records_use_cases::{
     LegalRecordsError, LegalRecordsFuture, LegalRecordsPorts, legal_command, legal_detail,
@@ -20,8 +19,8 @@ pub use crate::domain::legal_records::{
     LegalCommandResult, LegalCommandSource, LegalCommentView, LegalDetail, LegalDocumentVersion,
     LegalEnvelopeView, LegalEvent, LegalExport, LegalHoldSource, LegalHoldView, LegalLinkView,
     LegalMember, LegalRecord, LegalRecordsActor, LegalRegister, LegalRegisterQuery, LegalShareView,
-    LegalSignerView, LegalStateCount, LegalSubmissionView, REASON_MAX, REASON_MIN,
-    REGISTER_MAX_PAGE, REGISTER_PAGE_SIZE, allowed_transitions, authorize_detail,
+    LegalSignerView, LegalStateCount, LegalSubmissionDownload, LegalSubmissionView, REASON_MAX,
+    REASON_MIN, REGISTER_MAX_PAGE, REGISTER_PAGE_SIZE, allowed_transitions, authorize_detail,
     authorize_register, derived_id, parse_command, parse_detail_id, parse_envelope, plan_command,
     sha256_hex,
 };

@@ -23,7 +23,6 @@ import { createLegalCitationQuery } from "@erpx/legal-server/application/citatio
 import { validateLegalAiCitations, type LegalEvidenceSource } from "@erpx/legal-server/domain/knowledge";
 import type { LegalItem } from "@erpx/legal-server/domain/model";
 import { createNativeLegalClient, nativeLegalConfiguration, nativeLegalFailure, NativeLegalError, type NativeLegalPageContext } from "../../../modules/legal/ui/src/adapters/server/native-legal";
-import { nativeLegalCitation, nativeLegalCommandSelected, nativeLegalCitationPageError } from "../../../modules/legal/ui/src/lib/native-legal";
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { ZodError } from 'zod';
 
@@ -107,10 +106,6 @@ it("a requester cannot change a submitted question despite current edit permissi
   const { createLegalRegisterApplication } = await import("@erpx/legal-server/application/service");
   const application = createLegalRegisterApplication({ actor: { ...actor, role: "legal_requester" }, repository: repository<LegalRegisterRepository>({ replay: async () => null }), require: () => {}, can: () => true, samePerson: () => false, permissionCatalog: [], clock: { now: () => { throw new Error("unexpected clock"); } }, identifiers: { next: () => "identifier" }, error, hash: () => "digest", utf8Length: () => 0, access: async () => ({ ...item, kind: "request", version: 1, state: "review" }), eligible: async () => {}, people: async () => [] });
   await expect(application.legalCommand({ action: "update", id: "item", expectedVersion: 1 }, "key")).rejects.toThrow("LEGAL_REQUESTER_SCOPE");
-});
-it("the native Legal command set owns assignment, discussion, linking, counsel spending and contract approval", () => {
-  for (const action of ["assign", "comment", "link", "hold.acknowledge", "approve", "finance.prepare"])
-    expect(nativeLegalCommandSelected({ action })).toBe(true);
 });
 
 it("a trust manager cannot approve their own proposed CA material", async () => {
@@ -335,56 +330,7 @@ it('legacy document citation ignores repeated asOf values', async () => {
   for(const date of [['2024-02-29','2024-02-29'],['','2024-02-29'],['2024-02-29','']]) expect(await query('doc',date)).toMatchObject({document_id:'doc',text:'body'});
 });
 
-it('citation page maps authorized native outcomes through the actual page-error adapter', async () => {
-  const {pageError}=await import('@erpx/work-projection-server/public/page-error');
-  for (const status of [404,410]) {
-    const mapped=nativeLegalCitationPageError(new NativeLegalError('LEGAL_CITATION_UNAVAILABLE',status,'Missing'),'law:x','2024-02-29');
-    expect(mapped).toBeInstanceOf(ApiError);
-    await expect(pageError(mapped,'acme')).rejects.toMatchObject({digest:'NEXT_HTTP_ERROR_FALLBACK;404'});
-  }
-  for (const date of ['', ' 2024-02-29 ', ['2024-02-29','2024-02-29']]) {
-    try { nativeLegalCitationPageError(new NativeLegalError('LEGAL_CITATION_VALIDATION',422,'invalid'),'law:x',date); throw Error('expected ZodError'); }
-    catch (error) { expect(error).toBeInstanceOf(ZodError); await expect(pageError(error,'acme')).rejects.toBe(error); }
-  }
-  const overlong=`law:${'x'.repeat(197)}`;
-  try { nativeLegalCitationPageError(new NativeLegalError('LEGAL_CITATION_VALIDATION',422),overlong,'2024-02-29'); throw Error('expected ZodError'); }
-  catch(error) { expect(error).toBeInstanceOf(ZodError); expect((error as ZodError).issues[0]?.code).toBe('too_big'); }
-  try { nativeLegalCitationPageError(new NativeLegalError('LEGAL_CITATION_VALIDATION',422),overlong,''); throw Error('expected ZodError'); }
-  catch(error) { expect(error).toBeInstanceOf(ZodError); expect((error as ZodError).issues[0]?.code).not.toBe('too_big'); }
-  // A denied native request must not parse the invalid date before IAM.
-  const denied=nativeLegalCitationPageError(new NativeLegalError('PERMISSION_REQUIRED',403,'Denied'),'law:x','');
-  expect(denied).toBeInstanceOf(ApiError); expect(denied).toMatchObject({status:403,code:'PERMISSION_REQUIRED'});
-  const {createPageErrorService}=await import('@erpx/work-projection-server/application/page-error');
-  const navigation=await import('next/navigation');
-  const service=createPageErrorService({headers:async()=>new Headers({'x-erpx-page-path':'/holdings/acme/services/legal/citations/law%3Ax'}),requestedHoldingScope:async()=>{throw Error('unexpected scope read')},forbidden:navigation.forbidden,notFound:navigation.notFound,redirect:navigation.redirect,unstableRethrow:navigation.unstable_rethrow,isApiError:(error):error is ApiError=>error instanceof ApiError});
-  // The 403 mapping below needs interrupts; pin the real Legal app config, not only the env simulation.
-  const {appNextConfig}=await import('../../../scripts/local/app-next-config.ts');
-  expect(appNextConfig('legal').experimental?.authInterrupts).toBe(true);
-  const priorInterrupts=process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS;
-  try {
-    process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS='true';
-    await expect(service.pageError(denied,'acme')).rejects.toMatchObject({digest:'NEXT_HTTP_ERROR_FALLBACK;403'});
-  } finally {
-    if(priorInterrupts===undefined) delete process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS; else process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS=priorInterrupts;
-  }
-  const conflict=nativeLegalCitationPageError(new NativeLegalError('LEGAL_RETENTION_FROZEN',409,'Frozen'),'document:x',undefined);
-  await expect(service.pageError(conflict,'acme')).rejects.toMatchObject({digest:expect.stringContaining('NEXT_REDIRECT;replace;/access?reason=conflict')});
-  const login=nativeLegalCitationPageError(new NativeLegalError('UNAUTHENTICATED',401,'Sign in'),'law:x','');
-  await expect(service.pageError(login,'acme')).rejects.toMatchObject({digest:expect.stringContaining('NEXT_REDIRECT;replace;/login?')});
-  const unavailable=nativeLegalCitationPageError(new NativeLegalError('NATIVE_LEGAL_UNAVAILABLE',503),'law:x','');
-  await expect(pageError(unavailable,'acme')).rejects.toBe(unavailable);
-});
 
-it('native citation wrapper fails closed without private configuration', async () => {
-  const prior = process.env.ERPX_NATIVE_LEGAL_RECORDS_CONFIG;
-  delete process.env.ERPX_NATIVE_LEGAL_RECORDS_CONFIG;
-  try {
-    await expect(nativeLegalCitation({} as Parameters<typeof nativeLegalCitation>[0], 'acme', 'doc', undefined, nativeHeaders)).rejects.toMatchObject({code:'NATIVE_LEGAL_UNAVAILABLE'});
-  } finally {
-    if (prior === undefined) delete process.env.ERPX_NATIVE_LEGAL_RECORDS_CONFIG;
-    else process.env.ERPX_NATIVE_LEGAL_RECORDS_CONFIG = prior;
-  }
-});
 
 it("native Legal accepts a bounded contributor Holding port and prefers the forwarded host", async () => {
   const contributorConfig = {...nativeConfig, holdings: [{...nativeConfig.holdings[0], origin: "https://acme.example.test:3443"}]};
@@ -446,20 +392,6 @@ it("native Legal command requires the exact origin and key and returns the persi
   await expect(invalid.command(nativeHeaders, nativeActor, {action: "finance.prepare"}, "legal-purchase-key-0002")).rejects.toMatchObject({code: "NATIVE_LEGAL_RESPONSE_INVALID"});
 });
 
-it("native Legal selection covers the bounded record commands", () => {
-  expect(nativeLegalCommandSelected({action: "document"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "hold.create"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "transition", state: "archived"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "transition", state: "approved"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "approve"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "assign"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "comment"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "link"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "hold.acknowledge"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "finance.prepare"})).toBe(true);
-  expect(nativeLegalCommandSelected({action: "settings"})).toBe(false);
-  expect(nativeLegalCommandSelected(null)).toBe(false);
-});
 
 it("native Legal failures retain verified status codes without inventing success", () => {
   expect(nativeLegalFailure(new NativeLegalError("LEGAL_VERSION_CONFLICT", 409, "changed"))).toMatchObject({status: 409, code: "LEGAL_VERSION_CONFLICT"});

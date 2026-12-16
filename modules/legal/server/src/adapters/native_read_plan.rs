@@ -3756,7 +3756,9 @@ mod tests {
             .join(",");
         let planned = plan_legal_read(
             LEGAL_RD_WORK_ROWS_N_ENF,
-            &values(json!(["user", long_ids, "c", "b", "b", "d", "d", "user", "TRUE"])),
+            &values(json!([
+                "user", long_ids, "c", "b", "b", "d", "d", "user", "TRUE"
+            ])),
         )
         .unwrap();
         assert_eq!(
@@ -3776,7 +3778,17 @@ mod tests {
             json!(["user", "", "c", "b", "b", "d", "d", "user", "TRUE"]),
             json!(["user", "a,,b", "c", "b", "b", "d", "d", "user", "TRUE"]),
             json!(["user", "a,", "c", "b", "b", "d", "d", "user", "TRUE"]),
-            json!(["user", "x".repeat(201), "c", "b", "b", "d", "d", "user", "TRUE"]),
+            json!([
+                "user",
+                "x".repeat(201),
+                "c",
+                "b",
+                "b",
+                "d",
+                "d",
+                "user",
+                "TRUE"
+            ]),
             json!(["user", 7, "c", "b", "b", "d", "d", "user", "TRUE"]),
             json!(["user", "a,b"]),
             json!(["user", "a,b", "c", "b", "b", "d", "d", "user"]),
@@ -5285,24 +5297,16 @@ mod tests {
                 (built.as_str(), stamp.as_str()),
                 (eng.as_str(), artifact.as_str()),
             ] {
-                let enf = plan_read_scope_enforced_scheduled(
-                    kind,
-                    &payload("enf", scheduled),
-                    art,
-                )
-                .unwrap();
+                let enf = plan_read_scope_enforced_scheduled(kind, &payload("enf", scheduled), art)
+                    .unwrap();
                 assert_eq!(enf.values, binds, "{kind} enf binds");
                 assert_eq!(
                     enf.sql,
                     template.replace("__SCHED__", scheduled),
                     "{kind} enf sql"
                 );
-                let mgr = plan_read_scope_enforced_scheduled(
-                    kind,
-                    &payload("mgr", scheduled),
-                    art,
-                )
-                .unwrap();
+                let mgr = plan_read_scope_enforced_scheduled(kind, &payload("mgr", scheduled), art)
+                    .unwrap();
                 assert_eq!(mgr.values, binds, "{kind} mgr binds");
                 assert_eq!(
                     mgr.sql,
@@ -5539,11 +5543,15 @@ mod tests {
             ),
             (
                 LEGAL_RD_WORK_ROWS_R_ENF,
-                values(json!(["user", "a,b", "c", "b", "b", "d", "d", "user", "user"])),
+                values(json!([
+                    "user", "a,b", "c", "b", "b", "d", "d", "user", "user"
+                ])),
             ),
             (
                 LEGAL_RD_WORK_ROWS_R_MGR,
-                values(json!(["user", "a,b", "c", "b", "b", "d", "d", "user", "user"])),
+                values(json!([
+                    "user", "a,b", "c", "b", "b", "d", "d", "user", "user"
+                ])),
             ),
         ];
         for (kind, binds) in cases {
@@ -5576,17 +5584,15 @@ mod tests {
                 assert!(template.ends_with("AND __SCHED__"), "{kind} scheduled slot");
                 assert!(dev.sql.ends_with("AND TRUE"), "{kind} TRUE release tail");
             }
-            let prod =
-                plan_work_rows_scheduled(kind, &payload(METRIC_PROD_SCHEDULED_I), "unbuilt")
-                    .unwrap();
+            let prod = plan_work_rows_scheduled(kind, &payload(METRIC_PROD_SCHEDULED_I), "unbuilt")
+                .unwrap();
             assert_eq!(
                 prod.sql,
                 template.replace("__SCHED__", METRIC_PROD_SCHEDULED_I),
                 "{kind} prod sql"
             );
             assert_eq!(prod.values, binds, "{kind} prod binds");
-            let built_planned =
-                plan_work_rows_scheduled(kind, &payload(&built), &stamp).unwrap();
+            let built_planned = plan_work_rows_scheduled(kind, &payload(&built), &stamp).unwrap();
             assert_eq!(
                 built_planned.sql,
                 template.replace("__SCHED__", &built),
@@ -5596,8 +5602,7 @@ mod tests {
                 plan_work_rows_scheduled(kind, &payload(&built), "unbuilt").is_err(),
                 "{kind} built must fail closed under the unbuilt artifact"
             );
-            let eng_planned =
-                plan_work_rows_scheduled(kind, &payload(&eng), &artifact).unwrap();
+            let eng_planned = plan_work_rows_scheduled(kind, &payload(&eng), &artifact).unwrap();
             assert_eq!(
                 eng_planned.sql,
                 template.replace("__SCHED__", &eng),

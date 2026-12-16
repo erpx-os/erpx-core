@@ -1564,7 +1564,10 @@ impl<'c> PgLegalRecords<'c> {
         Ok(None)
     }
 
-    async fn expand_and_notify(&mut self, company: &str) -> Result<(), LegalRecordsError> {
+    pub(crate) async fn expand_and_notify(
+        &mut self,
+        company: &str,
+    ) -> Result<(), LegalRecordsError> {
         sqlx::query(
             "WITH RECURSIVE targets(hold_id,item_id) AS ( \
                SELECT id,item_id FROM legal_holds WHERE state!='released' \
@@ -2179,6 +2182,69 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
                 object_key: document.object_key,
                 requires_provider,
             })
+        })
+    }
+
+    fn submission<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        id: &'a str,
+    ) -> LegalRecordsFuture<'a, LegalSubmissionDownload> {
+        Box::pin(async move {
+            self.transaction()?;
+            // Retained `legal_rd_document_submission` (`SELECT u.*,s.item_id
+            // FROM legal_external_uploads u JOIN legal_shares s ... WHERE
+            // u.id=?`) narrowed by the same item visibility as `export`;
+            // the TS access re-check after the row read is subsumed by it.
+            let row = sqlx::query(
+                "SELECT u.id,u.object_key,u.checksum,u.name,u.media_type,u.bytes::bigint bytes,u.attachment_link_id,s.item_id \
+                 FROM legal_external_uploads u JOIN legal_shares s ON s.id=u.share_id \
+                 JOIN legal_items i ON i.id=s.item_id \
+                 WHERE u.id=$1 AND i.company_id=$2 \
+                   AND ($3::text IS NULL OR i.branch_id=$3) \
+                   AND ($4::text IS NULL OR i.department_id=$4) \
+                   AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=$5)) \
+                   AND ($6::text<>'legal_requester' OR (i.kind='request' AND i.created_by=$5))",
+            )
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+            .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let row = row.as_ref().ok_or_else(not_found)?;
+            Ok(LegalSubmissionDownload {
+                id: row.try_get("id")?,
+                item_id: row.try_get("item_id")?,
+                object_key: row.try_get("object_key")?,
+                checksum: row.try_get("checksum")?,
+                name: row.try_get("name")?,
+                media_type: row.try_get("media_type")?,
+                bytes: row.try_get("bytes")?,
+                attachment_link_id: row.try_get("attachment_link_id")?,
+            })
+        })
+    }
+
+    fn record_submission_read<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        facts: &'a LegalSubmissionDownload,
+    ) -> LegalRecordsFuture<'a, ()> {
+        Box::pin(async move {
+            self.transaction()?;
+            sqlx::query(
+                "INSERT INTO legal_access_events(id,item_id,document_id,actor_id,action,created_at) \
+                 VALUES('legal-access-'||gen_random_uuid()::text,$1,NULL,$2,'external-submission.download',$3)",
+            )
+            .bind(&facts.item_id)
+            .bind(actor.user_id.as_str())
+            .bind(self.now)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
         })
     }
 

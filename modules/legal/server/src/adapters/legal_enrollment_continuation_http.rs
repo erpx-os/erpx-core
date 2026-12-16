@@ -14,8 +14,8 @@
 use std::sync::Arc;
 
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Request, Response, Router, State,
-    StatusCode, header, routing,
+    HeaderMap, HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode,
+    header, routing,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -139,10 +139,9 @@ async fn continuation_page(
     // decision owner; a gateway-proxied request carries no scheme,
     // so the TS `url.origin` equality is this Host equality.
     let account_guard_ok = host.as_deref() == Some(state.account_host.as_str())
-        && parts
-            .uri
-            .authority()
-            .map_or(true, |authority| host.as_deref() == Some(authority.as_str()));
+        && parts.uri.authority().map_or(true, |authority| {
+            host.as_deref() == Some(authority.as_str())
+        });
     let outcome = legal_enrollment_continue_request(
         state.authority.as_ref(),
         state.handoff.as_ref(),
@@ -158,25 +157,24 @@ async fn continuation_page(
     .await;
     match outcome {
         Ok(ContinuationOutcome::Redirect(location))
-        | Ok(ContinuationOutcome::LoginRedirect(location)) => {
-            redirect_response(&location).unwrap_or_else(|error| {
+        | Ok(ContinuationOutcome::LoginRedirect(location)) => redirect_response(&location)
+            .unwrap_or_else(|error| {
                 let mut response = error_response(error);
                 page_headers(&mut response);
                 response
-            })
-        }
+            }),
         Ok(ContinuationOutcome::NotFound) => text_response(StatusCode::NOT_FOUND, "Not found"),
         Ok(ContinuationOutcome::MethodNotAllowed) => {
-            let mut response =
-                text_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+            let mut response = text_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
             response
                 .headers_mut()
                 .insert(header::ALLOW, HeaderValue::from_static("GET"));
             response
         }
-        Ok(ContinuationOutcome::InvalidReturn) => {
-            text_response(StatusCode::UNPROCESSABLE_ENTITY, "Invalid invitation return")
-        }
+        Ok(ContinuationOutcome::InvalidReturn) => text_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid invitation return",
+        ),
         Err(error) => {
             let mut response = error_response(error);
             page_headers(&mut response);
@@ -290,11 +288,7 @@ mod tests {
         }
     }
 
-    fn page_router(
-        authority: AuthorityResult,
-        destination: Option<String>,
-        found: bool,
-    ) -> Router {
+    fn page_router(authority: AuthorityResult, destination: Option<String>, found: bool) -> Router {
         continuation_page_router(
             ContinuationPageConfig {
                 account_origin: ORIGIN.into(),
@@ -327,25 +321,21 @@ mod tests {
             "private, no-store"
         );
         assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
-        assert_eq!(
-            headers.get("x-content-type-options").unwrap(),
-            "nosniff"
-        );
+        assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
     }
 
     #[tokio::test]
     async fn valid_share_is_empty_303_to_the_handoff() {
-        let router = page_router(
-            AuthorityResult::Ok,
-            Some(DESTINATION.into()),
-            true,
-        );
+        let router = page_router(AuthorityResult::Ok, Some(DESTINATION.into()), true);
         let response = router
             .oneshot(page_request("GET", RETURN, "account.example.test"))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(response.headers().get(header::LOCATION).unwrap(), DESTINATION);
+        assert_eq!(
+            response.headers().get(header::LOCATION).unwrap(),
+            DESTINATION
+        );
         assert_page_headers(&response);
         assert_eq!(body_text(response).await, "");
     }
@@ -418,8 +408,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_page_headers(&response);
         let body: serde_json::Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 16_384).await.unwrap())
-                .unwrap();
+            serde_json::from_slice(&to_bytes(response.into_body(), 16_384).await.unwrap()).unwrap();
         assert_eq!(body["error"]["code"], "LEGAL_SHARE_UNAVAILABLE");
         assert_eq!(
             body["error"]["message"],
@@ -453,7 +442,12 @@ mod tests {
                 Arc::new(Recheck { found: true }) as Arc<dyn PortalEnrollmentRecheck>,
             )
         };
-        for origin in ["", "https://", "account.example.test", "https://account.example.test/path"] {
+        for origin in [
+            "",
+            "https://",
+            "account.example.test",
+            "https://account.example.test/path",
+        ] {
             let (authority, handoff, recheck) = ports();
             assert_eq!(
                 continuation_page_router(
@@ -471,25 +465,29 @@ mod tests {
             );
         }
         let (authority, handoff, recheck) = ports();
-        assert!(continuation_page_router(
-            ContinuationPageConfig {
-                account_origin: ORIGIN.into(),
-            },
-            authority,
-            handoff,
-            recheck,
-        )
-        .is_ok());
+        assert!(
+            continuation_page_router(
+                ContinuationPageConfig {
+                    account_origin: ORIGIN.into(),
+                },
+                authority,
+                handoff,
+                recheck,
+            )
+            .is_ok()
+        );
         // One optional trailing slash normalizes through `bare_origin`.
         let (authority, handoff, recheck) = ports();
-        assert!(continuation_page_router(
-            ContinuationPageConfig {
-                account_origin: format!("{ORIGIN}/"),
-            },
-            authority,
-            handoff,
-            recheck,
-        )
-        .is_ok());
+        assert!(
+            continuation_page_router(
+                ContinuationPageConfig {
+                    account_origin: format!("{ORIGIN}/"),
+                },
+                authority,
+                handoff,
+                recheck,
+            )
+            .is_ok()
+        );
     }
 }

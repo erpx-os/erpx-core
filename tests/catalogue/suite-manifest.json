@@ -15383,6 +15383,33 @@
       ]
     },
     {
+      "id": "legal.native-legal-route-gone.unit",
+      "lane": "unit",
+      "owner": "legal",
+      "modules": [
+        "legal"
+      ],
+      "files": [
+        "tests/unit/legal/legal-catchall-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Legal catch-all TS handler deleted; native dispatcher/family mounts and 18 gateway pins must stay exact."
+      },
+      "framework": "vitest",
+      "apps": [
+        "legal"
+      ],
+      "packages": [
+        "@erpx/legal-server"
+      ]
+    },
+    {
       "lane": "unit",
       "owner": "commerce",
       "modules": [

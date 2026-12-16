@@ -3,15 +3,16 @@
 //! The caller supplies one serializable Holding transaction and the current
 //! Account session scope. Every statement re-applies the retained Company,
 //! branch, department and confidential-membership visibility; no broad role or
-//! package claim substitutes for it. Purchase history admission stays with the
-//! composition transport exactly as it does for the native record reads.
+//! package claim substitutes for it. Item purchase-history admission is
+//! re-applied here from the composition-bound purchase controls, exactly as
+//! the retained `requireLegalItemPurchasedRead` gate did after visibility.
 use crate::{
     adapters::legal_runtime_gate_sources::{
         legal_runtime_health_sql, render_legal_capability_probe, render_legal_runtime_predicate,
     },
     application::auxiliary::{
         LegalAuxiliaryError, LegalAuxiliaryFuture, LegalAuxiliaryReadPorts,
-        LegalPurchaseControlsPort,
+        LegalPurchaseControlsPort, public_register_value, with_purchases,
     },
     domain::auxiliary::*,
     domain::record_policy::legal_kind_capability,
@@ -2258,6 +2259,85 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
             self.require_item(actor, item_id).await?;
             Ok(Value::Array(self.executed_copies_rows(item_id).await?))
         })
+    }
+
+    fn register<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        query: &'a crate::domain::legal_records::LegalRegisterQuery,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            let records_actor = records_actor(actor);
+            let register = {
+                let mut records = crate::adapters::postgres_legal_records::PgLegalRecords::new(
+                    &mut *self.connection,
+                    None,
+                    None,
+                );
+                use crate::adapters::legal_records_use_cases::LegalRecordsPorts;
+                records.register(&records_actor, query).await?
+            };
+            let people_query = LegalPeopleQuery {
+                purpose: LegalPeoplePurpose::Owner,
+                item_id: None,
+                search: String::new(),
+                role: None,
+                branch_id: None,
+                department_id: None,
+            };
+            let people = self.people(actor, &people_query).await?;
+            let purchases = self.purchase_controls_value(actor).await?;
+            Ok(public_register_value(actor, &register, people, purchases))
+        })
+    }
+
+    fn detail<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            let records_actor = records_actor(actor);
+            let detail = {
+                let mut records = crate::adapters::postgres_legal_records::PgLegalRecords::new(
+                    &mut *self.connection,
+                    None,
+                    None,
+                );
+                use crate::adapters::legal_records_use_cases::LegalRecordsPorts;
+                records.detail(&records_actor, item_id).await?
+            };
+            let purchases = self.purchase_controls_value(actor).await?;
+            let value = serde_json::to_value(&detail).map_err(|_| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "LEGAL_REPLY_INVALID",
+                    "The Legal detail reply was invalid.",
+                )
+            })?;
+            Ok(with_purchases(value, purchases))
+        })
+    }
+}
+
+/// Records-actor projection for the delegated register/detail reads. The
+/// auxiliary actor carries no Holding slug or session JSON, and neither
+/// read binds them (only command effects do); slug/JSON stay empty here
+/// and composition-owned command paths keep building the full actor.
+fn records_actor(actor: &LegalAuxiliaryActor) -> crate::domain::legal_records::LegalRecordsActor {
+    crate::domain::legal_records::LegalRecordsActor {
+        holding_id: actor.holding_id.clone(),
+        holding_slug: String::new(),
+        company_id: actor.company_id.clone(),
+        user_id: actor.user_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        role: actor.role.clone(),
+        permissions: actor.permissions.iter().cloned().collect(),
+        actor_json: "{}".to_owned(),
     }
 }
 

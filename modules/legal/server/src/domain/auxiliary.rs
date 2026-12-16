@@ -212,6 +212,23 @@ pub enum LegalAuxiliaryRead {
     ExecutedCopies {
         item_id: String,
     },
+    /// Public register shell: the retained `GET /legal` merge of the
+    /// private register rows with enabled/permissions/workContext/people
+    /// and purchases. Raw transport values stay unvalidated here; the
+    /// application applies the retained register bounds before any port.
+    Register {
+        kind: Option<String>,
+        search: String,
+        state: String,
+        page: Option<String>,
+        mine: Option<String>,
+    },
+    /// Public detail merge: the retained `GET /legal/{id}` native detail
+    /// plus purchases. The raw transport id stays unvalidated here; the
+    /// application applies `parse_identifier` before the port call.
+    Detail {
+        item_id: String,
+    },
 }
 
 /// Register kind to its compile-owned fact table, exactly as the retained
@@ -681,6 +698,8 @@ impl LegalAuxiliaryRead {
             Self::EvidenceBundle { .. } => "legal.evidence.read",
             Self::HoldPreview { .. } => "legal.hold-preview.read",
             Self::ExecutedCopies { .. } => "legal.executed-copies.read",
+            Self::Register { .. } => "legal.register.read",
+            Self::Detail { .. } => "legal.detail.read",
         }
     }
 }

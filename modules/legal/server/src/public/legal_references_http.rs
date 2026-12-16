@@ -15,3 +15,5 @@ pub use crate::adapters::postgres_references::{
     LegalReferenceTargetReader, PgLegalReferences, execute_references, legal_references,
     legal_references_business_error,
 };
+pub use crate::application::references::{ReferencesError, ReferencesFuture};
+pub use crate::domain::legal_references::{LegalReferenceKind, ReferenceTargetRow};
