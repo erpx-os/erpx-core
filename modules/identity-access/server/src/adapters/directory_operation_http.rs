@@ -277,38 +277,6 @@ pub fn directory_operation_http_router(
             "/api/v1/holdings/{holding_slug}/iam/directory-operations/cancel",
             post(cancel),
         )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations",
-            get(read),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/refresh",
-            post(refresh),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/configure",
-            post(configure),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/preview",
-            post(preview),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/submit",
-            post(submit),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/apply",
-            post(apply),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/cancel",
-            post(cancel),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/people/directory-operations/retry",
-            post(retry),
-        )
         .with_state(Arc::new(DirectoryOperationHttpState {
             targets: configured,
         })))

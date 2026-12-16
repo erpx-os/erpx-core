@@ -7,8 +7,8 @@ pub use crate::application::account_security::{
     AccountMfaRepository, AccountSecurity, AccountSecurityRepository,
 };
 pub use crate::domain::account_mfa::{
-    MFA_FRESH_MS, MFA_STEP_MS, base32, candidate_counters, enrollment_uri, fresh_until,
-    recent_authentication, valid_code,
+    MFA_FRESH_MS, MFA_STEP_MS, MfaEnrollment, MfaVerified, base32, candidate_counters,
+    enrollment_uri, fresh_until, recent_authentication, valid_code,
 };
 pub use crate::domain::account_security::{
     RevokeSecurity, RevokedSecurity, SecurityFamily, SecuritySeed,

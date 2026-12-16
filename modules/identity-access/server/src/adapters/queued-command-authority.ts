@@ -4,7 +4,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import {loadIamAuthority} from '@erpx/identity-access-server/adapters/iam-store';
-import {assignmentReadSql,currentAssignmentReadScope} from '@erpx/identity-access-server/adapters/record-source-authority';
+import {currentAssignmentReadScopeArgs} from '@erpx/identity-access-server/adapters/record-source-authority';
 import {workflowActiveContext,workflowActiveGrant} from '@erpx/identity-access-server/adapters/workflow-command-authority';
 import {lockQueuedOrganizationAuthority} from '@erpx/organization-server/public/queued-command-authority';
 import {lockQueuedPeopleAuthority} from '@erpx/people-payroll-server/public/queued-command-authority';
@@ -18,9 +18,9 @@ export async function lockQueuedCommandAuthority(database:SqlDatabase){
 /** Read-only after the owner's deferred-effects flush. The caller retains the
  * source leases; no role is selected or fabricated for this queued identity. */
 async function queuedAuthority(database:SqlDatabase,actor:WorkContext,permission?:string){
- const scope=permission?{args:[actor.assignmentId,actor.userId,actor.role]}:await currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const args=permission?[actor.assignmentId,actor.userId,actor.role]:currentAssignmentReadScopeArgs(actor);
  const kind=permission?'pc_queued_permission_authority':actor.authority?(actor.iam?.hrAppointmentVersion!==undefined?'pc_queued_account_context_hr':'pc_queued_account_authority_context'):(actor.iam?.hrAppointmentVersion!==undefined?'pc_queued_account_hr':'pc_queued_account_authority');
- const values=[...scope.args,...(permission?[permission]:[]),actor.userId,actor.authority?.sessionId??null,actor.iam?.queuedAssignmentVersion??null,actor.assignmentId,actor.iam?.queuedAssignmentVersion??null,actor.companyId,actor.branchId,actor.departmentId];
+ const values=[...args,...(permission?[permission]:[]),actor.userId,actor.authority?.sessionId??null,actor.iam?.queuedAssignmentVersion??null,actor.assignmentId,actor.iam?.queuedAssignmentVersion??null,actor.companyId,actor.branchId,actor.departmentId];
  const row=await executeNativeFirst<boolean>(database,await planIdentityControlRead(kind,values),'allowed');
  if(!row)throw new ApiError(403,'QUEUED_AUTHORITY_CHANGED','The original queued assignment or principal is no longer current.');
  if(actor.authority){const context=await workflowActiveContext(database,actor);if(!context||context.revision!==actor.authority.revision||context.assignment_id!==actor.assignmentId||context.assignment_version!==actor.authority.assignmentVersion||!await workflowActiveGrant(database,actor,Date.now()))throw new ApiError(403,'QUEUED_AUTHORITY_CHANGED','The original queued Work context changed.');}

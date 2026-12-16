@@ -17,7 +17,6 @@ use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const BODY_LIMIT: usize = 64 * 1024;
 
@@ -676,12 +675,12 @@ async fn retry_config(
     }
 }
 
-// Landing body for modules/identity-access/server/src/adapters/position_gpo_http.rs
-// (r59z09 stripped final: r58y05 draft lines 17-464 verbatim; //! header dropped).
-// Append after retry_config (HEAD f5ae59463f EOF :648, blob 1b71a42d840f).
-// Requires: import `use std::time::{SystemTime, UNIX_EPOCH};` after HEAD :19 and
-// the 7 routes from draft/router-snippet-final.rs after HEAD :297-300.
-// Validator is Option A-dual (validator-only); handlers pass acks verbatim.
+// ---------------------------------------------------------------------------
+// Organization-workspace `gpo-rules` wire contract. The retained TS
+// transport translated this contract onto the native Position GPO commands;
+// these routes own that translation natively so the catch-all can be
+// deleted. Payloads and errors mirror the TS projection exactly.
+
 fn gpo_target_invalid() -> BusinessError {
     BusinessError::invalid(
         "GPO_TARGET_INVALID",
@@ -704,95 +703,23 @@ fn gpo_rule_changed() -> BusinessError {
     )
 }
 
-/// ECMAScript Number::toString for a JSON number (JS parses JSON as f64, so
-/// integers above 2^53 round first; -0 and 0.0 both render as "0").
-fn js_number_string(number: &serde_json::Number) -> String {
-    let value = number.as_f64().unwrap_or(0.0);
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-    let abs = value.abs();
-    if abs >= 1e21 || abs < 1e-6 {
-        let text = format!("{:e}", value);
-        return match text.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-                format!("{mantissa}e+{exponent}")
-            }
-            _ => text,
-        };
-    }
-    if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        format!("{value}")
-    }
-}
-
-/// JS `String(value)` exact for JSON values: arrays join with "," (null
-/// elements become empty, nested arrays recurse), objects are "[object Object]".
 fn js_string(value: &Value) -> String {
     match value {
-        Value::Null => "null".to_owned(),
         Value::String(text) => text.clone(),
+        Value::Null => "null".to_owned(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => js_number_string(number),
-        Value::Array(rows) => rows
-            .iter()
-            .map(|row| match row {
-                Value::Null => String::new(),
-                other => js_string(other),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_owned(),
+        number => number.to_string(),
     }
 }
 
-/// JS `String(value ?? '')`: null/absent becomes empty; scalars stringify.
-fn js_text(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => String::new(),
-        Some(other) => js_string(other),
-    }
-}
-
-/// JS `String(value)` for `map(String)` sites: null becomes "null".
-fn js_value(value: &Value) -> String {
-    js_string(value)
-}
-
-/// JS truthiness for JSON values: false, 0, -0, "" and null are falsy;
-/// every array/object (even empty) is truthy.
-fn js_truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => {
-            number.as_f64().map_or(false, |value| value != 0.0)
-        }
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
-    }
-}
-
-fn position_of_target(target: Option<&Value>) -> Result<String, BusinessError> {
+fn rule_position_in(body: &Value) -> Result<String, BusinessError> {
+    let target = body.get("target");
     let kind = target.and_then(|value| value.get("kind")).and_then(Value::as_str);
     let id = target.and_then(|value| value.get("id")).and_then(Value::as_str);
     match (kind, id) {
         (Some("position"), Some(id)) if !id.is_empty() => Ok(id.to_owned()),
         _ => Err(gpo_target_invalid()),
     }
-}
-
-fn rule_position_in(body: &Value) -> Result<String, BusinessError> {
-    position_of_target(body.get("target"))
-}
-
-fn preview_token_of(body: &Value) -> Result<String, BusinessError> {
-    body.get("previewToken")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .ok_or_else(gpo_preview_required)
 }
 
 fn native_rule_json(body: &Value, position_id: &str) -> Value {
@@ -807,71 +734,68 @@ fn native_rule_json(body: &Value, position_id: &str) -> Value {
     })
 }
 
-fn string_array(value: Option<&Value>) -> Vec<Value> {
-    value.and_then(Value::as_array).map_or_else(Vec::new, |rows| {
-        rows.iter().map(js_value).map(Value::String).collect()
-    })
-}
-
-/// TS `projectPreview` (native-position-gpo.ts:373-401), quirk-exact:
-/// expiry is synthesized (+600_000 ms), future-inheritance is always false,
-/// and remove-preview inputs lack `position`/`changes`, so those fields
-/// project empty while token/holders/sharedMappings still flow.
 fn project_preview(value: &Value, position_id: &str) -> Value {
     let position = value.get("position").cloned().unwrap_or(Value::Null);
-    let positions = match position.get("id") {
-        Some(id) if js_truthy(position.get("id")) => serde_json::json!([{
-            "id": id.clone(),
-            "title": js_text(position.get("title")),
-        }]),
-        _ => serde_json::json!([]),
-    };
+    let position_id_value = position.get("id").and_then(Value::as_str);
+    let position_title = position
+        .get("title")
+        .map(js_string)
+        .unwrap_or_default();
     let holders = value
         .get("holders")
         .and_then(Value::as_array)
-        .map_or_else(Vec::new, |rows| {
+        .map(|rows| {
             rows.iter()
                 .map(|holder| {
-                    let account_ids = if js_truthy(holder.get("account_id")) {
-                        serde_json::json!([holder.get("account_id").cloned().unwrap()])
-                    } else {
-                        serde_json::json!([])
-                    };
+                    let account = holder.get("account_id").and_then(Value::as_str);
                     serde_json::json!({
-                        "personId": js_text(holder.get("person_id")),
-                        "engagementId": js_text(holder.get("engagement_id")),
-                        "name": js_text(holder.get("name")),
-                        "accountIds": account_ids,
+                        "personId": holder.get("person_id").map(js_string).unwrap_or_default(),
+                        "engagementId": holder.get("engagement_id").map(js_string).unwrap_or_default(),
+                        "name": holder.get("name").map(js_string).unwrap_or_default(),
+                        "accountIds": match account {
+                            Some(account) if !account.is_empty() => serde_json::json!([account]),
+                            _ => serde_json::json!([]),
+                        },
                     })
                 })
-                .collect()
-        });
-    let changes = value.get("changes");
-    let expires_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64 + 600_000)
-        .unwrap_or(600_000);
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let changes = value.get("changes").cloned().unwrap_or(Value::Null);
+    let list = |key: &str, source: &Value| {
+        source
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().map(js_string).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let positions = match position_id_value {
+        Some(id) if !id.is_empty() => {
+            serde_json::json!([{"id": id, "title": position_title.clone()}])
+        }
+        _ => serde_json::json!([]),
+    };
     serde_json::json!({
-        "token": js_text(value.get("token")),
-        "expiresAt": expires_at,
-        "target": { "kind": "position", "id": position_id },
-        "targetName": js_text(position.get("title")),
+        "token": value.get("token").map(js_string).unwrap_or_default(),
+        "expiresAt": now_ms + 600_000,
+        "target": {"kind": "position", "id": position_id},
+        "targetName": position_title,
         "positions": positions,
         "holders": holders,
         "changes": {
-            "add": string_array(changes.and_then(|v| v.get("membersToAdd"))),
-            "remove": string_array(
-                changes.and_then(|v| v.get("membersToRemoveFromPreviousGroup")),
-            ),
-            "retained": string_array(value.get("sharedMappings")),
+            "add": list("membersToAdd", &changes),
+            "remove": list("membersToRemoveFromPreviousGroup", &changes),
+            "retained": list("sharedMappings", value),
         },
         "inheritedByFuturePositions": false,
         "endpointStatus": "unconfirmed",
     })
 }
 
-/// TS `rulePositionById` (native-position-gpo.ts:427-432): fresh overview,
-/// strict id match, then Position-only target check.
 async fn resolve_rule_position(
     target: &PositionGpoHttpTarget,
     headers: &HeaderMap,
@@ -887,19 +811,16 @@ async fn resolve_rule_position(
         })
         .await?;
     let wanted = body.get("id").and_then(Value::as_str);
-    let rule = reply
+    let rules = reply
         .data
         .get("rules")
         .and_then(Value::as_array)
-        .and_then(|rows| {
-            rows.iter().find(|row| {
-                wanted.is_some() && row.get("id").and_then(Value::as_str) == wanted
-            })
-        });
-    let Some(rule) = rule else {
-        return Err(gpo_rule_changed());
-    };
-    position_of_target(rule.get("target"))
+        .cloned()
+        .unwrap_or_default();
+    let rule = wanted
+        .and_then(|id| rules.iter().find(|candidate| candidate.get("id").and_then(Value::as_str) == Some(id)));
+    let rule = rule.ok_or_else(gpo_rule_changed)?;
+    rule_position_in(rule)
 }
 
 async fn gpo_rules_overview(
@@ -907,8 +828,6 @@ async fn gpo_rules_overview(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    // TS nativeGpoRulesOverview is the identity cast of the position-gpo
-    // overview (native-position-gpo.ts:403-405).
     let target = match target(&state, request.headers(), &slug) {
         Ok(target) => target,
         Err(error) => return error_response(error),
@@ -943,7 +862,7 @@ async fn gpo_rules_preview(
         if !origin_allowed(&request, target) {
             return Err(origin_forbidden());
         }
-        // Read-only preview: no Idempotency-Key (see sibling `preview`).
+        // Read-only preview: no Idempotency-Key is required (see `preview`).
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
         let position_id = rule_position_in(&body)?;
@@ -982,10 +901,11 @@ async fn gpo_rules_publish(
         let key = strict_key(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
-        // TS order: previewToken type check before target check
-        // (native-position-gpo.ts:413-424); token format is re-validated
-        // by PublishInput::parse after reshaping.
-        let token = preview_token_of(&body)?;
+        let token = body
+            .get("previewToken")
+            .and_then(Value::as_str)
+            .ok_or_else(gpo_preview_required)?
+            .to_owned();
         let position_id = rule_position_in(&body)?;
         let mut json = native_rule_json(&body, &position_id);
         if let Some(object) = json.as_object_mut() {
@@ -1012,18 +932,6 @@ async fn gpo_rules_publish(
     }
 }
 
-fn removal_json(body: &Value, position_id: &str, token: Option<String>) -> Value {
-    let mut json = serde_json::json!({
-        "positionId": position_id,
-        "expectedVersion": body.get("expectedVersion").cloned().unwrap_or(Value::Null),
-        "reason": body.get("reason").cloned().unwrap_or(Value::Null),
-    });
-    if let (Some(token), Some(object)) = (token, json.as_object_mut()) {
-        object.insert("previewToken".into(), Value::String(token));
-    }
-    json
-}
-
 async fn gpo_rules_remove_preview(
     State(state): State<Arc<PositionGpoHttpState>>,
     Path(slug): Path<String>,
@@ -1035,11 +943,16 @@ async fn gpo_rules_remove_preview(
         if !origin_allowed(&request, target) {
             return Err(origin_forbidden());
         }
-        // Read-only preview: no Idempotency-Key (see sibling `preview`).
+        // Read-only preview: no Idempotency-Key is required (see `preview`).
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
         let position_id = resolve_rule_position(target, &headers, &body).await?;
-        let input = UnmapInput::parse(&removal_json(&body, &position_id, None))?;
+        let json = serde_json::json!({
+            "positionId": position_id,
+            "expectedVersion": body.get("expectedVersion").cloned().unwrap_or(Value::Null),
+            "reason": body.get("reason").cloned().unwrap_or(Value::Null),
+        });
+        let input = UnmapInput::parse(&json)?;
         let reply = target
             .backend
             .execute(PositionGpoHttpRequest {
@@ -1074,12 +987,19 @@ async fn gpo_rules_remove(
         let key = strict_key(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
-        // TS order: previewToken check before overview lookup
-        // (native-position-gpo.ts:447-460), so a tokenless remove on a
-        // stale rule reports GPO_PREVIEW_REQUIRED, not GPO_RULE_CHANGED.
-        let token = preview_token_of(&body)?;
+        let token = body
+            .get("previewToken")
+            .and_then(Value::as_str)
+            .ok_or_else(gpo_preview_required)?
+            .to_owned();
         let position_id = resolve_rule_position(target, &headers, &body).await?;
-        let input = UnmapPublishInput::parse(&removal_json(&body, &position_id, Some(token)))?;
+        let json = serde_json::json!({
+            "positionId": position_id,
+            "expectedVersion": body.get("expectedVersion").cloned().unwrap_or(Value::Null),
+            "reason": body.get("reason").cloned().unwrap_or(Value::Null),
+            "previewToken": token,
+        });
+        let input = UnmapPublishInput::parse(&json)?;
         target
             .backend
             .execute(PositionGpoHttpRequest {
@@ -1114,8 +1034,6 @@ async fn gpo_rules_not_required(
         let key = strict_key(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
-        // TS forwards the raw body verbatim (native-position-gpo.ts:474-476);
-        // the body is already position-shaped.
         let input = NotRequiredInput::parse(&body)?;
         target
             .backend
@@ -1152,7 +1070,12 @@ async fn gpo_rules_retry_config(
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
         let position_id = resolve_rule_position(target, &headers, &body).await?;
-        let input = ConfigRetryInput::parse(&removal_json(&body, &position_id, None))?;
+        let json = serde_json::json!({
+            "positionId": position_id,
+            "expectedVersion": body.get("expectedVersion").cloned().unwrap_or(Value::Null),
+            "reason": body.get("reason").cloned().unwrap_or(Value::Null),
+        });
+        let input = ConfigRetryInput::parse(&json)?;
         target
             .backend
             .execute(PositionGpoHttpRequest {

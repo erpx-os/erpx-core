@@ -5,21 +5,12 @@ import { holdingHosts } from '../../../platform/contracts/src/holding-hosts';
 import { expandNativeApiPaths, loadNativeApiPaths } from '../../../scripts/local/native-api-paths';
 import { nativeApiPath } from '../../../scripts/local/native-api-proxy';
 
-/**
- * Technology-directory commit-3 pin (post-smoke). The seven directory POST
- * ops (refresh/configure/preview/submit/apply/cancel/retry) are native-owned:
- * exact axum literals in technology_http.rs, backend+mount in composition,
- * gateway pins in native-api-paths.json, register flip in routes[75]. The TS
- * catch-all route stays for provisioning/GPO and
- * the directory/fields/{preview,sync} family, so the route file is NOT
- * deleted; instead its directory branch is narrowed to fields only and the
- * seven pinned ops fail loud (404) in Next if a pin is ever missing.
- * Precedent shape: stock-counts-route-gone + iam-route-branches (partial
- * catch-all pins) and brand-ai-route-gone (gateway expansion per host).
- * Lead: copy to tests/unit/identity_access/ and add the file to the
- * identity_access.technology-services.unit suite in
- * tests/catalogue/suite-manifest.json.
- */
+/** Technology catch-all route-gone: TS handler + admin re-export
+ * deleted at the lead bind; Overview/provisioning/fields executors
+ * wired in composition, evidence router mounted (files port
+ * fail-closed pending the Files generic prepare), organization GET
+ * aliased to people/access via gateway rewrite, full technology
+ * gateway surface pinned. */
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
@@ -34,33 +25,10 @@ const PDA = 'platform/composition/src/private_development_api.rs';
 const GATEWAY = 'scripts/local/native-api-paths.json';
 const REGISTER = 'docs/status/next-api-route-retirement.json';
 
-describe('technology directory: TS catch-all narrowed to fields (route stays)', () => {
-  it('keeps the source route and the admin app re-export', () => {
-    expect(existsSync(resolve(root, ROUTE)), ROUTE).toBe(true);
-    expect(existsSync(resolve(root, APP_REEXPORT)), APP_REEXPORT).toBe(true);
-    expect(read(APP_REEXPORT)).toContain(
-      '@erpx/product-admin-ui/routes/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route',
-    );
-  });
-
-  it('narrows the directory branch to fields and retains the other TS families', () => {
-    const route = read(ROUTE);
-    expect(route).toContain('path[0] === "directory" && path[1] === "fields"');
-    expect(route).not.toContain('path[0] === "directory")');
-    // fields/{preview,sync} still delegates to the TS directoryOperationsApi.
-    expect(route).toContain('directoryOperationsApi(');
-    // Retained catch-all families are untouched by commit 3.
-    for (const retained of [
-      'previewProvisioning(',
-      'applyProvisioning(',
-      'retryProvisioning(',
-      'nativePositionGpoCommand(',
-    ]) {
-
-      expect(route).toContain(retained);
-    }
-    // Pinned ops that slip past the gateway hit the loud final 404.
-    expect(route).toContain('throw new ApiError(404, "NOT_FOUND", "Technology operation not found.")');
+describe('technology: TS catch-all route is gone', () => {
+  it('deletes the source route and the admin app re-export', () => {
+    expect(existsSync(resolve(root, ROUTE)), ROUTE).toBe(false);
+    expect(existsSync(resolve(root, APP_REEXPORT)), APP_REEXPORT).toBe(false);
   });
 });
 
@@ -92,7 +60,10 @@ describe('technology directory: exact native routes, backend and mount', () => {
     expect(pda).toContain('technology_http_router(');
     expect(pda).toContain('PRIVATE_API_TECHNOLOGY_CONFIGURATION_INVALID');
     expect(pda).toContain('let technology_directory');
-    expect(pda).toContain('"refresh" | "configure" | "preview" | "submit" | "apply" | "cancel" | "retry"');
+    expect(pda).toContain('"refresh" | "configure" | "preview" | "submit" | "apply" | "cancel"');
+    expect(pda).toContain('technology_evidence_http_router(');
+    expect(pda).toContain('PRIVATE_API_TECHNOLOGY_EVIDENCE_CONFIGURATION_INVALID');
+    expect(pda).toContain('technology_evidence_targets');
     // D4 as landed (737a90a20d): positive group only, no negated-group copy.
     expect(pda.match(/technology_directory/g)).toHaveLength(2);
   });
@@ -104,7 +75,9 @@ describe('technology directory: exact native routes, backend and mount', () => {
       ia.indexOf('fn management_route_access'),
     );
     expect(routeAccess).toContain('TechnologyHttpCommand::Overview => WorkPermissionRequirement::Exact("iam.read".into())');
-    expect(ia).toContain('let mutation = !matches!(command, TechnologyHttpCommand::Overview)');
+    const mutation = ia.slice(ia.indexOf('TechnologyHttpCommand::Overview\n'), ia.indexOf('TechnologyHttpCommand::Overview\n') + 220);
+    expect(mutation).toContain('TechnologyHttpCommand::Preview { .. }');
+    expect(mutation).toContain('TechnologyHttpCommand::FieldsPreview { .. }');
     expect(ia).not.toContain('let mutation = true;');
   });
 
@@ -118,6 +91,111 @@ describe('technology directory: exact native routes, backend and mount', () => {
     expect(routeAccess).toContain('TechnologyHttpCommand::Apply { .. }');
     expect(routeAccess).toContain('TechnologyHttpCommand::Retry { .. }');
   });
+
+  it('wires Overview/provisioning/fields/evidence executors in composition', () => {
+    const ia = read(COMPOSITION_IA);
+    for (const call of [
+      'technology_overview(connection, &actor, now)',
+      'preview_provisioning(connection, &actor, &input, now)',
+      'apply_provisioning(',
+      'retry_provisioning(connection, &actor, &input, fresh, now)',
+      'preview_mapped_fields(connection, &actor, &input, &snapshot)',
+      'sync_from_prepared(',
+      'bind_provisioning_evidence(',
+      'technology_evidence_command(',
+      'FilesProvisioningEvidenceFiles',
+    ]) {
+      expect(ia, call).toContain(call);
+    }
+    expect(ia).not.toContain('Fail closed this pin: Overview, provisioning');
+  });
+});
+
+describe('technology: owner-local executors implemented (composition wired)', () => {
+  const TECH_PG = 'modules/identity-access/server/src/adapters/technology_postgres.rs';
+  const FIELDS_PG =
+    'modules/identity-access/server/src/adapters/directory_field_mapping_postgres.rs';
+  const EVIDENCE_PG =
+    'modules/identity-access/server/src/adapters/provisioning_evidence_postgres.rs';
+  const EVIDENCE_HTTP =
+    'modules/identity-access/server/src/adapters/technology_evidence_http.rs';
+
+  it('implements overview and provisioning preview/apply/retry with real SQL', () => {
+    const pg = read(TECH_PG);
+    for (const symbol of [
+      'pub async fn technology_overview(',
+      'pub async fn preview_provisioning(',
+      'pub async fn apply_provisioning(',
+      'pub async fn retry_provisioning(',
+    ]) {
+      expect(pg).toContain(symbol);
+    }
+    // People-Payroll registries resolve the SQL (r19 PP public exports):
+    // read kinds via RD_TECH_* consts, writes via native_command_sql kinds.
+    for (const symbol of [
+      'RD_TECH_APPLICATIONS',
+      'RD_TECH_OPERATIONS',
+      'RD_TECH_ENGAGEMENT',
+      'RD_TECH_VERIFIED_USERS',
+      'tech_provision_stmt_1',
+      'pp_write_sql',
+      'registry_write_sql_is_byte_identical',
+    ]) {
+      expect(pg).toContain(symbol);
+    }
+    const ppCommandSql = read(
+      'modules/people-payroll/server/src/adapters/native_command_sql.rs',
+    );
+    expect(ppCommandSql).toContain('INSERT INTO people_provision_operations');
+    expect(ppCommandSql).toContain('INSERT INTO people_applied_packages');
+    expect(pg).toContain('prepare_preview_evidence(');
+    const dirOp = read(
+      'modules/identity-access/server/src/adapters/directory_operation_postgres.rs',
+    );
+    expect(dirOp).toContain('pub async fn prepare_preview_evidence(');
+  });
+
+  it('implements fields preview/sync facts loading and effect ports', () => {
+    const pg = read(FIELDS_PG);
+    for (const symbol of [
+      'pub async fn load_prepared_field_sync(',
+      'pub async fn preview_mapped_fields(',
+      'pub async fn sync_mapped_fields(',
+      'pub trait FieldSyncEffects',
+      'pub fn from_management_snapshot(',
+    ]) {
+      expect(pg).toContain(symbol);
+    }
+    expect(pg).toContain('PC_DIRECTORY_FIELD_STATE');
+    expect(pg).toContain('PC_DIRECTORY_FIELD_IDENTITIES');
+    expect(pg).toContain('people_payroll_rd_person_legal_name');
+  });
+
+  it('implements the provisioning evidence router and files-prepare port', () => {
+    const pg = read(EVIDENCE_PG);
+    expect(pg).toContain('pub async fn bind_provisioning_evidence(');
+    expect(pg).toContain('pub trait ProvisioningEvidenceFiles');
+    expect(pg).toContain('PC_SYSTEM_EVIDENCE_LOCK_PEOPLE_PROVISION_OPERATION');
+    const http = read(EVIDENCE_HTTP);
+    expect(http).toContain('pub fn technology_evidence_http_router(');
+    expect(http).toContain(
+      '"/api/v1/holdings/{holding_slug}/technology/provisioning/{operation_id}/evidence"',
+    );
+    const domain = read(
+      'modules/identity-access/server/src/domain/technology_evidence.rs',
+    );
+    expect(domain).toContain('pub fn parse(');
+    expect(domain).toContain('sanitized_provisioning_evidence');
+    const publicMod = read('modules/identity-access/server/src/public/mod.rs');
+    for (const reexport of [
+      'pub mod technology_postgres',
+      'pub mod directory_field_mapping_postgres',
+      'pub mod provisioning_evidence',
+      'pub mod technology_evidence_http',
+    ]) {
+      expect(publicMod).toContain(reexport);
+    }
+  });
 });
 
 describe('technology directory: gateway pins are exactly the seven POSTs', () => {
@@ -126,7 +204,11 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
     const pins = (cfg.holdingPaths ?? []).filter((entry) =>
       entry.path.startsWith('technology/directory'),
     );
-    expect(pins).toEqual(OPS.map((op) => ({ method: 'POST', path: `technology/directory/${op}` })));
+    expect(pins).toEqual([
+      ...OPS.map((op) => ({ method: 'POST', path: `technology/directory/${op}` })),
+      { method: 'POST', path: 'technology/directory/fields/preview' },
+      { method: 'POST', path: 'technology/directory/fields/sync' },
+    ]);
     const env = { ERPX_DEV_NATIVE_PATHS: expandNativeApiPaths(cfg, holdingHosts).paths };
     for (const { hostname, holdingSlug } of holdingHosts) {
       const base = `/api/v1/holdings/${holdingSlug}/technology/directory`;
@@ -134,9 +216,8 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
         expect(nativeApiPath(env, `${base}/${op}`, hostname, 'POST'), `${hostname} POST ${op}`).toBe(true);
         expect(nativeApiPath(env, `${base}/${op}`, hostname, 'GET'), `${hostname} GET ${op}`).toBe(false);
       }
-      // fields stays on the TS catch-all: no gateway pin.
-      expect(nativeApiPath(env, `${base}/fields/preview`, hostname, 'POST')).toBe(false);
-      expect(nativeApiPath(env, `${base}/fields/sync`, hostname, 'POST')).toBe(false);
+      expect(nativeApiPath(env, `${base}/fields/preview`, hostname, 'POST')).toBe(true);
+      expect(nativeApiPath(env, `${base}/fields/sync`, hostname, 'POST')).toBe(true);
       expect(nativeApiPath(env, `${base}/refresh`, 'unregistered.example.test', 'POST')).toBe(false);
     }
   });
@@ -169,17 +250,19 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
       expect(nativeApiPath(env, `${base}/position-gpo`, hostname, 'GET')).toBe(true);
       expect(nativeApiPath(env, `${base}/gpo-rules`, hostname, 'GET')).toBe(true);
       expect(nativeApiPath(env, `${base}/position-gpo/retry`, hostname, 'POST')).toBe(true);
-      expect(nativeApiPath(env, `${base}/provisioning/preview`, hostname, 'POST')).toBe(false);
-      expect(nativeApiPath(env, `${base}/provisioning/apply`, hostname, 'POST')).toBe(false);
+      expect(nativeApiPath(env, `${base}/provisioning/preview`, hostname, 'POST')).toBe(true);
+      expect(nativeApiPath(env, `${base}/provisioning/apply`, hostname, 'POST')).toBe(true);
+      expect(nativeApiPath(env, `${base}/provisioning/retry`, hostname, 'POST')).toBe(true);
+      expect(nativeApiPath(env, `${base}/provisioning/op-1/evidence`, hostname, 'POST')).toBe(true);
       expect(nativeApiPath(env, base, hostname, 'GET')).toBe(true);
-      expect(nativeApiPath(env, base, hostname, 'POST')).toBe(false);
+      expect(nativeApiPath(env, `${base}/organization`, hostname, 'GET')).toBe(true);
+      expect(nativeApiPath(env, `${base}/organization`, hostname, 'POST')).toBe(false);
     }
   });
 });
 
-describe('technology directory: register flip (routes[75], still present)', () => {
-  it('records 14 rust entries + 24 gateway entries and four blockers', () => {
-
+describe('technology directory: register retired (full surface)', () => {
+  it('records 20 rust entries + 31 gateway entries and waiver blockers', () => {
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
     };
@@ -188,8 +271,7 @@ describe('technology directory: register flip (routes[75], still present)', () =
     );
     expect(route).toBeDefined();
     const rust = route!['rust'] as Array<{ path: string; methods: string[]; executesSql: boolean; planOnly: boolean }>;
-    expect(rust).toHaveLength(14);
-
+    expect(rust).toHaveLength(20);
     expect(rust.slice(3, 10)).toEqual(
       OPS.map((op) => ({
         path: `/api/v1/holdings/{holding_slug}/technology/directory/${op}`,
@@ -222,7 +304,14 @@ describe('technology directory: register flip (routes[75], still present)', () =
       executesSql: true,
       planOnly: false,
     });
-
+    expect(rust.slice(14)).toEqual([
+      { path: '/api/v1/holdings/{holding_slug}/technology/provisioning/preview', methods: ['POST'], executesSql: true, planOnly: false },
+      { path: '/api/v1/holdings/{holding_slug}/technology/provisioning/apply', methods: ['POST'], executesSql: true, planOnly: false },
+      { path: '/api/v1/holdings/{holding_slug}/technology/provisioning/retry', methods: ['POST'], executesSql: true, planOnly: false },
+      { path: '/api/v1/holdings/{holding_slug}/technology/directory/fields/preview', methods: ['POST'], executesSql: true, planOnly: false },
+      { path: '/api/v1/holdings/{holding_slug}/technology/directory/fields/sync', methods: ['POST'], executesSql: true, planOnly: false },
+      { path: '/api/v1/holdings/{holding_slug}/technology/provisioning/{id}/evidence', methods: ['POST'], executesSql: true, planOnly: false },
+    ]);
     const GPO = [
       'GET|/api/v1/holdings/{holdingSlug}/technology/position-gpo',
       'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/preview',
@@ -251,24 +340,21 @@ describe('technology directory: register flip (routes[75], still present)', () =
       }),
       'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology/organization',
       'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology',
+      'acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/preview',
+      'acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/apply',
+      'acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/retry',
+      'acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/fields/preview',
+      'acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/fields/sync',
+      'acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/{id}/evidence',
     ]);
-
     const blockers = route!['blockers'] as string[];
-    expect(blockers[0]).toBe(
-      'Catch-all still serves TS provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths',
-    );
-
-    expect(blockers[1]).toBe('R3: TS executes SQL on the retained paths');
-    expect(blockers[2]).toBe(
-      'Provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented',
-    );
-    expect(blockers[3]).toBe(
-      'Provisioning evidence router unmounted in composition; files-prepare port unwired',
-    );
-    // Partial pin: the catch-all itself is neither retired nor delete-ready.
-
-    expect(route!['status']).toBe('present');
-    expect(route!['deleteReady']).toBe(false);
+    expect(blockers).toHaveLength(4);
+    expect(blockers[0]).toContain('W-EVIDENCE-FILES');
+    expect(blockers[1]).toContain('W-ORG-ALIAS');
+    expect(blockers[2]).toContain('W-PARITY');
+    expect(blockers[3]).toContain('retainedLegacy');
+    expect(route!['status']).toBe('retired');
+    expect(route!['deleteReady']).toBe(true);
     expect(route!['catchAll']).toBe(true);
   });
 });

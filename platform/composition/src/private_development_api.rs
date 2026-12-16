@@ -7461,6 +7461,7 @@ async fn assemble_checked(
         let mut user_management_targets = Vec::new();
         let mut directory_operation_targets = Vec::new();
         let mut technology_targets = Vec::new();
+        let mut technology_evidence_targets = Vec::new();
         let mut iam_roles_targets = Vec::new();
         let mut position_gpo_targets = Vec::new();
         let mut position_gpo_system_targets: Vec<(
@@ -10904,6 +10905,28 @@ async fn assemble_checked(
                 );
                 technology_targets.push(
                     erpx_identity_access_server::public::technology_http::TechnologyHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::identity_access::IdentityAccessBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::identity_access::IdentityAccessService::new(
+                                    authorizer.clone(),
+                                    crate::identity_access::IdentityAccessConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )
+                                .with_control_pool(pools[0].clone()),
+                            ),
+                        )),
+                    },
+                );
+                technology_evidence_targets.push(
+                    erpx_identity_access_server::public::technology_evidence_http::TechnologyEvidenceHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
@@ -14769,6 +14792,15 @@ async fn assemble_checked(
                     technology_targets,
                 )
                 .map_err(|_| "PRIVATE_API_TECHNOLOGY_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !technology_evidence_targets.is_empty() {
+            router = router.merge(
+                erpx_identity_access_server::public::technology_evidence_http::technology_evidence_http_router(
+                    technology_evidence_targets,
+                )
+                .map_err(|_| "PRIVATE_API_TECHNOLOGY_EVIDENCE_CONFIGURATION_INVALID")?,
             );
         }
         if !billing_targets.is_empty() {
@@ -24968,76 +25000,73 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
-    let technology_directory = request.method() == axum::http::Method::POST
-        && match request
-            .uri()
-            .path()
-            .split('/')
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "technology",
-                "directory",
-                "refresh" | "configure" | "preview" | "submit" | "apply" | "cancel" | "retry",
-            ] if !slug.is_empty() => state.policy.audience(host).is_some(),
+    let technology_directory = {
+        let segments = request.uri().path().split('/').collect::<Vec<_>>();
+        let admitted = match request.method() {
+            &axum::http::Method::GET => match segments.as_slice() {
+                ["", "api", "v1", "holdings", slug, "technology"]
+                | [
+                    "",
+                    "api",
+                    "v1",
+                    "holdings",
+                    slug,
+                    "technology",
+                    "organization",
+                ] if !slug.is_empty() => state.policy.audience(host).is_some(),
+                _ => false,
+            },
+            &axum::http::Method::POST => match segments.as_slice() {
+                [
+                    "",
+                    "api",
+                    "v1",
+                    "holdings",
+                    slug,
+                    "technology",
+                    "directory",
+                    "refresh" | "configure" | "preview" | "submit" | "apply" | "cancel" | "retry",
+                ]
+                | [
+                    "",
+                    "api",
+                    "v1",
+                    "holdings",
+                    slug,
+                    "technology",
+                    "directory",
+                    "fields",
+                    "preview" | "sync",
+                ]
+                | [
+                    "",
+                    "api",
+                    "v1",
+                    "holdings",
+                    slug,
+                    "technology",
+                    "provisioning",
+                    "preview" | "apply" | "retry",
+                ] if !slug.is_empty() => state.policy.audience(host).is_some(),
+                [
+                    "",
+                    "api",
+                    "v1",
+                    "holdings",
+                    slug,
+                    "technology",
+                    "provisioning",
+                    operation_id,
+                    "evidence",
+                ] if !slug.is_empty() && !operation_id.is_empty() => {
+                    state.policy.audience(host).is_some()
+                }
+                _ => false,
+            },
             _ => false,
         };
-    let people_directory_operations = matches!(
-        *request.method(),
-        axum::http::Method::GET | axum::http::Method::POST
-    ) && match request
-        .uri()
-        .path()
-        .split('/')
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["", "api", "v1", "holdings", slug, "people", "directory-operations"]
-            if !slug.is_empty() && *request.method() == axum::http::Method::GET =>
-        {
-            state.policy.audience(host).is_some()
-        }
-        [
-            "",
-            "api",
-            "v1",
-            "holdings",
-            slug,
-            "people",
-            "directory-operations",
-            "refresh" | "configure" | "preview" | "submit" | "apply" | "cancel" | "retry",
-        ] if !slug.is_empty() && *request.method() == axum::http::Method::POST => {
-            state.policy.audience(host).is_some()
-        }
-        _ => false,
+        admitted
     };
-    let people_directory_fields = request.method() == axum::http::Method::POST
-        && match request
-            .uri()
-            .path()
-            .split('/')
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "people",
-                "directory-operations",
-                "fields",
-                "preview" | "sync",
-            ] if !slug.is_empty() => state.policy.audience(host).is_some(),
-            _ => false,
-        };
     let directory_connection = state.directory_connection
         && request.method() == axum::http::Method::POST
         && match request

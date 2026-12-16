@@ -8,6 +8,7 @@ pub(crate) mod legal_import_evidence;
 pub mod local_original_store;
 pub mod minio_destruction_store;
 pub(crate) mod portal_support_evidence;
+pub(crate) mod provisioning_evidence;
 pub mod postgres_attachment_destruction;
 pub mod postgres_original;
 #[cfg(feature = "preview-provider")]

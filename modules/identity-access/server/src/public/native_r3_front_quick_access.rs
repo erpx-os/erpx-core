@@ -9,9 +9,9 @@
 //! ingress, never both this and the work-projection GET-only router.
 
 pub use crate::adapters::native_r3_front_quick_access::{
-    native_r3_front_quick_access_router, FrontQuickAccessPorts, NativeR3FrontQuickAccessBackend,
+    FrontQuickAccessPorts, NativeR3FrontQuickAccessBackend, native_r3_front_quick_access_router,
 };
 pub use crate::domain::native_r3_front_quick_access::{
-    available_ids_for_change, derive_front_scope, pin_front_preference, FrontPreference,
-    FrontPreferenceScope, FrontQuickAccessChange,
+    FrontPreference, FrontPreferenceScope, FrontQuickAccessChange, available_ids_for_change,
+    derive_front_scope, pin_front_preference,
 };

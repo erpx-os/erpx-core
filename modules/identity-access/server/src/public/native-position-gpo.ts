@@ -8,4 +8,11 @@ export {
   nativeEffectiveGpoRulesSystem,
   nativeGpoRulesSystem,
   nativePositionGpoOverviewSystem,
+  nativeGpoRulesOverview,
+  nativePreviewGpoRule,
+  nativePublishGpoRule,
+  nativePreviewRemoveGpoRule,
+  nativeRemoveGpoRule,
+  nativeRetryGpoRuleConfig,
+  nativeMarkPositionGpoNotRequired,
 } from '../adapters/native-position-gpo';

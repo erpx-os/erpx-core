@@ -10,10 +10,9 @@ pub mod account_time_preference_http;
 pub mod iam_grants;
 pub mod identity_write;
 pub mod identity_write_http;
-pub mod native_r3_account_quick_access;
-pub mod native_r3_account_work_context;
-pub mod native_r3_front_quick_access;
 pub mod native_r3_l15_preferences;
+pub mod native_r3_front_quick_access;
+pub mod native_r3_account_quick_access;
 pub mod native_r3_quick_access_ports;
 pub mod portal_session;
 pub mod private_session_preferences;
@@ -135,6 +134,7 @@ pub mod quality_same_person;
 pub mod staff_notifications;
 
 pub mod account_entry_http;
+pub mod native_r3_account_work_context;
 pub mod directory_runtime;
 pub mod iam_console;
 pub mod iam_console_http;
@@ -158,6 +158,34 @@ pub mod position_gpo_http {
 /// Native Technology provisioning HTTP ingress, re-exported from the owner adapter.
 pub mod technology_http {
     pub use crate::adapters::technology_http::*;
+}
+
+/// Native Technology overview/provisioning PostgreSQL executors,
+/// re-exported from the owner adapter for composition wiring.
+pub mod technology_postgres {
+    pub use crate::adapters::technology_postgres::{
+        Error as TechnologyPostgresError, apply_provisioning, preview_provisioning,
+        retry_provisioning, technology_overview,
+    };
+}
+
+/// Native Directory field-sync PostgreSQL executor and effect ports,
+/// re-exported from the owner adapter for composition wiring.
+pub mod directory_field_mapping_postgres {
+    pub use crate::adapters::directory_field_mapping_postgres::*;
+}
+
+/// Native provisioning-evidence executor and files-prepare port,
+/// re-exported from the owner adapter for composition wiring.
+pub mod provisioning_evidence {
+    pub use crate::adapters::provisioning_evidence_postgres::*;
+    pub use crate::domain::technology_evidence::*;
+}
+
+/// Native provisioning-evidence HTTP ingress, re-exported from the
+/// owner adapter for composition mounting.
+pub mod technology_evidence_http {
+    pub use crate::adapters::technology_evidence_http::*;
 }
 
 /// Portable Technology overview assembly, re-exported from the owner domain.
@@ -189,49 +217,46 @@ pub mod native_read_plan {
 
 /// Native Control read-plan port: a closed kind resolves to a byte-pinned
 /// statement the caller executes on its own Control unit.
-pub mod identity_write_generated {
-    pub use crate::adapters::identity_write_generated::{generated_sql, generated_supported};
-}
-
 pub mod control_read_plan {
     pub use crate::adapters::control_read_plan::{
-        ControlReadPlan, ControlReadTarget, IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY,
-        IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR, IA_WORKFORCE_ACTOR_SCOPE_BASE,
-        IA_WORKFORCE_ACTOR_SCOPE_HR, PC_ADMIN_WORKSPACE_ACTOR_SCOPE,
-        PC_ADMIN_WORKSPACE_ACTOR_SCOPE_HR, PC_CONNECTION_ROUTE, PC_CONTEXT_RECEIPT,
+        ControlReadPlan, ControlReadTarget, PC_CONNECTION_ROUTE, PC_CONTEXT_RECEIPT,
         PC_CURRENT_ASSIGNMENT_POLICY, PC_DELIVERABLE_INVITATION, PC_DIAGNOSIS_ASSIGNMENTS,
         PC_DIAGNOSIS_MEMBER_PROBE, PC_DIAGNOSIS_PLATFORM_ASSIGNMENTS, PC_EMPLOYEE_REQUEST_LIST,
         PC_FRESH_MFA, PC_INVITATION_WAITING, PC_LIFECYCLE_WORK_REVIEWS, PC_MFA_ENABLED,
-        PC_PLATFORM_ASSIGNMENTS, PC_PMS_COMMAND_RECIPIENTS, PC_PMS_SOURCE_RECIPIENTS,
-        PC_POS_HOLDING_ASSIGNMENT_ROLE,
-        PC_PREF_BINDING_PROBE, PC_PREF_BINDING_SHARE, PC_PREF_PARENT_BINDING_SHARE,
-        PC_PREF_SESSION_IMAGE, PC_PREF_SESSION_SHARE, PC_PROJECT_CURRENT_WORK_AUTHORITY,
-        PC_PROVIDER_CONTEXT, PC_QUEUED_ACCOUNT_AUTHORITY, PC_QUEUED_ACCOUNT_AUTHORITY_CONTEXT,
-        PC_QUEUED_ACCOUNT_CONTEXT_HR, PC_QUEUED_ACCOUNT_HR, PC_QUEUED_ASSIGNMENT_VERSION,
-        PC_QUEUED_PERMISSION_AUTHORITY, PC_RETIREMENT_CLEARANCE_OWNER, PC_REVOKED_SESSION,
+        PC_PLATFORM_ASSIGNMENTS, PC_POS_HOLDING_ASSIGNMENT_ROLE, PC_PREF_BINDING_PROBE,
+        PC_PREF_BINDING_SHARE, PC_PREF_PARENT_BINDING_SHARE, PC_PREF_SESSION_IMAGE,
+        PC_PREF_SESSION_SHARE, PC_PROJECT_CURRENT_WORK_AUTHORITY, PC_PROVIDER_CONTEXT,
+        PC_ADMIN_WORKSPACE_ACTOR_SCOPE, PC_ADMIN_WORKSPACE_ACTOR_SCOPE_HR,
+        PC_QUEUED_ACCOUNT_AUTHORITY, PC_QUEUED_ACCOUNT_AUTHORITY_CONTEXT,
+        PC_QUEUED_ACCOUNT_CONTEXT_HR, PC_QUEUED_ACCOUNT_HR,
+        IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY, IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
+        IA_WORKFORCE_ACTOR_SCOPE_BASE, IA_WORKFORCE_ACTOR_SCOPE_HR,
+        PC_QUEUED_ASSIGNMENT_VERSION, PC_QUEUED_PERMISSION_AUTHORITY,
+        PC_RETIREMENT_CLEARANCE_OWNER, PC_REVOKED_SESSION,
         PC_STAFF_COMPANY_AUTHORITY, PC_WORKER_STARTUP_EVIDENCE, PC_WORKER_STARTUP_LINKAGE,
         PC_WORKER_STARTUP_MEMBERS, PC_WORKER_STARTUP_RETAINED, PC_WORKFLOW_ACTIVE_CONTEXT,
         PC_WORKSPACE_PREFERENCE, QueuedAccountAuthority, QueuedPermissionAuthority,
-        QueuedWorkAuthority, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR,
-        SQL_CONNECTION_ROUTE, SQL_CONTEXT_RECEIPT, SQL_CURRENT_ASSIGNMENT_POLICY,
-        SQL_DELIVERABLE_INVITATION, SQL_DIAGNOSIS_ASSIGNMENTS, SQL_DIAGNOSIS_MEMBER_PROBE,
-        SQL_DIAGNOSIS_PLATFORM_ASSIGNMENTS, SQL_EMPLOYEE_REQUEST_LIST, SQL_FRESH_MFA,
-        SQL_INVITATION_WAITING, SQL_LIFECYCLE_WORK_REVIEWS, SQL_MFA_ENABLED,
-        SQL_PLATFORM_ASSIGNMENTS, SQL_PMS_SOURCE_RECIPIENTS, SQL_POS_HOLDING_ASSIGNMENT_ROLE,
-        SQL_PREF_BINDING_PROBE, SQL_PREF_BINDING_SHARE, SQL_PREF_PARENT_BINDING_SHARE,
-        SQL_PREF_SESSION_IMAGE, SQL_PREF_SESSION_SHARE, SQL_PROJECT_CURRENT_WORK_AUTHORITY,
-        SQL_PROVIDER_CONTEXT, SQL_QUEUED_ACCOUNT_AUTHORITY, SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT,
-        SQL_QUEUED_ACCOUNT_CONTEXT_HR, SQL_QUEUED_ACCOUNT_HR, SQL_QUEUED_ASSIGNMENT_VERSION,
-        SQL_RETIREMENT_CLEARANCE_OWNER, SQL_REVOKED_SESSION, SQL_STAFF_COMPANY_AUTHORITY,
-        SQL_STAFF_COMPANY_AUTHORITY_GUARD, SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_LINKAGE,
+        QueuedWorkAuthority, SQL_CONNECTION_ROUTE, SQL_CONTEXT_RECEIPT,
+        SQL_CURRENT_ASSIGNMENT_POLICY, SQL_DELIVERABLE_INVITATION, SQL_DIAGNOSIS_ASSIGNMENTS,
+        SQL_DIAGNOSIS_MEMBER_PROBE, SQL_DIAGNOSIS_PLATFORM_ASSIGNMENTS, SQL_EMPLOYEE_REQUEST_LIST,
+        SQL_FRESH_MFA, SQL_INVITATION_WAITING, SQL_LIFECYCLE_WORK_REVIEWS, SQL_MFA_ENABLED,
+        SQL_PLATFORM_ASSIGNMENTS, SQL_POS_HOLDING_ASSIGNMENT_ROLE, SQL_PREF_BINDING_PROBE,
+        SQL_PREF_BINDING_SHARE, SQL_PREF_PARENT_BINDING_SHARE, SQL_PREF_SESSION_IMAGE,
+        SQL_PREF_SESSION_SHARE, SQL_PROJECT_CURRENT_WORK_AUTHORITY, SQL_PROVIDER_CONTEXT,
+        SQL_ADMIN_WORKSPACE_ACTOR_SCOPE, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR,
+        SQL_QUEUED_ACCOUNT_AUTHORITY, SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT,
+        SQL_QUEUED_ACCOUNT_CONTEXT_HR, SQL_QUEUED_ACCOUNT_HR,
+        SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY, SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
+        SQL_WORKFORCE_ACTOR_SCOPE_BASE, SQL_WORKFORCE_ACTOR_SCOPE_HR,
+        SQL_QUEUED_ASSIGNMENT_VERSION, SQL_RETIREMENT_CLEARANCE_OWNER, SQL_REVOKED_SESSION,
+        SQL_STAFF_COMPANY_AUTHORITY, SQL_STAFF_COMPANY_AUTHORITY_GUARD,
+        SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_LINKAGE,
         SQL_WORKER_STARTUP_MEMBERS, SQL_WORKER_STARTUP_RETAINED, SQL_WORKFLOW_ACTIVE_CONTEXT,
-        SQL_WORKFLOW_ASSIGNMENT_GUARD, SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY,
-        SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR, SQL_WORKFORCE_ACTOR_SCOPE_BASE,
-        SQL_WORKFORCE_ACTOR_SCOPE_HR, SQL_WORKSPACE_PREFERENCE,
-        list_employee_request_candidate_ids, plan, queued_assignment_version,
-        require_queued_account_authority, require_queued_account_authority_pre_version,
-        require_queued_permission_authority, require_queued_permission_authority_pre_version,
-        router_for_holdings,
+        SQL_WORKFLOW_ASSIGNMENT_GUARD,
+        SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids, plan,
+        queued_assignment_version, require_queued_account_authority,
+        require_queued_account_authority_pre_version, require_queued_permission_authority,
+        require_queued_permission_authority_pre_version, router_for_holdings,
     };
 }
 

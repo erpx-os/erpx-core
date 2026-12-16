@@ -5400,6 +5400,41 @@ mod tests {
     }
 
     #[test]
+    fn workforce_actor_scope_kinds_are_published_on_the_owner_surface() {
+        use crate::public::control_read_plan as published;
+        assert_eq!(
+            published::IA_WORKFORCE_ACTOR_SCOPE_BASE,
+            IA_WORKFORCE_ACTOR_SCOPE_BASE
+        );
+        assert_eq!(
+            published::IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY,
+            IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY
+        );
+        assert_eq!(published::IA_WORKFORCE_ACTOR_SCOPE_HR, IA_WORKFORCE_ACTOR_SCOPE_HR);
+        assert_eq!(
+            published::IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
+            IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR
+        );
+        assert_eq!(
+            published::SQL_WORKFORCE_ACTOR_SCOPE_BASE,
+            SQL_WORKFORCE_ACTOR_SCOPE_BASE
+        );
+        assert_eq!(
+            published::PC_ADMIN_WORKSPACE_ACTOR_SCOPE,
+            PC_ADMIN_WORKSPACE_ACTOR_SCOPE
+        );
+        assert_eq!(
+            published::PC_QUEUED_ACCOUNT_AUTHORITY,
+            PC_QUEUED_ACCOUNT_AUTHORITY
+        );
+        let planned =
+            published::plan(published::IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR, &workforce_scope_values(true, true))
+                .unwrap();
+        assert_eq!(planned.sql, published::SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR);
+        assert_eq!(planned.sql, SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR);
+    }
+
+    #[test]
     fn actor_scope_wire_payloads_accept_the_full_bind_count() {
         let values = vec![Value::from("value"); 29];
         let body = json!({

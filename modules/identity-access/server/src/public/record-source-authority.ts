@@ -7,9 +7,11 @@ import { planIdentityControlRead } from '../adapters/native-control-read-plan';
 import {
   assignmentReadSql,
   currentAssignmentReadScope,
+  currentAssignmentReadScopeArgs,
 } from '@erpx/identity-access-server/adapters/record-source-authority';
 
-export { assignmentReadSql, currentAssignmentReadScope };
+export { assignmentReadSql, currentAssignmentReadScope, currentAssignmentReadScopeArgs };
+export type { WorkforceSourcePermission } from '@erpx/identity-access-server/adapters/record-source-authority';
 
 /** Closed current-workforce actor-scope kinds keyed by the scope helper's bind
  * count: base, active authority, HR appointment, or both. An unexpected shape
@@ -29,15 +31,15 @@ export async function identityAccessWorkforceActorScope(
   database: SqlDatabase,
   actor: StaffActor,
 ): Promise<SqlStatement> {
-  const scope = await currentAssignmentReadScope(actor, 'workforce_actor_scope');
-  const kind = WORKFORCE_ACTOR_SCOPE_KINDS.get(scope.args.length);
+  const args = currentAssignmentReadScopeArgs(actor);
+  const kind = WORKFORCE_ACTOR_SCOPE_KINDS.get(args.length);
   if (!kind)
     throw new ApiError(503, 'IDENTITY_ACTOR_SCOPE_UNAVAILABLE', 'The native identity actor-scope read is unavailable.');
   const plan = await planIdentityControlRead(kind, [
     actor.companyId,
     actor.branchId,
     actor.departmentId,
-    ...scope.args,
+    ...args,
   ]);
   return nativeStatement(database, plan);
 }

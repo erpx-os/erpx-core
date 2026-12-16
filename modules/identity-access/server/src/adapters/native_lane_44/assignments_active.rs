@@ -56,17 +56,6 @@ pub struct ActiveWorkRoleView {
     pub user_id: String,
     pub options: Vec<ActiveWorkOption>,
     pub selection: Option<ActiveWorkSelection>,
-    pub billing_usage_read: bool,
-    /// K3: verified Holding display name (scope.holding_name()).
-    pub holding_name: String,
-    /// K4: company beta-policy verdict (beta_policy EXISTS).
-    pub beta: bool,
-    /// K5: verified Account session id (scope.request().session_id).
-    pub session_id: String,
-    /// K6: requested workspace scope kind (holding|branch|department).
-    pub scope_kind: String,
-    /// K7: role permissions of the selected assignment (filled in pg_work).
-    pub permissions: Vec<String>,
 }
 
 impl ActiveWorkRoleView {
@@ -108,12 +97,6 @@ impl ActiveWorkRoleView {
             user_id: roles.user_id().as_str().into(),
             options,
             selection,
-            billing_usage_read: false,
-            holding_name: String::new(),
-            beta: false,
-            session_id: String::new(),
-            scope_kind: "holding".to_owned(),
-            permissions: Vec::new(),
         }
     }
 }
@@ -322,12 +305,6 @@ mod tests {
                 option("assignment-2", 1, WorkScopeKind::Branch, false),
             ],
             selection,
-            billing_usage_read: false,
-            holding_name: "Test Holding".into(),
-            beta: false,
-            session_id: "session-1".into(),
-            scope_kind: "holding".into(),
-            permissions: vec![],
         }
     }
 

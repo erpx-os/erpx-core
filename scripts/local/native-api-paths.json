@@ -2309,6 +2309,34 @@
     },
     {
       "method": "GET",
+      "path": "technology"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/apply"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/retry"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/fields/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/fields/sync"
+    },
+    {
+      "method": "POST",
+      "path": "technology/provisioning/{id}/evidence"
+    },
+    {
+      "method": "GET",
       "path": "technology/position-gpo"
     },
     {
@@ -2366,14 +2394,6 @@
     {
       "method": "POST",
       "path": "technology/gpo-rules/retry-config"
-    },
-    {
-      "method": "GET",
-      "path": "technology/organization"
-    },
-    {
-      "method": "GET",
-      "path": "technology"
     },
     {
       "method": "GET",
@@ -4761,6 +4781,7 @@
   "rewrites": [
     "/records/search=/records/native-search",
     "/posts/=/feed/",
-    "/staff/staff/=/staff-settings/"
+    "/staff/staff/=/staff-settings/",
+    "/technology/organization=/people/access"
   ]
 }

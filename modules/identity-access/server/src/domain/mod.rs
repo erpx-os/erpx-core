@@ -1,7 +1,6 @@
+pub(crate) mod account_auth;
 pub(crate) mod native_r3_front_quick_access;
 pub(crate) mod native_r3_account_quick_access;
-pub(crate) mod native_r3_account_work_context;
-pub(crate) mod account_auth;
 pub(crate) mod account_credentials;
 pub(crate) mod account_profile;
 pub(crate) mod account_mail;
@@ -55,6 +54,7 @@ pub(crate) mod position_gpo;
 pub(crate) mod private_file_denial;
 pub(crate) mod directory_field_mapping;
 pub(crate) mod directory_operation_input;
+pub(crate) mod technology_evidence;
 pub(crate) mod technology_overview;
 pub(crate) mod technology_provisioning;
 
@@ -65,3 +65,4 @@ pub(crate) mod people_snapshot;
 pub(crate) mod user_management;
 
 pub(crate) mod erpx_manage_authority;
+pub(crate) mod native_r3_account_work_context;

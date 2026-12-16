@@ -182,6 +182,25 @@ pub mod native_read_sql {
     pub use crate::adapters::native_read_sql::{
         FRAGMENT_MARKER, NativeReadStatement, RD_EXPENSE_RECORD_CLAIM_ID,
         RD_PAYROLL_RECORD_ALLOWED_READ_AUTH_FRAG, RD_PAYROLL_RECORD_ALLOWED_READ_DENIED_FRAG,
-        RD_PROFILE_WORK_MEMBER, assembled_fragment_read, read_statement,
+        RD_PROFILE_WORK_MEMBER, RD_TECH_ACCESS_CUTOFF, RD_TECH_ACTIVE_APPLICATIONS,
+        RD_TECH_APPLICATIONS, RD_TECH_DUE_OPERATIONS, RD_TECH_EFFECTIVE_CUTOFF,
+        RD_TECH_ENGAGEMENT, RD_TECH_GRANT_USER_IS_PERSON, RD_TECH_OPERATIONS,
+        RD_TECH_PACKAGE_REVISION, RD_TECH_PERSON_IN_PROGRESS, RD_TECH_POSITION_PACKAGE,
+        RD_TECH_RESTORATION_PLACEMENT, RD_TECH_RESTORED_PLACEMENT, RD_TECH_REVIEWER_IS_PERSON,
+        RD_TECH_VERIFIED_USERS, assembled_fragment_read, read_statement,
+    };
+}
+
+/// Caller-unit write statements shared with owner adapters executing
+/// on their own open unit (Technology provisioning writes).
+pub mod native_command_sql {
+    pub use crate::adapters::native_command_sql::{NativeStatement, statement};
+}
+
+/// Caller-unit lock statements shared with owner adapters executing
+/// on their own open unit (Technology provisioning retry lock).
+pub mod native_lock_sql {
+    pub use crate::adapters::native_lock_sql::{
+        NativeLockStatement, PP_LOCK_TECH_RETRY_OPERATION, lock_statement,
     };
 }

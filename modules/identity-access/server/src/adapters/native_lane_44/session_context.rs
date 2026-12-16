@@ -13,11 +13,6 @@ use super::assignments_active::{
 };
 use crate::adapters::account_work_roles::read_account_work_roles;
 use crate::adapters::holding_work_context::HoldingAccountWorkScope;
-use crate::adapters::postgres_effective_authority::{
-    current_iam_authority_facts, lock_effective_authority_sources,
-};
-use crate::application::effective_authority::evaluate_current_iam_authority;
-use crate::domain::effective_authority::IamAuthorityQuery;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, json, routing::get,
@@ -59,88 +54,7 @@ fn pg_work(now: i64) -> ActiveWorkFn {
             let roles = read_account_work_roles(connection, scope, now, true)
                 .await
                 .map_err(business)?;
-            let mut view = ActiveWorkRoleView::from_owner(&roles);
-            // billing.usage.read verdict for the selected assignment only.
-            // Unselected or ineligible -> false (fail-closed). A unit
-            // mismatch surfaces as WORK_CONTEXT_CHANGED via business().
-            let selected = roles.selection().and_then(|selection| {
-                let id = selection.assignment_id.as_deref()?;
-                let version = selection.assignment_version?;
-                roles
-                    .eligible()
-                    .map(|choice| choice.assignment())
-                    .find(|fact| fact.id.as_str() == id && fact.version == version)
-            });
-            view.billing_usage_read = match selected {
-                Some(fact) => roles
-                    .eligible_role_permissions(
-                        connection,
-                        &fact.id,
-                        fact.version,
-                        &["billing.usage.read"],
-                    )
-                    .await
-                    .map_err(business)?
-                    .is_some_and(|verdicts| verdicts.first() == Some(&true)),
-                None => false,
-            };
-            // K3/K5: verified lease facts, no new read.
-            view.holding_name = scope.holding_name().to_owned();
-            view.session_id = scope.request().session_id.as_str().to_owned();
-            // K6: requested workspace kind from the lease selector slugs
-            // (TS requested.kind, native-account-context.ts:21-27).
-            let request = scope.request();
-            view.scope_kind = if request.department_slug.is_some() {
-                "department".to_owned()
-            } else if request.branch_slug.is_some() {
-                "branch".to_owned()
-            } else {
-                "holding".to_owned()
-            };
-            // K4: beta_policy EXISTS for the workspace company (TS
-            // betaAccess -> pc_beta_access_policy; direct-query precedent
-            // eligible_role_permissions above).
-            let company_id = roles.workspace().company_id.clone();
-            view.beta = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM beta_policy WHERE company_id=$1)",
-            )
-            .bind(company_id.as_str())
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(|_| {
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "ACCOUNT_ACCESS_UNAVAILABLE",
-                    "Unable to read current account access.",
-                )
-            })?;
-            // K7 option (ii): EFFECTIVE permissions for the selected
-            // assignment (appointment-adjusted; same crate-local loader
-            // and evaluator TS selected_context_read uses). Locks first:
-            // loader doc precondition (retain full policy source locks).
-            // Empty when no assignment is selected (fail-closed).
-            if let Some(fact) = selected {
-                lock_effective_authority_sources(connection)
-                    .await
-                    .map_err(business)?;
-                let request = scope.request();
-                let facts = current_iam_authority_facts(
-                    connection,
-                    &IamAuthorityQuery {
-                        company_id: request.company_id.clone(),
-                        user_id: request.user_id.clone(),
-                        role: fact.role.clone(),
-                        session_id: Some(request.session_id.clone()),
-                    },
-                    now,
-                )
-                .await
-                .map_err(business)?;
-                view.permissions =
-                    evaluate_current_iam_authority(&facts, now)?.permissions;
-            }
-            Ok(view)
-
+            Ok(ActiveWorkRoleView::from_owner(&roles))
         })
     })
 }
@@ -209,15 +123,7 @@ impl SessionContextService {
                 .and_then(|value| value.as_str())
                 .ok_or_else(work_context_changed)?
                 .to_owned();
-            let (
-                branch_slug,
-                department_slug,
-                modules,
-                role,
-                assignment_scope_kind,
-                scope_node_id,
-                branch_id,
-            ) = data
+            let (branch_slug, department_slug, modules) = data
                 .get("options")
                 .and_then(|value| value.as_array())
                 .and_then(|options| {
@@ -248,29 +154,10 @@ impl SessionContextService {
                             .and_then(|value| value.as_str())
                             .map(str::to_owned),
                         modules,
-                        option
-                            .get("role")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_owned),
-                        option
-                            .get("scopeKind")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_owned),
-                        option
-                            .get("scopeNodeId")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_owned),
-                        option
-                            .get("branchId")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_owned),
                     )
                 })
-                .unwrap_or((None, None, None, None, None, None, None));
+                .unwrap_or((None, None, None));
             let modules = modules.ok_or_else(work_context_changed)?;
-            let role = role.ok_or_else(work_context_changed)?;
-            let assignment_scope_kind =
-                assignment_scope_kind.ok_or_else(work_context_changed)?;
             Ok(SessionContext {
                 holding_id,
                 company_id,
@@ -281,24 +168,6 @@ impl SessionContextService {
                 department_slug,
                 user_id,
                 modules,
-                role,
-                assignment_scope_kind,
-                scope_node_id,
-                branch_id,
-                billing_usage_read: view.billing_usage_read,
-                holding_name: if view.holding_name.trim().is_empty() {
-                    return Err(work_context_changed());
-                } else {
-                    view.holding_name.clone()
-                },
-                beta: view.beta,
-                session_id: if view.session_id.is_empty() {
-                    return Err(work_context_changed());
-                } else {
-                    view.session_id.clone()
-                },
-                scope_kind: view.scope_kind.clone(),
-                permissions: view.permissions.clone(),
             })
         })
     }
@@ -316,16 +185,6 @@ pub struct SessionContext {
     pub department_slug: Option<String>,
     pub user_id: String,
     pub modules: Vec<String>,
-    pub role: String,
-    pub assignment_scope_kind: String,
-    pub scope_node_id: Option<String>,
-    pub branch_id: Option<String>,
-    pub billing_usage_read: bool,
-    pub holding_name: String,
-    pub beta: bool,
-    pub session_id: String,
-    pub scope_kind: String,
-    pub permissions: Vec<String>,
 }
 
 impl SessionContext {
@@ -340,16 +199,6 @@ impl SessionContext {
             "departmentSlug": self.department_slug,
             "userId": self.user_id,
             "modules": self.modules,
-            "role": self.role,
-            "assignmentScopeKind": self.assignment_scope_kind,
-            "scopeNodeId": self.scope_node_id,
-            "branchId": self.branch_id,
-            "billingUsageRead": self.billing_usage_read,
-            "holdingName": self.holding_name,
-            "beta": self.beta,
-            "sessionId": self.session_id,
-            "scopeKind": self.scope_kind,
-            "permissions": self.permissions,
         })
     }
 }
@@ -641,12 +490,6 @@ mod tests {
                         applies: true,
                     }],
                     selection,
-                    billing_usage_read: false,
-                    holding_name: "Test Holding".into(),
-                    beta: false,
-                    session_id: "session-1".into(),
-                    scope_kind: "branch".into(),
-                    permissions: vec![],
                 })
             })
         }
@@ -738,20 +581,10 @@ mod tests {
                 "departmentSlug": null,
                 "userId": "alpha",
                 "modules": ["work.get", "finance.read"],
-                "role": "ledger_reader",
-                "assignmentScopeKind": "branch",
-                "scopeNodeId": null,
-                "branchId": null,
-                "billingUsageRead": false,
-                "holdingName": "Test Holding",
-                "beta": false,
-                "sessionId": "session-1",
-                "scopeKind": "branch",
-                "permissions": [],
             })
         );
         assert_eq!(body["data"]["modules"], json!(["work.get", "finance.read"]));
-        assert_eq!(body["data"].as_object().unwrap().len(), 19);
+        assert_eq!(body["data"].as_object().unwrap().len(), 9);
         assert!(headers.contains("cache-control: private, no-store"));
         assert_eq!(sessions.load(Ordering::SeqCst), 1);
     }

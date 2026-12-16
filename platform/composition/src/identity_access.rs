@@ -2,22 +2,18 @@
 //! authority remains with the selected coordinator; owner ports supply the
 //! assignment workspace and withdrawal facts.
 use crate::business_http::BusinessScopeSlugs;
+use erpx_files_server::public::provisioning_evidence::{
+    ProvisioningEvidenceBindingRequest, prepare_attachment_binding,
+};
+use erpx_identity_access_server::public::directory_field_mapping_postgres::{
+    FieldSnapshot, FieldSyncEffects, FieldSyncFuture, load_prepared_field_sync,
+    preview_mapped_fields, sync_from_prepared,
+};
 use erpx_identity_access_server::public::directory_operation::{
     AutomationConfiguration, DirectoryOperationHttpBackend, DirectoryOperationHttpCommand,
     DirectoryOperationHttpFuture, DirectoryOperationHttpRequest, DirectoryOperationHttpResponse,
-    apply_operation_review, authorize_field_sync, cancel_operation, configure_automation,
-    directory_automation_data, load_field_sync_facts, parse_change, preview_change,
-    refresh_inventory, retry_operation, submit_change,
-};
-use erpx_identity_access_server::public::technology_http::{
-    TechnologyHttpBackend, TechnologyHttpCommand, TechnologyHttpFuture,
-    TechnologyHttpRequest, TechnologyHttpResponse,
-};
-use erpx_identity_access_server::public::technology_overview::assemble_overview;
-use erpx_people_payroll_server::public::native_read_sql::read_statement;
-use erpx_identity_access_server::public::directory_field_mapping::{
-    FieldDirection, FieldSyncActor, plan_field_sync, preview_field_sync, read_values_change,
-    require_preview_token, write_directory_change,
+    apply_operation_review, cancel_operation, configure_automation, directory_automation_data,
+    parse_change, preview_change, refresh_inventory, retry_operation, submit_change,
 };
 use erpx_identity_access_server::public::iam_roles::{
     AccessReviewCampaignInput, AccessReviewCancelInput, AccessReviewDecisionInput, IamRoleActor,
@@ -56,6 +52,21 @@ use erpx_identity_access_server::public::position_gpo::{
     preview_position_gpo, preview_unmap_position_gpo, publish_position_gpo, retry_position_gpo,
     retry_position_gpo_config, unmap_position_gpo,
 };
+use erpx_identity_access_server::public::provisioning_evidence::{
+    EvidencePrepareRequest, ProvisioningEvidenceFiles, ProvisioningEvidenceFuture,
+    bind_provisioning_evidence,
+};
+use erpx_identity_access_server::public::technology_evidence_http::{
+    TechnologyEvidenceHttpBackend, TechnologyEvidenceHttpCommand, TechnologyEvidenceHttpFuture,
+    TechnologyEvidenceHttpRequest, TechnologyEvidenceHttpResponse,
+};
+use erpx_identity_access_server::public::technology_http::{
+    TechnologyHttpBackend, TechnologyHttpCommand, TechnologyHttpFuture, TechnologyHttpRequest,
+    TechnologyHttpResponse,
+};
+use erpx_identity_access_server::public::technology_postgres::{
+    apply_provisioning, preview_provisioning, retry_provisioning, technology_overview,
+};
 use erpx_identity_access_server::public::user_management::{
     UserManagementActor, UserManagementHttpBackend, UserManagementHttpCommand,
     UserManagementHttpFuture, UserManagementHttpRequest, UserManagementHttpResponse,
@@ -88,7 +99,7 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
 };
 use serde_json::Value;
-use sqlx::{Column, PgConnection, Row, TypeInfo};
+use sqlx::PgConnection;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -264,6 +275,212 @@ fn directory_operation_route_access(
     }
 }
 
+/// Same-connection field-sync effects: preview/save run through the
+/// native user-management commands and directory preview/submit on the
+/// caller's transaction (retained TS single-request flow). The
+/// authorize re-check reloads the snapshot and re-plans on the same
+/// connection, comparing the reviewed token.
+/// Provisioning-evidence files port: adapts the Identity Access
+/// request to the Files generic prepare on the caller's serializable
+/// unit (owner holds Company scope + fresh MFA upstream).
+pub struct FilesProvisioningEvidenceFiles {
+    company_id: String,
+    actor_id: String,
+    now: i64,
+}
+
+impl FilesProvisioningEvidenceFiles {
+    pub fn new(company_id: String, actor_id: String, now: i64) -> Self {
+        Self {
+            company_id,
+            actor_id,
+            now,
+        }
+    }
+}
+
+impl ProvisioningEvidenceFiles for FilesProvisioningEvidenceFiles {
+    fn prepare<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a EvidencePrepareRequest,
+    ) -> ProvisioningEvidenceFuture<'a, Value> {
+        Box::pin(async move {
+            let files_request = ProvisioningEvidenceBindingRequest {
+                attachment_set_ids: request.attachment_set_ids.clone(),
+                target_type: request.target_type.to_owned(),
+                binding_type: request.binding_type.to_owned(),
+                purpose: request.purpose.to_owned(),
+                component_kind: "action".to_owned(),
+                component_ref: Some(request.component_ref.to_owned()),
+                target_id: request.target_id.clone(),
+                expected_version: request.expected_version,
+                command_id: request.command_id.clone(),
+                binding_id: request.binding_id.clone(),
+                company_id: self.company_id.clone(),
+                actor_id: self.actor_id.clone(),
+                now: self.now,
+            };
+            let prepared = prepare_attachment_binding(connection, &files_request)
+                .await
+                .map_err(business)?;
+            Ok(prepared.manifest_value())
+        })
+    }
+}
+
+struct FieldSyncConnectionEffects<'c> {
+    connection: std::sync::Mutex<Option<&'c mut PgConnection>>,
+    actor: UserManagementActor,
+    now: i64,
+    fresh: bool,
+}
+
+impl<'c> FieldSyncConnectionEffects<'c> {
+    fn take(&self) -> Option<&'c mut PgConnection> {
+        self.connection
+            .lock()
+            .expect("field sync connection")
+            .take()
+    }
+
+    fn put_back(&self, connection: &'c mut PgConnection) {
+        if self
+            .connection
+            .lock()
+            .expect("field sync connection")
+            .replace(connection)
+            .is_some()
+        {
+            // Sync flow is sequential; a second live call never holds the
+            // slot. Drop the displaced connection rather than overwrite.
+        }
+    }
+}
+
+impl FieldSyncEffects for FieldSyncConnectionEffects<'_> {
+    fn preview_values<'a>(&'a self, change: &'a Value) -> FieldSyncFuture<'a, Value> {
+        Box::pin(async move {
+            let Some(mut connection) = self.take() else {
+                return Err(unavailable());
+            };
+            let result = management_command(
+                &mut *connection,
+                &self.actor,
+                change.clone(),
+                "",
+                true,
+                None,
+                self.now,
+            )
+            .await;
+            self.put_back(connection);
+            result.map_err(business)
+        })
+    }
+
+    fn apply_values<'a>(
+        &'a self,
+        change: &'a Value,
+        idempotency_key: &'a str,
+        preview_token: &'a str,
+    ) -> FieldSyncFuture<'a, Value> {
+        Box::pin(async move {
+            let Some(mut connection) = self.take() else {
+                return Err(unavailable());
+            };
+            let result = management_command(
+                &mut *connection,
+                &self.actor,
+                change.clone(),
+                idempotency_key,
+                false,
+                Some(preview_token),
+                self.now,
+            )
+            .await;
+            self.put_back(connection);
+            result.map_err(business)
+        })
+    }
+
+    fn authorize_recheck<'a>(
+        &'a self,
+        input: &'a erpx_identity_access_server::public::directory_field_mapping::FieldSyncInput,
+        expected_token: &'a str,
+        _authorize_key: &'a str,
+    ) -> FieldSyncFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(mut connection) = self.take() else {
+                return Err(unavailable());
+            };
+            let result = async {
+                let snapshot_value = management_read(&mut *connection, &self.actor, self.now)
+                    .await
+                    .map_err(business)?;
+                let snapshot = FieldSnapshot::from_management_snapshot(&snapshot_value)?;
+                let prepared =
+                    load_prepared_field_sync(&mut *connection, &self.actor, input, &snapshot)
+                        .await
+                        .map_err(business)?;
+                if prepared.token == expected_token {
+                    Ok(())
+                } else {
+                    Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "MAPPING_PREVIEW_CHANGED",
+                        "Directory mappings changed.",
+                    ))
+                }
+            }
+            .await;
+            self.put_back(connection);
+            result
+        })
+    }
+
+    fn preview_directory<'a>(
+        &'a self,
+        change: &'a erpx_identity_access_server::public::directory_operation::DirectoryChangeInput,
+    ) -> FieldSyncFuture<'a, Value> {
+        Box::pin(async move {
+            let Some(mut connection) = self.take() else {
+                return Err(unavailable());
+            };
+            let result =
+                preview_change(&mut *connection, &self.actor, change.clone(), self.now).await;
+            self.put_back(connection);
+            result.map_err(business)
+        })
+    }
+
+    fn submit_directory<'a>(
+        &'a self,
+        change: &'a erpx_identity_access_server::public::directory_operation::DirectoryChangeInput,
+        preview_token: &'a str,
+        idempotency_key: &'a str,
+    ) -> FieldSyncFuture<'a, Value> {
+        Box::pin(async move {
+            let Some(mut connection) = self.take() else {
+                return Err(unavailable());
+            };
+            let result = submit_change(
+                &mut *connection,
+                &self.actor,
+                change.clone(),
+                preview_token,
+                idempotency_key,
+                false,
+                self.fresh,
+                self.now,
+            )
+            .await;
+            self.put_back(connection);
+            result.map_err(business)
+        })
+    }
+}
+
 fn technology_route_access(command: &TechnologyHttpCommand) -> WorkAuthorizationRequest {
     let permission = match command {
         TechnologyHttpCommand::Overview => WorkPermissionRequirement::Exact("iam.read".into()),
@@ -282,144 +499,6 @@ fn technology_route_access(command: &TechnologyHttpCommand) -> WorkAuthorization
         destination: "technology".into(), // D2-A; D2-B would be "iam"
         api: true,
     }
-}
-
-/// People-payroll owner read kinds for the technology overview facts,
-/// byte-identical to the literals the retained TS store binds
-/// (`techApplications` / `people_payroll_rd_tech_operations`); the kind
-/// consts are not re-exported publicly, `read_statement` is (precedent:
-/// native_work_reports EXPENSE_OPEN/LEAVE/PEOPLE literals).
-const OVERVIEW_APPLICATIONS: &str = "people_payroll_rd_tech_applications";
-const OVERVIEW_OPERATIONS: &str = "people_payroll_rd_tech_operations";
-
-/// Owner planner statements use `?` placeholders; renumber to `$n`
-/// (native_work_reports precedent).
-fn overview_renumbered(plan_sql: &str) -> String {
-    let mut out = String::with_capacity(plan_sql.len() + 8);
-    let mut index = 0usize;
-    for ch in plan_sql.chars() {
-        if ch == '?' {
-            index += 1;
-            out.push('$');
-            out.push_str(&index.to_string());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn overview_cell(row: &sqlx::postgres::PgRow, name: &str) -> Result<Value, BusinessError> {
-    let type_name = row
-        .columns()
-        .iter()
-        .find(|column| column.name() == name)
-        .map(|column| column.type_info().name().to_owned())
-        .unwrap_or_default();
-    let value = match type_name.as_str() {
-        "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" => row
-            .try_get::<Option<String>, _>(name)
-            .map(|value| value.map(Value::String).unwrap_or(Value::Null))
-            .map_err(|_| unavailable())?,
-        "INT8" => row
-            .try_get::<Option<i64>, _>(name)
-            .map(|value| value.map(Value::from).unwrap_or(Value::Null))
-            .map_err(|_| unavailable())?,
-        "INT4" => row
-            .try_get::<Option<i32>, _>(name)
-            .map(|value| {
-                value
-                    .map(|number| Value::from(i64::from(number)))
-                    .unwrap_or(Value::Null)
-            })
-            .map_err(|_| unavailable())?,
-        "INT2" => row
-            .try_get::<Option<i16>, _>(name)
-            .map(|value| {
-                value
-                    .map(|number| Value::from(i64::from(number)))
-                    .unwrap_or(Value::Null)
-            })
-            .map_err(|_| unavailable())?,
-        "FLOAT8" => row
-            .try_get::<Option<f64>, _>(name)
-            .map(|value| {
-                value
-                    .and_then(serde_json::Number::from_f64)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null)
-            })
-            .map_err(|_| unavailable())?,
-        "FLOAT4" => row
-            .try_get::<Option<f32>, _>(name)
-            .map(|value| {
-                value
-                    .and_then(|number| serde_json::Number::from_f64(f64::from(number)))
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null)
-            })
-            .map_err(|_| unavailable())?,
-        "NUMERIC" => row.try_get::<Option<String>, _>(name).map(|value| match value {
-            None => Value::Null,
-            Some(text) => text
-                .parse::<f64>()
-                .ok()
-                .and_then(serde_json::Number::from_f64)
-                .map(Value::Number)
-                .unwrap_or(Value::Null),
-        }).map_err(|_| unavailable())?,
-        "BOOL" => row
-            .try_get::<Option<bool>, _>(name)
-            .map(|value| value.map(Value::Bool).unwrap_or(Value::Null))
-            .map_err(|_| unavailable())?,
-        "JSON" | "JSONB" => row
-            .try_get::<Option<Value>, _>(name)
-            .map(|value| value.unwrap_or(Value::Null))
-            .map_err(|_| unavailable())?,
-        _ => row.try_get::<Value, _>(name).map_err(|_| unavailable())?,
-    };
-    Ok(value)
-}
-
-fn overview_row(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
-    let mut object = serde_json::Map::new();
-    for column in row.columns() {
-        object.insert(
-            column.name().to_owned(),
-            overview_cell(row, column.name())?,
-        );
-    }
-    Ok(Value::Object(object))
-}
-
-/// Run one people-payroll owner-planned overview read on the unit
-/// connection and render every column as JSON. Persistence failure fails
-/// closed with the workspace unavailable error (native_work_reports
-/// precedent). Binds stay in TS order: applications `[now, companyId]`,
-/// operations `[companyId]`.
-async fn overview_read(
-    connection: &mut PgConnection,
-    kind: &str,
-    binds: &[Value],
-) -> Result<Vec<Value>, BusinessError> {
-    let statement = read_statement(kind).ok_or_else(unavailable)?;
-    let sql = overview_renumbered(statement.sql);
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-    for bind in binds {
-        query = match bind {
-            Value::String(text) => query.bind(text.as_str()),
-            Value::Number(number) => match number.as_i64() {
-                Some(int) => query.bind(int),
-                None => query.bind(number.as_f64().unwrap_or_default()),
-            },
-            _ => query.bind(Option::<String>::None),
-        };
-    }
-    let rows = query
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|_| unavailable())?;
-    rows.iter().map(overview_row).collect()
 }
 
 fn management_route_access(command: &UserManagementHttpCommand) -> WorkAuthorizationRequest {
@@ -1064,7 +1143,12 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         let clock = self.clock.clone();
         let control = self.control.clone();
         let expected = company.clone();
-        let mutation = !matches!(command, TechnologyHttpCommand::Overview);
+        let mutation = !matches!(
+            command,
+            TechnologyHttpCommand::Overview
+                | TechnologyHttpCommand::Preview { .. }
+                | TechnologyHttpCommand::FieldsPreview { .. }
+        );
         let input = move || {
             let mut request = input()?;
             if request.company_id != expected {
@@ -1095,18 +1179,15 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                         }
                         let actor = management_actor(current)?;
                         let now = clock.now().get();
-                        let fields_write = matches!(
-                            &command,
-                            TechnologyHttpCommand::FieldsSync { input, .. }
-                                if input.direction == FieldDirection::Write
+                        let needs_fresh = matches!(
+                            command,
+                            TechnologyHttpCommand::DirectoryConfigure { .. }
+                                | TechnologyHttpCommand::DirectorySubmit { .. }
+                                | TechnologyHttpCommand::DirectoryRetry { .. }
+                                | TechnologyHttpCommand::Apply { .. }
+                                | TechnologyHttpCommand::Retry { .. }
+                                | TechnologyHttpCommand::FieldsSync { .. }
                         );
-                        let needs_fresh = fields_write
-                            || matches!(
-                                command,
-                                TechnologyHttpCommand::DirectoryConfigure { .. }
-                                    | TechnologyHttpCommand::DirectorySubmit { .. }
-                                    | TechnologyHttpCommand::DirectoryRetry { .. }
-                            );
                         let fresh = if needs_fresh {
                             fresh_mfa(
                                 control.as_ref(),
@@ -1217,23 +1298,40 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                 )
                                 .await?
                             }
-                            TechnologyHttpCommand::FieldsPreview { input, .. } => {
-                                let facts =
-                                    load_field_sync_facts(connection, &actor, &input, now).await?;
-                                let prepared = plan_field_sync(
-                                    &FieldSyncActor {
-                                        platform: actor.platform,
-                                        role: actor.role.clone(),
-                                        scope_kind: actor.scope_kind.clone(),
-                                    },
+                            TechnologyHttpCommand::Overview => {
+                                technology_overview(connection, &actor, now).await?
+                            }
+                            TechnologyHttpCommand::Preview { input, .. } => {
+                                preview_provisioning(connection, &actor, &input, now).await?
+                            }
+                            TechnologyHttpCommand::Apply {
+                                input,
+                                idempotency_key,
+                            } => {
+                                CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                let person_id = current.command_iam_metadata().person_id.clone();
+                                apply_provisioning(
+                                    connection,
+                                    &actor,
+                                    person_id.as_ref().map(|id| id.as_str()),
                                     &input,
-                                    facts.state.as_ref(),
-                                    &facts.identities,
-                                    facts.person_name.as_deref(),
-                                    facts.stored.as_ref(),
-                                    &facts.attributes,
-                                )?;
-                                preview_field_sync(&prepared)
+                                    fresh,
+                                    &|| uuid::Uuid::new_v4().to_string(),
+                                    now,
+                                )
+                                .await?
+                            }
+                            TechnologyHttpCommand::Retry { input, .. } => {
+                                retry_provisioning(connection, &actor, &input, fresh, now).await?
+                            }
+                            TechnologyHttpCommand::FieldsPreview { input, .. } => {
+                                let snapshot_value =
+                                    management_read(connection, &actor, now).await?;
+                                let snapshot =
+                                    FieldSnapshot::from_management_snapshot(&snapshot_value)
+                                        .map_err(PgTransactionError::Business)?;
+                                preview_mapped_fields(connection, &actor, &input, &snapshot).await?
                             }
                             TechnologyHttpCommand::FieldsSync {
                                 input,
@@ -1241,122 +1339,29 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                             } => {
                                 let key = CommandKey::new(idempotency_key)
                                     .map_err(PgTransactionError::Business)?;
-                                let facts =
-                                    load_field_sync_facts(connection, &actor, &input, now).await?;
-                                let prepared = plan_field_sync(
-                                    &FieldSyncActor {
-                                        platform: actor.platform,
-                                        role: actor.role.clone(),
-                                        scope_kind: actor.scope_kind.clone(),
-                                    },
+                                let snapshot_value =
+                                    management_read(connection, &actor, now).await?;
+                                let snapshot =
+                                    FieldSnapshot::from_management_snapshot(&snapshot_value)
+                                        .map_err(PgTransactionError::Business)?;
+                                let prepared =
+                                    load_prepared_field_sync(connection, &actor, &input, &snapshot)
+                                        .await?;
+                                let effects = FieldSyncConnectionEffects {
+                                    connection: std::sync::Mutex::new(Some(connection)),
+                                    actor: actor.clone(),
+                                    now,
+                                    fresh,
+                                };
+                                sync_from_prepared(
+                                    &actor,
                                     &input,
-                                    facts.state.as_ref(),
-                                    &facts.identities,
-                                    facts.person_name.as_deref(),
-                                    facts.stored.as_ref(),
-                                    &facts.attributes,
-                                )?;
-                                require_preview_token(&input, &prepared.token)?;
-                                match input.direction {
-                                    FieldDirection::Read => {
-                                        current.require_permission("people.manage")?;
-                                        let change = read_values_change(&input, &prepared);
-                                        let impact = management_command(
-                                            connection,
-                                            &actor,
-                                            change.clone(),
-                                            &format!("{}:preview", key.as_str()),
-                                            true,
-                                            None,
-                                            now,
-                                        )
-                                        .await?;
-                                        let token = impact
-                                            .get("previewToken")
-                                            .and_then(Value::as_str)
-                                            .ok_or_else(|| unavailable())?;
-                                        authorize_field_sync(
-                                            connection,
-                                            &actor,
-                                            &input,
-                                            &format!("{}:authorize", key.as_str()),
-                                            &prepared.token,
-                                            now,
-                                        )
-                                        .await?;
-                                        management_command(
-                                            connection,
-                                            &actor,
-                                            change,
-                                            key.as_str(),
-                                            false,
-                                            Some(token),
-                                            now,
-                                        )
-                                        .await?
-                                    }
-                                    FieldDirection::Write => {
-                                        let change =
-                                            parse_change(write_directory_change(&input, &prepared))?;
-                                        let preview =
-                                            preview_change(connection, &actor, change.clone(), now)
-                                                .await?;
-                                        let token = preview
-                                            .get("token")
-                                            .and_then(Value::as_str)
-                                            .ok_or_else(|| unavailable())?;
-                                        submit_change(
-                                            connection,
-                                            &actor,
-                                            change,
-                                            token,
-                                            key.as_str(),
-                                            false,
-                                            fresh,
-                                            now,
-                                        )
-                                        .await?
-                                    }
-                                }
-                            }
-                            TechnologyHttpCommand::Overview => {
-                                // TS `scope(actor, "iam.read")`: holding
-                                // (company) workspace only (assertCompanyScope
-                                // on the selected workspace kind), then the
-                                // iam.read admission above; both fact reads
-                                // run on this unit in TS order.
-                                let workspace = current.selection().workspace();
-                                if workspace.department_id.is_some()
-                                    || workspace.branch_id.is_some()
-                                {
-                                    return Err(BusinessError::new(
-                                        FailureKind::Forbidden,
-                                        "COMPANY_SCOPE_REQUIRED",
-                                        "Choose an authorized company scope for this operation.",
-                                    )
-                                    .into());
-                                }
-                                let applications = overview_read(
-                                    connection,
-                                    OVERVIEW_APPLICATIONS,
-                                    &[
-                                        serde_json::json!(now),
-                                        serde_json::json!(actor.company_id.as_str()),
-                                    ],
+                                    &prepared,
+                                    key.as_str(),
+                                    &effects,
                                 )
-                                .await?;
-                                let operations = overview_read(
-                                    connection,
-                                    OVERVIEW_OPERATIONS,
-                                    &[serde_json::json!(actor.company_id.as_str())],
-                                )
-                                .await?;
-                                assemble_overview(applications, operations)?
+                                .await?
                             }
-                            // Fail closed this pin: provisioning
-                            // Preview|Apply|Retry (browser traffic for these
-                            // is NOT pinned).
-                            _ => return Err(PgTransactionError::Business(unavailable())),
                         };
                         // D3: canonical links only here, never in the shared
                         // directory_operation_command (iam path would
@@ -1374,6 +1379,101 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
     /// mappings run inside the selected serializable Holding unit; provider
     /// effects use the installed connector profile and never select a
     /// connection or grant authority themselves.
+    pub async fn technology_evidence_command<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: TechnologyEvidenceHttpCommand,
+    ) -> Result<TechnologyEvidenceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let control = self.control.clone();
+        let expected = company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != expected {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        };
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "iam.directory.apply".into(),
+                    module: Some("iam".into()),
+                    destination: "technology".into(),
+                    api: true,
+                },
+                IdentityAccessSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let control = control.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("iam.directory.apply")?;
+                        let now = clock.now().get();
+                        if !fresh_mfa(
+                            control.as_ref(),
+                            current.user_id().as_str(),
+                            current.session_id().as_str(),
+                            now,
+                        )
+                        .await
+                        {
+                            return Err(PgTransactionError::Business(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "FRESH_MFA_REQUIRED",
+                                "Verify an authenticator code in My access before this sensitive change.",
+                            )));
+                        }
+                        let files = FilesProvisioningEvidenceFiles::new(
+                            company.as_str().to_owned(),
+                            current.user_id().as_str().to_owned(),
+                            now,
+                        );
+                        let data = match command {
+                            TechnologyEvidenceHttpCommand::Bind {
+                                operation_id,
+                                input,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                bind_provisioning_evidence(
+                                    connection,
+                                    company.as_str(),
+                                    &operation_id,
+                                    &input,
+                                    key.as_str(),
+                                    now,
+                                    &files,
+                                )
+                                .await?
+                            }
+                        };
+                        Ok(TechnologyEvidenceHttpResponse { data })
+                    })
+                },
+            )
+            .await
+    }
+
     pub async fn directory_operation_command<Input>(
         &self,
         host: &str,
@@ -2074,7 +2174,22 @@ impl<C: Clock + Send + Sync + 'static> TechnologyHttpBackend for IdentityAccessB
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
             self.service
-                .technology_command(
+                .technology_command(request.host, proof, move || Ok(selection), request.command)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> TechnologyEvidenceHttpBackend for IdentityAccessBackend<C> {
+    fn execute<'a>(
+        &'a self,
+        request: TechnologyEvidenceHttpRequest<'a>,
+    ) -> TechnologyEvidenceHttpFuture<'a, TechnologyEvidenceHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .technology_evidence_command(
                     request.host,
                     proof,
                     move || Ok(selection),

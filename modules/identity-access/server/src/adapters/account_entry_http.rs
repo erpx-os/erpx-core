@@ -53,6 +53,11 @@ fn status(kind: FailureKind, code: &str) -> StatusCode {
     // and L15 preference command routers).
     match code {
         "INPUT_TOO_LARGE" | "REQUEST_BODY_TOO_LARGE" => return StatusCode::PAYLOAD_TOO_LARGE,
+        // The native MFA owner (`account_security_http::failed`) maps
+        // these two codes ahead of the kind fallback; the IAM backend
+        // surfaces them through this router on the same terms.
+        "JSON_CONTENT_TYPE_REQUIRED" => return StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "IAM_RATE_LIMIT" => return StatusCode::TOO_MANY_REQUESTS,
         "INTERNAL_ERROR" => return StatusCode::INTERNAL_SERVER_ERROR,
         _ => {}
     }
