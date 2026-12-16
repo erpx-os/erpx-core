@@ -48,87 +48,104 @@
     {
       "id": "P00-MAP",
       "title": "สำรวจหน้า เส้นทาง API และงานเบื้องหลังจากฐานหลัง merge จับคู่กับเป้าหมายผู้ใช้ของทุกฟีเจอร์และเจ้าของบริการ",
-      "status": "in_progress"
+      "status": "done",
+      "evidence": "trace/README.md"
     },
     {
       "id": "P00-WIP",
       "title": "ระบุงานค้าง ทรัพยากรที่มีผู้ใช้ และสัญญาที่ห้ามเปลี่ยนเอง",
-      "status": "in_progress"
+      "status": "done",
+      "evidence": "delivery/handoff.md"
     },
     {
       "id": "P00-RECOVERY",
       "title": "กำหนดฐานย้อนกลับและขอบเขตที่ต้องรักษา",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/recovery.md"
     },
     {
       "id": "P01-INDEX",
       "title": "จัด README, คู่มือผู้ร่วมพัฒนา และ docs/TOC.md ให้พาไปถึงงานจริง",
-      "status": "planned"
+      "status": "done",
+      "evidence": "README.md"
     },
     {
       "id": "P01-OWN",
       "title": "ออกแบบ Cargo workspace เดียวสำหรับ Rust และ Dioxus จัด apps, products, modules และ platform ตาม DDD ระบุผู้เขียนข้อมูล พอร์ตและตัวเชื่อมของแต่ละบริบท พร้อมแผนย้ายและรวม crate",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/boundaries.md"
     },
     {
       "id": "P01-WORDS",
       "title": "จัดศัพท์ธุรกิจ ขอบเขตเจ้าของข้อมูล และบันทึกเหตุผลการตัดสินใจ",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/words.md"
     },
     {
       "id": "P01-BRANCH",
       "title": "กำหนดฐาน Foundation และวิธีรวมงานรายแอป",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/branches.md"
     },
     {
       "id": "P01-OPEN",
       "title": "แยกขอบเขต Community และ Enterprise วาง Roadmap สาธารณะของ Community ทุกระยะ และกำหนดสิ่งที่ต้องตรวจสิทธิ์ก่อนเผยแพร่",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/community.md"
     },
     {
       "id": "P01-QUEUE",
       "title": "วางทะเบียน JSON ใน Git และกำหนดใน `AGENTS.md` ให้ Muse CLI ใช้โค้ดเดิม ลดส่วนซ้ำ งดคอมเมนต์ในซอร์สและเทสต์ และส่งผลย่อให้ Codex จัดการคิวพร้อมซิงก์ Markdown กับ GitHub Projects",
-      "status": "planned"
+      "status": "done",
+      "evidence": "delivery/handoff.md"
     },
     {
       "id": "P02-APP",
       "title": "กำหนด manifest ของแอป วิธีติดตั้ง การเปิดใน Shell และการถอดออก",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/app.md"
     },
     {
       "id": "P02-AUTH",
       "title": "ทำตารางสิทธิ์บุคคล บริษัท สาขา บทบาท และหน้าต่าง แยกอำนาจรายแอป โมดูล และ Field",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/access.md"
     },
     {
       "id": "P02-DATA",
       "title": "แยกสิทธิ์ส่ง เก็บ เลิกแชร์ และนำข้อมูลไปใช้ต่อ พร้อมข้อยกเว้นราย Field เมื่อแยกสาขา",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/data.md"
     },
     {
       "id": "P02-TX",
       "title": "ระบุเจ้าของผลธุรกรรมและสัญญาตรวจอัตโนมัติด้วยรหัสเดิม รวมเงื่อนไขส่งเข้า Inbox แยก Command และ Query ตาม CQRS ทดสอบการอ่านสถานะซ้ำโดยไม่ก่อธุรกรรมใหม่",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/transactions.md"
     },
     {
       "id": "P02-UI",
       "title": "จัดตัวอย่างมาตรฐาน Horizon + Pulse ระดับ Stunning สำหรับ Core และทุกบริการ ออกแบบ Dioxus จากงานของผู้ใช้ เลือกวิธีจัดหน้าตามพื้นที่และอุปกรณ์",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/ui.md"
     },
     {
       "id": "P02-AI",
       "title": "กำหนดขอบเขตเมนูเพิ่ม สิทธิ์และการคิดค่าใช้จ่าย",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/extensions.md"
     },
     {
       "id": "P02-OPS",
       "title": "ออกแบบฐาน Dev Container ร่วมขนาดเล็ก แยกเครื่องมือเสริม ระบุวิธีวัดขนาดและแคช พร้อมแผน macOS, LAN และการอัปเกรด",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/operations.md"
     },
     {
       "id": "P02-TEST",
       "title": "เชื่อมจุดประสงค์ สิทธิ์ และผลทางธุรกิจของทุกฟีเจอร์กับกรณีทดสอบ วัดความง่ายของขั้นตอนใหม่และตรวจคุณภาพภาพกับการเคลื่อนไหว",
-      "status": "planned"
+      "status": "done",
+      "evidence": "contracts/testing.md"
     },
     {
       "id": "P03-CUT",

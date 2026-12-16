@@ -77,3 +77,5 @@ Historical Rust terms and dated rollout evidence in older decisions apply to tha
 - [ADR-054: Competing delta CRLs](ADR-054-preserve-proved-revocation-across-competing-delta-crls.md) — preserve independently proved revocation and record its separate legacy-oracle exception.
 
 - [ADR-058: Module-first workspaces](ADR-058-module-first-workspaces.md)
+
+- [ADR-059 — Dioxus Foundation](ADR-059-dioxus-foundation.md)

@@ -1,5 +1,7 @@
 # ERPX
 
+[Foundation 1.5 handoff](docs/status/foundation/README.md) · [Reviewed tasks and next work](docs/status/foundation/progress.md)
+
 ERPX is an operations platform for organizations that manage finance, purchasing, inventory, field service, and other work across companies and teams.
 
 - [Run the Service Count demo](docs/start-here.md) with fictional data in a local Dev Container.

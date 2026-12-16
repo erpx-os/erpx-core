@@ -2,6 +2,28 @@
 
 Use the [task register](queue.json) and [architecture](architecture.md) on `codex/erpx-dioxus-foundation`. Codex coordinates the branch. Muse workers receive disjoint paths, a base revision, a check and a return condition. Only the lead closes work after review. Keep the original Rust migration ledger unchanged.
 
+## Start here
+
+Open [progress](progress.md) for reviewed deliverables and the next task. P00–P02 cover discovery, project structure and contract design. P03-CUT starts the runtime transition. A completed design does not certify a product, a production rollout or the remaining migration work.
+
+| Phase | Read first | Inspect or reproduce |
+| --- | --- | --- |
+| P00 | [Source inventory](inventory/source.json) · [handoff](delivery/handoff.md) · [recovery](delivery/recovery.md) | [1,513 entries and 168 candidates](trace/README.md) · [Rust registrations](mounts/README.md) · [migration review](delivery/migration.csv) |
+| P01 | [Architecture](architecture.md) · [decision](../../adr/ADR-059-dioxus-foundation.md) · [terms](delivery/words.md) · [boundaries](delivery/boundaries.md) | [Crates](delivery/crates.csv) · [branches](delivery/branches.md) · [Open Core](delivery/community.md) · [board export](community.csv) |
+| P02 | [App](contracts/app.md) · [access](contracts/access.md) · [data](contracts/data.md) · [transactions](contracts/transactions.md) | [UI](contracts/ui.md) · [extensions](contracts/extensions.md) · [operations](contracts/operations.md) · [testing](contracts/testing.md) |
+
+Run from the repository root with Python 3.11+ and the pinned Rust toolchain.
+
+```bash
+python3 scripts/docs/foundation-progress.py
+python3 scripts/docs/foundation-trace.py --check
+python3 scripts/docs/foundation-mounts.py --check
+python3 scripts/docs/foundation-crates.py --check
+cargo test --locked -p erpx-talent-server --test talent_attachment_lease
+```
+
+Use the [handoff procedure](delivery/handoff.md) for new assignments. The board file is a local projection. The GitHub Projects API requires project access before publication can be verified.
+
 ## M00 and P00-BASE
 
 On 2026-12-16 the owner explicitly approved integrating the current tree and carrying incomplete migration and CI checks forward. This is a development baseline, not production acceptance.
