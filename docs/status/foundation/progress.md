@@ -11,9 +11,9 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P03 | 0/5 | 0 | 2 | 1 | 2 | 0 |
 | P04 | 0/4 | 0 | 0 | 3 | 0 | 1 |
 | P05 | 18/95 | 0 | 0 | 0 | 1 | 76 |
-| P06 | 0/5 | 0 | 0 | 1 | 0 | 4 |
-| P07 | 0/4 | 0 | 0 | 1 | 0 | 3 |
-| P08 | 0/4 | 0 | 0 | 1 | 0 | 3 |
+| P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
+| P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
+| P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 
 ## M00
 
@@ -166,7 +166,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## P06
 
-- [ ] P06-LINK · in_progress · Pair companies and define per-app permissions, data types, and fields
+- [ ] P06-LINK · [review](delivery/p06-link.md) · Pair companies and define per-app permissions, data types, and fields
 - [ ] P06-OFF · planned · Simulate a branch losing contact with head office while per-field policies change
 - [ ] P06-RETRY · planned · Test single-database transaction rollback and automated cross-server result verification
 - [ ] P06-REVOKE · planned · Verify that revoked shared data does not return via stale queues or backup recovery
@@ -174,14 +174,14 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## P07
 
-- [ ] P07-MENU · in_progress · Build menus and forms with mock data via BYOK, Local AI, and ERPX AI
+- [ ] P07-MENU · [review](delivery/p07-menu.md) · Build menus and forms with mock data via BYOK, Local AI, and ERPX AI
 - [ ] P07-REVIEW · planned · Check the impact of editing menus and menu, item, and field permissions
 - [ ] P07-BILL · planned · Test ERPX AI charges as auditable cost plus service fee in the mock system
 - [ ] P07-ENT · planned · Check central commands by app, module, and field, separating Enterprise and Community permissions
 
 ## P08
 
-- [ ] P08-MATRIX · in_progress · Build a readiness matrix by app, version, operating system, and install mode
+- [ ] P08-MATRIX · [review](delivery/p08-matrix.md) · Build a readiness matrix by app, version, operating system, and install mode
 - [ ] P08-UPGRADE · planned · Rehearse install, upgrade to N and N−1, restore, and data verification
 - [ ] P08-NOTES · planned · Prepare release notes, install guide, known issues, and issue reporting
 - [ ] P08-RELEASE · planned · Separate release approval from development completion
