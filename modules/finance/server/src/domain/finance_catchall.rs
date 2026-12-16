@@ -1658,7 +1658,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
         ));
     }
     if s0 == "calculation-runs" && n == 1 {
-        return Ok(classified(Action::CalculationRunCreate, DUE));
+        return Ok(classified(Action::CalculationRunCreate, PINNED));
     }
     if s0 == "calculation-runs" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["review", "approve", "reject"]) {
@@ -1667,7 +1667,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -1770,7 +1770,7 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             Action::PeriodCloseChecks {
                 id: id(segments, 1),
             },
-            DUE,
+            PINNED,
         ));
     }
     if s0 == "supplier-batches" && n == 1 {
@@ -3214,6 +3214,22 @@ mod tests {
         // through to each other or to the decide arms.
         assert!(post(&["business-bills", "bill-1", "bogus"]).is_err());
         assert!(post(&["billing-corrections", "correction-1", "bogus"]).is_err());
+    }
+
+    #[test]
+    fn period_close_checks_are_native_pinned() {
+        let c = post(&["periods", "period-1", "close-checks"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::PeriodCloseChecks {
+                id: "period-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 200);
+        assert_eq!(c.action.service(), "snapshotCloseChecks");
+        assert!(post(&["periods", "close-checks"]).is_err());
+        assert!(post(&["periods", "period-1", "bogus"]).is_err());
     }
 
     #[test]

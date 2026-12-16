@@ -165,6 +165,8 @@ pub mod finance_recognition_command;
 pub mod finance_recognition_command_http;
 pub mod finance_billing_correction_command;
 pub mod finance_billing_correction_command_http;
+pub mod finance_period_close_check_command;
+pub mod finance_period_close_check_command_http;
 pub mod finance_calculation_run_command;
 pub mod finance_calculation_run_command_http;
 pub mod finance_year_closing_command;

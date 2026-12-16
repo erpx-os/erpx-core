@@ -7368,6 +7368,7 @@ async fn assemble_checked(
         let mut finance_acquisition_edition_command_targets: Vec<erpx_finance_server::public::finance_acquisition_edition_command_http::FinanceAcquisitionEditionCommandHttpTarget> = Vec::new();
         let mut finance_recognition_command_targets: Vec<erpx_finance_server::public::finance_recognition_command_http::FinanceRecognitionCommandHttpTarget> = Vec::new();
         let mut finance_billing_correction_command_targets: Vec<erpx_finance_server::public::finance_billing_correction_command_http::FinanceBillingCorrectionCommandHttpTarget> = Vec::new();
+        let mut finance_period_close_check_command_targets: Vec<erpx_finance_server::public::finance_period_close_check_command_http::FinancePeriodCloseCheckCommandHttpTarget> = Vec::new();
         let mut finance_calculation_run_command_targets: Vec<erpx_finance_server::public::finance_calculation_run_command_http::FinanceCalculationRunCommandHttpTarget> = Vec::new();
         let mut finance_year_closing_command_targets: Vec<erpx_finance_server::public::finance_year_closing_command_http::FinanceYearClosingCommandHttpTarget> = Vec::new();
         let mut finance_fx_revaluation_command_targets: Vec<erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFxRevaluationCommandHttpTarget> = Vec::new();
@@ -13086,6 +13087,22 @@ Arc::new(crate::legal::LegalService::new(
                         }),
                     },
                 );
+                finance_period_close_check_command_targets.push(
+                    erpx_finance_server::public::finance_period_close_check_command_http::FinancePeriodCloseCheckCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::finance_period_close_check_command::FinancePeriodCloseCheckCommandBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding.registration.holding_id.clone(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SystemAccountClock),
+                            purchase_mode: finance_package_mode,
+                        }),
+                    },
+                );
                 finance_calculation_run_command_targets.push(
                     erpx_finance_server::public::finance_calculation_run_command_http::FinanceCalculationRunCommandHttpTarget {
                         host: holding.host.clone(),
@@ -13803,6 +13820,19 @@ Arc::new(crate::legal::LegalService::new(
                     finance_billing_correction_command_targets,
                     origin_policy,
                 ).map_err(|_| "PRIVATE_API_FINANCE_BILLING_CORRECTION_COMMAND_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !finance_period_close_check_command_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::finance_period_close_check_command_http::finance_period_close_check_command_http_router_with_origin_policy(
+                    finance_period_close_check_command_targets,
+                    origin_policy,
+                ).map_err(|_| "PRIVATE_API_FINANCE_PERIOD_CLOSE_CHECK_COMMAND_CONFIGURATION_INVALID")?,
             );
         }
         if !finance_calculation_run_command_targets.is_empty() {

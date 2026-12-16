@@ -594,6 +594,18 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
+        // E4: the period close-checks POST flipped TsOnly -> PINNED
+        // (gateway-pinned, served by its PDA-mounted router, so the
+        // TS catch-all reports it unserved like any other pin). The
+        // route-level key gate and actor requirement are unchanged.
+        let pinned_e4 = classify_post(&["periods", "period-1", "close-checks"]).unwrap();
+        assert_eq!(unserved_error(&pinned_e4), Some(not_found()));
+        let keyed = resolve_post(&["periods", "period-1", "close-checks"], false, true)
+            .expect("keyed period close checks");
+        assert!(keyed.requires_actor);
+        assert!(route_requires_key(&keyed.classification.action));
+        let e = resolve_post(&["periods", "period-1", "close-checks"], false, false).unwrap_err();
+        assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         let moved = classify_post(&["expenses"]).unwrap();
         let e = unserved_error(&moved).expect("410");
         assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));

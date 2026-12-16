@@ -2033,6 +2033,10 @@
     },
     {
       "method": "POST",
+      "path": "finance/periods/{id}/close-checks"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {

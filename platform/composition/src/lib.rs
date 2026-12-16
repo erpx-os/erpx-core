@@ -187,6 +187,8 @@ pub mod finance_recognition_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_billing_correction_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_period_close_check_command;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_calculation_run_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_year_closing_command;
