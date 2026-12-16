@@ -249,8 +249,12 @@
     {
       "id": "P07-MENU",
       "title": "Build menus and forms with mock data via BYOK, Local AI, and ERPX AI",
-      "status": "review",
-      "evidence": "delivery/p07-menu.md"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p07-menu.md",
+      "resources": [
+        "modules/agent/server"
+      ]
     },
     {
       "id": "P07-REVIEW",
