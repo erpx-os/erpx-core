@@ -552,3 +552,98 @@ fn http_validation_errors_stay_local() {
         ItError::Invalid("assignment id is required".to_owned())
     );
 }
+
+#[test]
+fn http_list_entries_missing_items_is_unavailable() {
+    let rec = Rec::new(200, r#"{"data":{"total":0,"nextCursor":null},"context":{}}"#);
+    let port = http(rec.clone());
+    let err = run(port.list_entries(None)).expect_err("missing items must fail");
+    assert_eq!(err, ItError::Unavailable("missing items list".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_assignments_missing_assignments_is_unavailable() {
+    let rec = Rec::new(200, r#"{"data":{"roles":[],"evaluatedAt":99},"context":{}}"#);
+    let port = http(rec.clone());
+    let err = run(port.list_assignments()).expect_err("missing assignments must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("missing assignments list".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_assignment_missing_assignments_is_unavailable() {
+    let rec = Rec::new(200, r#"{"data":{"roles":[],"evaluatedAt":99},"context":{}}"#);
+    let port = http(rec.clone());
+    let err = run(port.get_assignment("as-1")).expect_err("missing assignments must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("missing assignments list".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_assignment_list_not_found_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    assert_eq!(run(port.get_assignment("as-1")).expect("read"), None);
+}
+
+#[test]
+fn http_assignment_reads_denied_are_unauthorized() {
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_assignments()).expect_err("denied list must fail");
+    assert_eq!(err, ItError::Unauthorized);
+    let err = run(port.get_assignment("as-1")).expect_err("denied read must fail");
+    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_entry_malformed_entry_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"entry":{"kind":"person"},"assignments":[],"linked":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_entry("person:p-1")).expect_err("malformed entry must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("malformed entry record".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_entry_missing_detail_lists_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"entry":{"id":"person:p-1","kind":"person","label":"Ada"}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.get_entry("person:p-1")).expect_err("missing lists must fail");
+    assert_eq!(
+        err,
+        ItError::Unavailable("missing assignments list".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_entry_transport_failure_is_unavailable() {
+    let rec = Rec::down("connection refused");
+    let port = http(rec.clone());
+    let err = run(port.get_entry("person:p-1")).expect_err("must be unavailable");
+    assert_eq!(err, ItError::Unavailable("connection refused".to_owned()));
+    assert_eq!(rec.calls().len(), 1);
+}

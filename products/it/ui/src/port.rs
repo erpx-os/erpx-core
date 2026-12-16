@@ -309,11 +309,11 @@ fn cursor_suffix(cursor: Option<&str>) -> String {
     }
 }
 
-fn rows_of<'a>(data: &'a Value, key: &str) -> Vec<&'a Value> {
+fn rows_req<'a>(data: &'a Value, key: &str) -> Result<Vec<&'a Value>, ItError> {
     data.get(key)
         .and_then(Value::as_array)
         .map(|rows| rows.iter().collect())
-        .unwrap_or_default()
+        .ok_or_else(|| ItError::Unavailable(format!("missing {key} list")))
 }
 
 impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
@@ -322,7 +322,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             let suffix = format!("/people/access/entries{}", cursor_suffix(cursor));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "items")
+            let items = rows_req(&data, "items")?
                 .iter()
                 .filter_map(|row| entry_of(row))
                 .collect();
@@ -348,15 +348,15 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             };
             let data = data_of(&reply.body)?;
             let Some(entry) = entry_of(nested(&data, "entry")) else {
-                return Ok(None);
+                return Err(ItError::Unavailable("malformed entry record".into()));
             };
             Ok(Some(EntryDetail {
                 entry,
-                assignments: rows_of(&data, "assignments")
+                assignments: rows_req(&data, "assignments")?
                     .iter()
                     .filter_map(|row| assignment_of(row))
                     .collect(),
-                linked: rows_of(&data, "linked")
+                linked: rows_req(&data, "linked")?
                     .iter()
                     .filter_map(|row| entry_of(row))
                     .collect(),
@@ -368,7 +368,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         Box::pin(async move {
             let reply = self.get("/iam/assignments")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "assignments")
+            let items = rows_req(&data, "assignments")?
                 .iter()
                 .filter_map(|row| assignment_of(row))
                 .collect();
@@ -383,7 +383,7 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let found = rows_of(&data, "assignments")
+            let found = rows_req(&data, "assignments")?
                 .iter()
                 .find(|row| text_of(row, &["id"]) == id)
                 .and_then(|row| assignment_of(row));
