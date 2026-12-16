@@ -70,6 +70,7 @@ pub mod finance_intercompany_workspace;
 pub mod finance_periods_list;
 pub mod finance_statement_package;
 pub mod people_ports;
+pub mod front_catchall;
 pub mod finance_instrument_command;
 pub mod finance_asset_policy_command;
 pub mod finance_book_adjustment_command;
@@ -101,12 +102,6 @@ pub mod http_scope;
 
 #[cfg(feature = "private-field-api")]
 pub mod native_lane_mounts;
-#[cfg(feature = "private-field-api")]
-pub mod front_ingress;
-#[cfg(feature = "private-field-api")]
-pub mod front_actor;
-#[cfg(feature = "private-field-api")]
-pub mod front_backend;
 #[cfg(feature = "private-field-api")]
 pub mod leave_r3;
 #[cfg(feature = "private-field-api")]

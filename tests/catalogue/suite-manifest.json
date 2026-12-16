@@ -15437,6 +15437,34 @@
       ]
     },
     {
+      "id": "work_projection.front-catchall-native.unit",
+      "lane": "unit",
+      "owner": "work_projection",
+      "modules": [
+        "operations"
+      ],
+      "files": [
+        "tests/unit/work_projection/front-catchall-native.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Front catch-all TS handler deleted; native ingress wildcard, gateway pins, and closed POS command set must stay exact."
+      },
+      "framework": "vitest",
+      "apps": [
+        "pms",
+        "pos"
+      ],
+      "packages": [
+        "@erpx/work-projection-server"
+      ]
+    },
+    {
       "lane": "unit",
       "owner": "commerce",
       "modules": [

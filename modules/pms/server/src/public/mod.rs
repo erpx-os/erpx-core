@@ -51,3 +51,5 @@ pub mod inventory;
 pub mod property;
 pub mod records;
 pub mod stay_lifecycle;
+pub mod front_home;
+pub mod front_pms;

@@ -9,6 +9,5 @@ pub use crate::application::front_quick_access::{
     FrontWorkspaceCompany,
 };
 pub use crate::domain::front_quick_access::{
-    front_action_ids, front_action_item_ids, front_company_choice_ids, front_company_items,
-    FrontCompanyChoice, FrontCompanyItem,
+    front_company_choice_ids, front_company_items, FrontCompanyChoice, FrontCompanyItem,
 };

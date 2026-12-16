@@ -74,3 +74,7 @@ pub mod records_http;
 pub mod records_postgres;
 pub mod stay_lifecycle_http;
 pub mod stay_lifecycle_postgres;
+pub mod front_home;
+pub mod front_pms;
+pub mod native_r3_l10_booking_change_state;
+pub mod native_r3_pms_inventory_command;

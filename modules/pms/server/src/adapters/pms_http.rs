@@ -355,15 +355,13 @@ pub trait PmsHttpBackend: Send + Sync {
     /// `/pms` path. Rooms/housekeeping/front-desk list views never reach
     /// this method: the ingress refuses them and the native subpaths own
     /// them. Composition must opt in explicitly; the default fails closed.
-    /// Composition opts in behind its authorizer-bound unit: the owner
-    /// `pms_workspace` use case assembles every selection view over
-    /// `PgPmsWorkspaceRead` plus cross-owner facts precomputed on the
-    /// same connection (`precompute_workspace_cross_owner`). Serving
-    /// still requires full payload parity with the retained TS
-    /// `pmsWorkspace` before any gateway pin: the TS wrapper's
-    /// `purchases` attachment (and its history gate) and the staff
-    /// assignments section have no composition binding yet — see
-    /// register [38] S1/S2. The trait default stays fail-closed.
+    /// The owner port now assembles every selection view: the
+    /// `pms_workspace` use case over `PgPmsWorkspaceRead`, entered through
+    /// `read_pms_workspace` on the caller's authorizer-bound unit. The
+    /// request carries no Account proof, Company scope or actor
+    /// (composition's authorizer owns that execution and binds the
+    /// cross-owner, staff-directory and entitlement ports), so serving
+    /// stays composition's opt-in flip.
     fn workspace<'a>(
         &'a self,
         _request: PmsHttpWorkspaceRequest<'a>,
@@ -378,13 +376,15 @@ pub trait PmsHttpBackend: Send + Sync {
     }
     /// Bare workspace commands on the exact `/pms` path. The default fails
     /// closed for every operation. Composition may opt in only for branches
-    /// it can mirror exactly; claimed so far are `reservation.create`, the
-    /// guest-account family (also native on `/pms/guest-account`), and the
-    /// exact rejections for `charge.import_pos` and direct `charge.reverse`.
-    /// The retained blockers stay lead-owned: attachment-bearing variants
-    /// beyond the guest-account rejection, the beta-area refusal (no Rust
-    /// selection flag yet), and every `refund.*`/`booking.save` effect
-    /// behind the published-booking flags.
+    /// it can mirror exactly, dispatched by the owner registry in
+    /// `domain::pms_workspace_command` (`classify`): the guest-account,
+    /// reservation, stay-room, room-command and night-audit families are
+    /// native on their exact subpaths, `charge.import_pos`, direct
+    /// `charge.reverse` and non-worker `night.step` are exact rejections,
+    /// and every other retained operation stays fail-closed until its
+    /// owner use case exists. Attachment-bearing variants beyond the
+    /// guest-account rejection and the beta-area refusal stay rejected
+    /// on this path exactly as the retained handler rejects them.
     fn workspace_command<'a>(
         &'a self,
         _request: PmsHttpWorkspaceCommandRequest<'a>,
@@ -1671,6 +1671,21 @@ pub struct PmsCreateStripePaymentCommand {
     pub idempotency_key: String,
 }
 
+/// The bounded payment input for the owner create facade, field for
+/// field from the validated transport command (the idempotency key
+/// travels separately, exactly as the retained facade takes it).
+impl From<PmsCreateStripePaymentCommand> for crate::domain::stripe_payment::CounterCreateInput {
+    fn from(command: PmsCreateStripePaymentCommand) -> Self {
+        Self {
+            property_id: command.property_id,
+            guest_account_id: command.guest_account_id,
+            kind: command.kind,
+            amount_minor: command.amount_minor,
+            payer_email: command.payer_email,
+        }
+    }
+}
+
 /// Bounded transport parser for counter-Stripe payment creation,
 /// mirroring the retained input schema: bounded `propertyId`, the
 /// canonical `guestAccountId` (the legacy `folioId` spelling is accepted
@@ -2356,6 +2371,214 @@ pub fn pms_http_router(targets: Vec<PmsHttpTarget>) -> Result<Router, BusinessEr
         })))
 }
 
+/// Exact-path native list views, mirroring the retained TS `GET /pms`
+/// handler: only `view=list` with `section` in
+/// `rooms|housekeeping|front-desk` leaves the workspace selection for the
+/// native board/front-desk backends on this same path. Every other view
+/// (including non-native list sections) keeps the workspace selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExactListKind {
+    Rooms,
+    Housekeeping,
+    FrontDesk,
+}
+
+fn exact_list_kind(query: Option<&str>) -> Option<ExactListKind> {
+    let query = query?;
+    if query.len() > QUERY_LIMIT {
+        return None;
+    }
+    let (mut view, mut section) = (None, None);
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match percent_decode(name).ok()?.as_str() {
+            "view" if view.is_none() => view = Some(percent_decode(value).ok()?),
+            "section" if section.is_none() => section = Some(percent_decode(value).ok()?),
+            "view" | "section" => return None,
+            _ => {}
+        }
+    }
+    if view.as_deref() != Some("list") {
+        return None;
+    }
+    match section.as_deref() {
+        Some("rooms") => Some(ExactListKind::Rooms),
+        Some("housekeeping") => Some(ExactListKind::Housekeeping),
+        Some("front-desk") => Some(ExactListKind::FrontDesk),
+        _ => None,
+    }
+}
+
+fn exact_query_pairs(
+    query: Option<&str>,
+    invalid: fn() -> BusinessError,
+) -> Result<BTreeMap<String, String>, BusinessError> {
+    let mut pairs = BTreeMap::new();
+    let Some(query) = query else {
+        return Ok(pairs);
+    };
+    if query.len() > QUERY_LIMIT {
+        return Err(invalid());
+    }
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = percent_decode(name)?;
+        let value = percent_decode(value)?;
+        if pairs.insert(name, value).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(pairs)
+}
+
+/// Board selection for one exact-path native list view, with the retained
+/// route's `selectedId` fallbacks (`record`, then `detailId`).
+fn exact_list_board_selection(
+    query: Option<&str>,
+    kind: ExactListKind,
+) -> Result<PmsBoardSelection, BusinessError> {
+    let pairs = exact_query_pairs(query, malformed)?;
+    let mut parsed = PmsBoardSelection::default();
+    parsed.section = match kind {
+        ExactListKind::Rooms => PmsBoardSection::Rooms,
+        ExactListKind::Housekeeping => PmsBoardSection::Housekeeping,
+        ExactListKind::FrontDesk => return Err(malformed()),
+    };
+    for (name, value) in &pairs {
+        match name.as_str() {
+            "view" | "section" | "selectedId" | "record" | "detailId" => {}
+            "property" => parsed.property_id = Some(id(value, "PMS_BOARD_REQUEST_INVALID")?),
+            "status" => parsed.status = value.clone(),
+            "q" => parsed.q = value.clone(),
+            "building" => parsed.building = value.clone(),
+            "floor" => parsed.floor = value.clone(),
+            "typeId" => {
+                parsed.type_id = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            "page" => parsed.page = value.parse::<u32>().map_err(|_| malformed())?,
+            "from" => {
+                parsed.from = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            "to" => {
+                parsed.to = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            _ => return Err(malformed()),
+        }
+    }
+    if let Some(selected) = pairs
+        .get("selectedId")
+        .or_else(|| pairs.get("record"))
+        .or_else(|| pairs.get("detailId"))
+    {
+        parsed.selected_id = Some(id(selected, "PMS_BOARD_REQUEST_INVALID")?);
+    }
+    parsed.normalize();
+    parsed.validate()?;
+    Ok(parsed)
+}
+
+/// Front-desk selection for the exact-path native list view, with the
+/// retained route's `queue` status fallback and `selectedId` fallbacks
+/// (`record`, then `detailId`, then `guestAccount`).
+fn exact_list_front_desk_selection(
+    query: Option<&str>,
+) -> Result<PmsFrontDeskSelection, BusinessError> {
+    let pairs = exact_query_pairs(query, front_desk_malformed)?;
+    let mut parsed = PmsFrontDeskSelection::default();
+    for (name, value) in &pairs {
+        match name.as_str() {
+            "view" | "section" | "selectedId" | "record" | "detailId" | "guestAccount"
+            | "queue" => {}
+            "property" => parsed.property_id = Some(id(value, "PMS_FRONT_DESK_REQUEST_INVALID")?),
+            "status" => parsed.status = value.clone(),
+            "q" => parsed.q = value.clone(),
+            "page" => parsed.page = value.parse::<u32>().map_err(|_| front_desk_malformed())?,
+            "from" => {
+                parsed.from = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            "to" => {
+                parsed.to = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            _ => return Err(front_desk_malformed()),
+        }
+    }
+    if let Some(status) = pairs.get("status").or_else(|| pairs.get("queue")) {
+        parsed.status = status.clone();
+    }
+    if let Some(selected) = pairs
+        .get("selectedId")
+        .or_else(|| pairs.get("record"))
+        .or_else(|| pairs.get("detailId"))
+        .or_else(|| pairs.get("guestAccount"))
+    {
+        parsed.selected_id = Some(id(selected, "PMS_FRONT_DESK_REQUEST_INVALID")?);
+    }
+    parsed.normalize();
+    parsed.validate()?;
+    Ok(parsed)
+}
+
+/// Retained bare-handler command rejections, enforced at ingress from the
+/// owner registry (`domain::pms_workspace_command::classify`) with the
+/// retained TS `pmsCommand` status, code and message. Every other
+/// operation (native families and not-yet-native alike) forwards to the
+/// composition backend untouched.
+pub fn exact_workspace_command_rejection(operation: &str) -> Option<BusinessError> {
+    use crate::domain::pms_workspace_command::PmsWorkspaceCommandDisposition;
+    let command = crate::domain::pms_workspace_command::classify(operation)?;
+    let PmsWorkspaceCommandDisposition::ExactRejection(code) = command.disposition else {
+        return None;
+    };
+    Some(match code {
+        "PMS_INTERNAL_COMMAND" => BusinessError::new(
+            FailureKind::Forbidden,
+            code,
+            "Restaurant charges must come from a POS transaction",
+        ),
+        "PMS_WORKER_ONLY" => BusinessError::new(
+            FailureKind::Forbidden,
+            code,
+            "This command is only used by day-close work",
+        ),
+        "PMS_CORRECTION_REQUEST_REQUIRED" => BusinessError::new(
+            FailureKind::Conflict,
+            code,
+            "Request a charge correction and have another authorized person review it.",
+        ),
+        _ => BusinessError::new(
+            FailureKind::Forbidden,
+            code,
+            "This Hotel command is unavailable.",
+        ),
+    })
+}
+
 async fn read_workspace(
     State(state): State<Arc<PmsHttpState>>,
     Path(slug): Path<String>,
@@ -2363,20 +2586,53 @@ async fn read_workspace(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let selection = workspace_selection(&request)?;
+        let kind = exact_list_kind(request.uri().query());
+        let query = request.uri().query().map(str::to_owned);
+        let workspace = match kind {
+            None => Some(workspace_selection(&request)?),
+            Some(_) => None,
+        };
         let headers = request.headers().clone();
         let _ = to_bytes(request.into_body(), 0)
             .await
             .map_err(|_| workspace_invalid())?;
-        target
-            .backend
-            .workspace(PmsHttpWorkspaceRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                selection,
-            })
-            .await
+        match kind {
+            Some(ExactListKind::FrontDesk) => {
+                let selection = exact_list_front_desk_selection(query.as_deref())?;
+                target
+                    .backend
+                    .front_desk(PmsHttpFrontDeskRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        selection,
+                    })
+                    .await
+            }
+            Some(board) => {
+                let selection = exact_list_board_selection(query.as_deref(), board)?;
+                target
+                    .backend
+                    .read(PmsHttpReadRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        selection,
+                    })
+                    .await
+            }
+            None => {
+                target
+                    .backend
+                    .workspace(PmsHttpWorkspaceRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        selection: workspace.expect("non-list view parsed above"),
+                    })
+                    .await
+            }
+        }
     }
     .await;
     match result {
@@ -2410,14 +2666,25 @@ async fn workspace_command(
             request.headers(),
             HeaderName::from_static("idempotency-key"),
         )?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
-        .ok_or_else(workspace_command_malformed)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            BusinessError::invalid(
+                "IDEMPOTENCY_KEY_REQUIRED",
+                "An Idempotency-Key is required.",
+            )
+        })?
         .to_owned();
+        if key.len() > 200 {
+            return Err(workspace_command_malformed());
+        }
         let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| workspace_command_malformed())?;
         let (operation, command) = parse_workspace_command(&bytes, Some(&key))?;
+        if let Some(rejection) = exact_workspace_command_rejection(&operation) {
+            return Err(rejection);
+        }
         target
             .backend
             .workspace_command(PmsHttpWorkspaceCommandRequest {
@@ -3945,6 +4212,12 @@ mod tests {
         assert_eq!(command.guest_account_id, "guest-1");
         assert_eq!(command.payer_email, "");
         assert_eq!(command.amount_minor, 500);
+        let input = crate::domain::stripe_payment::CounterCreateInput::from(command);
+        assert_eq!(input.property_id, "prop-1");
+        assert_eq!(input.guest_account_id, "guest-1");
+        assert_eq!(input.kind, "deposit");
+        assert_eq!(input.amount_minor, 500);
+        assert_eq!(input.payer_email, "");
         let command = parse_create_stripe_payment_command(
             br#"{"propertyId":"prop-1","folio_id":"guest-2","kind":"receipt","amountMinor":700}"#,
             Some("key-1"),
@@ -5135,5 +5408,245 @@ mod tests {
             .expect_err("unimplemented stripe refund must fail closed");
         assert_eq!(error.code, "PMS_STRIPE_REFUND_UNAVAILABLE");
         assert_eq!(error.kind, super::FailureKind::Unavailable);
+    }
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::body::Body;
+
+    struct ExactEchoBackend;
+
+    impl PmsHttpBackend for ExactEchoBackend {
+        fn read<'a>(
+            &'a self,
+            request: PmsHttpReadRequest<'a>,
+        ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+            let data = serde_json::json!({
+                "handler": "read",
+                "section": request.selection.section.as_str(),
+                "status": request.selection.status,
+                "selectedId": request.selection.selected_id,
+            });
+            Box::pin(async move {
+                Ok(PmsHttpResponse {
+                    data,
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+
+        fn front_desk<'a>(
+            &'a self,
+            request: PmsHttpFrontDeskRequest<'a>,
+        ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+            let data = serde_json::json!({
+                "handler": "front_desk",
+                "status": request.selection.status,
+                "selectedId": request.selection.selected_id,
+            });
+            Box::pin(async move {
+                Ok(PmsHttpResponse {
+                    data,
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+
+        fn workspace<'a>(
+            &'a self,
+            _request: PmsHttpWorkspaceRequest<'a>,
+        ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+            Box::pin(async {
+                Ok(PmsHttpResponse {
+                    data: serde_json::json!({"handler": "workspace"}),
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+
+        fn workspace_command<'a>(
+            &'a self,
+            request: PmsHttpWorkspaceCommandRequest<'a>,
+        ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+            let data = serde_json::json!({
+                "handler": "workspace_command",
+                "operation": request.operation,
+            });
+            Box::pin(async move {
+                Ok(PmsHttpResponse {
+                    data,
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+    }
+
+    fn exact_state() -> Arc<PmsHttpState> {
+        Arc::new(PmsHttpState {
+            targets: BTreeMap::from([(
+                ("acme.example".to_owned(), "acme".to_owned()),
+                PmsHttpTarget {
+                    host: "acme.example".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                    origin: "https://acme.example".to_owned(),
+                    backend: Arc::new(ExactEchoBackend),
+                },
+            )]),
+        })
+    }
+
+    fn exact_request(uri: &str, body: &str) -> Request {
+        Request::builder()
+            .method(if body.is_empty() { "GET" } else { "POST" })
+            .header(header::HOST, "acme.example")
+            .header(header::ORIGIN, "https://acme.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", "key-1")
+            .uri(uri)
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    async fn json(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn exact_get_dispatches_native_list_views() {
+        let response = read_workspace(
+            State(exact_state()),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms?view=list&section=rooms&record=r1&status=dirty",
+                "",
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["handler"], "read");
+        assert_eq!(value["data"]["section"], "rooms");
+        assert_eq!(value["data"]["selectedId"], "r1");
+        assert_eq!(value["data"]["status"], "dirty");
+
+        let response = read_workspace(
+            State(exact_state()),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms?view=list&section=housekeeping",
+                "",
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["section"], "housekeeping");
+
+        let response = read_workspace(
+            State(exact_state()),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms?view=list&section=front-desk&queue=arrivals&guestAccount=g1",
+                "",
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["handler"], "front_desk");
+        assert_eq!(value["data"]["status"], "arrivals");
+        assert_eq!(value["data"]["selectedId"], "g1");
+
+        let response = read_workspace(
+            State(exact_state()),
+            Path("acme".to_owned()),
+            exact_request("/api/v1/holdings/acme/pms", ""),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["handler"], "workspace");
+    }
+
+    #[tokio::test]
+    async fn exact_post_rejects_retained_rejections_and_forwards_native() {
+        for (operation, status, code) in [
+            (
+                "charge.import_pos",
+                StatusCode::FORBIDDEN,
+                "PMS_INTERNAL_COMMAND",
+            ),
+            ("night.step", StatusCode::FORBIDDEN, "PMS_WORKER_ONLY"),
+            (
+                "charge.reverse",
+                StatusCode::CONFLICT,
+                "PMS_CORRECTION_REQUEST_REQUIRED",
+            ),
+        ] {
+            let body = format!(r#"{{"operation":"{operation}","input":{{}}}}"#);
+            let response = workspace_command(
+                State(exact_state()),
+                Path("acme".to_owned()),
+                exact_request("/api/v1/holdings/acme/pms", &body),
+            )
+            .await;
+            let (actual, value) = json(response).await;
+            assert_eq!(actual, status, "{operation}");
+            assert_eq!(value["error"]["code"], code, "{operation}");
+        }
+
+        for operation in ["reservation.create", "night.start"] {
+            let body = format!(r#"{{"operation":"{operation}","input":{{}}}}"#);
+            let response = workspace_command(
+                State(exact_state()),
+                Path("acme".to_owned()),
+                exact_request("/api/v1/holdings/acme/pms", &body),
+            )
+            .await;
+            let (status, value) = json(response).await;
+            assert_eq!(status, StatusCode::OK, "{operation}");
+            assert_eq!(value["data"]["handler"], "workspace_command");
+            assert_eq!(value["data"]["operation"], operation);
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_post_missing_key_is_retained_422() {
+        let request = Request::builder()
+            .method("POST")
+            .header(header::HOST, "acme.example")
+            .header(header::ORIGIN, "https://acme.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .uri("/api/v1/holdings/acme/pms")
+            .body(Body::from(r#"{"operation":"night.start","input":{}}"#))
+            .unwrap();
+        let response =
+            workspace_command(State(exact_state()), Path("acme".to_owned()), request).await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "IDEMPOTENCY_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn exact_list_kind_mirrors_retained_condition() {
+        assert_eq!(
+            exact_list_kind(Some("view=list&section=rooms")),
+            Some(ExactListKind::Rooms)
+        );
+        assert_eq!(
+            exact_list_kind(Some("section=front-desk&view=list")),
+            Some(ExactListKind::FrontDesk)
+        );
+        assert_eq!(exact_list_kind(Some("view=list&section=guests")), None);
+        assert_eq!(exact_list_kind(Some("view=complete&section=rooms")), None);
+        assert_eq!(
+            exact_list_kind(Some("view=list&view=list&section=rooms")),
+            None
+        );
+        assert_eq!(exact_list_kind(None), None);
     }
 }

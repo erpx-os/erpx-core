@@ -6143,95 +6143,6 @@ async fn assemble_checked(
                 )
                 .map_err(|_| "PRIVATE_API_FRONT_QUICK_ACCESS_INVALID")?,
             );
-            let switcher_holdings = front_inspectors
-                .iter()
-                .map(|(slug, inspector)| PgAccountSwitcherHolding {
-                    slug: slug.clone(),
-                    inspector: inspector.clone(),
-                })
-                .collect();
-            let switcher_front = Arc::new(
-                PgAccountSwitcherPorts::new(
-                    pools[0].clone(),
-                    config.policy.clone(),
-                    config.holdings_registry.clone(),
-                    clock.clone(),
-                    switcher_holdings,
-                )
-                .map_err(|_| "PRIVATE_API_FRONT_ACTOR_INVALID")?,
-            );
-            let mut front_authorizers = BTreeMap::new();
-            for (index, holding) in config.holdings.iter().enumerate() {
-                front_authorizers.insert(
-                    holding.registration.slug.clone(),
-                    Arc::new(
-                        HoldingWorkAuthorizer::new(
-                            pools[0].clone(),
-                            pools[index + 1].clone(),
-                            holding.registration.holding_id.clone(),
-                            (*config.policy).clone(),
-                            clock.clone(),
-                            config.holdings_registry.clone(),
-                        )
-                        .map_err(|_| "PRIVATE_API_FRONT_ACTOR_INVALID")?,
-                    ),
-                );
-            }
-            let front_pools_by_slug: BTreeMap<String, DatabasePool> =
-                front_choice_pools.iter().cloned().collect();
-            let front_backend = Arc::new(
-                crate::front_backend::PgFrontIngressBackend::new(
-                    front_pools_by_slug,
-                    front_authorizers.clone(),
-                    config.policy.clone(),
-                    Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
-                    front_ports_backend,
-                    Arc::new(
-                        erpx_commercial_server::public::purchases::current_package_catalogue()
-                            .map_err(|_| "PRIVATE_API_FRONT_BACKEND_INVALID")?,
-                    ),
-                    finance_composition_environment(config),
-                    matches!(
-                        finance_composition_environment(config),
-                        crate::finance_journal_environment::FinanceJournalEnvironment::Production
-                    ),
-                    BTreeMap::new(),
-                    clock.clone(),
-                )
-                .map_err(|_| "PRIVATE_API_FRONT_BACKEND_INVALID")?,
-            );
-            let front_actor = Arc::new(
-                crate::front_actor::PgFrontActor::new(
-                    PgWorkspaceChoices::new(front_choice_pools),
-                    front_access_actor,
-                    front_session_actor,
-                    switcher_front,
-                    front_authorizers,
-                    front_inspectors,
-                    config.policy.clone(),
-                    clock.clone(),
-                )
-                .map_err(|_| "PRIVATE_API_FRONT_ACTOR_INVALID")?,
-            );
-            router = router.merge(
-                crate::front_ingress::front_ingress_router(
-                    vec![
-                        crate::front_ingress::FrontIngressTarget {
-                            host: pms_host.clone(),
-                            origin: format!("https://{pms_host}"),
-                            app: FrontAppKind::Pms,
-                        },
-                        crate::front_ingress::FrontIngressTarget {
-                            host: pos_host.clone(),
-                            origin: format!("https://{pos_host}"),
-                            app: FrontAppKind::Pos,
-                        },
-                    ],
-                    front_actor,
-                    front_backend,
-                )
-                .map_err(|_| "PRIVATE_API_FRONT_INGRESS_INVALID")?,
-            );
         }
     }
 
@@ -7410,6 +7321,91 @@ async fn assemble_checked(
         let mut finance_company_tools_list_targets: Vec<erpx_finance_server::public::company_tools_list_http::FinanceCompanyToolsListHttpTarget> = Vec::new();
         let mut finance_company_tool_set_targets: Vec<erpx_finance_server::public::company_tool_set_http::FinanceCompanyToolSetHttpTarget> = Vec::new();
         let mut finance_book_workspace_targets: Vec<erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceHttpTarget> = Vec::new();
+        let mut front_catch_all_targets: Vec<
+            erpx_work_projection_server::public::front_catchall::FrontCatchAllTarget,
+        > = Vec::new();
+        let front_pools_by_slug: Vec<(String, DatabasePool)> = config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.registration.slug.clone(), pools[i + 1].clone()))
+            .collect();
+        let front_identity = Arc::new(
+            erpx_identity_access_server::public::front_authority::PgFrontAuthority::bind(
+                pools[0].clone(),
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                clock.clone(),
+                config
+                    .holdings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| {
+                        (
+                            h.registration.slug.clone(),
+                            h.host.clone(),
+                            h.registration.holding_id.as_str().to_owned(),
+                            pools[i + 1].clone(),
+                        )
+                    })
+                    .collect(),
+                Arc::new(PrivateSessionPreferencesBackend::new(
+                    pools[0].clone(),
+                    clock.clone(),
+                )) as Arc<dyn SessionPreferenceCommandPort>,
+            )
+            .map_err(|_| "PRIVATE_API_FRONT_AUTHORITY_INVALID")?,
+        );
+        let front_authority_backend = Arc::new(
+            erpx_work_projection_server::public::front_authority_backend::FrontAuthorityBackend::new(
+                front_identity,
+                Arc::new(
+                    erpx_organization_server::public::front_company_facts::PgFrontCompanyFacts::new(
+                        front_pools_by_slug.clone(),
+                    ),
+                ),
+                Arc::new(
+                    erpx_organization_server::public::workspace_choices::PgWorkspaceChoices::new(
+                        front_pools_by_slug.clone(),
+                    ),
+                ),
+                Arc::new(
+                    erpx_identity_access_server::public::permission_catalog::permission_catalog()
+                        .map_err(|_| "PRIVATE_API_FRONT_CATALOG_INVALID")?
+                        .clone(),
+                ),
+                front_pools_by_slug.clone(),
+            ),
+        );
+        let front_backend: Arc<
+            dyn erpx_work_projection_server::public::front_catchall::FrontCatchAllBackend,
+        > = Arc::new(crate::front_catchall::FrontCatchAllCompositionBackend::new(
+            front_authority_backend,
+            config.policy.clone(),
+            clock.clone(),
+            pools[0].clone(),
+            config.holdings_registry.clone(),
+            Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue()
+                    .map_err(|_| "PRIVATE_API_FRONT_CATALOGUE_INVALID")?,
+            ),
+            finance_composition_environment(config),
+            matches!(
+                finance_composition_environment(config),
+                crate::finance_journal_environment::FinanceJournalEnvironment::Production
+            ),
+            front_pools_by_slug.clone(),
+            config
+                .holdings
+                .iter()
+                .map(|h| {
+                    (
+                        h.registration.slug.clone(),
+                        h.registration.holding_id.as_str().to_owned(),
+                    )
+                })
+                .collect(),
+        ));
         let mut finance_book_rule_targets: Vec<erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRuleCommandHttpTarget> = Vec::new();
         let mut finance_dimension_create_targets: Vec<erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateHttpTarget> = Vec::new();
         let mut finance_accounting_profiles_command_targets: Vec<erpx_finance_server::public::accounting_profiles_command_http::FinanceAccountingProfilesCommandHttpTarget> = Vec::new();
@@ -9714,6 +9710,13 @@ async fn assemble_checked(
                     origin: format!("https://{}", holding.host),
                     backend: pms_backend.clone(),
                 });
+                front_catch_all_targets.push(
+                    erpx_work_projection_server::public::front_catchall::FrontCatchAllTarget {
+                        host: holding.host.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: front_backend.clone(),
+                    },
+                );
                 for host in [holding.host.clone(), "booking-dev-erpx.jesadakorn.com".to_owned()] {
                     pms_public_booking_targets.push(
                         erpx_pms_server::public::public_booking_http::PublicBookingTarget {
@@ -15618,6 +15621,14 @@ if !finance_withholding_month_workspace_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_FINANCE_WITHHOLDING_MONTH_WORKSPACE_CONFIGURATION_INVALID")?,
         );
 }
+        if !front_catch_all_targets.is_empty() {
+            router = router.merge(
+                erpx_work_projection_server::public::front_catchall::front_catch_all_router(
+                    front_catch_all_targets,
+                )
+                .map_err(|_| "PRIVATE_API_FRONT_ROUTER_INVALID")?,
+            );
+        }
         if !billing_targets.is_empty() {
             router = router.merge(
                 erpx_billing_server::public::billing_http::billing_router(billing_targets)
@@ -26612,6 +26623,12 @@ _ => false,
             host,
             &state.holding_targets,
         )
+        || front_admits(
+            request.method().as_str(),
+            request.uri().path(),
+            host,
+            &state.holding_targets,
+        )
         || hire_pay_groups_post
         || me_page_layouts
         || crm
@@ -28276,6 +28293,23 @@ pub fn people_catchall_family_admits(
         || people_other_remittances_admits(method, path, host, targets)
 }
 #[cfg(feature = "files-scan-worker")]
+/// Front catch-all ingress (GET|POST|PUT /api/v1/front/{holding}/{company}/{app}/{*rest}).
+pub fn front_admits(
+    method: &str,
+    path: &str,
+    host: &str,
+    targets: &std::collections::BTreeSet<(String, String)>,
+) -> bool {
+    if !matches!(method, "GET" | "POST" | "PUT") {
+        return false;
+    }
+    match people_segments(path).as_slice() {
+        ["", "api", "v1", "front", slug, _company, _app, ..] => {
+            people_admitted(targets, host, slug)
+        }
+        _ => false,
+    }
+}
 fn group_finance_withdrawal_bindings(
     configs: Vec<crate::finance_journal_create::FinanceJournalCreateConfiguration>,
 ) -> BTreeMap<HoldingId, BTreeMap<CompanyId, crate::finance_journal_create::FinanceJournalCreateConfiguration>> {

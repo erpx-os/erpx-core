@@ -5502,6 +5502,666 @@
       "host": "northstar.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/account/iam/emergency/revoke"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room-charge-reversals"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/tax-documents"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/images/{id}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/status"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/content"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/roles"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/quick-access"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/money/preference"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/booking-changes"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/room_charge_reversal/{action}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/home"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/files"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-sets/{id}/bind"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/attachment-links/{id}/withdraw"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "PUT",
+      "path": "/api/v1/front/{holdingSlug}/{companySlug}/{app}/uploads/{id}/content"
     }
   ],
   "platformPages": [
@@ -5524,6 +6184,30 @@
     {
       "host": "erpx-internal.jesadakorn.com",
       "path": "/api/v1/platform/billing/ai-gateway"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "localhost:3100",
+      "path": "/api/v1/front/"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "path": "/api/v1/front/"
     }
   ],
   "rewrites": [

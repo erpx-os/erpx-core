@@ -99,3 +99,4 @@ pub mod authority_flow_preview;
 pub mod authority_overview;
 pub mod authority_writes;
 pub mod native_r3_authority;
+pub mod front_company_facts;

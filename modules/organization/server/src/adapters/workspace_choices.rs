@@ -7,8 +7,7 @@
 //! `organization_owner_write::owner_statement` and the pinned
 //! role-scopes projection (the switcher launcher's exact SQL).
 use crate::adapters::organization_owner_write::{
-    FRONT_ACTIVE_COMPANIES, FRONT_COMPANY_BRANCH_DEPARTMENT_SLUG, FRONT_COMPANY_BRANCH_SLUG,
-    FRONT_COMPANY_BRAND_BY_SLUG, FRONT_COMPANY_DEPARTMENT_SLUG, WORKSPACE_CHOICE_ASSIGNMENT_BY_ID,
+    FRONT_ACTIVE_COMPANIES, FRONT_COMPANY_BRAND_BY_SLUG, WORKSPACE_CHOICE_ASSIGNMENT_BY_ID,
     WORKSPACE_CHOICE_ASSIGNMENTS, WORKSPACE_CHOICE_NODES, owner_statement,
 };
 use crate::domain::workspace_choices::{
@@ -513,111 +512,6 @@ impl PgWorkspaceChoices {
                 let roles = roles.clone();
                 Box::pin(async move {
                     role_permissions(&mut *connection, &company_id, &roles).await.map_err(PgTransactionError::Business)
-                })
-            })
-            .await
-            .map_err(transaction)
-    }
-
-    /// TS `frontScopeFromLocation` branch leg (front-app.ts:139) over the
-    /// `front_company_branch_slug` owner statement; first row wins.
-    pub async fn front_branch_slug(
-        &self,
-        holding_slug: &str,
-        company_id: &str,
-        slug: &str,
-    ) -> Result<Option<String>, BusinessError> {
-        let pool = self.pool(holding_slug)?;
-        let company_id = company_id.to_owned();
-        let slug = slug.to_owned();
-        PgUnitOfWork::new(pool)
-            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let company_id = company_id.clone();
-                let slug = slug.clone();
-                Box::pin(async move {
-                    let rows = planned_rows(
-                        &mut *connection,
-                        FRONT_COMPANY_BRANCH_SLUG,
-                        &[json!(company_id), json!(slug)],
-                    )
-                    .await?;
-                    match rows.first() {
-                        Some(row) => Ok(Some(row_text(row, "slug")?)),
-                        None => Ok(None),
-                    }
-                })
-            })
-            .await
-            .map_err(transaction)
-    }
-
-    /// TS `frontScopeFromLocation` department leg (front-app.ts:144) over
-    /// the `front_company_department_slug` owner statement (branch_id IS
-    /// NULL — direct departments only, TS-identical).
-    pub async fn front_department_slug(
-        &self,
-        holding_slug: &str,
-        company_id: &str,
-        slug: &str,
-    ) -> Result<Option<String>, BusinessError> {
-        let pool = self.pool(holding_slug)?;
-        let company_id = company_id.to_owned();
-        let slug = slug.to_owned();
-        PgUnitOfWork::new(pool)
-            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let company_id = company_id.clone();
-                let slug = slug.clone();
-                Box::pin(async move {
-                    let rows = planned_rows(
-                        &mut *connection,
-                        FRONT_COMPANY_DEPARTMENT_SLUG,
-                        &[json!(company_id), json!(slug)],
-                    )
-                    .await?;
-                    match rows.first() {
-                        Some(row) => Ok(Some(row_text(row, "slug")?)),
-                        None => Ok(None),
-                    }
-                })
-            })
-            .await
-            .map_err(transaction)
-    }
-
-    /// TS `frontScopeFromLocation` branch+department leg (front-app.ts:149;
-    /// department slug bound first, branch second) over the
-    /// `front_company_branch_department_slug` owner statement.
-    /// Returns `(department_slug, branch_slug)`.
-    pub async fn front_branch_department_slug(
-        &self,
-        holding_slug: &str,
-        company_id: &str,
-        department_slug: &str,
-        branch_slug: &str,
-    ) -> Result<Option<(String, String)>, BusinessError> {
-        let pool = self.pool(holding_slug)?;
-        let company_id = company_id.to_owned();
-        let department_slug = department_slug.to_owned();
-        let branch_slug = branch_slug.to_owned();
-        PgUnitOfWork::new(pool)
-            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let company_id = company_id.clone();
-                let department_slug = department_slug.clone();
-                let branch_slug = branch_slug.clone();
-                Box::pin(async move {
-                    let rows = planned_rows(
-                        &mut *connection,
-                        FRONT_COMPANY_BRANCH_DEPARTMENT_SLUG,
-                        &[json!(company_id), json!(department_slug), json!(branch_slug)],
-                    )
-                    .await?;
-                    match rows.first() {
-                        Some(row) => Ok(Some((
-                            row_text(row, "slug")?,
-                            row_text(row, "branch_slug")?,
-                        ))),
-                        None => Ok(None),
-                    }
                 })
             })
             .await

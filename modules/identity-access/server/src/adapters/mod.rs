@@ -220,3 +220,6 @@ pub mod user_management_http;
 pub(crate) mod user_management_postgres;
 pub(crate) mod native_r3_account_work_context;
 pub(crate) mod account_work_context_postgres;
+pub(crate) mod account_session_ops_http;
+pub(crate) mod account_session_ops_postgres;
+pub(crate) mod front_authority;
