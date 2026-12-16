@@ -262,7 +262,7 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
 });
 
 describe('technology directory: register retired (full surface)', () => {
-  it('records 20 rust entries + 31 gateway entries and waiver blockers', () => {
+  it('records 20 rust entries + 30 gateway entries and waiver blockers', () => {
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
     };

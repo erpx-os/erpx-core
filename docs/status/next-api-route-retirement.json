@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "83728b5868c78d472df9f87dd7e78e5c472dc61d",
-  "generatedAt": "2026-12-16T07:03:53Z",
+  "sourceSha": "2a3784a9f82518d2177bccd384c0e32ff05904be",
+  "generatedAt": "2026-12-16T07:36:17Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 244,
-    "remaining": 4,
-    "deleteReady": 90,
+    "retired": 245,
+    "remaining": 3,
+    "deleteReady": 91,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -5021,7 +5021,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/technology/position-gpo",
@@ -5135,16 +5135,64 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/provisioning/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/provisioning/apply",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/provisioning/retry",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/fields/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/fields/sync",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/provisioning/{id}/evidence",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves TS provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths",
-        "R3: TS executes SQL on the retained paths",
-        "Provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented",
-        "Provisioning evidence router unmounted in composition; files-prepare port unwired"
+        "WAIVER W-EVIDENCE-FILES: generic Files prepare landed (provisioning_evidence executor + composition adapter on the serializable authorizer unit); end-to-end parity probe owed post-cutover.",
+        "WAIVER W-ORG-ALIAS: GET technology/organization resolves via gateway rewrite to native people/access (organization-access router); SSR readAdminOrganization retained for presenters.",
+        "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover (overview, provisioning preview/apply token flow, fields sync both directions, evidence bind manifest).",
+        "retainedLegacy: TS provisioning service fns (preview/apply/retryProvisioning in application/technology.ts), drainProvisioning worker and applyProvisioningReview stay TS-executed (jobs runtime + review lane); technologyData retained for SSR presenters."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/refresh",
@@ -5170,13 +5218,19 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/not-required",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/retry-config",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology/organization",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/apply",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/retry",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/fields/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/fields/sync",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/provisioning/{id}/evidence"
       ],
       "deletionPlan": [
-        "Port all remaining technology subpaths to native routes before deleting catch-all"
+        "done: composition wiring for overview/provisioning/fields executors + evidence router mount with Files generic prepare, PP registry lookups, PDA admission for the full technology surface, 7 gateway pins + organization rewrite, TS catch-all handler + admin re-export + admin-ui package export deleted in bind 2a3784a9f82518d2177bccd384c0e32ff05904be. Retained TS consumers untouched (SSR presenters, jobs drain, people-route directoryOperationsApi)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
