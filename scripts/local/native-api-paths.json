@@ -1820,6 +1820,22 @@
       "path": "finance/business-contracts/{id}/bill"
     },
     {
+      "method": "POST",
+      "path": "finance/business-bills/{id}/corrections"
+    },
+    {
+      "method": "POST",
+      "path": "finance/billing-corrections/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/billing-corrections/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-bills/{id}/revisions"
+    },
+    {
       "method": "GET",
       "path": "finance/company-tools"
     },
