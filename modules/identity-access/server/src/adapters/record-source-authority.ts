@@ -8,7 +8,6 @@ export async function assignmentReadSql(alias: string, permission: string) {
 
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
 import {hasPermission} from '@erpx/platform-contracts/permissions';
-import {revokedSessionProbeSql} from './iam-probe-sql';
 import {iamMemberVersionProbeSql} from './read-tail-family-r34';
 import {hrSeatExistsSql} from './read-tail-family-r35';
 import {identitySourceSql} from './native-control-read-plan';
@@ -36,7 +35,7 @@ export async function currentAssignmentReadScope(actor:StaffActor,alias:'workfor
  const iam=actor.iam,authority=actor.authority,now='floor(extract(epoch FROM clock_timestamp())*1000)::bigint';
  const args=currentAssignmentReadScopeArgs(actor,permission);
  let where=`${await identitySourceSql('pc_guard_actor_scope_base')}${permission?` AND iam_role_allows(g.role,g.company_id,'${permission}')`:''})
- AND NOT EXISTS(${await revokedSessionProbeSql('?','?','?')})
+ AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})
  AND (?::integer IS NULL OR COALESCE((${await iamMemberVersionProbeSql('plain')}),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>${now})`;
  if(authority){where+=` AND ${await identitySourceSql('pc_guard_actor_scope_authority')}`;}

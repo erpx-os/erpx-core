@@ -185,9 +185,9 @@ describe('Identity access read-tail r36 wiring', () => {
   });
 
   test('locks, existing helpers and native kinds stay untouched', () => {
-    // Lane 142 hashes: iam-probe keeps only the live revoked probe; r34/r35
-    // keep only their live members.
-    expect(hash('adapters/iam-probe-sql.ts')).toBe('6b28437191ff059ae167be150f774ad7f43de29dab2261e1ee06ff3293f5e288');
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =');
     expect(hash('adapters/read-tail-family-r34.ts')).toBe('4af68d05177a504e2297e690314096e97b9b1571266e1be61f81cc2685d6b774');
     expect(hash('adapters/read-tail-family-r35.ts')).toBe('79b58280bc96e543266027f7edf58a07654b1607c4f80a80d3634b793191e9fb');
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
@@ -195,7 +195,7 @@ describe('Identity access read-tail r36 wiring', () => {
     // (platform_commercial_authority.rs + control_read_plan.rs) owns it.
     expect(existsSync(resolve(srcRoot, 'adapters/platform-commercial-authority.ts'))).toBe(false);
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('PC_COMMERCIAL_CURRENT_AUTHORITY');
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain("'pc_guard_revoked_session_probe_head'");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =');
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/account-preference-session.ts')).toContain('pc_pref_session_share');

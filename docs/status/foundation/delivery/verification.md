@@ -56,7 +56,7 @@ cargo clippy --workspace --locked --lib --keep-going --features erpx-platform-co
 | Task | Evidence and retained consumers | Next check |
 | --- | --- | --- |
 | `retire.talent.standing-delegation-residue` | Rust lease tests exercise the application port. Files still calls `withTalentAttachmentContentRead` in the TypeScript attachment service. | Bind the PostgreSQL transaction, prove lock order, denial auditing and revalidation, and verify commit before byte delivery. |
-| `retire.technology.next-read-family-20` | Removed seven stale exports. The record source authority still uses the revoked-session probe and the TypeScript scope builder. | Compare the native scope and ordered binds with the remaining caller, including revocation, expiry and permission failures. |
+| `retire.technology.next-read-family-20` | Removed the TypeScript probe and switched its only production caller to the complete Rust fragment. The larger scope builder remains in TypeScript. | Review the full family inventory and test the deployed caller before closing the migration register. |
 | `integration.final` | The merge carried a check waiver. The [migration register](migration.csv) distinguishes blocked tasks from blocked packets. | Verify both retirements, review the 156 task waivers by 2026-12-23 and rerun integration checks. Keep production acceptance separate. |
 
 ## Reproduce
@@ -78,3 +78,27 @@ cargo check --workspace --all-targets --locked --keep-going
 cargo clippy --locked -p erpx-platform-composition --all-targets --features files-scan-worker,contracts -- -D warnings
 ERPX_NODE_BIN="$(command -v node)" cargo test --locked -p erpx-commercial-server -p erpx-workflow-server --test portal_purchase_postgres --test purchase_postgres --test approval_planning_postgres --test staff_approval_postgres -- --test-threads=2
 ```
+
+
+## Native session revocation and client compatibility
+
+Rust now owns the three-placeholder revocation predicate. The registered source has zero request values. The enclosing query still binds session, company and user at positions 8–10 and evaluates the current role and revocation together. A denied permission returns a false predicate and no values. The previous head and the numbered PostgreSQL statement retain their original digests. Deploy the native registry before updating clients. A missing or mismatched plan must fail closed.
+
+The native control read-plan suite passed 39 tests. The 33 Identity read-tail suites passed 192 tests, including the four scope shapes, argument ordering, selected permissions and the SQL digests. Run both from the workspace root.
+
+```sh
+cargo test --locked -p erpx-identity-access-server --lib control_read_plan
+bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/identity_access/read-tail-r*-dedupe.test.ts
+```
+
+A disposable PostgreSQL 18 cluster ran a prepared 22-parameter read against synthetic tables with the role, principal and assignment functions from Holding migrations 0020 and 0021. The connection used a private Unix socket. The cluster was stopped and removed after the check. This exercised the database predicate separately from HTTP.
+
+| Change after preparing the read | Allowed |
+| --- | --- |
+| Current assignment with roster access | Yes |
+| Remove the role permission | No |
+| Restore the permission | Yes |
+| Revoke the same session in another company | Yes |
+| Revoke it in this company | No |
+| Remove revocations and expire the active context | No |
+| Restore expiry and advance the assignment version | No |

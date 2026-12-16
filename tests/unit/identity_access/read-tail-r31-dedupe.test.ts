@@ -8,7 +8,6 @@ import {
   setIdentityControlReadForTest,
 } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 import { currentAssignmentReadScopeArgs as publicScopeArgs, identityAccessWorkforceActorScope } from '../../../modules/identity-access/server/src/public/record-source-authority';
-import { revokedSessionProbeSql } from '../../../modules/identity-access/server/src/adapters/iam-probe-sql';
 import {
   privateFileDenialAuthoritySourceLocks,
   privateFileDenialAuthorityWitness,
@@ -51,9 +50,13 @@ describe('Identity access read-tail r31 byte oracles', () => {
   });
 
   test('quoted-literal company argument renders the original revoked-session probe', async () => {
-    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
-    expect(await revokedSessionProbeSql('?', "'platform'", '?')).toBe(O_REVOKED);
-    expect(await revokedSessionProbeSql('?', "'platform'", '?')).not.toBe(await revokedSessionProbeSql('?', '?', '?'));
+    const platformSql = port.match(/pub const SQL_PLATFORM_REVOKED_SESSION: &str =\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"') ?? '';
+    expect(platformSql).toBe(O_REVOKED);
+    expect(port).toContain('pub const PC_PLATFORM_REVOKED_SESSION: &str = "pc_platform_revoked_session";');
+    expect(port).toContain('bdc7017f774b8e9825460a254dfa6127a335cfef97046cf9325419573df4d83d');
+    setIdentityControlReadForTest(async (_kind, values) => ({ sql: platformSql, values: [...values] }));
+    expect((await planIdentityControlRead('pc_platform_revoked_session', ['session-1', 'user-1'])).sql).toBe(O_REVOKED);
+    expect(platformSql).not.toBe(guardOracle['pc_guard_revoked_session_probe']);
     setIdentityControlReadForTest(undefined);
   });
 });
@@ -78,23 +81,27 @@ describe('Identity access read-tail r31 wiring', () => {
 
   test('revoked probe stays live in record-source-authority; authorization plans its native kind', () => {
     const recordSrc = readAbsent('adapters/record-source-authority.ts');
-    expect(recordSrc).toContain(`revokedSessionProbeSql('?','?','?')`);
+    expect(recordSrc).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(recordSrc).not.toContain('revokedSessionProbeSql');
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(port).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(readAbsent('adapters/native-control-read-plan.ts')).toContain("['pc_guard_revoked_session_probe']: 'e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13'");
     const src = readAbsent('adapters/authorization.ts');
     expect(calls('adapters/authorization.ts', 'revokedSessionProbeSql')).toBe(0);
     expect(src).toContain('pc_platform_revoked_session');
     expect(src).not.toContain(`prepare("SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id='platform'`);
-    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
   });
 
   test('locks, session authority, native kinds and r1-r30 helpers stay untouched', () => {
     const helper = readAbsent('adapters/read-tail-family-r31.ts');
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    // Lane 142: iam-probe-sql.ts keeps only the live revoked-session probe;
-    // r29 is fully retired (F2 kept only dead imports after wave14).
-    const probeSrc = readAbsent('adapters/iam-probe-sql.ts');
-    expect((probeSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const recordSrc = readAbsent('adapters/record-source-authority.ts');
+    expect(recordSrc).toContain("identitySourceSql('pc_guard_revoked_session_probe')");
     for (const gone of ['activeRecipientsSql', 'roleAllowsSql', 'samePersonSql', 'grantProbeSql', 'publishedRoleSql', 'sessionExistsSql'])
-      expect((probeSrc.match(new RegExp(`export const ${gone} =`, 'g')) ?? []).length, gone).toBe(0);
+      expect((recordSrc.match(new RegExp(`export const ${gone} =`, 'g')) ?? []).length, gone).toBe(0);
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-family-r30.ts'))).toBe(false);
     expect((readAbsent('adapters/read-tail-family-r29.ts').match(/export const assignmentUserScopeProbeSql =/g) ?? []).length).toBe(0);
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");

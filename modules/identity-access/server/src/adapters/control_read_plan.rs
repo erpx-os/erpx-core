@@ -265,6 +265,7 @@ pub const PC_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD: &str = "pc_guard_messaging_act
 pub const PC_GUARD_SOCIAL_ASSIGNMENT_HEAD: &str = "pc_guard_social_assignment_head";
 pub const PC_GUARD_PMS_SOURCE_READABLE_HEAD: &str = "pc_guard_pms_source_readable_head";
 pub const PC_GUARD_ORG_CHANNEL_ASSIGNMENT: &str = "pc_guard_org_channel_assignment";
+pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";
 pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";
 pub const PC_TAIL_R34_MEMBER_VERSION_CAST: &str = "pc_tail_r34_member_version_cast";
 pub const PC_TAIL_R34_MEMBER_VERSION_PLAIN: &str = "pc_tail_r34_member_version_plain";
@@ -1684,6 +1685,8 @@ pub const SQL_GUARD_PMS_SOURCE_READABLE_HEAD: &str =
     "EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=";
 pub const SQL_GUARD_ORG_CHANNEL_ASSIGNMENT: &str =
     "EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =
+    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?";
 pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =
     "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";
 pub const SQL_TAIL_R34_MEMBER_VERSION_CAST: &str =
@@ -2732,6 +2735,7 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
         PC_GUARD_SOCIAL_ASSIGNMENT_HEAD => (SQL_GUARD_SOCIAL_ASSIGNMENT_HEAD, &[]),
         PC_GUARD_PMS_SOURCE_READABLE_HEAD => (SQL_GUARD_PMS_SOURCE_READABLE_HEAD, &[]),
         PC_GUARD_ORG_CHANNEL_ASSIGNMENT => (SQL_GUARD_ORG_CHANNEL_ASSIGNMENT, &[]),
+        PC_GUARD_REVOKED_SESSION_PROBE => (SQL_GUARD_REVOKED_SESSION_PROBE, &[]),
         PC_GUARD_REVOKED_SESSION_PROBE_HEAD => (SQL_GUARD_REVOKED_SESSION_PROBE_HEAD, &[]),
         PC_TAIL_R34_MEMBER_VERSION_CAST => (SQL_TAIL_R34_MEMBER_VERSION_CAST, &[]),
         PC_TAIL_R34_MEMBER_VERSION_PLAIN => (SQL_TAIL_R34_MEMBER_VERSION_PLAIN, &[]),
@@ -4408,6 +4412,14 @@ mod tests {
             );
         }
         assert!(plan(PC_GUARD_ASSIGNMENT_READ_HEAD, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn revocation_fragment_preserves_the_session_company_user_order() {
+        let fragment = plan(PC_GUARD_REVOKED_SESSION_PROBE, &[]).unwrap();
+        assert_eq!(fragment.sql, SQL_REVOKED_SESSION_QUERY.replace("$1", "?").replace("$2", "?").replace("$3", "?"));
+        assert_eq!(sha256(fragment.sql), "e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13");
+        assert!(plan(PC_GUARD_REVOKED_SESSION_PROBE, &[Value::from("session")]).is_err());
     }
 
     #[test]
