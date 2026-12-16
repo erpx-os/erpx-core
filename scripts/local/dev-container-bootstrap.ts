@@ -132,7 +132,7 @@ async function dispatchReady(bin: string) {
 const dispatchBin = `${data}/bin/erpx-server`;
 if (!existsSync(dispatchBin) || !statSync(dispatchBin).isFile() || (statSync(dispatchBin).mode & 0o111) === 0 || !(await dispatchReady(dispatchBin))) {
   mkdirSync(`${data}/bin`, { recursive: true, mode: 0o700 });
-  const build = Bun.spawn(['cargo', 'build', '--locked', '-j', '2', '-p', 'erpx-platform-composition', '--no-default-features', '--features', 'private-field-api,files-scan-worker,existing-business,legal-document-worker', '--bin', 'erpx-server'], { cwd: root, env: { PATH: '/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/root', CARGO_HOME: '/usr/local/cargo', RUSTUP_HOME: '/usr/local/rustup', SCCACHE_DIR: '/sccache', RUSTC_WRAPPER: '', PKG_CONFIG_PATH: '/opt/erpx-vips/lib/pkgconfig' }, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
+  const build = Bun.spawn(['cargo', 'build', '--locked', '-j', '1', '-p', 'erpx-platform-composition', '--no-default-features', '--features', 'private-field-api,files-scan-worker,existing-business,legal-document-worker', '--bin', 'erpx-server'], { cwd: root, env: { PATH: '/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/root', CARGO_HOME: '/usr/local/cargo', RUSTUP_HOME: '/usr/local/rustup', SCCACHE_DIR: '/sccache', RUSTC_WRAPPER: '', PKG_CONFIG_PATH: '/opt/erpx-vips/lib/pkgconfig', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' }, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
   if (await build.exited !== 0) throw new Error('LEGAL_DISPATCH_BUILD_FAILED');
   const built = `${root}/target/debug/erpx-server`;
   if (!existsSync(built) || !statSync(built).isFile()) throw new Error('LEGAL_DISPATCH_BUILD_FAILED');
