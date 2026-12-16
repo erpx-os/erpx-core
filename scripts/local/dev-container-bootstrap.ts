@@ -201,6 +201,7 @@ try {
   }
   if (!pdaReady) throw new Error('BOOTSTRAP_PDA_READY_TIMEOUT');
   env.ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG = ownerWriteConfig('h001', 'acme');
+  env.ERPX_NATIVE_COMMERCIAL_OWNER_READ_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, timeoutMs: 15000, holdings: pdaHoldings.map(holding => ({ origin: `https://${holding.host}`, holdingSlug: holding.slug })) });
   if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
   else {
     await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
