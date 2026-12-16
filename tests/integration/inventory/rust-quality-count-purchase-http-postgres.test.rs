@@ -58,6 +58,8 @@ async fn setup(
         company: CompanyId::new("company").unwrap(),
         catalogue: Arc::new(current_package_catalogue().unwrap()),
         clock: p.system.scenario.clock.clone(),
+        environment: None,
+        files_features: None,
     };
     let router = inventory_count_http_router(
         Arc::new(review::account::fixture::account::policy()),
