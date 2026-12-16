@@ -1937,6 +1937,50 @@
     },
     {
       "method": "POST",
+      "path": "finance/budget-revisions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/budget-revisions/import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/budget-revisions/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/budget-revisions/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/forecasts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/forecasts/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/forecasts/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/report-definitions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/report-definitions/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/report-definitions/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/report-definitions/{id}/snapshot"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {

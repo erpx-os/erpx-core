@@ -165,6 +165,8 @@ pub mod finance_recognition_command;
 pub mod finance_recognition_command_http;
 pub mod finance_billing_correction_command;
 pub mod finance_billing_correction_command_http;
+pub mod finance_plan_command;
+pub mod finance_plan_command_http;
 pub mod finance_group_edition_command;
 pub mod finance_group_edition_command_http;
 pub mod finance_ownership_edition_command;

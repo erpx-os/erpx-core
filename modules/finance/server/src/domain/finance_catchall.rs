@@ -1370,16 +1370,16 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "budget-revisions" && n == 1 {
-        return Ok(classified(Action::BudgetRevisionPrepare, DUE));
+        return Ok(classified(Action::BudgetRevisionPrepare, PINNED));
     }
     if s0 == "budget-revisions" && n == 2 && segments[1] == "import" {
-        return Ok(classified(Action::BudgetImportCsv, DUE));
+        return Ok(classified(Action::BudgetImportCsv, PINNED));
     }
     if s0 == "forecasts" && n == 1 {
-        return Ok(classified(Action::ForecastPrepare, DUE));
+        return Ok(classified(Action::ForecastPrepare, PINNED));
     }
     if s0 == "report-definitions" && n == 1 {
-        return Ok(classified(Action::ReportDefinitionPrepare, DUE));
+        return Ok(classified(Action::ReportDefinitionPrepare, PINNED));
     }
     if matches!(s0, "budget-revisions" | "forecasts" | "report-definitions") && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1393,7 +1393,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -1402,7 +1402,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             Action::ReportSnapshot {
                 id: id(segments, 1),
             },
-            DUE,
+            PINNED,
         ));
     }
     if s0 == "dimensions" && n == 1 {
@@ -2652,7 +2652,8 @@ mod tests {
             );
         }
         // The statement export sibling stays Provider; the planning and
-        // reporting POST families stay TsOnly.
+        // reporting POST families stay TsOnly (budget-revisions POST
+        // flipped NativePinned in Batch E2).
         assert_eq!(
             get(&["statement-packages", "s1", "export"])
                 .unwrap()
@@ -2661,7 +2662,7 @@ mod tests {
         );
         assert_eq!(
             post(&["budget-revisions"]).unwrap().disposition,
-            Disposition::TsOnly
+            Disposition::NativePinned
         );
         assert_eq!(
             post(&["statement-packages"]).unwrap().disposition,
@@ -3213,6 +3214,68 @@ mod tests {
         // through to each other or to the decide arms.
         assert!(post(&["business-bills", "bill-1", "bogus"]).is_err());
         assert!(post(&["billing-corrections", "correction-1", "bogus"]).is_err());
+    }
+
+    #[test]
+    fn plan_posts_are_native_pinned() {
+        let c = post(&["budget-revisions"]).unwrap();
+        assert_eq!(c.action, Action::BudgetRevisionPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBudgetEdition");
+        let c = post(&["budget-revisions", "import"]).unwrap();
+        assert_eq!(c.action, Action::BudgetImportCsv);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "importBudgetCsv");
+        let c = post(&["forecasts"]).unwrap();
+        assert_eq!(c.action, Action::ForecastPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareForecastEdition");
+        let c = post(&["report-definitions"]).unwrap();
+        assert_eq!(c.action, Action::ReportDefinitionPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareFinancialReport");
+        for family in ["budget-revisions", "forecasts", "report-definitions"] {
+            for action in ["approve", "reject"] {
+                let c = post(&[family, "plan-1", action]).unwrap();
+                assert_eq!(
+                    c.action,
+                    Action::PlanDecide {
+                        family,
+                        id: "plan-1".to_owned(),
+                        action,
+                    }
+                );
+                assert_eq!(c.disposition, Disposition::NativePinned);
+                assert_eq!(c.action.success_status(), 200);
+                assert_eq!(c.action.service(), "decideFinancePlan");
+            }
+        }
+        let c = post(&["report-definitions", "plan-1", "snapshot"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::ReportSnapshot {
+                id: "plan-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "snapshotFinancialReport");
+        assert_eq!(
+            post(&["budget-revisions", "plan-1"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["report-definitions", "plan-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["forecasts", "plan-1", "snapshot"]).unwrap_err(),
+            not_found()
+        );
     }
 
     #[test]
