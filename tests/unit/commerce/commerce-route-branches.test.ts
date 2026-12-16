@@ -17,9 +17,7 @@ const cutoverRoutes = read('scripts/local/native-cutover-routes.ts');
 // its branch is deleted because the native handler, the composition mount
 // and the private-development gate arm all cover the exact method + path.
 const stillOwned = [
-  // GET reads (TS owner functions).
-  'pricingWorkspace',
-  'commerceOverview',
+
   // POST setup writes (TS owner functions). Supply/sales posting-setup
   // prerequisites views and chart/account/period/rate creates plus sales
   // defaults prepare/decide moved to the native posting-prerequisites
@@ -114,6 +112,30 @@ describe('commerce catch-all route branch ownership', () => {
     expect(http).toContain('"Use the registered application origin."');
     expect(read('modules/commerce/server/src/domain/posting_setup.rs')).toContain('"COMMERCE_POSTING_SETUP_INVALID"');
     expect(read('modules/commerce/server/src/domain/posting_setup.rs')).toContain('"SALES_GOODS_POSTING_SETUP_INVALID"');
+  });
+
+  it('retires the GET pricing-read and overview branches, proven native-mounted and gated', () => {
+    expect(route).not.toContain('pricingWorkspace');
+    expect(route).not.toContain('commerceOverview');
+    const pricingHttp = read('modules/commerce/server/src/adapters/commerce_pricing_http.rs');
+    expect(pricingHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pricing"');
+    expect(pricingHttp).toContain('get(workspace)');
+    const overviewHttp = read('modules/commerce/server/src/adapters/commerce_overview_http.rs');
+    expect(overviewHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce"');
+    expect(overviewHttp).toContain('get(overview)');
+    expect(gate).toMatch(/"commerce",\s+"pricing",/);
+    expect(gate).toMatch(/"holdings",\s+slug,\s+"commerce",\s+\]/);
+    expect(cutoverRoutes).toContain('"commerce-pricing-read"');
+    expect(cutoverRoutes).toContain('segment === "pricing"');
+    expect(cutoverRoutes).toContain('"commerce-overview"');
+    expect(cutoverRoutes).toContain('segment === undefined');
+    // Accepted Rust parity divergences: query strings are 422
+    // COMMERCE_PRICING_REQUEST_INVALID / COMMERCE_OVERVIEW_REQUEST_INVALID
+    // (TS GET ignored the query), a present Origin mismatch is 403
+    // ORIGIN_FORBIDDEN on GET too (TS served GET), and unknown GET
+    // commerce/{segment} fallthrough overview answers are now 404.
+    expect(pricingHttp).toContain('"COMMERCE_PRICING_REQUEST_INVALID"');
+    expect(pricingHttp).toContain('"COMMERCE_OVERVIEW_REQUEST_INVALID"');
   });
 
   it('repoints posting prerequisites and chart/account/period/rate creates + sales defaults to the native router, proven mounted and gated', () => {
@@ -234,7 +256,7 @@ describe('commerce catch-all route branch ownership', () => {
   it('retires the pricing write branches: native sales price-list handlers own create/update/decide', () => {
     expect(route).not.toContain('nativePricing');
     expect(route).not.toContain('nativeSalesPricingCommand');
-    expect(route).toContain('pricingWorkspace');
+    expect(route).not.toContain('pricingWorkspace');
     const priceHttp = read('modules/sales/server/src/adapters/price_lists_http.rs');
     expect(priceHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pricing"');
     expect(priceHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}/edit"');
@@ -283,6 +305,8 @@ describe('commerce catch-all route branch ownership', () => {
         planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/settings`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/{notificationId}/retry`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/{notificationId}/reconcile`),
+        planned('GET', s => `/api/v1/holdings/${s}/commerce/pricing`),
+        planned('GET', s => `/api/v1/holdings/${s}/commerce`),
       ].join(','),
       ERPX_DEV_NATIVE_REWRITES: '',
     };
@@ -318,7 +342,11 @@ describe('commerce catch-all route branch ownership', () => {
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'DELETE'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/reject`, hostname, 'POST'), hostname).toBe(true);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, hostname, 'POST'), hostname).toBe(true);
-      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, hostname, 'GET'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, 'unregistered.example.test', 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce`, hostname, 'GET'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce`, hostname, 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce`, 'unregistered.example.test', 'GET'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing/price-list-1/edit`, hostname, 'POST'), hostname).toBe(true);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing/price-list-1/edit`, hostname, 'GET'), hostname).toBe(false);

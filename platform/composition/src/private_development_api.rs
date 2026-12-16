@@ -7620,6 +7620,10 @@ async fn assemble_checked(
         let mut commerce_fulfill_receipt_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut commerce_returns_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut commerce_pricing_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut commerce_overview_targets = Vec::new();
 
         #[cfg(feature = "existing-business")]
         let mut commerce_invoicing_targets = Vec::new();
@@ -14578,6 +14582,42 @@ Arc::new(crate::legal::LegalService::new(
                     },
                 );
             }
+            commerce_pricing_targets.push(
+                erpx_commerce_server::public::commerce_pricing_http::CommercePricingHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        erpx_commerce_server::public::commerce_pricing_backend::CommercePricingBackend::new(
+                            pools[i + 1].clone(),
+                            crate::commerce::commerce_pricing_session_adapter(
+                                authorizer.clone(),
+                                config.policy.clone(),
+                                holding.registration.holding_id.clone(),
+                                pools[i + 1].clone(),
+                            ),
+                        ),
+                    ),
+                },
+            );
+            commerce_overview_targets.push(
+                erpx_commerce_server::public::commerce_overview_http::CommerceOverviewHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        erpx_commerce_server::public::commerce_overview_backend::CommerceOverviewBackend::new(
+                            pools[i + 1].clone(),
+                            crate::commerce::commerce_overview_session_adapter(
+                                authorizer.clone(),
+                                config.policy.clone(),
+                                holding.registration.holding_id.clone(),
+                                pools[i + 1].clone(),
+                            ),
+                        ),
+                    ),
+                },
+            );
             commerce_invoicing_targets.push(
                 erpx_commerce_server::public::commerce_invoicing_http::CommerceInvoicingHttpTarget {
                     host: holding.host.clone(),
@@ -14630,6 +14670,23 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_commerce_server::public::commerce_returns_http::commerce_returns_http_router(
                     commerce_returns_targets,
+                )
+                .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
+            );
+        }        #[cfg(feature = "existing-business")]
+        if !commerce_pricing_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::commerce_pricing_http::commerce_pricing_http_router(
+                    commerce_pricing_targets,
+                )
+                .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !commerce_overview_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::commerce_overview_http::commerce_overview_http_router(
+                    commerce_overview_targets,
                 )
                 .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
             );
@@ -24205,6 +24262,28 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "decide",
             ],
         ) if !slug.is_empty() && !default_id.is_empty() => state.policy.audience(host).is_some(),
+        (
+            &axum::http::Method::GET | &axum::http::Method::HEAD,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "commerce",
+                "pricing",
+            ],
+        ) => state
+            .policy
+            .audience(host)
+            .is_some_and(|_| !slug.is_empty()),
+        (
+            &axum::http::Method::GET | &axum::http::Method::HEAD,
+            ["", "api", "v1", "holdings", slug, "commerce"],
+        ) => state
+            .policy
+            .audience(host)
+            .is_some_and(|_| !slug.is_empty()),
         _ => false,
     };
     let pos_owner_write = match (

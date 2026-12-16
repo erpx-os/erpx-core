@@ -380,7 +380,7 @@ export function respondToPostOnlyMethod(response: ServerResponse, method?: strin
   return true;
 }
 
-export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "commerce-invoice-settle" | "commerce-return-request" | "commerce-return-reject" | "commerce-pricing" | "commerce-fulfillment-notify" | "commerce-customer-notification" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
+export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "commerce-invoice-settle" | "commerce-return-request" | "commerce-return-reject" | "commerce-pricing" | "commerce-fulfillment-notify" | "commerce-customer-notification" | "commerce-pricing-read" | "commerce-overview" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
   const [path] = url.split("?", 1);
   const prefix = `/api/v1/holdings/${holdingSlug}/`;
   if (!path?.startsWith(prefix)) return;
@@ -432,6 +432,8 @@ export function holdingNativeCutoverPath(url: string, holdingSlug: string, metho
   if (owner === "commerce" && segment === "customer-notifications" && method === "POST" && tail.length === 2 && (tail[1] === "retry" || tail[1] === "reconcile")) {
     try { if (validId(tail[0]!)) return "commerce-customer-notification"; } catch { return; }
   }
+  if (owner === "commerce" && segment === "pricing" && tail.length === 0 && ["GET", "HEAD"].includes(method ?? "")) return "commerce-pricing-read";
+  if (owner === "commerce" && segment === undefined && tail.length === 0 && ["GET", "HEAD"].includes(method ?? "")) return "commerce-overview";
   if (owner === "production" && segment === "posting-setup" && tail.length === 0 && ["GET", "HEAD", "POST"].includes(method ?? "")) return "manufacturing-posting-setup";
   if (owner === "navigation" && segment === undefined) {
     // Expense and domain probes are bound; the workflow routing probe is

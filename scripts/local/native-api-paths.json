@@ -1388,6 +1388,14 @@
       "path": "commerce/customer-notifications/{id}/reconcile"
     },
     {
+      "method": "GET",
+      "path": "commerce/pricing"
+    },
+    {
+      "method": "GET",
+      "path": "commerce"
+    },
+    {
       "method": "POST",
       "path": "sales/pricing"
     },

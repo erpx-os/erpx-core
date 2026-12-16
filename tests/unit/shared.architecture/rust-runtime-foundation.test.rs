@@ -307,7 +307,7 @@ fn gateway_native_templates_match_pin_slice_exactly() {
             Some(GwFamily::Leave)
         } else if path.starts_with("executive") {
             Some(GwFamily::Executive)
-        } else if path.starts_with("commerce/") && path != "commerce/fulfillments/{id}/invoice" {
+        } else if (path == "commerce" || path.starts_with("commerce/")) && path != "commerce/fulfillments/{id}/invoice" {
             Some(GwFamily::Commerce)
         } else if path.starts_with("expenses") {
             Some(GwFamily::Expenses)
@@ -336,13 +336,13 @@ fn gateway_native_templates_match_pin_slice_exactly() {
         .iter()
         .map(|x| (x.family, x.method, x.path))
         .collect();
-    assert_eq!(actual.len(), 146);
+    assert_eq!(actual.len(), 148);
     assert_eq!(actual, expected);
     for (family, want) in [
         (GwFamily::Iam, 20),
         (GwFamily::Leave, 11),
         (GwFamily::Executive, 24),
-        (GwFamily::Commerce, 48),
+        (GwFamily::Commerce, 50),
         (GwFamily::Expenses, 20),
         (GwFamily::Invoicing, 13),
         (GwFamily::Calendar, 10),
@@ -397,7 +397,7 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert!(!gw_template_matches("a/{id}/b", "a/%2e/b"));
     assert!(!gw_template_matches("a/{1bad}/b", "a/x/b"));
     let expanded = gw_expand("acme.jesadakorn.com", "acme");
-    assert_eq!(expanded.len(), 1 + 146 + 14);
+    assert_eq!(expanded.len(), 1 + 148 + 14);
     assert_eq!(expanded[0], "acme.jesadakorn.com|/api/v1/holdings/acme/calendar");
     assert_eq!(expanded[1], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections");
     assert_eq!(expanded[expanded.len() - 1], "ezze-dev.jesadakorn.com|DELETE|/api/mcp/executive");

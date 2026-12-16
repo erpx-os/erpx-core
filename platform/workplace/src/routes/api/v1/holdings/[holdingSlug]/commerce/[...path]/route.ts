@@ -8,8 +8,8 @@ import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-orig
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError,errorResponse } from "@erpx/platform-runtime-server/public/http";
-import {commerceOverview,decideCommerceReturn,completeCommerceReturn,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
-import {pricingWorkspace} from "@erpx/sales-server/public/sales-pricing";
+import {decideCommerceReturn,completeCommerceReturn,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
+
 type Context={params:Promise<{holdingSlug:string;path:string[]}>};
 async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWorkContext>>,path:string[],input:unknown){
   if(process.env.NODE_ENV!=='production')return;
@@ -37,7 +37,7 @@ export async function GET(_request:Request,context:Context) {
   try{const {holdingSlug,path}=await context.params;if(path[0]==='sales-goods-posting-setup')throw new ApiError(404,'NOT_FOUND','Workflow action not found.');if(path[0]==='sales-posting-setup'){await requireWorkContext(holdingSlug);throw new ApiError(404,'NOT_FOUND','Workflow action not found.');}if(path[0]==='posting-setup'){
     await requireWorkContext(holdingSlug);throw new ApiError(404,'NOT_FOUND','Workflow action not found.');
   }}catch(e){return errorResponse(e);}
-  try{const {holdingSlug,path}=await context.params;const actor=await requireWorkContext(holdingSlug);if(path[0]==='orders'&&path[1])throw new ApiError(404,'NOT_FOUND','Workflow action not found.');if(path[0]==='sales-service-products')throw new ApiError(404,'NOT_FOUND','Workflow action not found.');return Response.json(canonicalDestinationLinks({data:path[0]==='pricing'?await pricingWorkspace(actor):await commerceOverview(actor)}),{headers:{"Cache-Control":"private, no-store"}});}catch(e){return errorResponse(e);}
+  try{const {holdingSlug,path}=await context.params;await requireWorkContext(holdingSlug);if(path[0]==='orders'&&path[1])throw new ApiError(404,'NOT_FOUND','Workflow action not found.');if(path[0]==='sales-service-products')throw new ApiError(404,'NOT_FOUND','Workflow action not found.');throw new ApiError(404,'NOT_FOUND','Workflow action not found.');}catch(e){return errorResponse(e);}
 }
 export async function POST(request:Request,context:Context) {
   try{
