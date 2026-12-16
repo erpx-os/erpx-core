@@ -11,28 +11,10 @@ const roles=['api','worker','files'] as const;
 const verbFor=(role:Role)=>role==='api'?'private-api':role==='worker'?'service-count-worker':'field-files-worker';
 const configFor=(role:Role)=>role==='api'?'api':'worker';
 type Identity={pid:number;start:string;command:string};
-type Lease={version:1;key:string;epoch:string;binary:string;renderer?:string;configuration:string;aiDigest?:string;processes:Partial<Record<Role,Identity>>};
+type Lease={version:1;key:string;epoch:string;binary:string;renderer?:string;configuration:string;processes:Partial<Record<Role,Identity>>};
 const hash=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
 const pause=()=>new Promise(done=>setTimeout(done,100));
 function privateBytes(path:string){if(!lstatSync(path).isFile()||lstatSync(path).isSymbolicLink()||(lstatSync(path).mode&0o077)!==0)throw Error('PRIVATE_NATIVE_CONFIG_REQUIRED');return readFileSync(path);}
-const AI_ENV_PATH='/run/erpx-secrets/ai-deployment.env';
-const AI_ENV_NAMES=['AI_BASE_URL','AI_MODEL','AI_API_KEY','AI_CREDENTIAL_KEYS','AI_CREDENTIAL_KEY_ID'] as const;
-function aiDeploymentEnv():Record<string,string>{
- if(!existsSync(AI_ENV_PATH))return {};
- let bytes:Buffer;try{bytes=privateBytes(AI_ENV_PATH);}catch{throw Error('PRIVATE_AI_ENV_INVALID');}
- if(bytes.length>32*1024)throw Error('PRIVATE_AI_ENV_INVALID');
- const env:Record<string,string>={};
- for(const raw of bytes.toString('utf8').split(/\r?\n/)){
-  const line=raw.trim();if(!line||line.startsWith('#'))continue;
-  const eq=line.indexOf('=');if(eq<=0)continue;
-  const name=line.slice(0,eq).trim();if(!(AI_ENV_NAMES as readonly string[]).includes(name))continue;
-  if(name in env)throw Error('PRIVATE_AI_ENV_INVALID');
-  let value=line.slice(eq+1).trim();
-  if(value.length>=2&&((value.startsWith("'")&&value.endsWith("'"))||(value.startsWith('"')&&value.endsWith('"'))))value=value.slice(1,-1);
-  if(value)env[name]=value;
- }
- return env;
-}
 function writeLease(path:string,value:Lease){const tmp=`${path}.${randomBytes(16).toString('hex')}.tmp`;const fd=openSync(tmp,'wx',0o600);try{writeFileSync(fd,JSON.stringify(value));}finally{closeSync(fd);}renameSync(tmp,path);}
 function processIdentity(pid:number):Identity|null{
  try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8'),end=stat.lastIndexOf(')'),start=stat.slice(end+2).split(/\s+/)[19],command=readFileSync(`/proc/${pid}/cmdline`,'utf8').replaceAll('\0',' ').trim();if(!start)throw Error('NATIVE_PROCESS_IDENTITY_INVALID');return{pid,start,command};}
@@ -53,7 +35,7 @@ export async function ensureContributorNative(root:string,key:string,config:stri
  const state=JSON.parse(privateBytes(`${config}/native-leases.json`).toString()) as {key:string;sourceId:string;complete:boolean};
  if(state.key!==key||state.sourceId!==privateBytes(`${root}/.git/erpx-container-source-id`).toString().trim()||state.complete!==true)throw Error('NATIVE_WORKSPACE_LEASE_REQUIRED');
  const temporary='/run/erpx-native-files-tmp';mkdirSync(temporary,{recursive:true,mode:0o700});if(!lstatSync(temporary).isDirectory()||lstatSync(temporary).isSymbolicLink())throw Error('NATIVE_FILES_DIRECTORY_INVALID');chownSync(temporary,65532,65532);chmodSync(temporary,0o700);
- const api=privateBytes(`${config}/private-api.json`),worker=privateBytes(`${config}/worker.json`);const aiEnv=aiDeploymentEnv(),aiDigest=hash(JSON.stringify(aiEnv)),configuration=hash(Buffer.concat([api,worker,Buffer.from(aiDigest)]));
+ const api=privateBytes(`${config}/private-api.json`),worker=privateBytes(`${config}/worker.json`),configuration=hash(Buffer.concat([api,worker]));
  if(JSON.parse(api.toString()).listen!=='127.0.0.1:44817')throw Error('EXACT_NATIVE_LISTENER_REQUIRED');
  const target=`${root}/target/dev-native-${process.arch}-rust1991`,log=`${scratch}/native-build.log`,fd=openSync(log,'a',0o600),start=Date.now();
  let code:number|null;
@@ -107,10 +89,10 @@ export async function ensureContributorNative(root:string,key:string,config:stri
  for(const [name,bytes] of [['api',api],['worker',worker]] as const){const path=`/run/erpx-native/config/${name}.json`,temp=`${path}.${randomBytes(12).toString('hex')}`;writeFileSync(temp,bytes,{mode:0o600,flag:'wx'});chownSync(temp,65532,65532);renameSync(temp,path);}
  const path='/run/erpx-native/bin/erpx-server',temp=`${path}.${randomBytes(12).toString('hex')}`;copyFileSync(compiled,temp);chmodSync(temp,0o555);renameSync(temp,path);
  const rendererPath='/run/erpx-native/bin/erpx-render-preview',rendererTemp=`${rendererPath}.${randomBytes(12).toString('hex')}`;copyFileSync(renderCompiled,rendererTemp);chmodSync(rendererTemp,0o555);renameSync(rendererTemp,rendererPath);
- const lease:Lease={version:1,key,epoch:currentEpoch,binary,renderer,configuration,aiDigest,processes:{}};
+ const lease:Lease={version:1,key,epoch:currentEpoch,binary,renderer,configuration,processes:{}};
  for(const role of roles){
   const fd=openSync(`${scratch}/native-${role}.log`,'a',0o600);
-  try{if(role==='api')writeFileSync(fd,`AI_ENV_${Object.keys(aiEnv).length?'CONFIGURED':'ABSENT'}:${AI_ENV_NAMES.filter(name=>name in aiEnv).join(',')}\n`);const child=spawn('/usr/bin/setpriv',['--reuid=65532','--regid=65532','--groups=1000','--no-new-privs',path,verbFor(role),'--development-config',`/run/erpx-native/config/${configFor(role)}.json`],{cwd:root,env:{NODE_ENV:'development',PATH:'/usr/bin:/bin',LD_LIBRARY_PATH:'/opt/erpx-vips/lib',...(role==='api'?aiEnv:{})},detached:true,stdio:['ignore',fd,fd]});child.unref();if(!child.pid)throw Error('NATIVE_PROCESS_START_FAILED');for(let i=0;i<50;i++){await pause();const value=processIdentity(child.pid);if(value?.command.startsWith(`${path} `)){lease.processes[role]=value;break;}}if(!lease.processes[role])throw Error('NATIVE_PROCESS_START_FAILED');}
+  try{const child=spawn('/usr/bin/setpriv',['--reuid=65532','--regid=65532','--groups=1000','--no-new-privs',path,verbFor(role),'--development-config',`/run/erpx-native/config/${configFor(role)}.json`],{cwd:root,env:{NODE_ENV:'development',PATH:'/usr/bin:/bin',LD_LIBRARY_PATH:'/opt/erpx-vips/lib'},detached:true,stdio:['ignore',fd,fd]});child.unref();if(!child.pid)throw Error('NATIVE_PROCESS_START_FAILED');for(let i=0;i<50;i++){await pause();const value=processIdentity(child.pid);if(value?.command.startsWith(`${path} `)){lease.processes[role]=value;break;}}if(!lease.processes[role])throw Error('NATIVE_PROCESS_START_FAILED');}
   finally{closeSync(fd);}
   // Persist each owned child so a failed second launch is recoverable.
   writeLease(leasePath,lease);

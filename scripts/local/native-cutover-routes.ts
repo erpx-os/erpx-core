@@ -380,7 +380,7 @@ export function respondToPostOnlyMethod(response: ServerResponse, method?: strin
   return true;
 }
 
-export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "commerce-invoice-settle" | "commerce-return-request" | "commerce-return-reject" | "commerce-pricing" | "commerce-fulfillment-notify" | "commerce-customer-notification" | "commerce-pricing-read" | "commerce-overview" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
+export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
   const [path] = url.split("?", 1);
   const prefix = `/api/v1/holdings/${holdingSlug}/`;
   if (!path?.startsWith(prefix)) return;
@@ -409,31 +409,6 @@ export function holdingNativeCutoverPath(url: string, holdingSlug: string, metho
     try { if (validId(tail[0]!)) return "commerce-order-fulfill"; } catch { return; }
   }
   if (owner === "commerce" && (segment === "posting-setup" || segment === "sales-goods-posting-setup") && tail.length === 0 && ["GET", "HEAD", "POST"].includes(method ?? "")) return "commerce-posting-setup";
-  if (owner === "commerce" && segment === "invoices" && method === "POST" && tail.length === 2 && tail[1] === "settle") {
-    try { if (validId(tail[0]!)) return "commerce-invoice-settle"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "fulfillments" && method === "POST" && tail.length === 2 && tail[1] === "returns") {
-    try { if (validId(tail[0]!)) return "commerce-return-request"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "returns" && method === "POST" && tail.length === 2 && tail[1] === "reject") {
-    try { if (validId(tail[0]!)) return "commerce-return-reject"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "pricing" && method === "POST" && tail.length === 0) return "commerce-pricing";
-  if (owner === "commerce" && segment === "pricing" && method === "POST" && tail.length === 1) {
-    try { if (validId(tail[0]!)) return "commerce-pricing"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "pricing" && method === "POST" && tail.length === 2 && tail[1] === "edit") {
-    try { if (validId(tail[0]!)) return "commerce-pricing"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "fulfillments" && method === "POST" && tail.length === 2 && tail[1] === "notify") {
-    try { if (validId(tail[0]!)) return "commerce-fulfillment-notify"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "customer-notifications" && method === "POST" && tail.length === 1 && tail[0] === "settings") return "commerce-customer-notification";
-  if (owner === "commerce" && segment === "customer-notifications" && method === "POST" && tail.length === 2 && (tail[1] === "retry" || tail[1] === "reconcile")) {
-    try { if (validId(tail[0]!)) return "commerce-customer-notification"; } catch { return; }
-  }
-  if (owner === "commerce" && segment === "pricing" && tail.length === 0 && ["GET", "HEAD"].includes(method ?? "")) return "commerce-pricing-read";
-  if (owner === "commerce" && segment === undefined && tail.length === 0 && ["GET", "HEAD"].includes(method ?? "")) return "commerce-overview";
   if (owner === "production" && segment === "posting-setup" && tail.length === 0 && ["GET", "HEAD", "POST"].includes(method ?? "")) return "manufacturing-posting-setup";
   if (owner === "navigation" && segment === undefined) {
     // Expense and domain probes are bound; the workflow routing probe is

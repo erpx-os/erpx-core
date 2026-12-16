@@ -58,6 +58,7 @@ export async function proxyOperatorReadiness(
 }
 
 function matchesNativeTemplate(template: string, path: string): boolean {
+  if (!template.startsWith("/api/")) return false;
   const pattern = template.split("/");
   const segments = path.split("/");
   return pattern.length === segments.length && pattern.every((part, index) => {
@@ -323,13 +324,8 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
     "x-erpx-context-assignment-version": typeof value.assignmentVersion === "number" ? String(value.assignmentVersion) : undefined,
     "x-erpx-context-role": text("role"),
     "x-erpx-context-assignment-scope": text("assignmentScopeKind"),
+    "x-erpx-context-beta": text("beta"),
     "x-erpx-context-modules": Array.isArray(value.modules) ? value.modules.filter((item): item is string => typeof item === "string").join(",") : undefined,
-    "x-erpx-context-permissions": Array.isArray(value.permissions) ? value.permissions.filter((item): item is string => typeof item === "string").join(",") : undefined,
-    "x-erpx-context-beta": typeof value.beta === "boolean" ? String(value.beta) : undefined,
-    "x-erpx-holding-name": text("holdingName"),
-    "x-erpx-context-session": text("sessionId"),
-    "x-erpx-context-scope-kind": text("scopeKind"),
-
     "x-erpx-workspace-branch": workspace ? workspace.branch : text("branchSlug"),
     "x-erpx-workspace-department": workspace ? workspace.department : text("departmentSlug"),
     ...(usageOwner ? { "x-erpx-context-scope": "holding" } : {}),
@@ -469,8 +465,6 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     return nativeApiError(res, 422, "RECORDS_REGISTRY_REQUEST_INVALID", "Choose a bounded Records query.");
   const guidedIntake = contextGuard === "guided-intake";
   const memberProfile = contextGuard === "member-profile";
-  const postsDetail = /^\/api\/v1\/holdings\/[^/]+\/posts\/[^/]+(\/(task-source|task|ai-drafts))?$/.test(apiPath)
-    && (req.method === "GET" || req.method === "POST");
   const projectId = staffWork && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
     ? new URLSearchParams(url.slice(queryStart + 1)).get("projectId") : null;
   const id = maintenance && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
@@ -542,10 +536,6 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     return nativeApiError(res, 422, "CUSTOMER_SALES_REVIEW_COUNTS_REQUEST_INVALID", "Use one bounded sales customer review count read.");
   if (contextGuard === "handover-ack" && (!context["x-erpx-context-company"] || !context["x-erpx-context-user"]))
     return nativeHandoverAckUnavailable(res);
-  // Holding usage (idx79): the stamp is the authority. No stamp on the
-  // usage path means denied role or missing billing.usage.read — mirror
-  // the retired TS route's 403 exactly. Scoped to this path only; other
-  // pinned routes for the same session are unaffected.
   if (req.method === "GET"
       && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(apiPath)
       && context["x-erpx-context-scope"] === undefined)
@@ -571,7 +561,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
       host: upstreamBase.hostname,
       port: Number(upstreamBase.port || 80),
       method: req.method,
-      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || postsDetail || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
+      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
       headers: { ...stripInternalHeaders(req.headers), ...context,
         ...(platformProvision ? provisionPreconditions(req.headers) : {}),
         ...(brandingBrowser ? {

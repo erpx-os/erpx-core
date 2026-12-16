@@ -285,7 +285,7 @@ const currentProductWorkflowSources: Record<string, Partial<Record<"pages"|"apis
   },
   "talent/feature-candidates-privacy": {
     pages: ["products/recruit/ui/src/routes/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy/page.tsx", "modules/talent/ui/src/components/candidate-privacy-page.tsx", "modules/talent/ui/src/components/candidate-privacy-editor.tsx"],
-    services: ["modules/talent/server/src/public/candidate-privacy-workspace.ts", "modules/talent/server/src/adapters/native-privacy-workspace.ts", "modules/talent/server/src/public/people-hire-handoff-facts.ts", "modules/talent/server/src/adapters/people-hire-handoff-facts.ts", "modules/people-payroll/server/src/public/people-handoffs.ts", "modules/people-payroll/server/src/adapters/people-handoffs.ts", "modules/people-payroll/server/src/application/people-handoffs.ts"],
+    services: ["modules/talent/server/src/public/candidate-privacy-workspace.ts", "modules/people-payroll/server/src/public/people-handoffs.ts", "modules/people-payroll/server/src/adapters/people-handoffs.ts", "modules/people-payroll/server/src/application/people-handoffs.ts"],
     schema: ["modules/people-payroll/server/src/domain/people-handoffs.ts"],
     tests: ["tests/unit/learning/learning-talent-services.test.ts"],
   },

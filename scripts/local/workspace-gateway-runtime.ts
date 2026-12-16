@@ -17,7 +17,7 @@ import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
-import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, } from "./native-api-proxy";
+import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic } from "./native-api-proxy";
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
@@ -162,6 +162,13 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
           holdingSlug: firstHolding.holdingSlug,
           timeoutMs: 5000,
           holdings,
+        });
+      }
+      if (!environment.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG) {
+        childEnvironment.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          accountOrigin: accountDevelopmentOrigin(originProfile()),
+          timeoutMs: 5000,
         });
       }
       if (!environment.ERPX_NATIVE_ATTACHMENT_COMMAND_CONFIG) {
@@ -405,15 +412,13 @@ const server = createServer(async (req, res) => {
       try { formsApp = target(req) === "forms"; } catch { formsApp = false; }
     }
     if (loopbackHost || formsApp) {
-      if (!nativeBase) {
-        if (req.method === "POST")
-          nativeApiError(res, 503, "MARKETING_PUBLIC_SUBMISSION_UNAVAILABLE", "The native Marketing public submission service is unavailable.");
-        else
-          nativeApiError(res, 503, "MARKETING_PUBLIC_FORM_UNAVAILABLE", "The native Marketing form service is unavailable.");
-        return;
-      }
-      await proxyNativeApi({ base: nativeBase, environment, req, res, url: appUrl })
-        .catch(error => failed(res, error));
+      const registered = activeHoldingHosts(profile).find(entry => entry.holdingSlug === publicMarketing.slug);
+      const arrivingHost = req.headers.host ?? "";
+      const arrivingOrigin = environment.ERPX_PUBLIC_ORIGIN ?? `${loopbackHost ? "http" : "https"}://${arrivingHost}`;
+      try {
+        await proxyNativeMarketingPublic({ base: nativeBase, req, res, route: publicMarketing,
+          host: registered?.hostname, arrivingOrigin, versioned: formsApp });
+      } catch (error) { failed(res, error); }
       return;
     }
   }

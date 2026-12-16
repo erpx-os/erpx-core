@@ -31,12 +31,8 @@ const bundle = await Bun.build({
   }],
 });
 if (!bundle.success) throw new Error("DEV_JOBS_BUILD_FAILED");
-// The bundled worker reads the native assertion contract relative to its own
-// file, so it must travel with the bundle.
-await copyFile(
-  resolve("modules/workflow/server/src/adapters/native-command-assertion-sql.json"),
-  resolve(outdir, "native-command-assertion-sql.json"),
-);
+// native-command-assertion-sql.json was retired by workflow fam4 (5f12933edc):
+// assertions plan natively now, so no contract file travels with the bundle.
 const child = Bun.spawn([node, resolve(outdir, "jobs.mjs")], {
   stdout: "inherit", stderr: "inherit", stdin: "ignore",
   env: {

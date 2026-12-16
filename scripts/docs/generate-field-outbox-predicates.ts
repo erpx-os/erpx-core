@@ -1,6 +1,6 @@
 import {readFile,writeFile} from 'node:fs/promises';
 const d={field_service:'field-service',operations:'operations',collaboration:'collaboration',files:'files',finance:'finance'} as const;
-const retired=new Set(['files','finance']);
+const retired=new Set(['files','finance','operations']);
 for(const dir of Object.values(d)){
  if(retired.has(dir))continue;
  const root=`modules/${dir}/server/src/public/`;
