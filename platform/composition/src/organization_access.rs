@@ -47,23 +47,6 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn organization_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "NATIVE_ORGANIZATION_UNAVAILABLE",
-        "The organization workspace is unavailable.",
-    )
-}
-
-fn organization_permission_required() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Forbidden,
-        "PERMISSION_REQUIRED",
-        "Your selected role cannot view organization and access.",
-    )
-}
-
-
 fn business(error: Error) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -122,9 +105,7 @@ impl<C: Clock + Send + Sync + 'static> OrganizationAccessService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        technology_organization: bool,
     ) -> Result<OrganizationAccessData, Error>
-
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
@@ -145,24 +126,11 @@ impl<C: Clock + Send + Sync + 'static> OrganizationAccessService<C> {
                 proof,
                 input,
                 erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
-                    permission: if technology_organization {
-                        erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::AnyOf(
-                            vec![
-                                "people.manage".into(),
-                                "iam.read".into(),
-                                "organization.manage".into(),
-                            ],
-                        )
-                    } else {
-                        erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::Exact(
-                            "people.manage".into(),
-                        )
-                    },
+                    permission: "people.manage".into(),
                     module: None,
                     destination: "people/access".into(),
                     api: true,
                 },
-
                 OrganizationSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -174,12 +142,8 @@ impl<C: Clock + Send + Sync + 'static> OrganizationAccessService<C> {
                         {
                             return Err(scope().into());
                         }
-                        if technology_organization && !current.has_permission("people.manage") {
-                            return Err(organization_unavailable().into());
-                        }
                         let actor = access_actor(current).map_err(Error::from)?;
                         let mut ports = PgOrganizationAccess::new(connection);
-
                         let data = ports.read(&actor, clock.as_ref()).await?;
                         Ok(data)
                     })
@@ -267,25 +231,11 @@ impl<C: Clock + Send + Sync + 'static> OrganizationAccessHttpBackend
     ) -> OrganizationAccessHttpFuture<'a> {
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
-            let technology_organization = request.technology_organization;
-            let data = match self
+            let data = self
                 .service
-                .read(
-                    request.host,
-                    proof,
-                    move || Ok(selection),
-                    technology_organization,
-                )
+                .read(request.host, proof, move || Ok(selection))
                 .await
-            {
-                Ok(data) => data,
-                Err(Error::Business(error))
-                    if technology_organization && error.code == "PERMISSION_REQUIRED" =>
-                {
-                    return Err(organization_permission_required());
-                }
-                Err(error) => return Err(business(error)),
-            };
+                .map_err(business)?;
             record_value(&data).map_err(Into::into)
         })
     }

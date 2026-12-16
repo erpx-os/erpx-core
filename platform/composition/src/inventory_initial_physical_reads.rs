@@ -36,9 +36,7 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryPurchaseAccessPort, InventoryPurchasedAccess,
 };
-use erpx_inventory_server::public::marked_count_authority::{
-    MarkedCountKind, PgMarkedCountAuthorityPort,
-};
+use erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort;
 use erpx_inventory_server::public::native_initial_physical_commands::{
     chain_seed_capture, require_seed_receipt, seed_proof_invalid,
 };
@@ -47,8 +45,9 @@ use erpx_inventory_server::public::native_initial_physical_reads::{
     InitialSeedHttpRequest, InitialWorkspaceHttpRequest,
     InitialPhysicalActor, InitialPhysicalSourcePort, InitialSelection,
     InventoryInitialPhysicalReadHttpBackend, PgInitialPhysicalSourcePort, SeedInput,
-    capture_initial_physical_seed_pg, read_initial_physical_flow_pg,
-    read_initial_physical_workspace_pg, record_unavailable, unavailable as initial_unavailable,
+    capture_initial_physical_seed_pg, capture_pos_initial_physical_seed_pg,
+    read_initial_physical_flow_pg, read_initial_physical_workspace_pg,
+    read_pos_initial_physical_flow_pg, record_unavailable, unavailable as initial_unavailable,
 };
 use erpx_organization_server::public::journal_flow_department::journal_flow_team_name;
 use erpx_people_payroll_server::public::service_count_flow_people::{

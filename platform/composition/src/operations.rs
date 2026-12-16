@@ -5,7 +5,7 @@ use crate::business_http::BusinessScopeSlugs;
 use erpx_assets_server::public::record_source as asset_source;
 use erpx_collaboration_server::public::social_source_policy::{
     SourceItem, into_business as social_source_error, read_published_post, source_guard,
-    source_hash, source_snapshot,
+    source_hash,
 };
 use erpx_collaboration_server::public::staff_facts::readable_post;
 use erpx_collaboration_server::public::task_source_origin::{
@@ -1924,7 +1924,7 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     "Staff Work requires the Collaboration task-source binding port, which composition has not mounted.",
                 ));
             };
-            let snapshot = source_snapshot(
+            let post = read_published_post(
                 connection,
                 &actor.company_id,
                 &actor.user_id,
@@ -1932,12 +1932,10 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                 actor.department_id.as_deref(),
                 Some(&actor.assignment_id),
                 &witness.post_id,
-                &witness.comment_ids,
                 self.now,
             )
             .await
             .map_err(social_source_error)?;
-            let post = snapshot.post;
             if post.version != witness.source_version {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
@@ -1945,7 +1943,13 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     "The conversation changed. Review it and prepare the task again.",
                 ));
             }
-            if snapshot.hash != witness.source_hash {
+            let item = SourceItem {
+                id: &post.id,
+                body: &post.body,
+                author: &post.author_name,
+                version: post.version,
+            };
+            if source_hash(&item, &[]) != witness.source_hash {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
                     "SOURCE_CHANGED",

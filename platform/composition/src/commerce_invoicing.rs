@@ -1540,7 +1540,7 @@ impl InvoicePaymentExternalFactsPort for InvoiceExternalFacts {
 /// `financePackageEnforcementMode`): disabled unless explicitly
 /// set, non-disabled only in the local environment, invalid
 /// values fail 503 `PACKAGE_ENFORCEMENT_CONFIGURATION`.
-fn finance_enforcement_mode() -> Result<FinanceEnforcementMode, BusinessError> {
+pub(crate) fn finance_enforcement_mode() -> Result<FinanceEnforcementMode, BusinessError> {
     let raw = std::env::var_os("ERPX_FINANCE_PACKAGE_ENFORCEMENT");
     let mode = resolve_assets_package_mode(
         raw.as_deref().map(|value| value.to_str().unwrap_or("")),

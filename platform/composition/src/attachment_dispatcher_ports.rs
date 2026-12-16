@@ -16,9 +16,7 @@
 //! Real bindings here: current assignment (identity
 //! `pc_current_assignment_policy` read, via the adapter below),
 //! portal binding (`PgPortalBindingFacts`, `Enforced` per
-//! `cust360_bind.rs`), the legal-item facts (`StaffLegalItemFacts`:
-//! retained `legalAccess` order over the Legal registered plans),
-//! and the seven publish-blocking family facts
+//! `cust360_bind.rs`), and the seven publish-blocking family facts
 //! ports (brand, product, POS product-image, marketing campaign,
 //! marketing asset, ecommerce listing, PMS), each executing its owner's registered
 //! read on the caller's connection (see the port impls below).
@@ -62,14 +60,6 @@ use erpx_files_server::public::attachment_dispatcher::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::brand_policy::BrandFactsPort;
-#[cfg(feature = "existing-business")]
-use erpx_files_server::public::legal_item_policy::{
-    LegalItemFacts as FilesLegalItemFacts, LegalItemFactsPort, LegalItemQuery,
-};
-#[cfg(feature = "existing-business")]
-use erpx_legal_server::public::legal_read_plan::{
-    LEGAL_RD_MEMBER_EDIT_POINT, LEGAL_RD_SETTINGS_ENABLED, plan_legal_read,
-};
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::current_attachment_actor::{
     AttachmentActorView, CurrentAssignmentFacts, CurrentAssignmentFactsPort,
@@ -559,176 +549,6 @@ impl QualityHoldFactsPort for StaffQualityHoldFacts {
     }
 }
 
-/// Staff legal-item facts: the retained Legal owner access order
-/// (`legalAccess(actor, id, permission)`) executed through the
-/// owner's registered read plans on the caller's connection —
-/// visibility first (`LEGAL_NOT_FOUND`), then for non-read
-/// permissions the enabled gate (`LEGAL_DISABLED`), then for
-/// `legal.edit` the editor gate (`LEGAL_EDITOR_REQUIRED`).
-/// The Files-side permission precheck has already run before this
-/// port is called; an unregistered purpose refuses
-/// `ATTACHMENT_POLICY_UNKNOWN` instead of fabricating a scope.
-#[cfg(feature = "existing-business")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct StaffLegalItemFacts;
-
-#[cfg(feature = "existing-business")]
-fn legal_not_found() -> BusinessError {
-    BusinessError::new(
-        FailureKind::NotFound,
-        "LEGAL_NOT_FOUND",
-        "Legal record is unavailable in your current scope.",
-    )
-}
-
-#[cfg(feature = "existing-business")]
-fn legal_disabled() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Conflict,
-        "LEGAL_DISABLED",
-        "Legal is read-only until enabled for this Company.",
-    )
-}
-
-#[cfg(feature = "existing-business")]
-fn legal_editor_required() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Forbidden,
-        "LEGAL_EDITOR_REQUIRED",
-        "An editor membership is required.",
-    )
-}
-
-#[cfg(feature = "existing-business")]
-async fn legal_plan_exists(
-    c: &mut PgConnection,
-    kind: &str,
-    values: &[serde_json::Value],
-) -> Result<bool, BusinessError> {
-    let planned = plan_legal_read(kind, values).map_err(|_| facts_unavailable())?;
-    let sql = renumber(&planned.sql);
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-    for value in &planned.values {
-        query = match value {
-            serde_json::Value::String(text) => query.bind(text.clone()),
-            serde_json::Value::Null => query.bind(Option::<String>::None),
-            serde_json::Value::Number(number) => match number.as_i64() {
-                Some(int) => query.bind(int),
-                None => return Err(facts_unavailable()),
-            },
-            _ => return Err(facts_unavailable()),
-        };
-    }
-    let row = query
-        .fetch_optional(&mut *c)
-        .await
-        .map_err(|_| facts_unavailable())?;
-    Ok(row.is_some())
-}
-
-#[cfg(feature = "existing-business")]
-impl LegalItemFactsPort for StaffLegalItemFacts {
-    fn read_legal_item<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a LegalItemQuery,
-    ) -> PgWorkFuture<'a, FilesLegalItemFacts, BusinessError> {
-        Box::pin(async move {
-            if !matches!(
-                query.purpose_key.as_str(),
-                "legal_document" | "legal_portal_submission"
-            ) {
-                return Err(PgTransactionError::Business(BusinessError::invalid(
-                    "ATTACHMENT_POLICY_UNKNOWN",
-                    "This file purpose is not registered for the selected record and context.",
-                )));
-            }
-            let text = |value: &str| serde_json::Value::String(value.to_owned());
-            let opt_text = |value: &Option<String>| match value {
-                Some(value) => serde_json::Value::String(value.clone()),
-                None => serde_json::Value::Null,
-            };
-            // Plan-kind literals: the public surface re-exports
-            // plan_legal_read + the enabled/edit consts but NOT the
-            // visible-item consts (word-count 0 in
-            // public/legal_read_plan.rs at HEAD 45301fd2f0); values
-            // are the native_read_plan const values at HEAD (r72d
-            // Option B precedent for the same gap).
-            let kind = if query.role == "legal_requester" {
-                "legal_rd_visible_item_request"
-            } else {
-                "legal_rd_visible_item"
-            };
-            let mut values = vec![
-                text(&query.target_id),
-                text(&query.company_id),
-                opt_text(&query.branch_id),
-                opt_text(&query.branch_id),
-                opt_text(&query.department_id),
-                opt_text(&query.department_id),
-                text(&query.user_id),
-            ];
-            if query.role == "legal_requester" {
-                values.push(text(&query.user_id));
-            }
-            let planned = plan_legal_read(kind, &values)
-                .map_err(|_| PgTransactionError::Business(facts_unavailable()))?;
-            let sql = renumber(&planned.sql);
-            let mut read = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-            for value in &planned.values {
-                read = match value {
-                    serde_json::Value::String(text) => read.bind(text.clone()),
-                    serde_json::Value::Null => read.bind(Option::<String>::None),
-                    serde_json::Value::Number(number) => match number.as_i64() {
-                        Some(int) => read.bind(int),
-                        None => {
-                            return Err(PgTransactionError::Business(facts_unavailable()));
-                        }
-                    },
-                    _ => return Err(PgTransactionError::Business(facts_unavailable())),
-                };
-            }
-            let row = read
-                .fetch_optional(&mut *c)
-                .await
-                .map_err(|_| PgTransactionError::Business(facts_unavailable()))?
-                .ok_or_else(|| PgTransactionError::Business(legal_not_found()))?;
-            if query.permission != "legal.read"
-                && !legal_plan_exists(c, LEGAL_RD_SETTINGS_ENABLED, &[text(&query.company_id)])
-                    .await?
-            {
-                return Err(PgTransactionError::Business(legal_disabled()));
-            }
-            if query.permission == "legal.edit"
-                && !legal_plan_exists(
-                    c,
-                    LEGAL_RD_MEMBER_EDIT_POINT,
-                    &[text(&query.target_id), text(&query.user_id)],
-                )
-                .await?
-            {
-                return Err(PgTransactionError::Business(legal_editor_required()));
-            }
-            let facts = FilesLegalItemFacts {
-                company_id: row
-                    .try_get("company_id")
-                    .map_err(|_| facts_unavailable())?,
-                branch_id: row
-                    .try_get("branch_id")
-                    .map_err(|_| facts_unavailable())?,
-                department_id: row
-                    .try_get("department_id")
-                    .map_err(|_| facts_unavailable())?,
-                version: i64::from(
-                    row.try_get::<i32, _>("version")
-                        .map_err(|_| facts_unavailable())?,
-                ),
-            };
-            Ok(facts)
-        })
-    }
-}
-
 /// Staff dispatcher aggregate for media publications: real
 /// current-assignment, portal-binding and publish-family reads,
 /// fail-closed stubs for every other family (see module docs).
@@ -747,7 +567,6 @@ pub struct StaffAttachmentDispatcherPorts {
     quality: StaffQualityHoldFacts,
     staff_task: StaffTaskFilesOwnerBind,
     support: SupportTicketFilesBind,
-    legal: StaffLegalItemFacts,
 }
 
 #[cfg(feature = "existing-business")]
@@ -766,7 +585,6 @@ impl StaffAttachmentDispatcherPorts {
             quality: StaffQualityHoldFacts,
             staff_task: StaffTaskFilesOwnerBind,
             support: SupportTicketFilesBind::new(),
-            legal: StaffLegalItemFacts,
         }
     }
 }
@@ -833,10 +651,7 @@ impl AttachmentDispatcherPorts for StaffAttachmentDispatcherPorts {
     }
     unavailable_port!(RemainingManufacturing, remaining_manufacturing);
     unavailable_port!(Messaging, messaging);
-    type Legal = StaffLegalItemFacts;
-    fn legal(&self) -> &Self::Legal {
-        &self.legal
-    }
+    unavailable_port!(Legal, legal);
     unavailable_port!(Leave, leave);
     type PosProduct = StaffPosProductFacts;
     fn pos_product(&self) -> &Self::PosProduct {
@@ -1239,7 +1054,6 @@ mod tests {
         fn assert_ecommerce<T: EcommerceListingFactsPort>() {}
         fn assert_asset<T: MarketingAssetFactsPort>() {}
         fn assert_pms<T: PmsOwnerFactsPort>() {}
-        fn assert_legal<T: LegalItemFactsPort>() {}
         assert_brand::<StaffBrandFacts>();
         assert_product::<StaffProductFacts>();
         assert_pos::<StaffPosProductFacts>();
@@ -1258,8 +1072,6 @@ mod tests {
         let _ecommerce: &StaffRemainingEcommerceFacts = ports.remaining_ecommerce();
         let _asset: &StaffRemainingMarketingFacts = ports.remaining_marketing();
         let _pms: &StaffFinancePmsFacts = ports.finance_pms();
-        assert_legal::<StaffLegalItemFacts>();
-        let _legal: &StaffLegalItemFacts = ports.legal();
         // Every other family accessor returns the shared
         // fail-closed stub (same instance for all families).
         assert!(std::ptr::eq(ports.generic(), ports.records()));

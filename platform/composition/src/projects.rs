@@ -61,8 +61,7 @@ use erpx_projects_server::public::project_attachment_http::{
     project_attachment_router,
 };
 use erpx_projects_server::public::project_attachment_intake_http::{
-    ProjectAttachmentCompleteHttpRequest, ProjectAttachmentCompleteSetHttpRequest,
-    ProjectAttachmentFileBody,
+    ProjectAttachmentCompleteHttpRequest, ProjectAttachmentFileBody,
     ProjectAttachmentIntakeHttpBackend, ProjectAttachmentIntakeHttpFuture,
     ProjectAttachmentIntakeHttpResponse, ProjectAttachmentReserveHttpRequest,
     ProjectAttachmentSetBody, ProjectAttachmentSetCreateHttpRequest,
@@ -1699,79 +1698,6 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
                             &upload_id,
                             &content_type,
                             bytes,
-                            None,
-                            availability,
-                            now.get(),
-                        )
-                        .await
-                        .map_err(business)?;
-                        Ok(ProjectAttachmentIntakeHttpResponse {
-                            data: serde_json::to_value(completion)
-                                .map_err(|_| attachment_invalid())?,
-                            context: context(current),
-                        })
-                    })
-                },
-            )
-            .await
-    }
-
-    pub async fn complete_project_attachment_set_upload<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        upload_id: String,
-        set_id: String,
-        content_type: String,
-        bytes: Vec<u8>,
-        writer: Arc<LocalFieldQuarantineWriter>,
-        availability: ProjectAttachmentIntakeAvailability,
-    ) -> Result<ProjectAttachmentIntakeHttpResponse, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let clock = self.clock.clone();
-        let catalogue = self.catalogue.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.command_input(input),
-                Self::command_access(),
-                ProjectsIntakeSources,
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let clock = clock.clone();
-                    let catalogue = catalogue.clone();
-                    let upload_id = upload_id.clone();
-                    let set_id = set_id.clone();
-                    let content_type = content_type.clone();
-                    let bytes = bytes.clone();
-                    let writer = writer.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("records.write")?;
-                        let now = clock.now();
-                        let actor = Self::attachment_actor_at(
-                            connection, current, &holding, &company, &catalogue, now,
-                        )
-                        .await?;
-                        let completion = complete_project_attachment_upload(
-                            connection,
-                            writer.as_ref(),
-                            &actor,
-                            &upload_id,
-                            &content_type,
-                            bytes,
-                            Some(set_id.as_str()),
                             availability,
                             now.get(),
                         )
@@ -3006,36 +2932,6 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
                     proof,
                     move || Ok(selection),
                     request.upload_id.to_owned(),
-                    request.content_type.to_owned(),
-                    request.bytes.to_vec(),
-                    writer,
-                    self.availability,
-                )
-                .await
-                .map_err(business)
-        })
-    }
-
-    fn complete_set<'a>(
-        &'a self,
-        request: ProjectAttachmentCompleteSetHttpRequest<'a>,
-    ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
-        Box::pin(async move {
-            let writer = self.writer.clone().ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "FILES_PROJECT_ATTACHMENT_UNAVAILABLE",
-                    "The Project file source is temporarily unavailable.",
-                )
-            })?;
-            let (proof, selection) = self.context(request.headers)?;
-            self.service
-                .complete_project_attachment_set_upload(
-                    request.host,
-                    proof,
-                    move || Ok(selection),
-                    request.upload_id.to_owned(),
-                    request.set_id.to_owned(),
                     request.content_type.to_owned(),
                     request.bytes.to_vec(),
                     writer,

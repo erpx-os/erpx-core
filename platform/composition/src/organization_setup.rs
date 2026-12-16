@@ -13,12 +13,12 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_organization_server::public::organization_setup::{
-    ApplyTemplateInput, LevelLeaveInput, PgOrganizationSetup, TemplateInput, apply_template,
-    install_levels, save_level_leave, save_template,
+    ApplyTemplateInput, PgOrganizationSetup, TemplateInput, apply_template, install_levels,
+    save_template,
 };
 use erpx_organization_server::public::organization_setup_http::{
     ApplyTemplateHttpRequest, InstallLevelsHttpRequest, OrganizationSetupHttpBackend,
-    OrganizationSetupHttpFuture, SaveLevelLeaveHttpRequest, SaveTemplateHttpRequest,
+    OrganizationSetupHttpFuture, SaveTemplateHttpRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -267,61 +267,6 @@ impl<C: Clock + Send + Sync + 'static> OrganizationSetupService<C> {
             )
             .await
     }
-
-    pub async fn save_level_leave<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        key: &str,
-        level_id: String,
-        level_leave: LevelLeaveInput,
-    ) -> Result<Value, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let clock = self.clock.clone();
-        let key = key.to_owned();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.input(input),
-                Self::access(),
-                OrganizationSources,
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let clock = clock.clone();
-                    let key = key.clone();
-                    let level_id = level_id.clone();
-                    let level_leave = level_leave.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("organization.manage")?;
-                        let actor = organization_actor(current)?;
-                        let mut ports = PgOrganizationSetup::new(connection);
-                        save_level_leave(
-                            &mut ports,
-                            actor,
-                            &level_id,
-                            level_leave,
-                            &key,
-                            clock.as_ref(),
-                        )
-                        .await
-                        .map_err(Error::from)
-                    })
-                },
-            )
-            .await
-    }
 }
 
 pub struct OrganizationSetupBackend<C> {
@@ -431,29 +376,6 @@ impl<C: Clock + Send + Sync + 'static> OrganizationSetupHttpBackend
                     move || Ok(selection),
                     request.key,
                     id,
-                    input,
-                )
-                .await
-                .map_err(business)
-        })
-    }
-
-    fn save_level_leave<'a>(
-        &'a self,
-        request: SaveLevelLeaveHttpRequest<'a>,
-    ) -> OrganizationSetupHttpFuture<'a> {
-        Box::pin(async move {
-            let (proof, branch, department) = self.context(request.headers)?;
-            let (proof, selection) = self.request(proof, branch, department);
-            let level_id = request.level_id.to_owned();
-            let input = request.input.clone();
-            self.service
-                .save_level_leave(
-                    request.host,
-                    proof,
-                    move || Ok(selection),
-                    request.key,
-                    level_id,
                     input,
                 )
                 .await

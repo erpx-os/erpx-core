@@ -119,7 +119,7 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
-pub(crate) fn sha256_hex(preimage: &str) -> String {
+fn sha256_hex(preimage: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(preimage.as_bytes());
     hasher
@@ -129,18 +129,18 @@ pub(crate) fn sha256_hex(preimage: &str) -> String {
         .collect()
 }
 
-pub(crate) fn json_str(value: &str) -> String {
+fn json_str(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
-pub(crate) fn json_opt_str(value: &Option<String>) -> String {
+fn json_opt_str(value: &Option<String>) -> String {
     match value {
         Some(value) => json_str(value),
         None => "null".to_owned(),
     }
 }
 
-pub(crate) fn json_opt_i64(value: Option<i64>) -> String {
+fn json_opt_i64(value: Option<i64>) -> String {
     match value {
         Some(value) => value.to_string(),
         None => "null".to_owned(),
@@ -151,7 +151,7 @@ pub(crate) fn json_opt_i64(value: Option<i64>) -> String {
 /// `{sessionId,revision,assignmentVersion}` (`native-account-context.ts`).
 /// `serde_json::Map` sorts keys alphabetically without `preserve_order`,
 /// so the object is rendered field by field, never via `to_string`.
-pub(crate) fn json_authority(value: &Option<Value>) -> String {
+fn json_authority(value: &Option<Value>) -> String {
     match value {
         Some(Value::Object(fields)) => {
             let session = match fields.get("sessionId") {
@@ -250,7 +250,7 @@ fn denial_code(code: &str) -> &'static str {
 }
 
 /// First-denial verdict in capability order (TS `checkPurchasedCapability`).
-pub(crate) fn purchase_verdict(
+fn purchase_verdict(
     accesses: &BTreeMap<String, FinancePurchasedAccess>,
     capabilities: &[&str],
     purpose: FinanceCapabilityPurpose,
@@ -265,62 +265,62 @@ pub(crate) fn purchase_verdict(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ChartRow {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) base_currency: String,
-    pub(crate) status: String,
-    pub(crate) version: i64,
-    pub(crate) source: String,
+struct ChartRow {
+    id: String,
+    name: String,
+    base_currency: String,
+    status: String,
+    version: i64,
+    source: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct AccountRow {
-    pub(crate) id: String,
-    pub(crate) chart_id: String,
-    pub(crate) code: String,
-    pub(crate) name: String,
-    pub(crate) category: String,
-    pub(crate) currency: Option<String>,
-    pub(crate) control_kind: String,
-    pub(crate) status: String,
-    pub(crate) version: i64,
-    pub(crate) source: String,
+struct AccountRow {
+    id: String,
+    chart_id: String,
+    code: String,
+    name: String,
+    category: String,
+    currency: Option<String>,
+    control_kind: String,
+    status: String,
+    version: i64,
+    source: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PeriodRow {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) start_date: String,
-    pub(crate) end_date: String,
-    pub(crate) state: String,
-    pub(crate) version: i64,
-    pub(crate) source: String,
+struct PeriodRow {
+    id: String,
+    name: String,
+    start_date: String,
+    end_date: String,
+    state: String,
+    version: i64,
+    source: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RateRow {
-    pub(crate) id: String,
-    pub(crate) currency: String,
-    pub(crate) effective_date: String,
-    pub(crate) currency_per_usd: String,
-    pub(crate) confirmed_at: i64,
-    pub(crate) source: String,
+struct RateRow {
+    id: String,
+    currency: String,
+    effective_date: String,
+    currency_per_usd: String,
+    confirmed_at: i64,
+    source: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct KindSourceRow {
-    pub(crate) kind: String,
-    pub(crate) source: String,
+struct KindSourceRow {
+    kind: String,
+    source: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct EditionRow {
-    pub(crate) id: String,
-    pub(crate) version: i64,
-    pub(crate) status: String,
-    pub(crate) source: String,
+struct EditionRow {
+    id: String,
+    version: i64,
+    status: String,
+    source: String,
 }
 
 fn chart_row_json(row: &ChartRow) -> String {
@@ -391,18 +391,18 @@ fn array_json(parts: &[String]) -> String {
 /// Image rows for one Company, in TS native-read key order. The `source`
 /// field is the PG `to_jsonb(row)::text` rendering, carried verbatim.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Refs {
-    pub(crate) charts: Vec<ChartRow>,
-    pub(crate) accounts: Vec<AccountRow>,
-    pub(crate) periods: Vec<PeriodRow>,
-    pub(crate) rates: Vec<RateRow>,
-    pub(crate) money: Vec<KindSourceRow>,
+struct Refs {
+    charts: Vec<ChartRow>,
+    accounts: Vec<AccountRow>,
+    periods: Vec<PeriodRow>,
+    rates: Vec<RateRow>,
+    money: Vec<KindSourceRow>,
 }
 
 impl Refs {
     /// TS `image(rows)`: `[chart,account,period,rate,money]`
     /// (`manufacturing-posting-prerequisites.ts:44`).
-    pub(crate) fn image(&self) -> String {
+    fn image(&self) -> String {
         array_json(&[
             array_json(&self.charts.iter().map(chart_row_json).collect::<Vec<_>>()),
             array_json(
@@ -417,22 +417,9 @@ impl Refs {
             array_json(&self.money.iter().map(kind_source_json).collect::<Vec<_>>()),
         ])
     }
-
-    /// TS `references()` object text `{chart,account,period,rate,money}`
-    /// in TS key order (profiles snapshot preimage half).
-    pub(crate) fn rows_json(&self) -> String {
-        format!(
-            "{{\"chart\":{},\"account\":{},\"period\":{},\"rate\":{},\"money\":{}}}",
-            array_json(&self.charts.iter().map(chart_row_json).collect::<Vec<_>>()),
-            array_json(&self.accounts.iter().map(account_row_json).collect::<Vec<_>>()),
-            array_json(&self.periods.iter().map(period_row_json).collect::<Vec<_>>()),
-            array_json(&self.rates.iter().map(rate_row_json).collect::<Vec<_>>()),
-            array_json(&self.money.iter().map(kind_source_json).collect::<Vec<_>>()),
-        )
-    }
 }
 
-pub(crate) async fn read_refs(connection: &mut PgConnection, company_id: &str) -> PgResult<Refs> {
+async fn read_refs(connection: &mut PgConnection, company_id: &str) -> PgResult<Refs> {
     let mut refs = Refs::default();
     for row in sqlx::query(CHARTS_SQL)
         .bind(company_id)
@@ -581,14 +568,14 @@ fn service_json(effective: &Option<Value>) -> String {
 /// chart/account references are read once by [`read_refs`] (same SQL as TS
 /// `commercePostingFinanceReferences`) and shared.
 #[derive(Clone, Debug)]
-pub(crate) struct FinanceState {
-    pub(crate) expected_sales_defaults: Option<(String, i64)>,
-    pub(crate) service: String,
-    pub(crate) history_invalid: bool,
-    pub(crate) retained_image: String,
+struct FinanceState {
+    expected_sales_defaults: Option<(String, i64)>,
+    service: String,
+    history_invalid: bool,
+    retained_image: String,
 }
 
-pub(crate) async fn read_finance_state(
+async fn read_finance_state(
     connection: &mut PgConnection,
     company_id: &str,
 ) -> PgResult<FinanceState> {
@@ -664,12 +651,12 @@ pub(crate) async fn read_finance_state(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct DocumentState {
-    pub(crate) goods: bool,
-    pub(crate) image: String,
+struct DocumentState {
+    goods: bool,
+    image: String,
 }
 
-pub(crate) async fn read_document_state(
+async fn read_document_state(
     connection: &mut PgConnection,
     company_id: &str,
 ) -> PgResult<DocumentState> {
@@ -694,13 +681,13 @@ pub(crate) async fn read_document_state(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ProductionState {
-    pub(crate) economics: bool,
-    pub(crate) economic_image: String,
-    pub(crate) image: String,
+struct ProductionState {
+    economics: bool,
+    economic_image: String,
+    image: String,
 }
 
-pub(crate) async fn read_production_state(
+async fn read_production_state(
     connection: &mut PgConnection,
     company_id: &str,
 ) -> PgResult<ProductionState> {
@@ -719,12 +706,12 @@ pub(crate) async fn read_production_state(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct StockState {
-    pub(crate) economics: bool,
-    pub(crate) image: String,
+struct StockState {
+    economics: bool,
+    image: String,
 }
 
-pub(crate) async fn read_stock_state(connection: &mut PgConnection, company_id: &str) -> PgResult<StockState> {
+async fn read_stock_state(connection: &mut PgConnection, company_id: &str) -> PgResult<StockState> {
     let row = sqlx::query(STOCK_STATE_SQL)
         .bind(company_id)
         .bind(company_id)
@@ -739,33 +726,9 @@ pub(crate) async fn read_stock_state(connection: &mut PgConnection, company_id: 
     })
 }
 
-/// PostingState assembly extracted from `view_unit` (configuration +
-/// finance/document/production/stock reads + assemble), shared by
-/// the prerequisites view and the posting-setup subtree backend.
-pub(crate) async fn read_posting_state(
-    connection: &mut PgConnection,
-    session: &PostingPrereqSession,
-    refs: &Refs,
-) -> PgResult<PostingState> {
-    let company_id = &session.actor.company_id;
-    let configuration = current_mapping(connection, company_id).await?;
-    let finance = read_finance_state(connection, company_id).await?;
-    let documents = read_document_state(connection, company_id).await?;
-    let production = read_production_state(connection, company_id).await?;
-    let stock = read_stock_state(connection, company_id).await?;
-    Ok(assemble_state(
-        &configuration,
-        &documents,
-        &production,
-        &stock,
-        &finance,
-        refs,
-    ))
-}
-
 /// TS Commerce mapping (`commerce_rd_posting_mapping_state`) rendered in SQL
 /// column order, or `null` when unconfigured.
-pub(crate) fn configuration_json(configuration: &Option<Value>) -> String {
+fn configuration_json(configuration: &Option<Value>) -> String {
     let Some(configuration) = configuration else {
         return "null".to_owned();
     };
@@ -789,7 +752,7 @@ pub(crate) fn configuration_json(configuration: &Option<Value>) -> String {
     )
 }
 
-pub(crate) fn expected_sales_defaults_json(expected: &Option<(String, i64)>) -> String {
+fn expected_sales_defaults_json(expected: &Option<(String, i64)>) -> String {
     match expected {
         Some((id, version)) => format!("{{\"id\":{},\"version\":{}}}", json_str(id), version),
         None => "null".to_owned(),
@@ -799,22 +762,22 @@ pub(crate) fn expected_sales_defaults_json(expected: &Option<(String, i64)>) -> 
 /// TS `postingState` (`manufacturing-posting-prerequisites.ts:55-57`) with
 /// every image carried as the exact string TS hashes.
 #[derive(Clone, Debug)]
-pub(crate) struct PostingState {
-    pub(crate) configured: bool,
-    pub(crate) history: bool,
-    pub(crate) chart_id: Option<String>,
-    pub(crate) inventory_account_id: Option<String>,
-    pub(crate) production_economic_image: String,
-    pub(crate) mapping_image: String,
-    pub(crate) financial_image: String,
-    pub(crate) document_image: String,
-    pub(crate) stock_image: String,
-    pub(crate) production_image: String,
-    pub(crate) unsupported_existing_mapping: bool,
-    pub(crate) image: String,
+struct PostingState {
+    configured: bool,
+    history: bool,
+    chart_id: Option<String>,
+    inventory_account_id: Option<String>,
+    production_economic_image: String,
+    mapping_image: String,
+    financial_image: String,
+    document_image: String,
+    stock_image: String,
+    production_image: String,
+    unsupported_existing_mapping: bool,
+    image: String,
 }
 
-pub(crate) fn assemble_state(
+fn assemble_state(
     configuration: &Option<Value>,
     documents: &DocumentState,
     production: &ProductionState,
@@ -871,7 +834,7 @@ pub(crate) fn assemble_state(
 
 /// TS state object serialized in literal key order (`:57`); never via
 /// `serde_json::Map`, whose ordering is not the TS insertion order.
-pub(crate) fn state_json(state: &PostingState) -> String {
+fn state_json(state: &PostingState) -> String {
     format!(
         "{{\"configured\":{},\"history\":{},\"chartId\":{},\"inventoryAccountId\":{},\"productionEconomicImage\":{},\"mappingImage\":{},\"financialImage\":{},\"documentImage\":{},\"stockImage\":{},\"productionImage\":{},\"unsupportedExistingMapping\":{},\"image\":{}}}",
         state.configured,
@@ -890,7 +853,7 @@ pub(crate) fn state_json(state: &PostingState) -> String {
 }
 
 /// TS `authorityImage` (drift comparison only, `:46`).
-pub(crate) fn authority_image(session: &PostingPrereqSession) -> String {
+fn authority_image(session: &PostingPrereqSession) -> String {
     let actor = &session.actor;
     format!(
         "[{},{},{},{},{},{},{},{},{},{},{}]",
@@ -917,7 +880,7 @@ pub(crate) fn authority_image(session: &PostingPrereqSession) -> String {
 /// re-resolve. `authority_image` alone excludes `holdingId`, the iam
 /// permission/person facts and scope, so a revocation between the two
 /// resolves was invisible to drift.
-pub(crate) fn authority_drifted(session: &PostingPrereqSession, current: &PostingPrereqSession) -> bool {
+fn authority_drifted(session: &PostingPrereqSession, current: &PostingPrereqSession) -> bool {
     authority_image(session) != authority_image(current)
         || session.holding_id != current.holding_id
         || session.actor.iam_json != current.actor.iam_json
@@ -929,7 +892,7 @@ pub(crate) fn authority_drifted(session: &PostingPrereqSession, current: &Postin
 /// TS `contextKey` (`:45`): sha256 of
 /// `[holdingId,companyId,userId,assignmentId,role,authority,queued,identity,
 /// roleRevision,hr,image(rows),state]`.
-pub(crate) fn context_key(session: &PostingPrereqSession, refs_image: &str, state: &PostingState) -> String {
+fn context_key(session: &PostingPrereqSession, refs_image: &str, state: &PostingState) -> String {
     let actor = &session.actor;
     sha256_hex(&format!(
         "[{},{},{},{},{},{},{},{},{},{},{},{}]",
@@ -1026,7 +989,7 @@ fn rates_value(refs: &Refs) -> Value {
     })).collect::<Vec<_>>()})
 }
 
-pub(crate) async fn resolve_drift(
+async fn resolve_drift(
     sessions: &Arc<dyn PostingPrereqSessionPort>,
     host: &str,
     holding_slug: &str,
@@ -1068,7 +1031,18 @@ async fn view_unit(
     }
     let configuration = current_mapping(connection, &company_id).await?;
     let refs = read_refs(connection, &company_id).await?;
-    let state = read_posting_state(connection, &session, &refs).await?;
+    let finance = read_finance_state(connection, &company_id).await?;
+    let documents = read_document_state(connection, &company_id).await?;
+    let production = read_production_state(connection, &company_id).await?;
+    let stock = read_stock_state(connection, &company_id).await?;
+    let state = assemble_state(
+        &configuration,
+        &documents,
+        &production,
+        &stock,
+        &finance,
+        &refs,
+    );
     let current = resolve_drift(sessions, &host, &holding_slug, &headers).await?;
     if authority_drifted(&session, &current) {
         return Err(conflict(

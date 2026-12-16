@@ -230,24 +230,18 @@ fn to_draft(input: &JournalPreparationInput) -> JournalDraft {
 }
 
 /// All five cross-owner ports plus posting-setup persistence for one
-/// registered Holding/Company target.
+/// registered Holding (company resolved from the actor per call, so a
+/// single instance serves every company of the Holding).
 pub struct FinancialAssetPorts {
     holding: HoldingId,
-    company: CompanyId,
     clock: Arc<dyn Clock + Send + Sync>,
     pool: PgPool,
 }
 
 impl FinancialAssetPorts {
-    pub fn new(
-        holding: HoldingId,
-        company: CompanyId,
-        clock: Arc<dyn Clock + Send + Sync>,
-        pool: PgPool,
-    ) -> Self {
+    pub fn new(holding: HoldingId, clock: Arc<dyn Clock + Send + Sync>, pool: PgPool) -> Self {
         Self {
             holding,
-            company,
             clock,
             pool,
         }
@@ -260,9 +254,6 @@ impl FinancialAssetPorts {
         permission: &str,
     ) -> Result<FinanceActor, BusinessError> {
         let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
-        if company != self.company {
-            return Err(company_finance_required());
-        }
         let assignment = resolve_assignment(
             connection,
             &actor.user_id,
@@ -341,9 +332,6 @@ impl AssetAuthorizationPort for FinancialAssetPorts {
                 "Sign in to continue.",
             ));
         }
-        if actor.company_id != self.company.as_str() {
-            return Err(company_finance_required());
-        }
         Ok(actor.clone())
     }
 }
@@ -379,9 +367,6 @@ impl AssetMoneyPort for FinancialAssetPorts {
         input: &'a AssetMoneyInput,
     ) -> AssetPortFuture<'a, ()> {
         Box::pin(async move {
-            if actor.company_id != self.company.as_str() {
-                return Err(company_finance_required());
-            }
             let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
             let amount_units: i64 = input.amount_units.parse().map_err(|_| {
                 BusinessError::invalid(
@@ -430,9 +415,6 @@ impl AssetDecisionPort for FinancialAssetPorts {
         now: i64,
     ) -> AssetPortFuture<'a, ()> {
         Box::pin(async move {
-            if actor.company_id != self.company.as_str() {
-                return Err(company_finance_required());
-            }
             let assignment = resolve_assignment(
                 connection,
                 &actor.user_id,
@@ -551,9 +533,6 @@ impl AssetPolicyDisposalPort for FinancialAssetPorts {
         status: PolicyDisposalStatus,
     ) -> AssetPortFuture<'a, AssetPolicyDisposal> {
         Box::pin(async move {
-            if actor.company_id != self.company.as_str() {
-                return Err(company_finance_required());
-            }
             let company = actor.company_id.clone();
             // TS `prepareAssetPolicyDisposal`: no active book policy
             // means the primary-book disposal stands alone.
@@ -1085,9 +1064,6 @@ impl AssetPostingPrerequisitePort for FinancialAssetPorts {
         key: &'a str,
     ) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            if actor.company_id != self.company.as_str() {
-                return Err(company_finance_required());
-            }
             let operation = setup_operation(request.kind);
             let permission = setup_permission(request.kind);
             let wrapper = json!({

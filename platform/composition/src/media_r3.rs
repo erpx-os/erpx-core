@@ -348,8 +348,7 @@ pub fn mount(
 /// holding-id or router construction failure leaves the whole slice
 /// unmounted (boot never fails on it, TS keeps serving), mirroring
 /// profile-media in `mount`. POST create probes publish authorization
-/// inside `create_publication` on the source target, after the source
-/// read and policy gates and before the mismatch check.
+/// in the owner HTTP handler before any source read or write.
 pub fn mount_publications(
     router: Router,
     config: &DevelopmentApiConfiguration,
@@ -454,34 +453,6 @@ pub fn mount_public_content(
         targets.push((
             PublicContentTarget {
                 host: spec.host.clone(),
-                holding_slug: spec.slug.clone(),
-            },
-            pools[index + 1].clone(),
-            files.clone(),
-        ));
-        // Booking-host alias (idx232): the booking app serves /book/{slug}
-        // on booking-dev-erpx.jesadakorn.com and BookingGallery embeds
-        // relative content URLs, so the same (pool, files) must answer for
-        // that exact Host too. Mirrors the PDA registration of
-        // holding.host + booking-dev host per Holding for the public
-        // booking API (private_development_api.rs pms_public_booking_targets).
-        targets.push((
-            PublicContentTarget {
-                host: "booking-dev-erpx.jesadakorn.com".to_owned(),
-                holding_slug: spec.slug.clone(),
-            },
-            pools[index + 1].clone(),
-            files.clone(),
-        ));
-        // Forms-host alias (idx232 sibling): the forms app serves
-        // /forms/{slug}/{formId} on forms-dev-erpx.jesadakorn.com and the
-        // approved-media <Image> embeds a relative content URL, so the
-        // same (pool, files) must answer for that exact Host too.
-        // Distinct (host, slug) keys: the router duplicate guard is
-        // unaffected (exact-pair duplicates only).
-        targets.push((
-            PublicContentTarget {
-                host: "forms-dev-erpx.jesadakorn.com".to_owned(),
                 holding_slug: spec.slug.clone(),
             },
             pools[index + 1].clone(),

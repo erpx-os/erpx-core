@@ -20,12 +20,12 @@ use erpx_collaboration_server::public::messaging_http::{
     MessagingHttpReadRequest, MessagingHttpReceipt, MessagingHttpTarget, MessagingMembersData,
     MessagingOverviewData, MessagingPeopleRequest, MessagingReadKind,
 };
-use erpx_collaboration_server::public::messaging_people::{
-    PeopleService, PgMessagingPeopleRead, Person, fetch_active_people, project_people,
-};
 use erpx_collaboration_server::public::messaging_native::{
     Change as RoomChange, HistoryCursor, MessagingActor, PgMessagingUnit, Receipt as RoomReceipt,
     RoomView, execute as execute_room, lock_messaging_sources,
+};
+use erpx_collaboration_server::public::messaging_people::{
+    PeopleService, Person, PgMessagingPeopleRead, fetch_active_people, project_people,
 };
 use erpx_collaboration_server::public::messaging_teams::{
     Change as TeamChange, PgMessagingTeamUnit, Receipt as TeamReceipt, execute as execute_team,
@@ -55,7 +55,7 @@ use erpx_collaboration_server::public::notification_statement::{
     collaboration_org_team_statement, company_acceptance_result_statement,
     company_acceptance_reviewer_statement, crm_lead_notification_statement,
     customer_portal_action_statement, customer_portal_notification_statement,
-    plan_customer_portal_notification_statement, plan_customer_portal_action_statement, plan_attachment_access_event_statement, customer_receipt_statement, doc_attachment_record_statement, doc_derivative_statement,
+    customer_receipt_statement, doc_attachment_record_statement, doc_derivative_statement,
     doc_storage_ledger_statement, expense_draft_write_statement,
     expense_revoke_attachment_statement, expense_withdraw_event_statement,
     expense_withdraw_link_statement, explicit_notification_statement,
@@ -177,7 +177,9 @@ use erpx_collaboration_server::public::notification_statement::{
     people_org_relocation_engagement_statement, people_prep_task_complete_statement,
     people_prep_task_reschedule_statement, people_self_service_employee_statement,
     people_statutory_remittance_statement, people_worker_placement_statement,
-    people_worker_starter_statement, pms_finance_allocation_delete_statement,
+    people_worker_starter_statement, plan_attachment_access_event_statement,
+    plan_customer_portal_action_statement, plan_customer_portal_notification_statement,
+    plan_workflow_notification_statement, pms_finance_allocation_delete_statement,
     pms_finance_allocation_insert_statement, pms_finance_bank_match_statement,
     pms_finance_invoice_statement, pms_finance_invoice_update_statement,
     pms_finance_party_statement, pms_finance_payment_statement, refund_bank_match_statement,
@@ -207,7 +209,6 @@ use erpx_collaboration_server::public::notification_statement::{
     wh_thai_document_cancel_statement, wh_withholding_consumed_statement,
     workflow_command_assertion_clear_many_statement, workflow_command_assertion_clear_statement,
     workflow_invoicing_notification_statement, workflow_notification_statement,
-    plan_workflow_notification_statement,
 };
 use erpx_collaboration_server::public::notification_statement_http::{
     StatementBackend, StatementFuture, StatementRequest,
@@ -218,15 +219,13 @@ use erpx_collaboration_server::public::social::{
 };
 use erpx_collaboration_server::public::social_http::{
     SocialCommentsData, SocialFeedData, SocialHttpBackend, SocialHttpCommandRequest,
-    SocialHttpCommentsRequest, SocialHttpFuture, SocialHttpPageRequest, SocialHttpSourceEntryRequest, SocialSourceEntryData, SocialHttpReadReply,
-    SocialHttpReadRequest, SocialPageData,
-    SocialHttpPostDetailRequest, SocialHttpRevisionsRequest, SocialHttpStoriesRequest, SocialHttpTarget, SocialReadKind,
-    SocialThreadData,
-};
-use erpx_commercial_server::public::capability_decision::{
-    PurchasedAccess, purchased_access,
+    SocialHttpCommentsRequest, SocialHttpFuture, SocialHttpPageRequest,
+    SocialHttpPostDetailRequest, SocialHttpReadReply, SocialHttpReadRequest,
+    SocialHttpRevisionsRequest, SocialHttpSourceEntryRequest, SocialHttpStoriesRequest,
+    SocialHttpTarget, SocialPageData, SocialReadKind, SocialSourceEntryData, SocialThreadData,
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::capability_decision::{PurchasedAccess, purchased_access};
 use erpx_commercial_server::public::purchase_command_boundary::{
     PurchaseCommandBoundary, PurchaseCommandScope,
 };
@@ -242,15 +241,14 @@ use erpx_files_server::public::messaging_files::{
 use erpx_identity_access_server::public::selected_command_authority::require_selected_actor_current;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::{HoldingWorkContextInspector, HoldingWorkspaceRequest, WorkScopeKind},
-};
-use erpx_records_server::public::record_context::{
-    PgRecordContext, RecordContextActor, record_context,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
@@ -258,6 +256,9 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
+};
+use erpx_records_server::public::record_context::{
+    PgRecordContext, RecordContextActor, record_context,
 };
 use sqlx::PgConnection;
 use std::sync::Arc;
@@ -308,8 +309,10 @@ impl HoldingWorkSourcePreparation for MessagingTeamCreateSources {
         Box::pin(async move {
             if self.0 {
                 crate::messaging_attachment_leases::lock_messaging_team_create_sources(
-                    c, std::env::var("NODE_ENV").as_deref() == Ok("production"),
-                ).await?;
+                    c,
+                    std::env::var("NODE_ENV").as_deref() == Ok("production"),
+                )
+                .await?;
             }
             Ok(())
         })
@@ -326,7 +329,10 @@ impl HoldingWorkSourcePreparation for SocialCommandSources {
         let draft = self.draft;
         Box::pin(async move {
             if draft {
-                drop(erpx_commercial_server::public::purchases::lock_purchase_read_sources(c).await?);
+                drop(
+                    erpx_commercial_server::public::purchases::lock_purchase_read_sources(c)
+                        .await?,
+                );
                 erpx_operations_server::public::record_source::lock_record_sources(c).await?;
                 lock_social_sources(c).await?;
                 sqlx::query(
@@ -815,9 +821,11 @@ impl<C: Clock + Send + Sync + 'static> SocialService<C> {
                     api: true,
                 },
                 SocialCommandSources {
-                    draft: matches!(&change,
+                    draft: matches!(
+                        &change,
                         erpx_collaboration_server::public::social::Change::SavePostDraft { .. }
-                        | erpx_collaboration_server::public::social::Change::PublishDraft { .. }),
+                            | erpx_collaboration_server::public::social::Change::PublishDraft { .. }
+                    ),
                 },
                 move |connection, current| {
                     let holding = holding.clone();
@@ -838,15 +846,26 @@ impl<C: Clock + Send + Sync + 'static> SocialService<C> {
                             display_name(connection, &company, current.user_id().as_str()).await;
                         let actor = crate::records::records_actor(current)?;
                         let scope = social_scope(current, &company, name, now, true)?;
-                        social_home::require_draft_purchase(connection, current, &scope, &change, &key).await?;
+                        social_home::require_draft_purchase(
+                            connection, current, &scope, &change, &key,
+                        )
+                        .await?;
                         if let Some(receipt) = social_home::replay_legacy_draft_save(
-                            connection, current, &change, &key, ordered_input.as_deref(),
-                        ).await? {
+                            connection,
+                            current,
+                            &change,
+                            &key,
+                            ordered_input.as_deref(),
+                        )
+                        .await?
+                        {
                             return Ok(receipt);
                         }
                         if let Some(receipt) = social_home::replay_legacy_draft_publish(
                             connection, current, now, &change, &key,
-                        ).await? {
+                        )
+                        .await?
+                        {
                             return Ok(receipt);
                         }
                         let mut records = SocialRecordsPort { actor, now };
@@ -945,12 +964,22 @@ impl<C: Clock + Send + Sync + 'static> SocialHttpBackend for SocialBackend<C> {
             };
             let input = social_home::SourceEntryInput {
                 post_id: erpx_platform_shared_server::public::RecordId::new(request.post_id)?,
-                assignment: erpx_platform_shared_server::public::AssignmentId::new(request.assignment_id)?,
+                assignment: erpx_platform_shared_server::public::AssignmentId::new(
+                    request.assignment_id,
+                )?,
                 version: request.assignment_version,
             };
-            let eligible = self.service.source_entry(
-                inspector, request.host, inbound.into_proof(), workspace, input,
-            ).await.map_err(business)?;
+            let eligible = self
+                .service
+                .source_entry(
+                    inspector,
+                    request.host,
+                    inbound.into_proof(),
+                    workspace,
+                    input,
+                )
+                .await
+                .map_err(business)?;
             Ok(SocialSourceEntryData { eligible })
         })
     }
@@ -964,15 +993,25 @@ impl<C: Clock + Send + Sync + 'static> SocialHttpBackend for SocialBackend<C> {
             // This opaque value only partitions browser presentation state.
             // Current work authority is independently attested above.
             let context = unique_request_header(request.headers, "x-erpx-social-page-context")?
-                .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .filter(|value| {
+                    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
                 .map(str::to_owned);
-            self.service.page(request.host, proof, selection, social_home::PageInput {
-                post_id: request.post_id.map(str::to_owned),
-                tag: request.tag.map(str::to_owned),
-                skip_milestones: request.skip_milestones,
-                source_only: request.source_only,
-                context,
-            }).await.map_err(business)
+            self.service
+                .page(
+                    request.host,
+                    proof,
+                    selection,
+                    social_home::PageInput {
+                        post_id: request.post_id.map(str::to_owned),
+                        tag: request.tag.map(str::to_owned),
+                        skip_milestones: request.skip_milestones,
+                        source_only: request.source_only,
+                        context,
+                    },
+                )
+                .await
+                .map_err(business)
         })
     }
 
@@ -1050,14 +1089,24 @@ impl<C: Clock + Send + Sync + 'static> SocialHttpBackend for SocialBackend<C> {
             let (proof, selection) = self.context(request.headers, false)?;
             // Direct-thread page read (records/pms/finance, module None):
             // SocialPageData.post is the single Thread-selection card.
-            let page = self.service.page(request.host, proof, selection, social_home::PageInput {
-                post_id: Some(request.post_id.to_owned()),
-                tag: None,
-                skip_milestones: true,
-                source_only: false,
-                context: None,
-            }).await.map_err(business)?;
-            page.post.ok_or_else(erpx_collaboration_server::public::social::post_not_found)
+            let page = self
+                .service
+                .page(
+                    request.host,
+                    proof,
+                    selection,
+                    social_home::PageInput {
+                        post_id: Some(request.post_id.to_owned()),
+                        tag: None,
+                        skip_milestones: true,
+                        source_only: false,
+                        context: None,
+                    },
+                )
+                .await
+                .map_err(business)?;
+            page.post
+                .ok_or_else(erpx_collaboration_server::public::social::post_not_found)
         })
     }
 }
@@ -1181,7 +1230,10 @@ async fn messaging_overview_teams(
     company: &CompanyId,
     user_id: &str,
 ) -> Result<Vec<erpx_collaboration_server::public::messaging_teams::TeamSnapshot>, Error> {
-    let managed = erpx_organization_server::public::organization_nodes::messaging_team_organization_sql("t", "$2");
+    let managed =
+        erpx_organization_server::public::organization_nodes::messaging_team_organization_sql(
+            "t", "$2",
+        );
     let rows: Vec<(String, String, String, String, i64, Vec<String>, i64, bool)> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT t.id,t.company_id,t.name,t.owner_id,t.version,
@@ -1199,11 +1251,29 @@ async fn messaging_overview_teams(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, company_id, name, owner_id, version, members, created_at, organization_managed)| {
-            erpx_collaboration_server::public::messaging_teams::TeamSnapshot {
-                id, company_id, name, owner_id, version, members, created_at, organization_managed,
-            }
-        })
+        .map(
+            |(
+                id,
+                company_id,
+                name,
+                owner_id,
+                version,
+                members,
+                created_at,
+                organization_managed,
+            )| {
+                erpx_collaboration_server::public::messaging_teams::TeamSnapshot {
+                    id,
+                    company_id,
+                    name,
+                    owner_id,
+                    version,
+                    members,
+                    created_at,
+                    organization_managed,
+                }
+            },
+        )
         .collect())
 }
 
@@ -1222,15 +1292,15 @@ async fn messaging_purchase_access(
     use crate::messaging_attachment_history::{
         messaging_attachment_package_mode, scheduled_pilot_module_released,
     };
-    let mode = messaging_attachment_package_mode(&std::env::var("ERPX_ENVIRONMENT").unwrap_or_default())?;
+    let mode =
+        messaging_attachment_package_mode(&std::env::var("ERPX_ENVIRONMENT").unwrap_or_default())?;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(None);
     }
     require_selected_actor_current(connection, current, now).await?;
     let company = &current.selection().workspace().company_id;
     let catalogue = current_package_catalogue()?;
-    let mut reader =
-        PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue);
+    let mut reader = PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue);
     let facts = reader.facts().await?;
     let mut access = purchased_access(
         &catalogue,
@@ -1242,8 +1312,12 @@ async fn messaging_purchase_access(
     )?;
     let released = std::env::var("NODE_ENV").as_deref() != Ok("production")
         || scheduled_pilot_module_released(
-            connection, company, "collaboration", TimestampMillis::new(now),
-        ).await?;
+            connection,
+            company,
+            "collaboration",
+            TimestampMillis::new(now),
+        )
+        .await?;
     if !released {
         access.new_work = false;
         access.settle_existing = false;
@@ -1314,13 +1388,15 @@ async fn messaging_manage_purpose(
     .bind(id)
     .fetch_all(&mut *connection)
     .await?;
-    Ok(if stored_name.as_deref() == Some(name)
-        && members.iter().all(|user| stored_members.contains(user))
-    {
-        CapabilityPurpose::SettleExisting
-    } else {
-        CapabilityPurpose::NewWork
-    })
+    Ok(
+        if stored_name.as_deref() == Some(name)
+            && members.iter().all(|user| stored_members.contains(user))
+        {
+            CapabilityPurpose::SettleExisting
+        } else {
+            CapabilityPurpose::NewWork
+        },
+    )
 }
 
 async fn require_messaging_capability(
@@ -1337,13 +1413,19 @@ async fn require_messaging_capability(
         require_selected_actor_current(connection, current, now).await?;
         if std::env::var("NODE_ENV").as_deref() == Ok("production")
             && !crate::messaging_attachment_history::scheduled_pilot_module_released(
-                connection, company, "collaboration", TimestampMillis::new(now),
-            ).await?
+                connection,
+                company,
+                "collaboration",
+                TimestampMillis::new(now),
+            )
+            .await?
         {
             return Err(BusinessError::new(
-                FailureKind::Forbidden, "FEATURE_COMING_SOON",
+                FailureKind::Forbidden,
+                "FEATURE_COMING_SOON",
                 "Messages is not released for this Company.",
-            ).into());
+            )
+            .into());
         }
         let catalogue = current_package_catalogue()?;
         PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
@@ -1354,9 +1436,12 @@ async fn require_messaging_capability(
 }
 
 fn is_messaging_team_create(command: &MessagingHttpCommand) -> bool {
-    matches!(command, MessagingHttpCommand::Team(
-        erpx_collaboration_server::public::messaging_teams::Change::CreateTeam { .. }
-    ))
+    matches!(
+        command,
+        MessagingHttpCommand::Team(
+            erpx_collaboration_server::public::messaging_teams::Change::CreateTeam { .. }
+        )
+    )
 }
 
 async fn create_messaging_team_owned(
@@ -1373,7 +1458,10 @@ async fn create_messaging_team_owned(
 
     const OPERATION: &str = "messaging.team-create";
     let company = &current.selection().workspace().company_id;
-    crate::messaging_attachment_leases::lock_messaging_attachment_company_grants(connection, company).await?;
+    crate::messaging_attachment_leases::lock_messaging_attachment_company_grants(
+        connection, company,
+    )
+    .await?;
     let team_id = format!("team-{}", key.as_str());
     let stored: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT request_hash, result_json, authority_json::jsonb->>'companyId'
@@ -1382,9 +1470,18 @@ async fn create_messaging_team_owned(
            AND EXISTS(SELECT 1 FROM messaging_teams WHERE id=$4 AND company_id=$5)
          FOR SHARE",
     )
-    .bind(key.as_str()).bind(OPERATION).bind(current.user_id().as_str())
-    .bind(&team_id).bind(company.as_str()).fetch_optional(&mut *connection).await?;
-    let purpose = if stored.is_some() { CapabilityPurpose::History } else { CapabilityPurpose::NewWork };
+    .bind(key.as_str())
+    .bind(OPERATION)
+    .bind(current.user_id().as_str())
+    .bind(&team_id)
+    .bind(company.as_str())
+    .fetch_optional(&mut *connection)
+    .await?;
+    let purpose = if stored.is_some() {
+        CapabilityPurpose::History
+    } else {
+        CapabilityPurpose::NewWork
+    };
     require_messaging_capability(connection, current, now, purpose).await?;
 
     if let Some((hash, data, historical_company)) = stored
@@ -1395,37 +1492,62 @@ async fn create_messaging_team_owned(
             name: &'a str,
             members: Vec<&'a str>,
         }
-        let conflict = || BusinessError::new(
-            FailureKind::Conflict, "IDEMPOTENCY_CONFLICT", "This command key belongs to another request.",
-        );
-        let result: serde_json::Value = serde_json::from_str(data.as_deref().ok_or_else(conflict)?)
-            .map_err(|_| conflict())?;
+        let conflict = || {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to another request.",
+            )
+        };
+        let result: serde_json::Value =
+            serde_json::from_str(data.as_deref().ok_or_else(conflict)?).map_err(|_| conflict())?;
         let general_id = format!("general-{}", key.as_str());
         let name = team_name(name)?;
-        if members.len() > 100 || members.iter().any(|id| !(1..=160).contains(&id.encode_utf16().count())) {
+        if members.len() > 100
+            || members
+                .iter()
+                .any(|id| !(1..=160).contains(&id.encode_utf16().count()))
+        {
             return Err(conflict().into());
         }
         let mut members: Vec<_> = members.iter().map(String::as_str).collect();
         members.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         members.dedup();
-        let input = serde_json::to_string(&LegacyTeamInput { name: &name, members })
-            .map_err(|_| conflict())?;
+        let input = serde_json::to_string(&LegacyTeamInput {
+            name: &name,
+            members,
+        })
+        .map_err(|_| conflict())?;
         let input = CommandJson::parse(&input)?;
         if historical_company.as_deref() != Some(company.as_str())
             || result != serde_json::json!({"id":team_id, "roomId":general_id})
-            || hash != command_fingerprint(
-                &social_home::legacy_command_actor(current), OPERATION, &team_id, &input,
-            )?
+            || hash
+                != command_fingerprint(
+                    &social_home::legacy_command_actor(current),
+                    OPERATION,
+                    &team_id,
+                    &input,
+                )?
         {
             return Err(conflict().into());
         }
-        return Ok(Receipt { id: team_id, version: 1, status: "created" });
+        return Ok(Receipt {
+            id: team_id,
+            version: 1,
+            status: "created",
+        });
     }
 
     let mut unit = PgMessagingTeamUnit::new(connection, scope, key.clone());
-    let receipt = execute_team(&mut unit, key, Change::CreateTeam {
-        name: name.to_owned(), members: members.to_vec(),
-    }).await?;
+    let receipt = execute_team(
+        &mut unit,
+        key,
+        Change::CreateTeam {
+            name: name.to_owned(),
+            members: members.to_vec(),
+        },
+    )
+    .await?;
     require_messaging_capability(connection, current, now, purpose).await?;
     Ok(receipt)
 }
@@ -2012,7 +2134,9 @@ impl<C: Clock + Send + Sync + 'static> MessagingBackend<C> {
                 expected: Some(
                     erpx_identity_access_server::public::work_context::ExpectedWorkSelection {
                         revision,
-                        assignment_id: erpx_platform_shared_server::public::AssignmentId::new(assignment)?,
+                        assignment_id: erpx_platform_shared_server::public::AssignmentId::new(
+                            assignment,
+                        )?,
                         assignment_version,
                     },
                 ),
@@ -2072,7 +2196,10 @@ impl<C: Clock + Send + Sync + 'static> MessagingHttpBackend for MessagingBackend
                     erpx_collaboration_server::public::messaging_native::Change::MarkRead { .. }
                 )
             );
-            let (proof, selection) = self.context(request.headers, mark_read || is_messaging_team_create(&request.command))?;
+            let (proof, selection) = self.context(
+                request.headers,
+                mark_read || is_messaging_team_create(&request.command),
+            )?;
             self.service
                 .command(request.host, proof, selection, request.command, request.key)
                 .await
@@ -2195,7 +2322,11 @@ impl CompositionMessagingFilesAudience {
             let company = self.company.clone();
             let holding = self.holding.clone();
             let rendered = verify_rendered_selection.then(|| {
-                CapturedHoldingMutation::capture(headers, branch_slug.clone(), department_slug.clone())
+                CapturedHoldingMutation::capture(
+                    headers,
+                    branch_slug.clone(),
+                    department_slug.clone(),
+                )
             });
             let clock = self.clock.clone();
             self.authorizer
@@ -2232,7 +2363,12 @@ impl CompositionMessagingFilesAudience {
                                 return Err(scope_error().into());
                             }
                             if verify_rendered_selection {
-                                require_messaging_read_history(connection, current, clock.now().get()).await?;
+                                require_messaging_read_history(
+                                    connection,
+                                    current,
+                                    clock.now().get(),
+                                )
+                                .await?;
                             }
                             Ok(MessagingFilesActor {
                                 company_id: company,
@@ -2529,7 +2665,10 @@ pub struct InboxService<C> {
 struct CanonicalInboxSources(Option<crate::field_inbox_read::InboxSources>);
 
 impl HoldingWorkSourcePreparation for CanonicalInboxSources {
-    fn prepare<'c>(&'c self, connection: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+    fn prepare<'c>(
+        &'c self,
+        connection: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
         if let Some(field) = &self.0 {
             field.prepare(connection)
         } else {
@@ -2578,20 +2717,26 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
     ) -> Result<erpx_collaboration_server::public::inbox::InboxHttpReadReply, Error> {
         use erpx_collaboration_server::public::inbox::{
             CalendarInboxTargets, ChainedInboxTargets, CommerceInboxTargets, CrmInboxTargets,
-            CustomerInboxTargets, FinanceInboxTargets, GovernanceInboxTargets, InboxHttpReadReply, InboxNotificationQuery, InboxReadKind,
-            InventoryInboxTargets, LearningInboxTargets, OperationsInboxTargets, PayrollInboxTargets,
-            PeopleInboxTargets, PgInboxTargets, PgInboxUnit, ProcurementInboxTargets, QualityInboxTargets,
-            RecordsInboxTargets, SupportInboxTargets, TalentInboxTargets, WorkflowInboxTargets,
+            CustomerInboxTargets, FinanceInboxTargets, GovernanceInboxTargets, InboxHttpReadReply,
+            InboxNotificationQuery, InboxReadKind, InventoryInboxTargets, LearningInboxTargets,
+            OperationsInboxTargets, PayrollInboxTargets, PeopleInboxTargets, PgInboxTargets,
+            PgInboxUnit, ProcurementInboxTargets, QualityInboxTargets, RecordsInboxTargets,
+            SupportInboxTargets, TalentInboxTargets, WorkflowInboxTargets,
         };
         let holding = self.configuration.holding.clone();
         let clock = self.clock.clone();
         let notifications = matches!(&kind, InboxReadKind::Notifications { .. });
-        let selected_only = notifications
-            || matches!(&kind, InboxReadKind::Notices | InboxReadKind::Notice { .. });
+        let selected_only =
+            notifications || matches!(&kind, InboxReadKind::Notices | InboxReadKind::Notice { .. });
         let field_sources = self
             .field_sources
             .as_ref()
-            .filter(|_| matches!(&kind, InboxReadKind::Summary | InboxReadKind::Notifications { .. }))
+            .filter(|_| {
+                matches!(
+                    &kind,
+                    InboxReadKind::Summary | InboxReadKind::Notifications { .. }
+                )
+            })
             .cloned();
         self.authorizer
             .execute_with_sources_deferred(
@@ -3033,8 +3178,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_collaboration_server::public::inbox:
 /// Identity `pc_role_allows_query` (`SQL_ROLE_ALLOWS_QUERY`), `?` renumbered.
 const INBOX_SQL_ROLE_ALLOWS: &str = "SELECT 1 WHERE iam_role_allows($1,$2,$3)";
 /// Organization `AUDIENCE_NODE_SQL` (native_lane_23 postgres), `?` renumbered.
-const INBOX_SQL_AUDIENCE_NODE: &str =
-    "SELECT id,kind,branch_id FROM organization_nodes WHERE id=$1 AND company_id=$2 AND status='active'";
+const INBOX_SQL_AUDIENCE_NODE: &str = "SELECT id,kind,branch_id FROM organization_nodes WHERE id=$1 AND company_id=$2 AND status='active'";
 /// Identity `pc_inbox_audience_recipients` (`SQL_INBOX_AUDIENCE_RECIPIENTS`), `?`
 /// renumbered in bind order: company, now, now, kind, kind, id, id, kind, id, id.
 const INBOX_SQL_AUDIENCE_RECIPIENTS: &str = r#"SELECT DISTINCT a.user_id FROM assignments a
@@ -3046,8 +3190,7 @@ const INBOX_SQL_AUDIENCE_RECIPIENTS: &str = r#"SELECT DISTINCT a.user_id FROM as
              OR ($8='department' AND (a.scope_node_id=$9 OR h.department_id=$10)))
         ORDER BY a.user_id LIMIT 10001"#;
 /// Identity `pc_active_recipients_json` (`SQL_ACTIVE_RECIPIENTS_JSON`), `?` renumbered.
-const INBOX_SQL_ACTIVE_RECIPIENTS: &str =
-    "SELECT DISTINCT user_id FROM assignments WHERE company_id=$1 AND user_id IN (SELECT jsonb_array_elements_text($2::jsonb))\n      AND revoked_at IS NULL AND iam_assignment_active(id,$3) AND iam_principal_active(user_id,company_id,$4)";
+const INBOX_SQL_ACTIVE_RECIPIENTS: &str = "SELECT DISTINCT user_id FROM assignments WHERE company_id=$1 AND user_id IN (SELECT jsonb_array_elements_text($2::jsonb))\n      AND revoked_at IS NULL AND iam_assignment_active(id,$3) AND iam_principal_active(user_id,company_id,$4)";
 
 fn inbox_write_unavailable() -> Error {
     BusinessError::new(
@@ -3060,7 +3203,14 @@ fn inbox_write_unavailable() -> Error {
 
 /// Application-port future (`application::inbox_write::InboxWriteFuture`); the
 /// public `InboxWriteFuture` name is the HTTP-layer alias over `BusinessError`.
-type InboxAppFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = erpx_collaboration_server::public::inbox_post_http::InboxWriteResult<T>> + Send + 'a>>;
+type InboxAppFuture<'a, T> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = erpx_collaboration_server::public::inbox_post_http::InboxWriteResult<T>,
+            > + Send
+            + 'a,
+    >,
+>;
 
 /// Composition audience delegate over the Holding unit, mirroring the retained
 /// TS `collaboration-inbox-sources` adapters (identity owner1, organization
@@ -3091,20 +3241,19 @@ impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate f
         connection: Option<&'a mut PgConnection>,
         actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
         id: &'a str,
-    ) -> InboxAppFuture<'a, Option<erpx_collaboration_server::public::inbox_post_http::AudienceNode>> {
+    ) -> InboxAppFuture<'a, Option<erpx_collaboration_server::public::inbox_post_http::AudienceNode>>
+    {
         Box::pin(async move {
             let connection = connection.ok_or_else(inbox_write_unavailable)?;
-            let row = sqlx::query_as::<_, (String, String, Option<String>)>(INBOX_SQL_AUDIENCE_NODE)
-                .bind(id)
-                .bind(&actor.company_id)
-                .fetch_optional(&mut *connection)
-                .await
-                .map_err(|_| inbox_write_unavailable())?;
+            let row =
+                sqlx::query_as::<_, (String, String, Option<String>)>(INBOX_SQL_AUDIENCE_NODE)
+                    .bind(id)
+                    .bind(&actor.company_id)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| inbox_write_unavailable())?;
             Ok(row.map(|(_node_id, kind, branch_id)| {
-                erpx_collaboration_server::public::inbox_post_http::AudienceNode {
-                    kind,
-                    branch_id,
-                }
+                erpx_collaboration_server::public::inbox_post_http::AudienceNode { kind, branch_id }
             }))
         })
     }
@@ -3163,10 +3312,7 @@ impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate f
 /// unsupported source are not — exactly the read unit's per-row drop —
 /// while storage and port failures still fail the command.
 fn inbox_staff_visible(
-    result: Result<
-        Option<erpx_collaboration_server::public::inbox::InboxTarget>,
-        BusinessError,
-    >,
+    result: Result<Option<erpx_collaboration_server::public::inbox::InboxTarget>, BusinessError>,
 ) -> Result<bool, Error> {
     match result {
         Ok(Some(_)) => Ok(true),
@@ -3364,11 +3510,13 @@ fn inbox_field_receipt(
             Some(stamp) => stamp.as_i64().map(Some).ok_or_else(inbox_field_changed),
         }
     };
-    Ok(erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt {
-        id: id.to_owned(),
-        read_at: stamp("readAt")?,
-        archived_at: stamp("archivedAt")?,
-    })
+    Ok(
+        erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt {
+            id: id.to_owned(),
+            read_at: stamp("readAt")?,
+            archived_at: stamp("archivedAt")?,
+        },
+    )
 }
 
 /// Field-owned state port: delegates on the caller's connection to the
@@ -3382,7 +3530,8 @@ struct InboxFieldState<'a, C> {
         Option<crate::service_initial_physical_stock::ServiceInitialPhysicalStockEnvironment>,
 }
 
-impl<C: Clock + Send + Sync + 'static> erpx_collaboration_server::public::inbox_post_http::InboxFieldStatePort
+impl<C: Clock + Send + Sync + 'static>
+    erpx_collaboration_server::public::inbox_post_http::InboxFieldStatePort
     for InboxFieldState<'_, C>
 {
     fn change_field_state<'a>(
@@ -3392,7 +3541,8 @@ impl<C: Clock + Send + Sync + 'static> erpx_collaboration_server::public::inbox_
         id: &'a str,
         state: erpx_collaboration_server::public::inbox_post_http::InboxStateInput,
         key: &'a str,
-    ) -> InboxAppFuture<'a, erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt> {
+    ) -> InboxAppFuture<'a, erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt>
+    {
         Box::pin(async move {
             let connection = connection.ok_or_else(inbox_write_unavailable)?;
             let value = crate::field_inbox_command::execute(
@@ -3414,9 +3564,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_collaboration_server::public::inbox_
 mod inbox_write_port_tests {
     use super::*;
     use erpx_collaboration_server::public::inbox::InboxTarget;
-    use erpx_collaboration_server::public::inbox_post_http::{
-        InboxStateInput, InboxStateReceipt,
-    };
+    use erpx_collaboration_server::public::inbox_post_http::{InboxStateInput, InboxStateReceipt};
 
     #[test]
     fn field_state_value_keeps_only_sent_keys() {
@@ -3539,8 +3687,7 @@ impl<C: Clock + Send + Sync + 'static> InboxWriteBackend<C> {
 }
 
 impl<C: Clock + Send + Sync + 'static>
-    erpx_collaboration_server::public::inbox_post_http::InboxWriteBackend
-    for InboxWriteBackend<C>
+    erpx_collaboration_server::public::inbox_post_http::InboxWriteBackend for InboxWriteBackend<C>
 {
     fn write<'a>(
         &'a self,
@@ -6120,10 +6267,8 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
         host: &str,
         proof: DeviceProof,
         selection: HoldingWorkspaceRequest,
-    ) -> Result<
-        erpx_collaboration_server::public::collaboration_work::CollaborationExportData,
-        Error,
-    > {
+    ) -> Result<erpx_collaboration_server::public::collaboration_work::CollaborationExportData, Error>
+    {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -6174,58 +6319,6 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                             &key,
                         )
                         .await
-                    })
-                },
-            )
-            .await
-    }
-    /// `field_service` module fact for the collaboration work HTTP ingress:
-    /// the retained route's `modules.includes('field_service')`, resolved
-    /// inside the same authorized transaction shape as `export` (the module
-    /// list exists only on `AuthorizedWorkContext`). Non-field actors answer
-    /// `false`; the `collaboration` module gate stays on the request so a
-    /// missing field module is a fact, not an authorization denial.
-    pub async fn field_presence(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        selection: HoldingWorkspaceRequest,
-    ) -> Result<bool, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        let expected = company.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                move || {
-                    let mut request = selection;
-                    if request.company_id != expected {
-                        return Err(scope_error());
-                    }
-                    request.mutation = false;
-                    Ok(request)
-                },
-                WorkAuthorizationRequest {
-                    permission: "records.read".into(),
-                    module: Some("collaboration".into()),
-                    destination: "collaboration".into(),
-                    api: true,
-                },
-                CollaborationSources,
-                move |_connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope_error().into());
-                        }
-                        Ok(current
-                            .modules()
-                            .iter()
-                            .any(|module| module == "field_service"))
                     })
                 },
             )
@@ -6325,21 +6418,6 @@ impl<C: Clock + Send + Sync + 'static>
                 .map_err(business)
         })
     }
-    fn field_presence<'a>(
-        &'a self,
-        request: erpx_collaboration_server::public::collaboration_work_http::CollaborationWorkHttpFieldReadRequest<'a>,
-    ) -> erpx_collaboration_server::public::collaboration_work_http::CollaborationWorkHttpFuture<
-        'a,
-        bool,
-    > {
-        Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
-            self.service
-                .field_presence(request.host, proof, selection)
-                .await
-                .map_err(business)
-        })
-    }
 }
 
 /// Holding-keyed system statements that need owner rows before planning. The
@@ -6355,11 +6433,17 @@ impl HoldingSystemNotificationBackend {
     /// Company is resolved from each system request. The route is loopback-only
     /// and every owner statement binds the supplied Company on the Holding unit.
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool, company: None }
+        Self {
+            pool,
+            company: None,
+        }
     }
 
     pub fn for_company(pool: DatabasePool, company: CompanyId) -> Self {
-        Self { pool, company: Some(company) }
+        Self {
+            pool,
+            company: Some(company),
+        }
     }
 }
 
@@ -6396,47 +6480,37 @@ impl StatementBackend for HoldingSystemNotificationBackend {
                 })?,
             };
             PgUnitOfWork::new(self.pool.clone())
-                .run::<_, BusinessError, _>(
-                    TransactionOptions::default(),
-                    move |connection| {
-                        let company = company.clone();
-                        let input = input.clone();
-                        Box::pin(async move {
-                            match input.kind.as_deref() {
-                                Some("legal_feature") => {
-                                    legal_feature_notice_statement(connection, &company, &input)
-                                        .await
-                                }
-                                Some("legal_sla") => {
-                                    legal_sla_notice_statement(connection, &company, &input)
-                                        .await
-                                }
-                                Some("legal_escalation") => {
-                                    legal_escalation_notice_statement(connection, &company, &input)
-                                        .await
-                                }
-                                Some("legal_deadline") => {
-                                    legal_deadline_notice_statement(connection, &company, &input)
-                                        .await
-                                }
-                                Some("legal_envelope_expire") => {
-                                    legal_envelope_expire_statement(connection, &company, &input)
-                                        .await
-                                }
-                                Some("beta_expire_upload") => {
-                                    beta_expire_upload_statement(connection, &company, &input)
-                                        .await
-                                }
-                                _ => Err(PgTransactionError::Business(
-                                    BusinessError::invalid(
-                                        "NOTIFICATION_STATEMENT_INVALID",
-                                        "Use one notification statement request.",
-                                    ),
-                                )),
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company = company.clone();
+                    let input = input.clone();
+                    Box::pin(async move {
+                        match input.kind.as_deref() {
+                            Some("legal_feature") => {
+                                legal_feature_notice_statement(connection, &company, &input).await
                             }
-                        })
-                    },
-                )
+                            Some("legal_sla") => {
+                                legal_sla_notice_statement(connection, &company, &input).await
+                            }
+                            Some("legal_escalation") => {
+                                legal_escalation_notice_statement(connection, &company, &input)
+                                    .await
+                            }
+                            Some("legal_deadline") => {
+                                legal_deadline_notice_statement(connection, &company, &input).await
+                            }
+                            Some("legal_envelope_expire") => {
+                                legal_envelope_expire_statement(connection, &company, &input).await
+                            }
+                            Some("beta_expire_upload") => {
+                                beta_expire_upload_statement(connection, &company, &input).await
+                            }
+                            _ => Err(PgTransactionError::Business(BusinessError::invalid(
+                                "NOTIFICATION_STATEMENT_INVALID",
+                                "Use one notification statement request.",
+                            ))),
+                        }
+                    })
+                })
                 .await
                 .map_err(business)
         })
@@ -6463,15 +6537,14 @@ impl StatementBackend for SystemNotificationBackend {
     fn statement<'a>(&'a self, request: StatementRequest<'a>) -> StatementFuture<'a> {
         Box::pin(async move {
             if request.input.kind.as_deref() == Some("workflow_command_assertion_clear") {
-                let values: Vec<serde_json::Value> = serde_json::from_str(
-                    request.input.values_json.as_deref().unwrap_or("[]"),
-                )
-                .map_err(|_| {
-                    BusinessError::invalid(
-                        "NOTIFICATION_STATEMENT_INVALID",
-                        "Use one notification statement request.",
-                    )
-                })?;
+                let values: Vec<serde_json::Value> =
+                    serde_json::from_str(request.input.values_json.as_deref().unwrap_or("[]"))
+                        .map_err(|_| {
+                            BusinessError::invalid(
+                                "NOTIFICATION_STATEMENT_INVALID",
+                                "Use one notification statement request.",
+                            )
+                        })?;
                 return Ok(
                     erpx_collaboration_server::public::notification_statement::NotificationStatement {
                         sql: erpx_collaboration_server::public::notification_statement::WORKFLOW_ASSERTION_CLEAR_SQL
@@ -6487,12 +6560,12 @@ impl StatementBackend for SystemNotificationBackend {
                     &request.input.company_id
                 },
             )
-                .map_err(|_| {
-                    BusinessError::invalid(
-                        "NOTIFICATION_STATEMENT_INVALID",
-                        "Use one notification statement request.",
-                    )
-                })?;
+            .map_err(|_| {
+                BusinessError::invalid(
+                    "NOTIFICATION_STATEMENT_INVALID",
+                    "Use one notification statement request.",
+                )
+            })?;
             if request.input.kind.as_deref() == Some("roster_coverage") {
                 return erpx_collaboration_server::public::notification_statement::plan_roster_coverage_statement(
                     &company,
@@ -6506,7 +6579,10 @@ impl StatementBackend for SystemNotificationBackend {
                 return plan_attachment_access_event_statement(&company, &request.input);
             }
             if request.input.kind.as_deref() == Some("customer_portal_action") {
-                return Ok(plan_customer_portal_action_statement(&company, &request.input));
+                return Ok(plan_customer_portal_action_statement(
+                    &company,
+                    &request.input,
+                ));
             }
             if request.input.kind.as_deref() == Some("workflow_notification") {
                 return plan_workflow_notification_statement(&company, &request.input);
@@ -6523,53 +6599,42 @@ impl StatementBackend for SystemNotificationBackend {
                 let input = request.input.clone();
                 let company_id = company.clone();
                 return PgUnitOfWork::new(self.pool.clone())
-                    .run::<_, BusinessError, _>(
-                        TransactionOptions::default(),
-                        move |connection| {
-                            let company_id = company_id.clone();
-                            let input = input.clone();
-                            Box::pin(async move {
-                                match input.kind.as_deref() {
-                                    Some("collaboration_org_team") => {
-                                        collaboration_org_team_statement(
-                                            connection,
-                                            &company_id,
-                                            &input,
-                                        )
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let company_id = company_id.clone();
+                        let input = input.clone();
+                        Box::pin(async move {
+                            match input.kind.as_deref() {
+                                Some("collaboration_org_team") => collaboration_org_team_statement(
+                                    connection,
+                                    &company_id,
+                                    &input,
+                                )
+                                .await
+                                .map_err(Into::into),
+                                Some("collaboration_org_room") => collaboration_org_room_statement(
+                                    connection,
+                                    &company_id,
+                                    &input,
+                                )
+                                .await
+                                .map_err(Into::into),
+                                Some("expense_draft_write") => {
+                                    expense_draft_write_statement(connection, &company_id, &input)
                                         .await
                                         .map_err(Into::into)
-                                    }
-                                    Some("collaboration_org_room") => {
-                                        collaboration_org_room_statement(
-                                            connection,
-                                            &company_id,
-                                            &input,
-                                        )
-                                        .await
-                                        .map_err(Into::into)
-                                    }
-                                    Some("expense_draft_write") => {
-                                        expense_draft_write_statement(
-                                            connection,
-                                            &company_id,
-                                            &input,
-                                        )
-                                        .await
-                                        .map_err(Into::into)
-                                    }
-                                    _ => organization_change_notification_statement(
-                                        connection,
-                                        &company_id,
-                                        input.record_id.as_str(),
-                                        &input.idempotency_key,
-                                        input.event.as_deref().unwrap_or("submitted"),
-                                    )
-                                    .await
-                                    .map_err(Into::into),
                                 }
-                            })
-                        },
-                    )
+                                _ => organization_change_notification_statement(
+                                    connection,
+                                    &company_id,
+                                    input.record_id.as_str(),
+                                    &input.idempotency_key,
+                                    input.event.as_deref().unwrap_or("submitted"),
+                                )
+                                .await
+                                .map_err(Into::into),
+                            }
+                        })
+                    })
                     .await
                     .map_err(business);
             }

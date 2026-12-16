@@ -3,18 +3,13 @@
 pub mod legal_document_bridge;
 #[cfg(feature = "legal-document-worker")]
 pub mod legal_document_worker;
-#[cfg(any(
-    feature = "legal-pdf-worker",
-    feature = "legal-document-worker",
-    feature = "existing-business"
-))]
+#[cfg(any(feature = "legal-pdf-worker", feature = "legal-document-worker"))]
 mod legal_owner_bridge;
 mod legal_wave3;
 #[cfg(any(
     feature = "legal-queue",
     feature = "legal-pdf-worker",
-    feature = "legal-document-worker",
-    feature = "existing-business"
+    feature = "legal-document-worker"
 ))]
 pub mod legal_owner_policy;
 #[cfg(feature = "legal-pdf-worker")]
@@ -121,22 +116,14 @@ mod records_search;
 
 #[cfg(feature = "existing-business")]
 mod files_object_store;
-#[cfg(feature = "existing-business")]
-pub mod payroll_file_read;
-#[cfg(feature = "existing-business")]
-pub mod people_payroll_deferred_ports;
 
 #[cfg(feature = "existing-business")]
 pub mod approval_oversight;
 mod asset_command_wire;
 pub mod asset_http;
 pub mod native_work_snapshot;
-#[cfg(feature = "existing-business")]
-pub mod self_service_summary_bind;
 pub mod native_work_summary;
 pub mod native_work_report;
-#[cfg(feature = "existing-business")]
-pub mod native_work_reports;
 mod work_card_preferences;
 mod work_expense_probe;
 mod employee_request_probe;
@@ -158,12 +145,8 @@ pub mod billing;
 pub mod billing_stripe;
 #[cfg(feature = "existing-business")]
 pub mod beta_webhook;
-#[cfg(feature = "existing-business")]
-pub mod beta_binding;
 #[cfg(feature = "private-field-api")]
 pub mod billing_r3;
-#[cfg(feature = "private-field-api")]
-pub mod hospitality_tax_r3;
 #[cfg(feature = "private-field-api")]
 pub mod attestation_r3;
 #[cfg(feature = "private-field-api")]
@@ -198,8 +181,6 @@ pub mod brand_identity_http;
 pub mod branding;
 #[cfg(feature = "existing-business")]
 pub mod collaboration;
-#[cfg(feature = "existing-business")]
-pub mod collaboration_handover_facts;
 #[cfg(feature = "existing-business")]
 pub mod collaboration_wf1a7;
 #[cfg(feature = "existing-business")]
@@ -339,14 +320,6 @@ pub mod member_profile_http;
 #[cfg(feature = "existing-business")]
 pub mod member_profile_view_http;
 pub mod operations;
-#[cfg(feature = "existing-business")]
-pub mod people_hr_settings_bind;
-#[cfg(feature = "existing-business")]
-pub mod people_access_data;
-#[cfg(feature = "existing-business")]
-pub mod people_explorer_detail;
-#[cfg(feature = "existing-business")]
-pub mod posts_beta_bindings;
 pub mod guided_intake;
 pub mod assistant;
 #[cfg(feature = "existing-business")]
@@ -361,9 +334,6 @@ pub mod organization_owner_write;
 pub mod organization_setup;
 pub mod people_evaluation;
 pub mod people_payroll;
-pub mod people_templates;
-pub mod people_country_packs;
-pub mod people_final_pay_cancellation;
 pub mod people_payroll_axum_wave4;
 pub mod people_commands;
 pub mod people_workforce;
@@ -375,8 +345,9 @@ pub mod platform_iam;
 pub mod pms;
 pub mod pms_night_audit_guard;
 pub mod people_explorer_bindings;
+#[cfg(feature = "existing-business")]
+pub mod people_access_data;
 pub mod pms_workspace_facts;
-pub mod pms_staff_directory;
 #[cfg(feature = "existing-business")]
 pub mod pms_import_http;
 #[cfg(feature = "existing-business")]
@@ -384,12 +355,10 @@ pub mod pms_owner_write;
 #[cfg(feature = "existing-business")]
 pub mod portal_enrollment;
 pub mod pos;
-#[cfg(any(feature = "business-http", feature = "finance-field-write"))]
-pub mod pos_images;
 #[cfg(feature = "existing-business")]
 pub mod pos_initial_stock;
-#[cfg(feature = "existing-business")]
-pub mod pos_startup_session;
+#[cfg(any(feature = "business-http", feature = "finance-field-write"))]
+pub mod pos_images;
 #[cfg(feature = "existing-business")]
 pub mod pos_day_close_http;
 pub mod pos_effects;
@@ -431,10 +400,6 @@ pub mod posting_prereq_bind;
 pub mod manufacturing_posting_prereq;
 #[cfg(feature = "existing-business")]
 pub mod manufacturing_posting_setup;
-#[cfg(feature = "existing-business")]
-pub mod manufacturing_production_subtrees;
-#[cfg(feature = "existing-business")]
-pub mod manufacturing_initial_stock;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_access;
 #[cfg(feature = "existing-business")]

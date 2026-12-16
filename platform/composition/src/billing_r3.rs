@@ -129,10 +129,6 @@ pub fn mount(
         target_hosts(),
         control.clone(),
     );
-    let platform_accounts = erpx_billing_server::public::platform_accounts_http::router(
-        target_hosts(),
-        control.clone(),
-    );
     let forecast = billing_forecast_router(forecast_targets)
         .map_err(|_| "PRIVATE_API_BILLING_R3_FORECAST_INVALID")?;
     let usage_bindings = config
@@ -159,38 +155,12 @@ pub fn mount(
             ) as Arc<dyn erpx_commercial_server::public::usage_report::PlatformUsageRead>,
         })
         .collect();
-    // Commercial usage report: holding read (idx79) joins the idx71
-    // platform targets in the same router_with_readers call. Never
-    // merge a second usage_report router: both paths are always
-    // registered, so a second router would duplicate the platform
-    // route and panic at startup.
-    let usage_holdings = config
-        .holdings
-        .iter()
-        .enumerate()
-        .map(|(i, holding)| {
-            erpx_commercial_server::public::usage_report::UsageHoldingTarget {
-                host: holding.host.clone(),
-                holding_slug: holding.registration.slug.clone(),
-                holding_id: holding.registration.holding_id.clone().into(),
-                // No display-name field exists on the holding registration;
-                // slug fallback matches the platform bindings above.
-                holding_name: holding.registration.slug.clone(),
-                reader: Arc::new(
-                    erpx_commercial_server::public::usage_report::PgHoldingUsageRead::new(
-                        pools[i + 1].clone(),
-                        control.clone(),
-                    ),
-                ),
-            }
-        })
-        .collect();
     let usage = erpx_commercial_server::public::usage_report::router_with_readers(
-        usage_holdings,
+        vec![],
         usage_platforms,
     )
     .map_err(|_| "PRIVATE_API_PLATFORM_BILLING_USAGE_INVALID")?;
-    Ok(router.merge(target).merge(platform_accounts).merge(forecast).merge(usage))
+    Ok(router.merge(target).merge(forecast).merge(usage))
 }
 
 #[cfg(test)]

@@ -1,12 +1,15 @@
 //! Service-only package lifecycle transport. One exact provider-entry Holding,
 //! native Account/IAM/MFA and declared target resources; no legacy dispatch.
-use crate::field_service_package_settlement::overview_service_packages;
+use crate::field_service_package_settlement::{
+    apply_service_package_batch, overview_service_packages, preview_service_package_batch,
+};
 use axum::{
     Json, Router,
+    body::to_bytes,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use erpx_commercial_server::public::{
     package_review::PackageLifecycleReviewSigner, purchases::GrantBatch,
@@ -96,6 +99,14 @@ pub fn service_package_router<C: Clock + Send + Sync + 'static>(
     Ok(Router::new()
         .route("/api/v1/platform/commercial", get(companies::<C>))
         .route("/api/v1/platform/commercial/packages", get(overview::<C>))
+        .route(
+            "/api/v1/platform/commercial/packages/preview",
+            post(preview::<C>),
+        )
+        .route(
+            "/api/v1/platform/commercial/packages/apply",
+            post(apply::<C>),
+        )
         .with_state(Arc::new(PackageState {
             control,
             policy,
@@ -169,20 +180,61 @@ pub struct ServicePackageApplyRequest {
 }
 enum Action {
     Overview { holding: String, company: String },
+    Preview(ServicePackagePreviewRequest),
+    Apply(ServicePackageApplyRequest),
 }
 enum InboundAction {
     Overview {
         holding: String,
         company: String,
     },
+    Mutation {
+        apply: bool,
+        value: serde_json::Value,
+        key: Option<String>,
+    },
 }
 impl InboundAction {
     fn operation(&self) -> PlatformCommercialOperation {
-        PlatformCommercialOperation::Read
+        if matches!(self, Self::Mutation { apply: true, .. }) {
+            PlatformCommercialOperation::Apply
+        } else {
+            PlatformCommercialOperation::Read
+        }
     }
     fn parse(self) -> Result<Action, BusinessError> {
+        use erpx_commercial_server::public::purchases::normalize_lifecycle_batch;
         match self {
             Self::Overview { holding, company } => Ok(Action::Overview { holding, company }),
+            Self::Mutation {
+                apply: true,
+                value,
+                key,
+            } => {
+                let mut input: ServicePackageApplyRequest =
+                    serde_json::from_value(value).map_err(|_| invalid())?;
+                input.request = normalize_lifecycle_batch(input.request)?;
+                if input.token.is_empty() || input.token.len() > 8192 {
+                    return Err(invalid());
+                }
+                if key.as_deref() != Some(input.request.idempotency_key.as_str()) {
+                    return Err(BusinessError::invalid(
+                        "IDEMPOTENCY_KEY_REQUIRED",
+                        "Use the reviewed Idempotency-Key.",
+                    ));
+                }
+                Ok(Action::Apply(input))
+            }
+            Self::Mutation {
+                apply: false,
+                value,
+                ..
+            } => {
+                let mut input: ServicePackagePreviewRequest =
+                    serde_json::from_value(value).map_err(|_| invalid())?;
+                input.request = normalize_lifecycle_batch(input.request)?;
+                Ok(Action::Preview(input))
+            }
         }
     }
 }
@@ -190,11 +242,15 @@ impl Action {
     fn holding(&self) -> &str {
         match self {
             Self::Overview { holding, .. } => holding,
+            Self::Preview(v) => &v.holding_id,
+            Self::Apply(v) => &v.holding_id,
         }
     }
     fn company(&self) -> &str {
         match self {
             Self::Overview { company, .. } => company,
+            Self::Preview(v) => &v.request.company_id,
+            Self::Apply(v) => &v.request.company_id,
         }
     }
 }
@@ -246,6 +302,64 @@ async fn overview<C: Clock + Send + Sync + 'static>(
             InboundAction::Overview { holding, company },
         )
         .await
+    }
+    .await;
+    respond(result)
+}
+async fn preview<C: Clock + Send + Sync + 'static>(
+    State(s): State<Arc<PackageState<C>>>,
+    request: Request,
+) -> Response {
+    submit(s, request, false).await
+}
+async fn apply<C: Clock + Send + Sync + 'static>(
+    State(s): State<Arc<PackageState<C>>>,
+    request: Request,
+) -> Response {
+    submit(s, request, true).await
+}
+async fn submit<C: Clock + Send + Sync + 'static>(
+    s: Arc<PackageState<C>>,
+    request: Request,
+    is_apply: bool,
+) -> Response {
+    let result = async {
+        let (parts, body) = request.into_parts();
+        if unique_request_header(&parts.headers, "host")? != Some(s.provider_host.as_str()) {
+            return Err(missing().into());
+        }
+        let inbound = parse_inbound_account_request(&s.policy, &parts.headers)?;
+        if unique_request_header(&parts.headers, "origin")? != Some(inbound.expected_origin()) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use ERPX Administration to submit this request.",
+            )
+            .into());
+        }
+        if unique_request_header(&parts.headers, "content-type")?
+            .and_then(|h| h.split(';').next())
+            .is_none_or(|h| !h.trim().eq_ignore_ascii_case("application/json"))
+        {
+            return Err(BusinessError::invalid("JSON_REQUIRED", "Submit a JSON request.").into());
+        }
+        let bytes = to_bytes(body, 800000).await.map_err(|_| {
+            BusinessError::invalid("REQUEST_TOO_LARGE", "This request is too large.")
+        })?;
+        let text = String::from_utf8_lossy(&bytes);
+        if text.encode_utf16().count() > 200000 {
+            return Err(
+                BusinessError::invalid("REQUEST_TOO_LARGE", "This request is too large.").into(),
+            );
+        }
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| BusinessError::invalid("INVALID_JSON", "Submit a valid JSON request."))?;
+        let action = InboundAction::Mutation {
+            apply: is_apply,
+            value,
+            key: unique_request_header(&parts.headers, "idempotency-key")?.map(str::to_owned),
+        };
+        run(s, parts.headers, action).await
     }
     .await;
     respond(result)
@@ -316,6 +430,8 @@ async fn run<C: Clock + Send + Sync + 'static>(
             let outcome:Result<serde_json::Value,Error>=async{
                 let data=match &action{
                     Action::Overview{..}=>serde_json::to_value(overview_service_packages(&mut unit,control,&authority,s.clock.as_ref(),holding.clone(),company.clone()).await?),
+                    Action::Preview(input)=>serde_json::to_value(preview_service_package_batch(&mut unit,control,&authority,s.clock.as_ref(),holding.clone(),&input.request,&s.signer).await?),
+                    Action::Apply(input)=>Ok(serde_json::json!({"receipt":apply_service_package_batch(&mut unit,control,&authority,s.clock.as_ref(),holding.clone(),&input.request,&s.signer,&input.token).await?})),
                 }.map_err(|_|PersistenceError::new("SERVICE_PACKAGE_RESPONSE_UNAVAILABLE"))?;
                 binding.require_current(control).await?;
                 authority.require_current(control,s.clock.now().get()).await?;Ok(data)

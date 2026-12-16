@@ -42,9 +42,7 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::counts::{
     lock_count_sources, lock_count_transition_guard_sources,
 };
-use erpx_inventory_server::public::marked_count_authority::{
-    MarkedCountKind, PgMarkedCountAuthorityPort,
-};
+use erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort;
 use erpx_inventory_server::public::native_initial_physical_commands::{
     CountActionInput, FlowAssignInput, InitialActionHttpFuture, InitialActionHttpRequest,
     InitialCommandFlowPort, InitialCommandTransitionPort, InitialFlowAssignHttpRequest,
@@ -784,8 +782,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                             input: input.clone(),
                         };
                         transition_initial_physical_pg(
-                            connection, &actor, MarkedCountKind::Initial, &id, action, &input,
-                            &key, now, &facts, &marked,
+                            connection, &actor, &id, action, &input, &key, now, &facts, &marked,
                             &sources, &port,
                         )
                         .await
@@ -852,8 +849,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                             catalogue: catalogue.clone(),
                         };
                         assign_initial_physical_flow_pg(
-                            connection, &actor, MarkedCountKind::Initial, &id, &input, &key, now,
-                            &facts, &marked, &port,
+                            connection, &actor, &id, &input, &key, now, &facts, &marked, &port,
                         )
                         .await
                     })

@@ -67,6 +67,10 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
             post(create_count::<C>),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
+            post(seed_count::<C>),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/stock-counts/{id}",
             post(update_count::<C>),
         )
@@ -124,13 +128,82 @@ async fn update_count<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // Defense in depth: the static initial-physical segment owns this
-    // path in the native owner routers; never parse a seed envelope
-    // as a revision.
+    // N260 P1 defense in depth: the static seed segment owns this path
+    // (see `seed_count`); never parse a seed envelope as a revision.
     if id == "initial-physical" {
         return business_error(not_found());
     }
     run(state, holding_slug, Some(id), headers, body, false).await
+}
+
+async fn seed_count<C: Clock + Send + Sync + 'static>(
+    State(state): State<Arc<InventoryCountHttpState<C>>>,
+    Path(holding_slug): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    run_seed(state, holding_slug, headers, body).await
+}
+
+/// Fail-closed seed ingress (N260 P1). Capture plus chaining into the
+/// generic create remain composition work behind
+/// `native_initial_physical_reads` (its seed handler returns proof
+/// only), so until that backend is bound here this route keeps the
+/// retained target/Origin/auth/key/JSON gates and the seed-envelope
+/// shape, then reports unavailable instead of reaching `update_count`.
+async fn run_seed<C: Clock + Send + Sync + 'static>(
+    state: Arc<InventoryCountHttpState<C>>,
+    holding_slug: String,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let result = async {
+        let host = headers
+            .get("host")
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(not_found)?;
+        let _target = selected_company_target(&state.targets, host, &holding_slug, &headers)?;
+        if let Some(origin) = unique_request_header(&headers, "origin")?
+            && origin != format!("https://{host}")
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        let _inbound = parse_inbound_account_request(&state.policy, &headers)?;
+        state.scopes.slugs(&headers)?;
+        let facts = request_facts(&headers, &body)?;
+        let envelope_ok = facts.value.get("expectedVersion").and_then(Value::as_i64) == Some(0)
+            && facts
+                .value
+                .get("contextKey")
+                .and_then(Value::as_str)
+                .is_some_and(|text| {
+                    text.len() == 64
+                        && text
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+            && facts.value.get("input").is_some_and(Value::is_object);
+        if !envelope_ok {
+            return Err(BusinessError::invalid(
+                "VALIDATION_FAILED",
+                "Invalid input.",
+            ));
+        }
+        Err::<Response, BusinessError>(BusinessError::new(
+            FailureKind::Unavailable,
+            "INVENTORY_INITIAL_PHYSICAL_UNAVAILABLE",
+            "The native initial physical stock count is unavailable.",
+        ))
+    }
+    .await;
+    match result {
+        Ok(response) => response.into_response(),
+        Err(error) => business_error(error),
+    }
 }
 
 async fn transition_count<C: Clock + Send + Sync + 'static>(

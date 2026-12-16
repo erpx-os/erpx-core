@@ -1407,9 +1407,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                                 Some(PosProviderAccountSource{company:company.clone(),accounts_json:sale.accounts_json,currency:sale.currency,valid})
                             }else{None}
                         }else{None};
-                        let mut repository = PgPosCommandRepository::new(connection).with_stripe_realm(stripe_realm).with_stripe_binding(erpx_identity_access_server::public::effective_authority::QueuedWorkBinding::from_current(current).to_json()?).with_catalog_image_bind(Arc::new(crate::pos_images::PosCatalogImageBinder::new(
-                            assignment.role.clone(),
-                        )));
+                        let mut repository = PgPosCommandRepository::new(connection).with_stripe_realm(stripe_realm).with_stripe_binding(erpx_identity_access_server::public::effective_authority::QueuedWorkBinding::from_current(current).to_json()?);
                         let mut finance = PosFinanceQueue {
                             prepared_company:company.clone(),
                             provider_account,
