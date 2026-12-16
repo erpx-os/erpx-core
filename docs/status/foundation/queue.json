@@ -469,7 +469,12 @@
     {
       "id": "P05-PEOPLE-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-people.md",
+      "resources": [
+        "products/people/ui-dioxus"
+      ]
     },
     {
       "id": "P05-PEOPLE-05",
@@ -548,7 +553,12 @@
     {
       "id": "P05-SUPPLY-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-supply.md",
+      "resources": [
+        "products/supply/ui-dioxus"
+      ]
     },
     {
       "id": "P05-SUPPLY-05",
@@ -585,7 +595,12 @@
     {
       "id": "P05-ASSETS-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-assets.md",
+      "resources": [
+        "products/assets/ui"
+      ]
     },
     {
       "id": "P05-ASSETS-05",
@@ -622,7 +637,12 @@
     {
       "id": "P05-PROJECTS-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "products/projects/ui"
+      ]
     },
     {
       "id": "P05-PROJECTS-05",
@@ -659,7 +679,12 @@
     {
       "id": "P05-RECRUIT-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-recruit.md",
+      "resources": [
+        "products/recruit/ui-dioxus"
+      ]
     },
     {
       "id": "P05-RECRUIT-05",

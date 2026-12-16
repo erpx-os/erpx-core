@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 18/95 | 0 | 0 | 12 | 35 | 30 |
+| P05 | 18/95 | 0 | 0 | 17 | 35 | 25 |
 | P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
@@ -91,7 +91,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · [review](delivery/p05-people.md) · Standalone use
 - [ ] P05-PEOPLE-03 · [review](delivery/p05-people.md) · Open in ERPX
-- [ ] P05-PEOPLE-04 · planned · Verify correctness
+- [ ] P05-PEOPLE-04 · [in_progress](delivery/p05-people.md) · Verify correctness
 - [ ] P05-PEOPLE-05 · planned · Submit for release review
 - [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
 - [ ] P05-SALES-02 · [review](delivery/p05-sales.md) · Standalone use
@@ -101,22 +101,22 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-SUPPLY-01 · [done](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · [review](delivery/p05-supply.md) · Standalone use
 - [ ] P05-SUPPLY-03 · [review](delivery/p05-supply.md) · Open in ERPX
-- [ ] P05-SUPPLY-04 · planned · Verify correctness
+- [ ] P05-SUPPLY-04 · [in_progress](delivery/p05-supply.md) · Verify correctness
 - [ ] P05-SUPPLY-05 · planned · Submit for release review
 - [x] P05-ASSETS-01 · [done](delivery/p05-assets.md) · Define scope
 - [ ] P05-ASSETS-02 · [review](delivery/p05-assets.md) · Standalone use
 - [ ] P05-ASSETS-03 · [review](delivery/p05-assets.md) · Open in ERPX
-- [ ] P05-ASSETS-04 · planned · Verify correctness
+- [ ] P05-ASSETS-04 · [in_progress](delivery/p05-assets.md) · Verify correctness
 - [ ] P05-ASSETS-05 · planned · Submit for release review
 - [x] P05-PROJECTS-01 · [done](delivery/p05-projects.md) · Define scope
 - [ ] P05-PROJECTS-02 · [review](delivery/p05-projects.md) · Standalone use
 - [ ] P05-PROJECTS-03 · [review](delivery/p05-projects.md) · Open in ERPX
-- [ ] P05-PROJECTS-04 · planned · Verify correctness
+- [ ] P05-PROJECTS-04 · [in_progress](delivery/p05-projects.md) · Verify correctness
 - [ ] P05-PROJECTS-05 · planned · Submit for release review
 - [x] P05-RECRUIT-01 · [done](delivery/p05-recruit.md) · Define scope
 - [ ] P05-RECRUIT-02 · [review](delivery/p05-recruit.md) · Standalone use
 - [ ] P05-RECRUIT-03 · [review](delivery/p05-recruit.md) · Open in ERPX
-- [ ] P05-RECRUIT-04 · planned · Verify correctness
+- [ ] P05-RECRUIT-04 · [in_progress](delivery/p05-recruit.md) · Verify correctness
 - [ ] P05-RECRUIT-05 · planned · Submit for release review
 - [x] P05-LEARN-01 · [done](delivery/p05-learn.md) · Define scope
 - [ ] P05-LEARN-02 · [review](delivery/p05-learn.md) · Standalone use
