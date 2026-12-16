@@ -129,6 +129,8 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/directory-operations/apply'],
   ['POST', '/api/v1/holdings/{slug}/people/directory-operations/cancel'],
   ['POST', '/api/v1/holdings/{slug}/people/directory-operations/retry'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/fields/preview'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory-operations/fields/sync'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes/preview'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes/{id}/cancel'],
@@ -196,13 +198,11 @@ describe('people catch-all retired payroll branches are native transport', () =>
     for (const file of files) expect(existsSync(resolve(root, file)), file).toBe(true);
     const source = read(route);
     // Retained TS-only or ungated branches must stay reachable in the catch-all:
-    // posting prerequisites, directory-operations fields/* (D2b-fields),
-    // lifecycle, hybrid organization workspace merge. D2b-core GET+POST
-    // templates are pinned native (D2b it below); the POST arm stays only
-    // for fields/preview|sync until the fields executor lands.
+    // posting prerequisites, lifecycle, hybrid organization workspace
+    // merge. D2b-core + D2b-fields directory-operations templates are
+    // pinned native (D2b its below); no directory-operations arm stays.
     for (const marker of [
       'posting-prerequisites',
-      'directory-operations',
       'nativeOrganizationWorkspace',
     ]) {
       expect(source, marker).toContain(marker);
@@ -362,8 +362,25 @@ describe('people catch-all retired payroll branches are native transport', () =>
     expect(gate).toContain('people_directory_operations');
     expect(gate).toContain('"people", "directory-operations"');
     const source = read(route);
-    // GET arm deleted (pinned native); POST arm retained for fields/* only.
+    // GET arm deleted by D2b-core, POST arm by D2b-fields (both pinned native).
     expect(source).not.toContain('p.slice(1),undefined,undefined');
-    expect(source).toContain('p.slice(1),input,id');
+    expect(source).not.toContain('p.slice(1),input,id');
+  });
+  it('serves the D2b-fields preview|sync from exact native axum alias routes (POST arm deleted)', () => {
+    const tech = read('modules/identity-access/server/src/adapters/technology_http.rs');
+    expect(tech).toContain('"/api/v1/holdings/{holding_slug}/people/directory-operations/fields/preview"');
+    expect(tech).toContain('post(fields_preview)');
+    expect(tech).toContain('"/api/v1/holdings/{holding_slug}/people/directory-operations/fields/sync"');
+    expect(tech).toContain('post(fields_sync)');
+    const composition = read('platform/composition/src/identity_access.rs');
+    expect(composition).toContain('TechnologyHttpCommand::FieldsPreview');
+    expect(composition).toContain('plan_field_sync');
+    expect(composition).toContain('load_field_sync_facts');
+    const gate = read(gateway);
+    expect(gate).toContain('people_directory_fields');
+    const source = read(route);
+    // GET arm deleted by D2b-core, POST arm + import deleted by D2b-fields.
+    expect(source).not.toContain('directoryOperationsApi');
+    expect(source).not.toContain('directory-operations');
   });
 });

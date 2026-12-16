@@ -1312,7 +1312,7 @@
         "Catch-all serves dozens of payroll/organization/directory subpaths; only some have native subroutes",
         "TS branches still execute raw SQL and nativePpStatement bindings",
         "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)",
-        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields)."
+        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields). Slice D2b-fields closed: people/directory-operations/fields/preview|sync pinned to native technology_http aliases behind the composition field-sync executor (owner facts/authorize port in directory_operation_postgres), TS POST arm and import deleted."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
@@ -1321,6 +1321,8 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/apply",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/cancel",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/configure",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/fields/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/fields/sync",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/preview",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/refresh",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/retry",
@@ -1385,6 +1387,8 @@
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/apply",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/cancel",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/configure",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/fields/preview",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/fields/sync",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/preview",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/refresh",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/retry",
@@ -1449,6 +1453,8 @@
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/apply",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/cancel",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/configure",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/fields/preview",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/fields/sync",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/preview",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/refresh",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory-operations/retry",

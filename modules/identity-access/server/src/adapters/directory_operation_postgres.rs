@@ -2451,3 +2451,196 @@ async fn membership_sources(
         })
         .collect()
 }
+use crate::adapters::control_read_plan::{
+    SQL_DIRECTORY_FIELD_IDENTITIES, SQL_DIRECTORY_FIELD_STATE,
+};
+use crate::adapters::user_management_postgres::management_read;
+use crate::domain::directory_field_mapping::{
+    AttributeRow, FieldIdentity, FieldState, FieldSyncActor, FieldSyncInput, StoredValues,
+    AUTHORIZE_OPERATION, mapping_preview_changed_after_recheck, plan_field_sync,
+};
+
+/// Facts for one field-sync plan, loaded inside the caller's Holding
+/// unit. Mirrors the retained TS `facts()` + `fieldFactsFromSnapshot`:
+/// state/identities via the identity control-read SQL, the person legal
+/// name via the `RD_PERSON_LEGAL_NAME` image, and stored values plus
+/// attribute rows projected from the native user-management snapshot
+/// (visibility-filtered exactly as the snapshot itself filters).
+pub struct FieldSyncFacts {
+    pub state: Option<FieldState>,
+    pub identities: Vec<FieldIdentity>,
+    pub person_name: Option<String>,
+    pub stored: Option<StoredValues>,
+    pub attributes: BTreeMap<String, AttributeRow>,
+}
+
+fn field_sync_actor(actor: &DirectoryOperationActor) -> FieldSyncActor {
+    FieldSyncActor {
+        platform: actor.platform,
+        role: actor.role.clone(),
+        scope_kind: actor.scope_kind.clone(),
+    }
+}
+
+/// Load every fact `plan_field_sync` needs for `input`. Requires the
+/// same `iam.directory.manage` authority as the retained TS plan gate
+/// (`authorize(actor, 'iam.directory.manage')` before planning).
+pub async fn load_field_sync_facts(
+    connection: &mut PgConnection,
+    actor: &DirectoryOperationActor,
+    input: &FieldSyncInput,
+    now: i64,
+) -> Result<FieldSyncFacts, Error> {
+    ready(connection).await?;
+    allowed(connection, actor, MANAGE_PERMISSION, now).await?;
+    let state_row = sqlx::query(SQL_DIRECTORY_FIELD_STATE)
+        .bind(&input.connection_id)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let state = match state_row {
+        Some(row) => {
+            let version = row.try_get::<i64, _>("version")?;
+            let connection_version = row.try_get::<i64, _>("connection_version")?;
+            match row.try_get::<Option<i64>, _>("tested_version")? {
+                // Untested state (NULL tested_version) plans exactly
+                // like a missing row: DIRECTORY_TEST_REQUIRED.
+                None => None,
+                Some(tested_version) => {
+                    Some(FieldState::parse(&json!({
+                        "version": version,
+                        "connection_version": connection_version,
+                        "tested_version": tested_version,
+                        "inventory": row.try_get::<Option<Value>, _>("inventory")?,
+                        "definition": row.try_get::<Option<Value>, _>("definition")?,
+                    }))?)
+                }
+            }
+        }
+        None => None,
+    };
+    let identity_rows = sqlx::query(SQL_DIRECTORY_FIELD_IDENTITIES)
+        .bind(&input.connection_id)
+        .bind(&actor.company_id)
+        .bind(&input.person_id)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut identities = Vec::with_capacity(identity_rows.len());
+    for row in &identity_rows {
+        identities.push(FieldIdentity::parse(&json!({
+            "id": row.try_get::<String, _>("id")?,
+            "external_id": row.try_get::<String, _>("external_id")?,
+        }))?);
+    }
+    // Parity image: people-payroll RD_PERSON_LEGAL_NAME /
+    // TS directoryMappingPerson (id + company, merged excluded).
+    let person_name: Option<String> = sqlx::query_scalar(
+        "SELECT legal_name FROM hr_people WHERE id=$1 AND company_id=$2 \
+         AND merged_into_id IS NULL",
+    )
+    .bind(&input.person_id)
+    .bind(&actor.company_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let snapshot = management_read(connection, actor, now).await?;
+    let stored = snapshot
+        .get("values")
+        .and_then(Value::as_array)
+        .and_then(|values| {
+            values.iter().find(|value| {
+                value.get("target").and_then(Value::as_str) == Some("person")
+                    && value.get("objectId").and_then(Value::as_str)
+                        == Some(input.person_id.as_str())
+            })
+        })
+        .map(|value| {
+            StoredValues::parse(&json!({
+                "version": value.get("version").cloned().unwrap_or(Value::Null),
+                "definition": value.get("values").cloned().unwrap_or(Value::Null),
+            }))
+        })
+        .transpose()?;
+    let mut attributes = BTreeMap::new();
+    if let Some(rows) = snapshot.get("attributes").and_then(Value::as_array) {
+        for row in rows {
+            let attribute = AttributeRow::parse(row)?;
+            attributes.insert(attribute.id.clone(), attribute);
+        }
+    }
+    Ok(FieldSyncFacts {
+        state,
+        identities,
+        person_name,
+        stored,
+        attributes,
+    })
+}
+
+/// Read-direction authorize fence (TS `authorizeCommand`): re-plan with
+/// fresh facts, require the reviewed token to survive the re-plan, and
+/// record the `directory.mapping.authorize` receipt under
+/// `key:authorize`. A replay with the same key and digest returns the
+/// recorded fence without re-planning, mirroring `iamCommand`; a
+/// different digest under the same key is an idempotency conflict.
+pub async fn authorize_field_sync(
+    connection: &mut PgConnection,
+    actor: &DirectoryOperationActor,
+    input: &FieldSyncInput,
+    key: &str,
+    expected_token: &str,
+    now: i64,
+) -> Result<(), Error> {
+    ready(connection).await?;
+    allowed(connection, actor, MANAGE_PERMISSION, now).await?;
+    let digest = sha256(&json!({
+        "actor": actor.user_id,
+        "assignment": actor.assignment_id,
+        "company": actor.company_id,
+        "operation": AUTHORIZE_OPERATION,
+        "payload": {
+            "connectionId": input.connection_id,
+            "personId": input.person_id,
+            "direction": input.direction.as_str(),
+            "reason": input.reason,
+            "previewToken": input.preview_token,
+        },
+    }));
+    if receipt(
+        connection,
+        key,
+        AUTHORIZE_OPERATION,
+        actor,
+        &digest,
+        &input.connection_id,
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(());
+    }
+    let facts = load_field_sync_facts(connection, actor, input, now).await?;
+    let planned = plan_field_sync(
+        &field_sync_actor(actor),
+        input,
+        facts.state.as_ref(),
+        &facts.identities,
+        facts.person_name.as_deref(),
+        facts.stored.as_ref(),
+        &facts.attributes,
+    )?;
+    if planned.token != expected_token {
+        return Err(mapping_preview_changed_after_recheck().into());
+    }
+    record_receipt(
+        connection,
+        key,
+        AUTHORIZE_OPERATION,
+        actor,
+        &digest,
+        &input.connection_id,
+        &json!({"ok": true}),
+        now,
+    )
+    .await?;
+    Ok(())
+}

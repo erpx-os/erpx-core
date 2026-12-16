@@ -24589,6 +24589,27 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         }
         _ => false,
     };
+    let people_directory_fields = request.method() == axum::http::Method::POST
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "people",
+                "directory-operations",
+                "fields",
+                "preview" | "sync",
+            ] if !slug.is_empty() => state.policy.audience(host).is_some(),
+            _ => false,
+        };
     let directory_connection = state.directory_connection
         && request.method() == axum::http::Method::POST
         && match request
@@ -25198,6 +25219,7 @@ _ => false,
         || directory_source
         || technology_directory
         || people_directory_operations
+        || people_directory_fields
         || directory_connection)
         || !(test_password_hash
             || bootstrap

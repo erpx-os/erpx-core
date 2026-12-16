@@ -2860,6 +2860,14 @@
       "path": "people/directory/{id}/status"
     },
     {
+      "method": "POST",
+      "path": "people/directory-operations/fields/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory-operations/fields/sync"
+    },
+    {
       "method": "GET",
       "path": "people/directory-operations"
     },

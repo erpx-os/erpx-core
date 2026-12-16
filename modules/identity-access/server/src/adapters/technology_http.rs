@@ -316,6 +316,14 @@ pub fn technology_http_router(targets: Vec<TechnologyHttpTarget>) -> Result<Rout
             post(fields_sync),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/people/directory-operations/fields/preview",
+            post(fields_preview),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/directory-operations/fields/sync",
+            post(fields_sync),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/technology/directory/refresh",
             post(directory_refresh),
         )

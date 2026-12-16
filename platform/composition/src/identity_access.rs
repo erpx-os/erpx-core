@@ -5,12 +5,17 @@ use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::directory_operation::{
     AutomationConfiguration, DirectoryOperationHttpBackend, DirectoryOperationHttpCommand,
     DirectoryOperationHttpFuture, DirectoryOperationHttpRequest, DirectoryOperationHttpResponse,
-    apply_operation_review, cancel_operation, configure_automation, directory_automation_data,
-    parse_change, preview_change, refresh_inventory, retry_operation, submit_change,
+    apply_operation_review, authorize_field_sync, cancel_operation, configure_automation,
+    directory_automation_data, load_field_sync_facts, parse_change, preview_change,
+    refresh_inventory, retry_operation, submit_change,
 };
 use erpx_identity_access_server::public::technology_http::{
     TechnologyHttpBackend, TechnologyHttpCommand, TechnologyHttpFuture,
     TechnologyHttpRequest, TechnologyHttpResponse,
+};
+use erpx_identity_access_server::public::directory_field_mapping::{
+    FieldDirection, FieldSyncActor, plan_field_sync, preview_field_sync, read_values_change,
+    require_preview_token, write_directory_change,
 };
 use erpx_identity_access_server::public::iam_roles::{
     AccessReviewCampaignInput, AccessReviewCancelInput, AccessReviewDecisionInput, IamRoleActor,
@@ -950,12 +955,18 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                         }
                         let actor = management_actor(current)?;
                         let now = clock.now().get();
-                        let needs_fresh = matches!(
-                            command,
-                            TechnologyHttpCommand::DirectoryConfigure { .. }
-                                | TechnologyHttpCommand::DirectorySubmit { .. }
-                                | TechnologyHttpCommand::DirectoryRetry { .. }
+                        let fields_write = matches!(
+                            &command,
+                            TechnologyHttpCommand::FieldsSync { input, .. }
+                                if input.direction == FieldDirection::Write
                         );
+                        let needs_fresh = fields_write
+                            || matches!(
+                                command,
+                                TechnologyHttpCommand::DirectoryConfigure { .. }
+                                    | TechnologyHttpCommand::DirectorySubmit { .. }
+                                    | TechnologyHttpCommand::DirectoryRetry { .. }
+                            );
                         let fresh = if needs_fresh {
                             fresh_mfa(
                                 control.as_ref(),
@@ -1066,9 +1077,111 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                 )
                                 .await?
                             }
+                            TechnologyHttpCommand::FieldsPreview { input, .. } => {
+                                let facts =
+                                    load_field_sync_facts(connection, &actor, &input, now).await?;
+                                let prepared = plan_field_sync(
+                                    &FieldSyncActor {
+                                        platform: actor.platform,
+                                        role: actor.role.clone(),
+                                        scope_kind: actor.scope_kind.clone(),
+                                    },
+                                    &input,
+                                    facts.state.as_ref(),
+                                    &facts.identities,
+                                    facts.person_name.as_deref(),
+                                    facts.stored.as_ref(),
+                                    &facts.attributes,
+                                )?;
+                                preview_field_sync(&prepared)
+                            }
+                            TechnologyHttpCommand::FieldsSync {
+                                input,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                let facts =
+                                    load_field_sync_facts(connection, &actor, &input, now).await?;
+                                let prepared = plan_field_sync(
+                                    &FieldSyncActor {
+                                        platform: actor.platform,
+                                        role: actor.role.clone(),
+                                        scope_kind: actor.scope_kind.clone(),
+                                    },
+                                    &input,
+                                    facts.state.as_ref(),
+                                    &facts.identities,
+                                    facts.person_name.as_deref(),
+                                    facts.stored.as_ref(),
+                                    &facts.attributes,
+                                )?;
+                                require_preview_token(&input, &prepared.token)?;
+                                match input.direction {
+                                    FieldDirection::Read => {
+                                        current.require_permission("people.manage")?;
+                                        let change = read_values_change(&input, &prepared);
+                                        let impact = management_command(
+                                            connection,
+                                            &actor,
+                                            change.clone(),
+                                            &format!("{}:preview", key.as_str()),
+                                            true,
+                                            None,
+                                            now,
+                                        )
+                                        .await?;
+                                        let token = impact
+                                            .get("previewToken")
+                                            .and_then(Value::as_str)
+                                            .ok_or_else(|| unavailable())?;
+                                        authorize_field_sync(
+                                            connection,
+                                            &actor,
+                                            &input,
+                                            &format!("{}:authorize", key.as_str()),
+                                            &prepared.token,
+                                            now,
+                                        )
+                                        .await?;
+                                        management_command(
+                                            connection,
+                                            &actor,
+                                            change,
+                                            key.as_str(),
+                                            false,
+                                            Some(token),
+                                            now,
+                                        )
+                                        .await?
+                                    }
+                                    FieldDirection::Write => {
+                                        let change =
+                                            parse_change(write_directory_change(&input, &prepared))?;
+                                        let preview =
+                                            preview_change(connection, &actor, change.clone(), now)
+                                                .await?;
+                                        let token = preview
+                                            .get("token")
+                                            .and_then(Value::as_str)
+                                            .ok_or_else(|| unavailable())?;
+                                        submit_change(
+                                            connection,
+                                            &actor,
+                                            change,
+                                            token,
+                                            key.as_str(),
+                                            false,
+                                            fresh,
+                                            now,
+                                        )
+                                        .await?
+                                    }
+                                }
+                            }
                             // Fail closed this pin: Overview, provisioning
-                            // Preview|Apply|Retry, FieldsPreview|FieldsSync
-                            // (browser traffic for these is NOT pinned).
+                            // Preview|Apply|Retry (browser traffic for these
+                            // is NOT pinned).
                             _ => return Err(PgTransactionError::Business(unavailable())),
                         };
                         // D3: canonical links only here, never in the shared
