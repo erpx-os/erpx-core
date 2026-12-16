@@ -2707,6 +2707,7 @@ dependencies = [
  "erpx-assets-product-ui",
  "erpx-client",
  "erpx-crm-product-ui",
+ "erpx-customer-product-ui",
  "erpx-finance-product-ui",
  "erpx-manufacturing-product-ui",
  "erpx-pms-product-ui",
