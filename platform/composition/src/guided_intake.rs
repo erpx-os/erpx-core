@@ -1248,6 +1248,7 @@ mod tests {
             model: "model".into(),
             kind: AiProviderKind::Text,
             deployment_digest: None,
+            funding_source: erpx_agent_server::public::guided_intake_ports::AiProviderFunding::Unknown,
         };
         assert!(transport_available(&snapshot).is_err());
         let deployment = AiProviderSnapshot { connection_id: None, deployment_digest: Some("digest".into()), ..snapshot };

@@ -20,3 +20,4 @@ pub mod social_ai_draft;
 pub mod assistant_ask;
 pub mod transport;
 pub mod credential;
+pub mod supplementary_menu;

@@ -19,6 +19,7 @@ use crate::domain::owner_write_registry::{
     AG_INVOCATION_EVIDENCE_INSERT, AG_PROVIDER_USAGE_INSERT,
 };
 use crate::domain::providers::{AiProtocol, AuthMode};
+use crate::domain::quota::FundingSource;
 use crate::domain::transport::AiEndpoint;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -637,6 +638,38 @@ pub struct AiProviderEnv {
 pub const THAI_HOTEL_SIMULATION_SLUG: &str = "riverside-lantern";
 pub const THAI_HOTEL_AI_MOCK_MODEL: &str = "thai-hotel-v1-ai-deterministic-v1";
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProviderFunding {
+    Erpx,
+    Byok,
+    Local,
+    Simulation,
+    #[default]
+    Unknown,
+}
+
+impl AiProviderFunding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Erpx => "erpx",
+            Self::Byok => "byok",
+            Self::Local => "local",
+            Self::Simulation => "simulation",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn billable(self) -> Option<FundingSource> {
+        match self {
+            Self::Erpx => Some(FundingSource::Erpx),
+            Self::Byok => Some(FundingSource::Byok),
+            Self::Local => Some(FundingSource::Local),
+            Self::Simulation | Self::Unknown => None,
+        }
+    }
+}
+
 /// The exact retained provider snapshot. `deploymentDigest` is absent for BYOK.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -647,8 +680,22 @@ pub struct AiProviderSnapshot {
     pub settings_version: i64,
     pub model: String,
     pub kind: AiProviderKind,
+    #[serde(default)]
+    pub funding_source: AiProviderFunding,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deployment_digest: Option<String>,
+}
+
+impl AiProviderSnapshot {
+    pub fn billable_funding(&self) -> FundingSource {
+        self.funding_source.billable().unwrap_or_else(|| {
+            if self.connection_id.is_some() {
+                FundingSource::Byok
+            } else {
+                FundingSource::Erpx
+            }
+        })
+    }
 }
 
 fn ai_disabled() -> BusinessError {
@@ -736,7 +783,7 @@ async fn resolve_ai_provider_facts(
     kind: AiProviderKind,
     holding_slug: Option<&str>,
 ) -> Result<(AiProviderSnapshot, EndpointFacts), GuidedIntakeError> {
-    use crate::domain::providers::{ImageMode, SelectionMode};
+    use crate::domain::providers::{ImageMode, ProviderPreset, SelectionMode};
 
     let row = sqlx::query(
         "SELECT version,mode,text_connection_id,image_connection_id,image_mode \
@@ -782,6 +829,7 @@ async fn resolve_ai_provider_facts(
                 settings_version,
                 model: THAI_HOTEL_AI_MOCK_MODEL.to_owned(),
                 kind,
+                funding_source: AiProviderFunding::Simulation,
                 deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
             },
             EndpointFacts::Simulation,
@@ -826,6 +874,7 @@ async fn resolve_ai_provider_facts(
                 settings_version,
                 model: model.to_owned(),
                 kind,
+                funding_source: AiProviderFunding::Erpx,
                 deployment_digest: Some(digest),
             },
             EndpointFacts::Deployment {
@@ -869,7 +918,7 @@ async fn resolve_ai_provider_facts(
         .into());
     };
     let revision_row = sqlx::query(
-        "SELECT revision,base_url,auth_mode,text_protocol,image_protocol,text_model,image_model,\
+        "SELECT revision,base_url,auth_mode,provider_preset,text_protocol,image_protocol,text_model,image_model,\
          text_verified,image_verified,credential_json \
          FROM ai_connection_revisions WHERE connection_id=$1 AND revision=$2",
     )
@@ -896,6 +945,8 @@ async fn resolve_ai_provider_facts(
     } else {
         text_model.clone()
     };
+    let preset = ProviderPreset::parse(&revision_row.try_get::<String, _>("provider_preset")?)
+        .unwrap_or(ProviderPreset::Custom);
     let facts = EndpointFacts::Byok {
         base_url: revision_row.try_get("base_url")?,
         auth_mode: parse_auth(&revision_row.try_get::<String, _>("auth_mode")?),
@@ -913,6 +964,11 @@ async fn resolve_ai_provider_facts(
             settings_version,
             model,
             kind,
+            funding_source: if preset == ProviderPreset::Local {
+                AiProviderFunding::Local
+            } else {
+                AiProviderFunding::Byok
+            },
             deployment_digest: None,
         },
         facts,
@@ -1199,14 +1255,19 @@ pub async fn ai_usage_statement(
 }
 
 fn usage_funding_source(snapshot: &AiProviderSnapshot) -> &'static str {
-    if simulation_snapshot(snapshot) {
-        "simulation"
-    } else if snapshot.connection_id.is_some() {
-        "byok"
-    } else if snapshot.deployment_digest.is_some() {
-        "erpx"
-    } else {
-        "unknown"
+    match snapshot.funding_source {
+        AiProviderFunding::Unknown => {
+            if simulation_snapshot(snapshot) {
+                "simulation"
+            } else if snapshot.connection_id.is_some() {
+                "byok"
+            } else if snapshot.deployment_digest.is_some() {
+                "erpx"
+            } else {
+                "unknown"
+            }
+        }
+        funding => funding.as_str(),
     }
 }
 
@@ -1466,6 +1527,15 @@ mod tests {
         connection_id: Option<&str>,
         deployment_digest: Option<&str>,
     ) -> AiProviderSnapshot {
+        let funding_source = if connection_id.is_some() {
+            AiProviderFunding::Byok
+        } else if deployment_digest.is_some_and(|digest| digest.starts_with("simulation:")) {
+            AiProviderFunding::Simulation
+        } else if deployment_digest.is_some() {
+            AiProviderFunding::Erpx
+        } else {
+            AiProviderFunding::Unknown
+        };
         AiProviderSnapshot {
             company_id: "company".to_owned(),
             connection_id: connection_id.map(str::to_owned),
@@ -1473,6 +1543,7 @@ mod tests {
             settings_version: 9,
             model: "model".to_owned(),
             kind: AiProviderKind::Text,
+            funding_source,
             deployment_digest: deployment_digest.map(str::to_owned),
         }
     }
@@ -1502,7 +1573,41 @@ mod tests {
         assert_eq!(value["revision"], json!(7));
         assert_eq!(value["settingsVersion"], json!(9));
         assert_eq!(value["kind"], json!("text"));
+        assert_eq!(value["fundingSource"], json!("byok"));
         assert!(value.get("deploymentDigest").is_none());
+    }
+
+    #[test]
+    fn snapshot_funding_is_explicit_and_local_stays_local() {
+        let mut local = snapshot(Some("conn"), None);
+        local.funding_source = AiProviderFunding::Local;
+        assert_eq!(usage_funding_source(&local), "local");
+        assert_eq!(local.billable_funding(), FundingSource::Local);
+        assert_eq!(local.funding_source.billable(), Some(FundingSource::Local));
+
+        let byok = snapshot(Some("conn"), None);
+        assert_eq!(usage_funding_source(&byok), "byok");
+        assert_eq!(byok.billable_funding(), FundingSource::Byok);
+
+        let erpx = snapshot(None, Some("digest"));
+        assert_eq!(usage_funding_source(&erpx), "erpx");
+        assert_eq!(erpx.billable_funding(), FundingSource::Erpx);
+
+        let simulation = snapshot(None, Some("simulation:thai-hotel-v1-ai-deterministic-v1"));
+        assert_eq!(usage_funding_source(&simulation), "simulation");
+        assert_eq!(simulation.funding_source.billable(), None);
+
+        let mut legacy = snapshot(Some("conn"), None);
+        legacy.funding_source = AiProviderFunding::Unknown;
+        assert_eq!(usage_funding_source(&legacy), "byok");
+        assert_eq!(legacy.billable_funding(), FundingSource::Byok);
+
+        let legacy_erpx = AiProviderSnapshot {
+            funding_source: AiProviderFunding::Unknown,
+            ..snapshot(None, Some("digest"))
+        };
+        assert_eq!(usage_funding_source(&legacy_erpx), "erpx");
+        assert_eq!(legacy_erpx.billable_funding(), FundingSource::Erpx);
     }
 
     #[test]
@@ -1599,6 +1704,7 @@ mod tests {
             settings_version: 3,
             model: "text-1".to_owned(),
             kind,
+            funding_source: AiProviderFunding::Byok,
             deployment_digest: None,
         }
     }
@@ -1690,6 +1796,7 @@ mod tests {
             settings_version: 0,
             model: "deploy-1".to_owned(),
             kind: AiProviderKind::Text,
+            funding_source: AiProviderFunding::Erpx,
             deployment_digest: Some("digest".to_owned()),
         };
         let endpoint =
@@ -1700,6 +1807,7 @@ mod tests {
         assert_eq!(endpoint.api_key.as_deref(), Some("deploy-key"));
 
         let snapshot = AiProviderSnapshot {
+            funding_source: AiProviderFunding::Simulation,
             deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
             ..snapshot
         };

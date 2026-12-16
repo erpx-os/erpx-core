@@ -706,6 +706,7 @@ mod tests {
             model: "simulation".into(),
             kind: erpx_agent_server::public::guided_intake_ports::AiProviderKind::Text,
             deployment_digest: Some("digest".into()),
+            funding_source: erpx_agent_server::public::guided_intake_ports::AiProviderFunding::Unknown,
         };
         let generated = runtime
             .block_on(generator.generate(&snapshot, &json!([{"role": "user", "content": "{}"}])))

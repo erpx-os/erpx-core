@@ -30,7 +30,7 @@ use crate::adapters::guided_intake_ports::{
     ai_usage_statement, lock_ai_request_budget, resolve_ai_endpoint, sha256_hex,
 };
 use crate::application::transport::GeneratedJson;
-use crate::domain::quota::FundingSource;
+
 use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -375,11 +375,7 @@ pub fn social_gateway_scope(
         company_id: actor.company_id.clone(),
         branch_id: actor.branch_id.clone(),
         connection_id: snapshot.connection_id.clone(),
-        funding_source: if snapshot.connection_id.is_some() {
-            FundingSource::Byok
-        } else {
-            FundingSource::Erpx
-        },
+        funding_source: snapshot.billable_funding(),
         feature: "social".to_owned(),
         request_id: draft_id.to_owned(),
         usage_id: None,
@@ -1036,6 +1032,7 @@ mod tests {
     use crate::adapters::guided_intake_ports::{
         AiProviderKind, ResolvedAiEndpoint,
     };
+    use crate::domain::quota::FundingSource;
     use crate::domain::transport::AiRole;
 
     fn actor() -> SocialAiDraftActor {
@@ -1058,6 +1055,11 @@ mod tests {
             settings_version: 9,
             model: "model".to_owned(),
             kind: AiProviderKind::Text,
+            funding_source: if connection_id.is_some() {
+                crate::adapters::guided_intake_ports::AiProviderFunding::Byok
+            } else {
+                crate::adapters::guided_intake_ports::AiProviderFunding::Erpx
+            },
             deployment_digest: deployment_digest.map(str::to_owned),
         }
     }

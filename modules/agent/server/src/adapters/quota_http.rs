@@ -261,6 +261,7 @@ fn parse_kind(body: &serde_json::Value) -> Result<AgentQuotaHttpKind, BusinessEr
                 funding_source: match text(body, "fundingSource")? {
                     "erpx" => crate::domain::quota::FundingSource::Erpx,
                     "byok" => crate::domain::quota::FundingSource::Byok,
+                    "local" => crate::domain::quota::FundingSource::Local,
                     _ => return Err(malformed()),
                 },
                 provider: text(body, "provider")?.to_owned(),

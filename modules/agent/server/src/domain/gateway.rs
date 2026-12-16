@@ -368,6 +368,17 @@ mod tests {
         };
         assert!(!reservation_allowed(Some(&policy), "erpx", true, false));
         assert!(reservation_allowed(Some(&policy), "byok", true, false));
+        assert!(reservation_allowed(Some(&policy), "local", true, false));
+        assert!(!reservation_allowed(
+            Some(&AiPolicyFacts {
+                platform_enabled: true,
+                monthly_requests: 10,
+                ..policy.clone()
+            }),
+            "local",
+            true,
+            false
+        ));
         assert!(!reservation_allowed(Some(&policy), "byok", false, false));
         assert!(!reservation_allowed(Some(&policy), "byok", true, true));
         assert!(!reservation_allowed(

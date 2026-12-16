@@ -63,7 +63,7 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
         }
         let reservation_satang = match reservation.funding_source {
             FundingSource::Erpx => reservation.reservation_satang,
-            FundingSource::Byok => 0,
+            FundingSource::Byok | FundingSource::Local => 0,
         };
         let inserted = sqlx::query(
             "INSERT INTO ai_gateway_requests(id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,reservation_satang,created_at) \

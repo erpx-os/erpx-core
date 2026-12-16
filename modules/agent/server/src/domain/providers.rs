@@ -67,6 +67,7 @@ pub enum ProviderPreset {
     Custom,
     OpencodeZen,
     OpencodeGo,
+    Local,
 }
 
 impl ProviderPreset {
@@ -75,12 +76,13 @@ impl ProviderPreset {
             Self::Custom => "custom",
             Self::OpencodeZen => "opencode-zen",
             Self::OpencodeGo => "opencode-go",
+            Self::Local => "local",
         }
     }
 
     pub fn base_url(self) -> Option<&'static str> {
         match self {
-            Self::Custom => None,
+            Self::Custom | Self::Local => None,
             Self::OpencodeZen => Some("https://opencode.ai/zen/v1"),
             Self::OpencodeGo => Some("https://opencode.ai/zen/go/v1"),
         }
@@ -91,6 +93,7 @@ impl ProviderPreset {
             "custom" => Some(Self::Custom),
             "opencode-zen" => Some(Self::OpencodeZen),
             "opencode-go" => Some(Self::OpencodeGo),
+            "local" => Some(Self::Local),
             _ => None,
         }
     }
@@ -254,7 +257,7 @@ pub fn supported_model_protocol(base_url: &str, model: &str) -> Option<AiProtoco
         return None;
     }
     match ProviderPreset::for_url(base_url) {
-        ProviderPreset::Custom => Some(AiProtocol::ChatCompletions),
+        ProviderPreset::Custom | ProviderPreset::Local => Some(AiProtocol::ChatCompletions),
         ProviderPreset::OpencodeGo => Some(AiProtocol::Messages),
         ProviderPreset::OpencodeZen => Some(AiProtocol::ChatCompletions),
     }

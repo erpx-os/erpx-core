@@ -11,6 +11,7 @@ fn validation(message: &'static str) -> BusinessError {
 pub enum FundingSource {
     Erpx,
     Byok,
+    Local,
 }
 
 impl FundingSource {
@@ -18,6 +19,7 @@ impl FundingSource {
         match self {
             Self::Erpx => "erpx",
             Self::Byok => "byok",
+            Self::Local => "local",
         }
     }
 }
@@ -170,4 +172,18 @@ pub fn reservation_unavailable() -> BusinessError {
         "AI_QUOTA_RESERVATION_UNAVAILABLE",
         "This AI request reservation is no longer active.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn funding_source_labels_are_distinct() {
+        assert_eq!(FundingSource::Erpx.as_str(), "erpx");
+        assert_eq!(FundingSource::Byok.as_str(), "byok");
+        assert_eq!(FundingSource::Local.as_str(), "local");
+        assert_ne!(FundingSource::Local, FundingSource::Byok);
+        assert_ne!(FundingSource::Local, FundingSource::Erpx);
+    }
 }
