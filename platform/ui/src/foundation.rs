@@ -301,6 +301,16 @@ fn people_active(
             || tiles.iter().any(|tile| area_term(tile) == "people_payroll"))
 }
 
+fn supply_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("procurement")
+        && (sections.iter().any(|section| section.id() == "procurement")
+            || tiles.iter().any(|tile| area_term(tile) == "procurement"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2267,6 +2277,58 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct SupplyPort(Arc<dyn erpx_supply_product_ui::SupplyPort>);
+
+impl PartialEq for SupplyPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_supply_port() -> SupplyPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_supply_product_ui::HttpSupplyPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    SupplyPort(Arc::new(http))
+}
+
+#[component]
+fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Supply",
+            { erpx_supply_product_ui::SupplyHome(port.clone(), slug.clone()) }
+            { erpx_supply_product_ui::RfqList(port.clone(), slug.clone()) }
+            { erpx_supply_product_ui::BillList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2313,6 +2375,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let legal_port = use_signal(live_legal_port);
     let it_port = use_signal(live_it_port);
     let people_port = use_signal(live_people_port);
+    let supply_port = use_signal(live_supply_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2453,6 +2516,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles);
     let people = people_port.read().clone();
+    let supply_on = supply_active(area_now.as_deref(), &sections, &tiles);
+    let supply = supply_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2712,7 +2777,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if people_on {
                     PeoplePanel { port: people.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on {
+                if supply_on {
+                    SupplyPanel { port: supply.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -2908,7 +2976,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -2979,7 +3047,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -3688,6 +3756,44 @@ mod tests {
             &module_tiles
         ));
         assert!(!people_active(Some("people_payroll"), &[], &[]));
+    }
+
+    #[test]
+    fn supply_active_requires_the_procurement_area_and_an_entitlement() {
+        let work =
+            work_context(true, &["module.procurement.read", "commerce.purchase"])
+                .with_sections(vec![erpx_client::Section::new(
+                    "procurement",
+                    "Procurement",
+                    Some("module.procurement.read".to_owned()),
+                )]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(supply_active(Some("procurement"), &sections, &tiles));
+        assert!(!supply_active(Some("finance"), &sections, &tiles));
+        assert!(!supply_active(Some("supply"), &sections, &tiles));
+        assert!(!supply_active(Some("commerce"), &sections, &tiles));
+        assert!(!supply_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn supply_active_ignores_the_procurement_tiles_without_a_server_section() {
+        let module_work = work_context(true, &["module.procurement.read"]);
+        let module_tiles = area_tiles(Some(&module_work));
+        assert!(!supply_active(
+            Some("procurement"),
+            &[],
+            &module_tiles
+        ));
+        let commerce_work = work_context(true, &["commerce.purchase"]);
+        let commerce_tiles = area_tiles(Some(&commerce_work));
+        assert!(!supply_active(
+            Some("procurement"),
+            &[],
+            &commerce_tiles
+        ));
+        assert!(!supply_active(Some("procurement"), &[], &[]));
     }
 
     #[test]
