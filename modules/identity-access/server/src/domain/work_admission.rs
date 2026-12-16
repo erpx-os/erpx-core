@@ -108,6 +108,7 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
         "expenses",
         "staff-tasks",
         "branding",
+        "pos",
     ]
     .iter()
     .any(|base| prefix(base))

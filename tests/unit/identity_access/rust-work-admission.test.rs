@@ -136,6 +136,15 @@ fn catalogs_and_non_route_destinations_fail_closed() {
 }
 
 #[test]
+fn beta_pos_api_destination_is_admitted_like_sibling_roots() {
+    assert!(beta_destination_allowed("pos", true));
+    assert!(beta_destination_allowed("pos/register", true));
+    assert!(!beta_destination_allowed("pos", false));
+    assert!(!beta_destination_allowed("posx", true));
+    assert!(!beta_destination_allowed("positions", true));
+}
+
+#[test]
 fn route_permission_alternatives_preserve_exact_and_empty_denial() {
     use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
     use std::collections::BTreeSet;
