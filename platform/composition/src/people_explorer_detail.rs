@@ -12,6 +12,9 @@ use erpx_commercial_server::public::people_purchase_controls::{
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode,
 };
+use erpx_identity_access_server::public::queued_iam_authority::{
+    CapturedIamAuthority, QueuedIamAuthority, require_queued_iam_authority,
+};
 use erpx_operations_server::public::native_lane_28::LEVEL_HISTORY_SQL;
 use erpx_operations_server::public::native_people_core_ports::{
     AuthorityRoles, DEFAULT_AUTHORITY_PERMISSION, PgPeopleCorePorts,
@@ -124,9 +127,9 @@ impl PeopleExplorerDetail {
     ) -> Self {
         // Lifecycle purchases stay None: PurchasedPeopleRead merges the
         // controls key (no double merge). ReportingIssues is bound
-        // (`CanonicalReportingIssues`); LivePermissions stays unbound
-        // until its owner lands and fails closed in non-disabled
-        // modes, never a guessed projection.
+        // (`CanonicalReportingIssues`); LivePermissions is bound
+        // (`PgLivePermissions` over the landed public
+        // `require_queued_iam_authority` loader on this Holding pool).
         let pay_groups = Arc::new(PgPayGroupOptionsRead::new(holding.clone()));
         Self::bind(
             holding.clone(),
@@ -143,7 +146,11 @@ impl PeopleExplorerDetail {
             Arc::new(BrandingBind::new(holding.clone(), holding_id, holding_name)),
             Arc::new(AdministrationBind::new(holding.clone())),
             Arc::new(AuthorityBind::new(holding.clone())),
-            Arc::new(PurchasedPeopleRead::new(holding.clone(), catalogue, None)),
+            Arc::new(PurchasedPeopleRead::new(
+                holding.clone(),
+                catalogue,
+                Some(Arc::new(PgLivePermissions::new(holding.clone()))),
+            )),
         )
     }
 
@@ -1442,14 +1449,73 @@ impl AuthorityBind {
 // runs it once in `check` (people_purchase_controls re-checks in the
 // lifecycle merge regardless) — lead parity-tests at land.
 
-/// Owed owner read: retained `loadIamAuthority` live permissions
-/// (iam-store). No landed successor on the explorer path at HEAD;
-/// unbound in non-disabled modes fails closed `unavailable()`.
+/// Retained `loadIamAuthority` live permissions (iam-store),
+/// bound by `PgLivePermissions` below over the landed public
+/// queued loader; unbound (`None`) in non-disabled modes fails
+/// closed `unavailable()` in `check()`.
 pub trait LivePermissionsPort: Send + Sync {
     fn live_permissions<'a>(
         &'a self,
         actor: &'a ExplorerActor,
     ) -> ExplorerFuture<'a, Vec<String>>;
+}
+
+/// Holding-pool `loadIamAuthority` read (retained
+/// people-purchases.ts:47-48): the landed public permission-free
+/// queued loader on this pool (registered IAM-authority plan on
+/// Holding tables, `createIamAuthority` denials in retained order).
+/// `CapturedIamAuthority::default()` skips every step-6 comparison;
+/// step 7 skipped (`permission: None`). Returns the effective live
+/// list; `check()` intersects it with the verified header
+/// permissions. Missing/empty role fails closed `unavailable()`.
+pub struct PgLivePermissions {
+    pool: DatabasePool,
+}
+
+impl PgLivePermissions {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl LivePermissionsPort for PgLivePermissions {
+    fn live_permissions<'a>(
+        &'a self,
+        actor: &'a ExplorerActor,
+    ) -> ExplorerFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let role = actor
+                .role
+                .as_deref()
+                .filter(|role| !role.is_empty())
+                .ok_or_else(unavailable)?;
+            let mut connection = self
+                .pool
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            let current = require_queued_iam_authority(
+                &mut *connection,
+                &QueuedIamAuthority {
+                    company_id: &actor.company_id,
+                    user_id: &actor.user_id,
+                    role,
+                    session_id: actor.session_id.as_deref(),
+                    captured: CapturedIamAuthority::default(),
+                    permission: None,
+                    scope: None,
+                },
+                now_ms(),
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+            Ok(current.permissions)
+        })
+    }
 }
 
 pub struct PurchasedPeopleRead {
