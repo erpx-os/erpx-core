@@ -203,9 +203,15 @@ try {
   env.ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG = ownerWriteConfig('h001', 'acme');
   env.ERPX_NATIVE_COMMERCIAL_OWNER_READ_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, timeoutMs: 15000, holdings: pdaHoldings.map(holding => ({ origin: `https://${holding.host}`, holdingSlug: holding.slug })) });
   env.ERPX_NATIVE_ORGANIZATION_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, timeoutMs: 15000, holdings: pdaHoldings.map(holding => ({ origin: `https://${holding.host}`, holdingSlug: holding.slug, holdingId: holding.holdingId })) });
-  if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
+  async function runMigrate() {
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try { await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']); return; }
+      catch (error) { if (attempt === 4) throw error; await Bun.sleep(5000); }
+    }
+  }
+  if (existing && phase.phase === 'complete') await runMigrate();
   else {
-    await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']);
+    await runMigrate();
     await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'local'], { ERPX_SEED_HOLDING: 'h001', ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG: ownerWriteConfig('h001', 'acme') });
     await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'local'], { ERPX_SEED_HOLDING: 'h002', ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG: ownerWriteConfig('h002', 'northstar') });
     for (const step of ['identity', 'commerce', 'staff']) await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', step]);
