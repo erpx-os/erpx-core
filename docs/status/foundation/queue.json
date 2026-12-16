@@ -882,7 +882,7 @@
     {
       "id": "P05-LEGAL-05",
       "title": "Submit for release review",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-legal.md",
       "resources": [

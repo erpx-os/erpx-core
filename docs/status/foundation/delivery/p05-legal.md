@@ -74,3 +74,120 @@ No journey above is invented: each cites an intent `case_id` read from [people.c
 - **Dangling API export.** The `[[...path]]` route export in `modules/legal/ui/package.json` has no file and no app mount (see §1). Whether production mounts Legal reads elsewhere (native composition under `platform/composition/src/legal_*.rs` exists for the portal) must be verified live; this doc does not claim a REST contract the tree does not show.
 - **J07/J04 naming.** "Legal workspace list" (`T-476a2de8392a`) maps by file to the `DestinationIndex` home at `services/legal/page.tsx`, and J04's two entry intents map to two files that both re-export the same workplace entry; map by route file, not by intent wording.
 
+## 5. Release review submission
+
+Submission for `P05-LEGAL-05` on `codex/erpx-dioxus-foundation` (checkout HEAD `80ccc6dfbf`). This section compiles the release-review evidence for the Legal family pattern slice in `products/legal/ui` (`erpx-legal-product-ui`, swept at `dc48117f49`): the `LegalPort` trait and `HttpLegalPort` in `src/port.rs`, the five screens in `src/screens.rs` (`LegalHome`, `RequestList`, `RequestRecord`, `ContractList`, `ContractRecord`), and the 21 tests in `tests/screen_tests.rs`. Submission for review is not certification: every claim below is marked covered, partial, absent, or unproven, and GOAL.md P05 still requires tracing real user journeys to legacy intent, testing allowed and denied roles, and verifying data round trips before any family release.
+
+### 5.1 Journey-to-evidence table
+
+The port exposes exactly four read methods — `list_requests`, `get_request`, `list_contracts`, `get_contract` — covering 2 of the 12 record kinds (`request`, `contract`). Screens fetch page 1 only (`PAGE_SIZE` 30; `has_more` is shown as a caption, never followed). Record-pane (`@record`) and requested-section (`[recordSection]`) presentation variants have no screen or port surface.
+
+| Journey | Coverage | Port / screen evidence | Test evidence |
+| --- | --- | --- | --- |
+| J01 sign-in | absent | no auth screen in crate | — |
+| J02 account continuation | absent | no route handler in crate | — |
+| J03 launch | absent | no launch screen in crate | — |
+| J04 product/app entry | absent | no entry screen in crate | — |
+| J05 work-role picker | absent | no picker in crate | — |
+| J06 layouts | absent | no shell/layout in crate | — |
+| J07 legal home | partial | `LegalHome` tiles call `list_requests(1)` + `list_contracts(1)`; no destination index for other kinds/tools | `http_list_requests_request_shape`, `http_list_contracts_parse_page` |
+| J08 mine | absent | no `mine` method or screen | — |
+| J09 deadlines | absent | no deadlines method or screen | — |
+| J10 requests (list/detail) | covered (full-page variants) | `list_requests`, `get_request`; `RequestList`, `RequestRecord`; found, not-found (`LEGAL_NOT_FOUND` → `None`), kind-mismatch → `None`, generic 404 → error, malformed rows/items/collections → `Unavailable`, 401/403 → `Unauthorized`, transport failure → `Unavailable` | `mock_request_list_then_record_selection`, `http_list_requests_request_shape`, `http_get_request_parse_detail`, `http_not_found_detail_is_none`, `http_get_generic_not_found_is_error_not_none`, `http_list_malformed_rows_are_unavailable`, `http_get_missing_item_is_unavailable_not_none`, `http_get_malformed_item_is_unavailable_not_none`, `http_get_missing_collections_is_unavailable_not_zero`, `http_unauthorized_maps_to_error`, `http_get_denied_and_transport_stay_errors`, `http_unavailable_on_transport_and_server_errors`, `http_validation_errors_stay_local` |
+| J10 requests (pane/section variants) | absent | no pane or section screen | — |
+| J11 contracts (list/detail) | covered (full-page variants) | `list_contracts`, `get_contract`; `ContractList`, `ContractRecord`; same found/not-found/malformed/denied/transport proof as J10 | `mock_contract_list_then_record_selection`, `http_list_contracts_parse_page`, `http_get_contract_kind_mismatch_is_none`, plus the shared error tests cited for J10 |
+| J11 contracts (pane/section variants) | absent | no pane or section screen | — |
+| J12 matter | absent | kind not in port | — |
+| J13 compliance | absent | kind not in port | — |
+| J14 corporate | absent | kind not in port | — |
+| J15 counsel | absent | kind not in port | — |
+| J16 obligation | absent | kind not in port | — |
+| J17 privacy | absent | kind not in port; list intent row still missing (see §2 Gaps) | — |
+| J18 license | absent | kind not in port | — |
+| J19 template | absent | kind not in port | — |
+| J20 rule | absent | kind not in port | — |
+| J21 ip | absent | kind not in port | — |
+| J22 citations | absent | no citations method or screen | — |
+| J23 knowledge | absent | tool not in port | — |
+| J24 laws | absent | tool not in port | — |
+| J25 thailand | absent | tool not in port | — |
+| J26 reports | absent | tool not in port | — |
+| J27 releases | absent | tool not in port | — |
+| J28 portal shell/entry/launch | absent | no portal screen in crate | — |
+| J29 portal shared documents | absent | no portal snapshot screen in crate | — |
+| J30 portal enrollment | absent | no enrollment screen in crate | — |
+
+Not-found, malformed, denied, and transport states are proven at the port layer for both covered kinds: a missing `records` array, missing `total`/`page` scalars, wrong-kind or malformed rows, a missing detail `item`, and missing detail collections all fail as `Unavailable` rather than rendering as empty data (`http_list_missing_records_is_unavailable_not_empty`, `http_list_missing_scalars_is_unavailable_not_defaulted`); only the server `LEGAL_NOT_FOUND` code (and a cross-kind detail hit) resolves to the not-found screen, while a generic or codeless 404 stays an error. Empty-but-valid pages render the empty state (`empty_pages_have_no_rows`).
+
+### 5.2 Allowed and denied roles
+
+Server side, the composition register and detail reads both require `legal.read` plus holding/company scope match (`platform/composition/src/legal.rs`). `legal.edit` gates write preparation and `legal.manage` gates governance there; neither has any port surface — `LegalPort` is read-only and the recording transport rejects POST — so create/save/approve/sign/upload commands are entirely absent from this slice, not proven denied. Denied evidence at the port layer: HTTP 401 and 403 (including `PERMISSION_REQUIRED`) map to `LegalError::Unauthorized`, which screens render as the sign-in-required block with retry, and transport/5xx failures map to `Unavailable` with retry (`error_lines_and_retry_flags`, `http_unauthorized_maps_to_error`, `http_get_denied_and_transport_stay_errors`, `http_unavailable_on_transport_and_server_errors`). Allowed-role evidence is the successful parse paths in §5.1. Other-holding denial is proven only as far as the server scope check exists in composition code; no live cross-holding request was executed for this submission, so that claim is unproven here.
+
+### 5.3 Data round trips
+
+Proven: recording-transport round trips only. `HttpLegalPort` builds `GET /api/v1/holdings/{slug}/legal/records?kind={kind}&page={page}` and `GET /api/v1/holdings/{slug}/legal/records/{id}` with context and accept headers, and the tests assert the exact URL, headers, and parsed page/detail values against canned `{data}` envelopes matching the server register/detail reply shapes. Still owed and unproven: a live round trip against the running server and PostgreSQL (register → detail for a seeded request and contract, other-holding actor sees none, denied role sees the sign-in block), and any page-2+ fetch (screens never request beyond page 1, so records past the first 30 are unreachable in the UI even though `has_more` is computed).
+
+### 5.4 Known server gaps
+
+- The detail route has no server-side kind filter: `LegalService::detail` takes an id only, so the client scopes after fetch — a kind mismatch resolves to not-found and an id mismatch fails as unavailable (`http_get_contract_kind_mismatch_is_none`, `http_get_missing_collections_is_unavailable_not_zero`). The register route does accept a `kind` query server-side.
+- 10 of 12 kinds, all five tools (J23–J27), citations (J22), mine/deadlines (J08–J09), entry/shell journeys (J01–J06), pane/section variants, writes, and the portal (J28–J30) have no port or screen surface.
+- The dangling TypeScript `[[...path]]` export noted in §1/§2 is unaffected by this slice; the Rust HTTP mount in composition is the path the port uses, but live-host verification of that mount is unproven in this submission.
+
+### 5.5 Test evidence (verbatim)
+
+Command (Foundation container `erpx-foundation-erpx-3595247530-arm64-workspace-1`, `DOCKER_CONTEXT=colima-erpx-foundation`):
+
+```text
+cargo test --locked -p erpx-legal-product-ui
+```
+
+Result:
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 0.15s
+     Running unittests src/lib.rs (target/debug/deps/erpx_legal_product_ui-9e7a8de2e412f6e7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-3267a505c5d9cd24)
+
+running 21 tests
+test empty_pages_have_no_rows ... ok
+test error_lines_and_retry_flags ... ok
+test http_get_contract_kind_mismatch_is_none ... ok
+test http_get_denied_and_transport_stay_errors ... ok
+test http_get_generic_not_found_is_error_not_none ... ok
+test http_get_malformed_item_is_unavailable_not_none ... ok
+test http_get_missing_item_is_unavailable_not_none ... ok
+test http_get_request_parse_detail ... ok
+test http_get_missing_collections_is_unavailable_not_zero ... ok
+test http_list_contracts_parse_page ... ok
+test http_list_missing_records_is_unavailable_not_empty ... ok
+test http_list_malformed_rows_are_unavailable ... ok
+test http_list_missing_scalars_is_unavailable_not_defaulted ... ok
+test http_not_found_detail_is_none ... ok
+test http_list_requests_request_shape ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_validation_errors_stay_local ... ok
+test mock_contract_list_then_record_selection ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test mock_failure_surfaces_error ... ok
+test mock_request_list_then_record_selection ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests erpx_legal_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+Code issues found, not fixed (docs-only task): HTTP 403 maps to the same "session has expired" sign-in copy as 401, so a user denied for lack of `legal.read` is told to sign in again rather than that access is refused; and screens fetch page 1 only, leaving records beyond the first 30 unreachable despite the computed `has_more` flag.
+
+### 5.6 Recommendation
+
+**Go for release review of the pattern slice; no-go for Legal family release or certification.** The request/contract read pattern is proven end to end at the port layer (found, not-found, malformed, denied, transport, and validation states) and is a sound template for the remaining kinds. Blockers before family release: extend the port and screens to the other 10 kinds, citations, the five tools, mine/deadlines, entry/shell, and pane/section variants; decide the portal scope for J28–J30 explicitly; add page-2+ navigation; fix the 403 sign-in copy; and execute the live server/PostgreSQL round trip (allowed and denied roles, other-holding denial) that this submission leaves unproven. No write-path claim is made anywhere in this section.
+
