@@ -16,9 +16,42 @@ pub struct Item {
     pub created_at: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counts {
+    pub loaded: usize,
+    pub open: usize,
+    pub done: usize,
+    pub total_known: Option<usize>,
+}
+
+impl Counts {
+    pub fn complete(&self) -> bool {
+        self.total_known.is_some()
+    }
+}
+
 pub trait InboxPort {
     fn items(&self) -> &[Item];
     fn complete(&mut self, id: u64) -> Result<(), String>;
+
+    fn has_more(&self) -> bool {
+        false
+    }
+
+    fn load_more(&mut self) -> Result<usize, String> {
+        Ok(0)
+    }
+
+    fn counts(&self) -> Counts {
+        let items = self.items();
+        let done = items.iter().filter(|item| item.done).count();
+        Counts {
+            loaded: items.len(),
+            open: items.len() - done,
+            done,
+            total_known: Some(items.len()),
+        }
+    }
 }
 
 pub struct MemoryInbox {
@@ -122,6 +155,18 @@ impl<P: InboxPort> Inbox<P> {
 
     pub fn complete(&mut self, id: u64) -> Result<(), String> {
         self.inner.complete(id)
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.inner.has_more()
+    }
+
+    pub fn load_more(&mut self) -> Result<usize, String> {
+        self.inner.load_more()
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.inner.counts()
     }
 }
 

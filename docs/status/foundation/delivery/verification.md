@@ -206,3 +206,12 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | P04-LOCAL G1 skeleton | Pass: fail-closed `LocalApiConfiguration` (owned per-install data home, exact `erpx_local_*` database shape, loopback-only validated listen that is never bound) + `local-api` CLI arm; 8 config tests pass; binary compiles with `private-field-api`; smoke `local-api --local-config /nonexistent/local.json` refuses typed `PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED` (exit 1). Developer profiles byte-unchanged. G2–G6 remain open. |
 | P03-QUALITY comments | 66 comment lines added by `f037456033` removed across 20 owner files (diff verified comment-only); 18 lines in five `platform/composition` files remain for a composition lane; GitHub Projects write access still blocked externally. |
 | P06/P07/P08 audits | Discovery recorded with lead decisions (same-company pairing only; Local AI loopback-only; funding lands atomically). Tasks in review. |
+
+### Batch H addendum — 2026-12-16 (v2.2 lead session, wave five integration)
+
+| Gate | Result |
+| --- | --- |
+| P04-SHELL G5 pagination | Pass: cursor `load_more` with append/dedupe, stable local ids, honest loaded-vs-total counts; client suite grows to 22 tests. |
+| P04-SHELL G6 URL state | Pass: filter/search initialize from URL query (wasm) with replaceState sync and IME-safe search handling; UI suite 76 tests, clippy clean, wasm32 check passes. |
+| P04-LOGIN C1 CLI | Leased-database run recorded in [p04-login.md](p04-login.md): create succeeds (`users=1, platform_assignments=1`), second create and pre-existing-admin create refuse `FIRST_ADMIN_EXISTS`, missing password and relative config path refuse typed codes. Leased databases dropped after the run. P04-LOGIN marked done. |
+| P03-QUALITY comments | All 84 `f037456033`-added comment lines now removed (66 owner + 18 composition); task blocked only on GitHub Projects write access and the remaining platform-matrix item. |

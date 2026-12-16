@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use erpx_client::{HttpError, HttpInbox, InboxPort, Transport, TransportResponse};
+use erpx_client::{Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse};
 
 struct Call {
     method: &'static str,
@@ -102,7 +102,16 @@ fn refresh_maps_wire_items_and_derives_counts() {
     assert_eq!(items[1].href.as_deref(), Some("/x"));
     assert_eq!(items[1].source_id.as_deref(), Some("inv-1"));
     assert_eq!(items[1].created_at, Some(1710000001));
-    assert_eq!(inbox.counts(), (2, 1, 1));
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 1,
+            done: 1,
+            total_known: None,
+        }
+    );
+    assert!(!inbox.counts().complete());
     assert_eq!(inbox.wire_id(1), Some("n-1"));
     assert_eq!(inbox.wire_id(2), Some("n-2"));
     assert_eq!(inbox.next_cursor(), Some("cur-2"));
@@ -213,7 +222,15 @@ fn complete_posts_read_state_with_idempotency_key_then_marks_done() {
     assert_eq!(inbox.complete(1), Ok(()));
 
     assert!(inbox.items()[0].done);
-    assert_eq!(inbox.counts(), (2, 0, 2));
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 2,
+            open: 0,
+            done: 2,
+            total_known: None,
+        }
+    );
     let calls = inbox.transport().calls.borrow();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1].method, "POST");
@@ -293,4 +310,136 @@ fn complete_unknown_or_done_id_errors_without_transport_call() {
         Err("inbox item 2 is already completed".to_string())
     );
     assert_eq!(inbox.transport().calls.borrow().len(), 1);
+}
+
+#[test]
+fn load_more_appends_pages_with_stable_ids_and_escaped_cursor() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000100,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur 2&x","hasMore":true}}"#;
+    let second = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-3","hasMore":true}}"#;
+    let third = r#"{"data":{"items":[{"id":"n-4","category":"work","message":"Four","readAt":1710000100,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(first), ok(second), ok(third)], vec![]));
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.load_more(), Ok(1));
+
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(inbox.wire_id(3), Some("n-3"));
+    assert_eq!(inbox.items()[2].title, "Three");
+    assert!(inbox.has_more());
+    assert_eq!(inbox.next_cursor(), Some("cur-3"));
+    assert_eq!(inbox.counts().loaded, 3);
+    assert_eq!(inbox.counts().total_known, None);
+    assert_eq!(
+        inbox.transport().calls.borrow()[1].url,
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&cursor=cur%202%26x"
+    );
+
+    assert_eq!(inbox.load_more(), Ok(1));
+
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    assert_eq!(inbox.wire_id(4), Some("n-4"));
+    assert!(!inbox.has_more());
+    assert_eq!(inbox.next_cursor(), None);
+    assert_eq!(
+        inbox.counts(),
+        Counts {
+            loaded: 4,
+            open: 2,
+            done: 2,
+            total_known: Some(4),
+        }
+    );
+    assert!(inbox.counts().complete());
+}
+
+#[test]
+fn load_more_dedupes_seen_and_repeated_wire_ids() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let second = r#"{"data":{"items":[{"id":"n-2","category":"work","message":"Two stale copy","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-3","category":"work","message":"Three copy","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-4","category":"work","message":"Four","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(first), ok(second)], vec![]));
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.load_more(), Ok(2));
+
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    assert_eq!(inbox.items()[1].title, "Two");
+    assert_eq!(inbox.wire_id(2), Some("n-2"));
+    assert_eq!(inbox.wire_id(3), Some("n-3"));
+    assert_eq!(inbox.wire_id(4), Some("n-4"));
+    assert_eq!(inbox.counts().total_known, Some(4));
+}
+
+#[test]
+fn load_more_before_refresh_and_at_end_never_calls_transport() {
+    let only = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(only)], vec![]));
+
+    assert_eq!(inbox.load_more(), Ok(0));
+    assert_eq!(inbox.transport().calls.borrow().len(), 0);
+    assert_eq!(inbox.counts().total_known, None);
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.load_more(), Ok(0));
+    assert_eq!(inbox.transport().calls.borrow().len(), 1);
+    assert_eq!(inbox.counts().total_known, Some(1));
+}
+
+#[test]
+fn load_more_error_keeps_loaded_items_and_cursor() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let mut inbox = inbox(Mock::new(
+        vec![ok(first), Err("connection refused".into()), ok("not json")],
+        vec![],
+    ));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.load_more(),
+        Err(HttpError::Transport("connection refused".into()))
+    );
+    assert_eq!(inbox.items().len(), 1);
+    assert_eq!(inbox.items()[0].title, "One");
+    assert_eq!(inbox.next_cursor(), Some("cur-2"));
+    assert!(inbox.has_more());
+
+    let error = inbox.load_more().unwrap_err();
+    assert!(matches!(error, HttpError::Malformed(_)), "{error:?}");
+    assert_eq!(inbox.items().len(), 1);
+    assert_eq!(inbox.next_cursor(), Some("cur-2"));
+    assert!(inbox.has_more());
+    assert_eq!(inbox.counts().total_known, None);
+}
+
+#[test]
+fn refresh_after_load_more_replaces_loaded_pages_with_the_first_page() {
+    let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+    let second = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(first), ok(second), ok(first)], vec![]));
+    inbox.refresh().unwrap();
+    assert_eq!(inbox.load_more(), Ok(1));
+    assert_eq!(inbox.items().len(), 3);
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.items().iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(inbox.next_cursor(), Some("cur-2"));
+    assert!(inbox.has_more());
+    assert_eq!(inbox.counts().total_known, None);
+    assert_eq!(
+        inbox.transport().calls.borrow()[2].url,
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+    );
 }

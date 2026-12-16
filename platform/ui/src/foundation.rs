@@ -8,7 +8,7 @@ const DRAWER_CLOSE_ID: &str = "fx-drawer-close";
 const DRAWER_CANCEL_ID: &str = "fx-drawer-cancel";
 const DRAWER_DONE_ID: &str = "fx-drawer-complete";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
     All,
     Open,
@@ -85,6 +85,169 @@ fn visible(rows: &[Row], filter: Filter, query: &str) -> Vec<Row> {
         })
         .cloned()
         .collect()
+}
+
+fn filter_name(filter: Filter) -> &'static str {
+    match filter {
+        Filter::All => "all",
+        Filter::Open => "open",
+        Filter::Done => "done",
+    }
+}
+
+fn filter_from(value: &str) -> Filter {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "all" => Filter::All,
+        "done" => Filter::Done,
+        _ => Filter::Open,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UrlQuery {
+    filter: Filter,
+    q: String,
+}
+
+fn decode_part(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                match (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push(high * 16 + low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn encode_part(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn parse_query(search: &str) -> UrlQuery {
+    let mut query = UrlQuery {
+        filter: Filter::Open,
+        q: String::new(),
+    };
+    let mut seen_filter = false;
+    let mut seen_q = false;
+    for pair in search.trim_start_matches('?').split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        match key {
+            "filter" if !seen_filter => {
+                seen_filter = true;
+                query.filter = filter_from(&decode_part(value));
+            }
+            "q" if !seen_q => {
+                seen_q = true;
+                query.q = decode_part(value);
+            }
+            _ => {}
+        }
+    }
+    query
+}
+
+fn build_query(filter: Filter, q: &str) -> String {
+    let mut parts = Vec::new();
+    if filter != Filter::Open {
+        parts.push(format!("filter={}", filter_name(filter)));
+    }
+    if !q.is_empty() {
+        parts.push(format!("q={}", encode_part(q)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
+fn needs_replace(current: &str, filter: Filter, q: &str) -> Option<String> {
+    let next = build_query(filter, q);
+    (next != current).then_some(next)
+}
+
+fn commit_input(query: &str, composing: bool, value: &str) -> String {
+    if composing {
+        query.to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn commit_composed(query: &str, pending: Option<&str>) -> String {
+    match pending {
+        Some(value) => value.to_owned(),
+        None => query.to_owned(),
+    }
+}
+
+fn meta_line(open: usize, done: usize, loaded: usize, partial: bool) -> String {
+    if partial {
+        format!("{open} open · {done} completed · {loaded} loaded, more available")
+    } else {
+        format!("{open} open · {done} completed")
+    }
+}
+
+fn partial_caption(pct: usize, partial: bool) -> String {
+    if partial {
+        format!("{pct}% of loaded")
+    } else {
+        format!("{pct}% complete")
+    }
+}
+
+fn progress_line(done: usize, total: usize, pct: usize, partial: bool) -> String {
+    if partial {
+        format!("{done} of {total} loaded complete ({pct}%).")
+    } else {
+        format!("{done} of {total} tasks complete ({pct}%).")
+    }
 }
 
 fn step(rows: &[Row], selected: Option<u64>, forward: bool) -> Option<u64> {
@@ -305,6 +468,42 @@ fn location_host() -> Option<String> {
     web_sys::window()?.location().hostname().ok()
 }
 
+#[cfg(target_arch = "wasm32")]
+fn url_search() -> String {
+    web_sys::window()
+        .map(|window| window.location().search().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn url_search() -> String {
+    String::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reflect_url(filter: Filter, query: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let location = window.location();
+    let Some(search) = needs_replace(&location.search().unwrap_or_default(), filter, query)
+    else {
+        return;
+    };
+    let url = format!(
+        "{}{}{}",
+        location.pathname().unwrap_or_default(),
+        search,
+        location.hash().unwrap_or_default()
+    );
+    document::eval(&format!("history.replaceState(null, '', {url:?});"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reflect_url(filter: Filter, query: &str) {
+    let _ = needs_replace("", filter, query);
+}
+
 fn live_slug() -> String {
     let env_slug = setting("ERPX_HOLDING_SLUG");
     #[cfg(target_arch = "wasm32")]
@@ -353,13 +552,22 @@ pub fn FoundationScreen() -> Element {
 fn screen<P: erpx_client::InboxPort + 'static>(
     state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
 ) -> Element {
+    let UrlQuery {
+        filter: initial_filter,
+        q: initial_q,
+    } = parse_query(&url_search());
     let mut selected = use_signal(|| None::<u64>);
-    let mut filter = use_signal(|| Filter::Open);
-    let mut query = use_signal(String::new);
+    let mut filter = use_signal(|| initial_filter);
+    let mut query = use_signal(|| initial_q);
+    let mut composing = use_signal(|| false);
+    let mut pending = use_signal(|| None::<String>);
     let mut drawer_open = use_signal(|| false);
     let mut drawer_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
+    use_effect(move || {
+        reflect_url(*filter.read(), &query.read().clone());
+    });
 
     let rows = snapshot(state.read().0.items());
     let load_error = state.read().1.clone();
@@ -373,6 +581,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let done_count = rows.iter().filter(|row| row.done).count();
     let open_count = total - done_count;
     let pct = (done_count * 100).checked_div(total).unwrap_or_default();
+    let loaded = state.read().0.counts().loaded;
+    let partial = state.read().0.has_more();
+    let meta = meta_line(open_count, done_count, loaded, partial);
+    let all_caption = partial_caption(pct, partial);
+    let progress = progress_line(done_count, total, pct, partial);
     let shown = visible(&rows, *filter.read(), &query.read());
     let current = *selected.read();
     let active = shown
@@ -434,7 +647,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     onclick: move |_| filter.set(Filter::All),
                     span { class: "fx-tile-label", "All tasks" }
                     span { class: "fx-tile-value", "{total}" }
-                    span { class: "fx-tile-caption", "{pct}% complete" }
+                    span { class: "fx-tile-caption", "{all_caption}" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-all", style: "width: 100%;" } }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
@@ -455,7 +668,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { class: "fx-h2", "Tasks" }
-                        p { class: "fx-muted fx-inbox-meta", "{open_count} open · {done_count} completed" }
+                        p { class: "fx-muted fx-inbox-meta", "{meta}" }
                     }
                     if let Some(message) = load_error.clone() {
                         p { class: "fx-error", role: "alert", "{message}" }
@@ -468,7 +681,20 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             r#type: "search",
                             placeholder: "Title, team or reference",
                             value: "{query_text}",
-                            oninput: move |evt| query.set(evt.value()),
+                            oninput: move |evt| {
+                                let value = evt.value();
+                                pending.set(Some(value.clone()));
+                                let current = query.read().clone();
+                                query.set(commit_input(&current, *composing.read(), &value));
+                            },
+                            oncompositionstart: move |_| composing.set(true),
+                            oncompositionend: move |_| {
+                                composing.set(false);
+                                let current = query.read().clone();
+                                let saved = pending.read().clone();
+                                pending.set(None);
+                                query.set(commit_composed(&current, saved.as_deref()));
+                            },
                         }
                     }
                     if shown.is_empty() {
@@ -489,6 +715,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     onclick: move |_| {
                                         filter.set(Filter::All);
                                         query.set(String::new());
+                                        pending.set(None);
                                     },
                                     "View all tasks"
                                 }
@@ -571,6 +798,19 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             }
                         }
                     }
+                    if partial {
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            onclick: move |_| {
+                                let mut state = state;
+                                match state.write().0.load_more() {
+                                    Ok(_) => error.set(None),
+                                    Err(message) => error.set(Some(message)),
+                                }
+                            },
+                            "Load more"
+                        }
+                    }
                 }
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
@@ -587,7 +827,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         div { class: "fx-progress", aria_hidden: "true",
                             span { class: "fx-progress-fill", style: format!("width: {}%;", pct) }
                         }
-                        p { class: "fx-muted", "{done_count} of {total} tasks complete ({pct}%)." }
+                        p { class: "fx-muted", "{progress}" }
                         if let Some(message) = error.read().clone() {
                             p { class: "fx-error", role: "alert", "{message}" }
                         }
@@ -1407,5 +1647,147 @@ mod tests {
     #[test]
     fn inbox_base_defaults_to_the_same_origin_on_wasm() {
         assert_eq!(inbox_base(None), "");
+    }
+
+    #[test]
+    fn parse_query_seeds_filter_and_search_from_the_url() {
+        assert_eq!(
+            parse_query("?filter=all&q=invoice"),
+            UrlQuery {
+                filter: Filter::All,
+                q: "invoice".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_query("?q=payroll&filter=done"),
+            UrlQuery {
+                filter: Filter::Done,
+                q: "payroll".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_query("?filter=all&filter=done&q=one&q=two"),
+            UrlQuery {
+                filter: Filter::All,
+                q: "one".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_query_falls_back_to_the_defaults_without_error() {
+        for search in ["", "?", "?filter=bogus", "?other=1", "?filter=", "?q"] {
+            let query = parse_query(search);
+            assert_eq!(query.filter, Filter::Open, "{search:?}");
+        }
+        assert_eq!(parse_query("").q, "");
+        assert_eq!(parse_query("?filter=ALL").filter, Filter::All);
+        assert_eq!(parse_query("?filter=%20Done%20").filter, Filter::Done);
+    }
+
+    #[test]
+    fn parse_query_decodes_plus_percent_and_thai_text() {
+        assert_eq!(parse_query("?q=a+b%20c").q, "a b c");
+        assert_eq!(parse_query("?q=%zz%2").q, "%zz%2");
+        assert_eq!(
+            parse_query("?q=%E0%B8%AA%E0%B8%A7%E0%B8%B1%E0%B8%AA%E0%B8%94%E0%B8%B5").q,
+            "สวัสดี"
+        );
+    }
+
+    #[test]
+    fn build_query_omits_the_defaults_and_encodes_the_search() {
+        assert_eq!(build_query(Filter::Open, ""), "");
+        assert_eq!(build_query(Filter::All, ""), "?filter=all");
+        assert_eq!(build_query(Filter::Done, ""), "?filter=done");
+        assert_eq!(build_query(Filter::Open, "x y"), "?q=x%20y");
+        assert_eq!(build_query(Filter::All, "a&b=c"), "?filter=all&q=a%26b%3Dc");
+        assert_eq!(
+            build_query(Filter::Open, "สวัสดี"),
+            "?q=%E0%B8%AA%E0%B8%A7%E0%B8%B1%E0%B8%AA%E0%B8%94%E0%B8%B5"
+        );
+    }
+
+    #[test]
+    fn built_query_parses_back_to_the_same_filter_and_search() {
+        for (filter, q) in [
+            (Filter::Open, ""),
+            (Filter::All, "invoice"),
+            (Filter::Done, "a b&c"),
+            (Filter::Open, "สวัสดี"),
+        ] {
+            assert_eq!(
+                parse_query(&build_query(filter, q)),
+                UrlQuery {
+                    filter,
+                    q: q.to_owned(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn needs_replace_is_none_when_the_url_already_matches() {
+        assert_eq!(needs_replace("", Filter::Open, ""), None);
+        assert_eq!(needs_replace("?filter=all", Filter::All, ""), None);
+        assert_eq!(needs_replace("?q=x%20y", Filter::Open, "x y"), None);
+        assert_eq!(
+            needs_replace("", Filter::All, ""),
+            Some("?filter=all".to_owned())
+        );
+        assert_eq!(needs_replace("?filter=open", Filter::Open, ""), Some(String::new()));
+    }
+
+    #[test]
+    fn meta_line_labels_loaded_counts_while_more_pages_exist() {
+        assert_eq!(
+            meta_line(3, 1, 4, true),
+            "3 open · 1 completed · 4 loaded, more available"
+        );
+        assert_eq!(meta_line(3, 1, 4, false), "3 open · 1 completed");
+    }
+
+    #[test]
+    fn partial_caption_and_progress_line_do_not_claim_totals() {
+        assert_eq!(partial_caption(25, true), "25% of loaded");
+        assert_eq!(partial_caption(25, false), "25% complete");
+        assert_eq!(progress_line(1, 4, 25, true), "1 of 4 loaded complete (25%).");
+        assert_eq!(
+            progress_line(1, 4, 25, false),
+            "1 of 4 tasks complete (25%)."
+        );
+    }
+
+    #[test]
+    fn commit_input_keeps_the_committed_query_while_composing() {
+        assert_eq!(commit_input("old", true, "สวัสดี"), "old");
+        assert_eq!(commit_input("old", false, "new"), "new");
+        assert_eq!(commit_input("old", false, ""), "");
+    }
+
+    #[test]
+    fn commit_composed_applies_the_pending_text_on_composition_end() {
+        assert_eq!(commit_composed("old", Some("สวัสดี")), "สวัสดี");
+        assert_eq!(commit_composed("old", Some("")), "");
+        assert_eq!(commit_composed("old", None), "old");
+    }
+
+    #[test]
+    fn http_load_more_through_the_port_reaches_the_ui_snapshot() {
+        let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000100,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
+        let second = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
+        let mut inbox = http_inbox(vec![ok(first), ok(second)], vec![]);
+
+        assert!(inbox.has_more());
+        assert_eq!(inbox.counts().total_known, None);
+        assert_eq!(inbox.load_more(), Ok(1));
+
+        let rows = snapshot(inbox.items());
+        assert_eq!(ids(&rows), vec![1, 2, 3]);
+        assert_eq!(rows[2].title, "Three");
+        assert!(!inbox.has_more());
+        assert_eq!(inbox.counts().loaded, 3);
+        assert_eq!(inbox.counts().total_known, Some(3));
+        assert_eq!(inbox.load_more(), Ok(0));
     }
 }

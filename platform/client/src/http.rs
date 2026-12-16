@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{InboxPort, Item};
+use crate::{Counts, InboxPort, Item};
 
 pub struct TransportResponse {
     pub status: u16,
@@ -113,6 +113,7 @@ pub struct HttpInbox<T: Transport> {
     wire_ids: Vec<String>,
     next_cursor: Option<String>,
     has_more: bool,
+    loaded_once: bool,
 }
 
 impl<T: Transport> HttpInbox<T> {
@@ -131,6 +132,7 @@ impl<T: Transport> HttpInbox<T> {
             wire_ids: Vec::new(),
             next_cursor: None,
             has_more: false,
+            loaded_once: false,
         }
     }
 
@@ -153,9 +155,18 @@ impl<T: Transport> HttpInbox<T> {
             .map(|index| self.wire_ids[index].as_str())
     }
 
-    pub fn counts(&self) -> (usize, usize, usize) {
+    pub fn counts(&self) -> Counts {
         let done = self.items.iter().filter(|item| item.done).count();
-        (self.items.len(), self.items.len() - done, done)
+        Counts {
+            loaded: self.items.len(),
+            open: self.items.len() - done,
+            done,
+            total_known: if self.loaded_once && !self.has_more {
+                Some(self.items.len())
+            } else {
+                None
+            },
+        }
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -173,41 +184,83 @@ impl<T: Transport> HttpInbox<T> {
         headers
     }
 
-    pub fn refresh(&mut self) -> Result<(), HttpError> {
+    fn fetch(&self, cursor: Option<&str>) -> Result<WirePage, HttpError> {
         if self.slug.is_empty() {
             return Err(HttpError::Invalid("holding slug is required".into()));
         }
-        let url = self.url("/notifications?limit=100");
+        let suffix = match cursor {
+            Some(cursor) => format!("/notifications?limit=100&cursor={}", escape(cursor)),
+            None => "/notifications?limit=100".to_owned(),
+        };
+        let url = self.url(&suffix);
         let response = self
             .transport
             .get(&url, &self.send_headers(&[]))
             .map_err(HttpError::Transport)?;
         ensure_ok(&response)?;
-        let page = parse_page(&response.body)?;
-        self.items = page
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, wire)| Item {
-                id: index as u64 + 1,
+        parse_page(&response.body)
+    }
+
+    fn append(&mut self, page: WirePage) -> usize {
+        let mut added = 0;
+        for wire in page.items {
+            if self.wire_ids.iter().any(|id| id == &wire.id) {
+                continue;
+            }
+            self.items.push(Item {
+                id: self.items.len() as u64 + 1,
                 title: wire.message.clone(),
                 context: format!("{} · {}", wire.category, wire.source_type),
                 done: wire.read_at.is_some() || wire.archived_at.is_some(),
                 href: wire.href.clone(),
                 source_id: wire.source_id.clone(),
                 created_at: wire.created_at,
-            })
-            .collect();
-        self.wire_ids = page.items.iter().map(|wire| wire.id.clone()).collect();
+            });
+            self.wire_ids.push(wire.id.clone());
+            added += 1;
+        }
         self.next_cursor = page.next_cursor;
         self.has_more = page.has_more;
+        self.loaded_once = true;
+        added
+    }
+
+    pub fn refresh(&mut self) -> Result<(), HttpError> {
+        let page = self.fetch(None)?;
+        self.items = Vec::new();
+        self.wire_ids = Vec::new();
+        self.append(page);
         Ok(())
+    }
+
+    pub fn load_more(&mut self) -> Result<usize, HttpError> {
+        if !self.loaded_once || !self.has_more {
+            return Ok(0);
+        }
+        let cursor = match self.next_cursor.as_deref() {
+            Some(cursor) if !cursor.is_empty() => cursor.to_owned(),
+            _ => return Err(HttpError::Invalid("next cursor is missing".into())),
+        };
+        let page = self.fetch(Some(&cursor))?;
+        Ok(self.append(page))
     }
 }
 
 impl<T: Transport> InboxPort for HttpInbox<T> {
     fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    fn has_more(&self) -> bool {
+        self.has_more
+    }
+
+    fn load_more(&mut self) -> Result<usize, String> {
+        HttpInbox::load_more(self).map_err(|error| error.to_string())
+    }
+
+    fn counts(&self) -> Counts {
+        HttpInbox::counts(self)
     }
 
     fn complete(&mut self, id: u64) -> Result<(), String> {
