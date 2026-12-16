@@ -51,7 +51,7 @@ jobs:
       - name: Install explicit native build prerequisites
         shell: bash
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
           sudo apt-get update
           sudo apt-get install -y sccache libssl-dev build-essential binutils pkg-config python3-venv libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev libexif-dev liblcms2-dev zlib1g-dev
       - name: Build the hash-pinned private libvips development prefix

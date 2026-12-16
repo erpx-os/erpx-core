@@ -119,6 +119,7 @@ describe('explicit native worker compiler lane',()=>{
   const job=readFileSync('.github/workflows/nextjs.yml','utf8').split('  native-worker:')[1].split('  verification:')[0];
   // GitHub permits runner context at step scope, not jobs.<id>.env.
   expect(job.split('    steps:')[0]).not.toContain('runner.');expect(job).toContain('"$RUNNER_TEMP" >> "$GITHUB_ENV"');
+  expect(job).toContain('rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy');
   for(const mode of ['check','clippy','build'])expect(job).toContain(`run: bun scripts/testing/native-worker-toolchain.ts ${mode}`);
   expect(job).not.toContain('services:');expect(job).not.toContain('secrets.');expect(job).not.toContain('release:acceptance');
 
