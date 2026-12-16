@@ -277,7 +277,7 @@
     {
       "id": "P05-APPS-01",
       "title": "Define scope",
-      "status": "review",
+      "status": "done",
       "evidence": "delivery/p05-apps.md"
     },
     {
@@ -303,7 +303,7 @@
     {
       "id": "P05-POS-01",
       "title": "Define scope",
-      "status": "review",
+      "status": "done",
       "evidence": "delivery/p05-pos.md"
     },
     {
@@ -329,7 +329,7 @@
     {
       "id": "P05-PMS-01",
       "title": "Define scope",
-      "status": "review",
+      "status": "done",
       "evidence": "delivery/p05-pms.md"
     },
     {
@@ -355,7 +355,7 @@
     {
       "id": "P05-FINANCE-01",
       "title": "Define scope",
-      "status": "review",
+      "status": "done",
       "evidence": "delivery/p05-finance.md"
     },
     {
@@ -431,7 +431,7 @@
     {
       "id": "P05-SUPPLY-01",
       "title": "Define scope",
-      "status": "review",
+      "status": "done",
       "evidence": "delivery/p05-supply.md"
     },
     {
@@ -507,11 +507,8 @@
     {
       "id": "P05-RECRUIT-01",
       "title": "Define scope",
-      "status": "in_progress",
-      "worker": "w-recruit",
-      "resources": [
-        "docs/status/foundation/delivery/p05-recruit.md"
-      ]
+      "status": "done",
+      "evidence": "delivery/p05-recruit.md"
     },
     {
       "id": "P05-RECRUIT-02",
@@ -536,11 +533,8 @@
     {
       "id": "P05-LEARN-01",
       "title": "Define scope",
-      "status": "in_progress",
-      "worker": "w-learn",
-      "resources": [
-        "docs/status/foundation/delivery/p05-learn.md"
-      ]
+      "status": "done",
+      "evidence": "delivery/p05-learn.md"
     },
     {
       "id": "P05-LEARN-02",
@@ -565,11 +559,8 @@
     {
       "id": "P05-SUPPORT-01",
       "title": "Define scope",
-      "status": "in_progress",
-      "worker": "w-support",
-      "resources": [
-        "docs/status/foundation/delivery/p05-support.md"
-      ]
+      "status": "done",
+      "evidence": "delivery/p05-support.md"
     },
     {
       "id": "P05-SUPPORT-02",
@@ -694,11 +685,8 @@
     {
       "id": "P05-CRM-01",
       "title": "Define scope",
-      "status": "in_progress",
-      "worker": "w-crm",
-      "resources": [
-        "docs/status/foundation/delivery/p05-crm.md"
-      ]
+      "status": "done",
+      "evidence": "delivery/p05-crm.md"
     },
     {
       "id": "P05-CRM-02",
@@ -723,11 +711,8 @@
     {
       "id": "P05-CUSTOMER-01",
       "title": "Define scope",
-      "status": "in_progress",
-      "worker": "w-customer",
-      "resources": [
-        "docs/status/foundation/delivery/p05-customer.md"
-      ]
+      "status": "done",
+      "evidence": "delivery/p05-customer.md"
     },
     {
       "id": "P05-CUSTOMER-02",
@@ -747,6 +732,31 @@
     {
       "id": "P05-CUSTOMER-05",
       "title": "Submit for release review",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-MAP",
+      "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-RUNTIME",
+      "title": "Remove active Next.js and React runtimes after replacements are proven",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-DEPS",
+      "title": "Remove legacy TypeScript business runtime dependencies",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-BUILD",
+      "title": "Remove Next.js build and deployment requirements and stale setup instructions",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-VERIFY",
+      "title": "Verify clean Web and macOS builds and installation at the final gate",
       "status": "planned"
     }
   ]

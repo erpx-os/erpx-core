@@ -166,3 +166,12 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | TypeScript | Pass: root `tsc --noEmit` (billing and people-access adapters de-`any`-ed with typed native-plan results). |
 | Repository gates | Pass: suite catalogue (2,736 suites), structure/layout, documentation check (332 Markdown files; P05 scope-doc links repaired), Foundation self-checks (12 cases, 0 findings). |
 | Push policy | v2.2: reviewed milestones push with `[skip ci]`; comprehensive CI deferred to the final P08 candidate. Queue statuses unchanged this batch except the five P05 scope definitions already in review. |
+
+### Batch D addendum — 2026-12-16 (v2.2 lead session, wave one)
+
+| Gate | Result |
+| --- | --- |
+| P03-CUT shadow matrix | Real gateway behind the edge proxy on `127.0.0.1:3310` (upstream `127.0.0.1:3100`, gateway untouched): console health forwarded byte-for-byte, console root and unknown host generic 404, `POST /api/health` on the console host refused, Holding `/sso/authorize` refused as wrong-audience, Holding `/login?next=…` sanitized to `/sso/start` with `code`/`state`/`token`/`session_token`/`_rsc` stripped, Account `/login` forwarded the upstream page (200). Signed-in cookie matrix, logout, replay and rollback remain open; P03-CUT stays blocked. |
+| P05 scope definitions | All 18 families now have `-01` scope documents reviewed by the lead (intent counts corroborated by script: apps 87, pos 153, recruit 23, learn 25, support 35, crm 6, customer 26) and marked done. The remaining five (recruit, learn, support, crm, customer) were authored by parallel workers with the documentation check clean. |
+| P05-EXIT-NEXT register | Five exit tasks added (`MAP`, `RUNTIME`, `DEPS`, `BUILD`, `VERIFY`), all planned; register total 141. Weighted reporting excludes the exit group from the product denominator per GOAL.md. |
+| Dev environment | Gateway restarted in tmux `erpx-dev` on 3100 with pinned Node 26.11.1; `dev:jobs` refreshed the jobs heartbeat (health 200) and then exited on the pre-existing native Agent read rejection also seen in earlier restart logs. Production 3101 untouched and healthy. |

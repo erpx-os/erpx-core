@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 0/5 | 0 | 3 | 2 | 0 | 0 |
 | P04 | 0/4 | 0 | 0 | 1 | 0 | 3 |
-| P05 | 0/90 | 0 | 0 | 5 | 5 | 80 |
+| P05 | 10/95 | 0 | 0 | 0 | 0 | 85 |
 | P06 | 0/5 | 0 | 0 | 0 | 0 | 5 |
 | P07 | 0/4 | 0 | 0 | 0 | 0 | 4 |
 | P08 | 0/4 | 0 | 0 | 0 | 0 | 4 |
@@ -68,22 +68,22 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## P05
 
-- [ ] P05-APPS-01 · [review](delivery/p05-apps.md) · Define scope
+- [x] P05-APPS-01 · [done](delivery/p05-apps.md) · Define scope
 - [ ] P05-APPS-02 · planned · Standalone use
 - [ ] P05-APPS-03 · planned · Open in ERPX
 - [ ] P05-APPS-04 · planned · Verify correctness
 - [ ] P05-APPS-05 · planned · Submit for release review
-- [ ] P05-POS-01 · [review](delivery/p05-pos.md) · Define scope
+- [x] P05-POS-01 · [done](delivery/p05-pos.md) · Define scope
 - [ ] P05-POS-02 · planned · Standalone use
 - [ ] P05-POS-03 · planned · Open in ERPX
 - [ ] P05-POS-04 · planned · Verify correctness
 - [ ] P05-POS-05 · planned · Submit for release review
-- [ ] P05-PMS-01 · [review](delivery/p05-pms.md) · Define scope
+- [x] P05-PMS-01 · [done](delivery/p05-pms.md) · Define scope
 - [ ] P05-PMS-02 · planned · Standalone use
 - [ ] P05-PMS-03 · planned · Open in ERPX
 - [ ] P05-PMS-04 · planned · Verify correctness
 - [ ] P05-PMS-05 · planned · Submit for release review
-- [ ] P05-FINANCE-01 · [review](delivery/p05-finance.md) · Define scope
+- [x] P05-FINANCE-01 · [done](delivery/p05-finance.md) · Define scope
 - [ ] P05-FINANCE-02 · planned · Standalone use
 - [ ] P05-FINANCE-03 · planned · Open in ERPX
 - [ ] P05-FINANCE-04 · planned · Verify correctness
@@ -98,7 +98,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-SALES-03 · planned · Open in ERPX
 - [ ] P05-SALES-04 · planned · Verify correctness
 - [ ] P05-SALES-05 · planned · Submit for release review
-- [ ] P05-SUPPLY-01 · [review](delivery/p05-supply.md) · Define scope
+- [x] P05-SUPPLY-01 · [done](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · planned · Standalone use
 - [ ] P05-SUPPLY-03 · planned · Open in ERPX
 - [ ] P05-SUPPLY-04 · planned · Verify correctness
@@ -113,17 +113,17 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-PROJECTS-03 · planned · Open in ERPX
 - [ ] P05-PROJECTS-04 · planned · Verify correctness
 - [ ] P05-PROJECTS-05 · planned · Submit for release review
-- [ ] P05-RECRUIT-01 · in_progress · Define scope
+- [x] P05-RECRUIT-01 · [done](delivery/p05-recruit.md) · Define scope
 - [ ] P05-RECRUIT-02 · planned · Standalone use
 - [ ] P05-RECRUIT-03 · planned · Open in ERPX
 - [ ] P05-RECRUIT-04 · planned · Verify correctness
 - [ ] P05-RECRUIT-05 · planned · Submit for release review
-- [ ] P05-LEARN-01 · in_progress · Define scope
+- [x] P05-LEARN-01 · [done](delivery/p05-learn.md) · Define scope
 - [ ] P05-LEARN-02 · planned · Standalone use
 - [ ] P05-LEARN-03 · planned · Open in ERPX
 - [ ] P05-LEARN-04 · planned · Verify correctness
 - [ ] P05-LEARN-05 · planned · Submit for release review
-- [ ] P05-SUPPORT-01 · in_progress · Define scope
+- [x] P05-SUPPORT-01 · [done](delivery/p05-support.md) · Define scope
 - [ ] P05-SUPPORT-02 · planned · Standalone use
 - [ ] P05-SUPPORT-03 · planned · Open in ERPX
 - [ ] P05-SUPPORT-04 · planned · Verify correctness
@@ -148,16 +148,21 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-IT-03 · planned · Open in ERPX
 - [ ] P05-IT-04 · planned · Verify correctness
 - [ ] P05-IT-05 · planned · Submit for release review
-- [ ] P05-CRM-01 · in_progress · Define scope
+- [x] P05-CRM-01 · [done](delivery/p05-crm.md) · Define scope
 - [ ] P05-CRM-02 · planned · Standalone use
 - [ ] P05-CRM-03 · planned · Open in ERPX
 - [ ] P05-CRM-04 · planned · Verify correctness
 - [ ] P05-CRM-05 · planned · Submit for release review
-- [ ] P05-CUSTOMER-01 · in_progress · Define scope
+- [x] P05-CUSTOMER-01 · [done](delivery/p05-customer.md) · Define scope
 - [ ] P05-CUSTOMER-02 · planned · Standalone use
 - [ ] P05-CUSTOMER-03 · planned · Open in ERPX
 - [ ] P05-CUSTOMER-04 · planned · Verify correctness
 - [ ] P05-CUSTOMER-05 · planned · Submit for release review
+- [ ] P05-EXIT-NEXT-MAP · planned · Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement
+- [ ] P05-EXIT-NEXT-RUNTIME · planned · Remove active Next.js and React runtimes after replacements are proven
+- [ ] P05-EXIT-NEXT-DEPS · planned · Remove legacy TypeScript business runtime dependencies
+- [ ] P05-EXIT-NEXT-BUILD · planned · Remove Next.js build and deployment requirements and stale setup instructions
+- [ ] P05-EXIT-NEXT-VERIFY · planned · Verify clean Web and macOS builds and installation at the final gate
 
 ## P06
 
