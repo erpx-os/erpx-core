@@ -68,6 +68,9 @@ pub(crate) mod finance_recognition_command;
 pub(crate) mod finance_recognition_command_http;
 pub(crate) mod finance_billing_correction_command;
 pub(crate) mod finance_billing_correction_command_http;
+pub(crate) mod finance_zero_usage_bill_command;
+pub(crate) mod finance_zero_usage_bill_command_http;
+
 pub(crate) mod finance_plan_command;
 pub(crate) mod finance_plan_command_http;
 

@@ -1089,7 +1089,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -3274,6 +3274,32 @@ mod tests {
         );
         assert_eq!(
             post(&["forecasts", "plan-1", "snapshot"]).unwrap_err(),
+            not_found()
+        );
+    }
+
+    #[test]
+    fn zero_usage_bills_are_native_pinned() {
+        for action in ["approve", "reject"] {
+            let c = post(&["zero-usage-bills", "bill-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::ZeroUsageBillDecide {
+                    id: "bill-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideNoChargeBilling");
+        }
+        assert_eq!(post(&["zero-usage-bills"]).unwrap_err(), not_found());
+        assert_eq!(
+            post(&["zero-usage-bills", "bill-1"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["zero-usage-bills", "bill-1", "bogus"]).unwrap_err(),
             not_found()
         );
     }

@@ -1981,6 +1981,14 @@
     },
     {
       "method": "POST",
+      "path": "finance/zero-usage-bills/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/zero-usage-bills/{id}/reject"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {
