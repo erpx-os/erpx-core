@@ -11,6 +11,7 @@ const DRAWER_RETRY_ID: &str = "fx-drawer-retry";
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired. Sign in again, then try again.";
 const STALE_CHOICE_TEXT: &str = "Your start page changed elsewhere. Showing the latest saved choice — review it, then save again.";
 const SAVED_CHOICE_TEXT: &str = "Start page saved.";
+const TASKS_ID: &str = "fx-tasks";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -124,10 +125,45 @@ fn ordered_sections(
     sections
 }
 
-fn load_preference<P: erpx_client::InboxPort>(inbox: &mut erpx_client::Inbox<P>, tiles_on: bool) {
-    if tiles_on {
+fn load_preference<P: erpx_client::InboxPort>(inbox: &mut erpx_client::Inbox<P>) {
+    if inbox.work_context().is_some_and(|work| work.valid()) {
         let _ = inbox.fetch_preference();
     }
+}
+
+fn landing(
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> Option<String> {
+    let choice = preference.and_then(|saved| saved.section_id())?;
+    ordered_sections(work, preference)
+        .iter()
+        .find(|section| section.id() == choice)
+        .map(|section| section.id().to_owned())
+}
+
+fn toks(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn in_area(row: &Row, area: &str) -> bool {
+    let terms = toks(area);
+    if terms.is_empty() {
+        return true;
+    }
+    let hay = toks(&format!("{} {}", row.title, row.context));
+    terms.iter().any(|term| hay.contains(term))
+}
+
+fn area_rows(rows: &[Row], area: Option<&str>) -> Vec<Row> {
+    rows.iter()
+        .filter(|row| area.is_none_or(|term| in_area(row, term)))
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +208,19 @@ fn area_tiles(work: Option<&erpx_client::WorkContext>) -> Vec<AreaTile> {
         }
     }
     tiles
+}
+
+fn area_term(tile: &AreaTile) -> String {
+    tile.permissions
+        .first()
+        .map(|permission| {
+            permission
+                .split('.')
+                .next()
+                .unwrap_or(permission)
+                .to_owned()
+        })
+        .unwrap_or_else(|| tile.label.to_lowercase())
 }
 
 fn needs_recovery(work: Option<&erpx_client::WorkContext>) -> bool {
@@ -476,6 +525,7 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
         let result = inbox.0.refresh();
         if inbox.0.probe().is_some_and(|probe| probe.allows_writes()) {
             let _ = inbox.0.fetch_work_context();
+            load_preference(&mut inbox.0);
         }
         result
     };
@@ -1312,9 +1362,8 @@ fn live_inbox() -> (
     if http.writes_allowed() {
         let _ = http.fetch_work_context();
     }
-    let tiles_on = parse_query(&url_search()).tiles;
     let mut wrapped = erpx_client::Inbox::new(http);
-    load_preference(&mut wrapped, tiles_on);
+    load_preference(&mut wrapped);
     (wrapped, error, slug)
 }
 
@@ -1341,13 +1390,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut drawer_focus = use_signal(|| 0usize);
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
-    let mut draft = use_signal(|| {
-        state
-            .read()
-            .0
-            .preference()
-            .and_then(|saved| saved.section_id().map(str::to_owned))
-    });
+    let land = landing(
+        state.read().0.work_context(),
+        state.read().0.preference(),
+    );
+    let mut area = use_signal(|| land.clone());
+    let mut draft = use_signal(|| land.clone());
     let choice_message = use_signal(|| None::<String>);
     use_effect(move || {
         reflect_url(*filter.read(), &query.read().clone(), tiles_on);
@@ -1373,11 +1421,32 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let work = state.read().0.work_context().cloned();
     let tiles = area_tiles(work.as_ref());
     let held_preference = state.read().0.preference().cloned();
-    let sections = if tiles_on {
-        ordered_sections(work.as_ref(), held_preference.as_ref())
-    } else {
-        Vec::new()
-    };
+    let sections = ordered_sections(work.as_ref(), held_preference.as_ref());
+    let area_now = area.read().clone();
+    let secs: Vec<(String, String, String)> = sections
+        .iter()
+        .map(|section| {
+            (
+                section.id().to_owned(),
+                section.label().to_owned(),
+                section
+                    .permission()
+                    .unwrap_or("Start page")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    let areas: Vec<(String, String, String, String)> = tiles
+        .iter()
+        .map(|tile| {
+            (
+                area_term(tile),
+                tile.label.clone(),
+                tile.permissions.len().to_string(),
+                tile.caption(),
+            )
+        })
+        .collect();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -1401,7 +1470,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let meta = meta_line(open_count, done_count, loaded, partial);
     let all_caption = partial_caption(pct, partial);
     let progress = progress_line(done_count, total, pct, partial);
-    let shown = visible(&rows, *filter.read(), &query.read());
+    let shown = area_rows(
+        &visible(&rows, *filter.read(), &query.read()),
+        area_now.as_deref(),
+    );
     let current = *selected.read();
     let active = shown
         .iter()
@@ -1479,21 +1551,15 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 button {
                     class: if *filter.read() == Filter::All { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::All { "true" } else { "false" },
-                    onclick: move |_| filter.set(Filter::All),
+                    onclick: move |_| {
+                        filter.set(Filter::All);
+                        area.set(None);
+                    },
                     span { class: "fx-tile-label", "All tasks" }
                     span { class: "fx-tile-value", "{total}" }
                     span { class: "fx-tile-caption", "{all_caption}" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-all", style: "width: 100%;" } }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
-                }
-                button {
-                    class: "fx-tile fx-tile-inert",
-                    disabled: true,
-                    aria_disabled: "true",
-                    span { class: "fx-tile-label", "More areas" }
-                    span { class: "fx-tile-value", "—" }
-                    span { class: "fx-tile-caption", "Not available yet" }
-                    span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-inert", style: "width: 0%;" } }
                 }
             }
             if recovery {
@@ -1502,31 +1568,43 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     p { class: "fx-muted", "Your saved workspace is no longer valid. Choose a workspace to continue." }
                 }
             }
-            if work.as_ref().is_some_and(|work| work.valid()) {
+            if !areas.is_empty() {
                 section { class: "fx-tiles", aria_label: "Work areas",
-                    for tile in tiles.clone() {
-                        div {
-                            key: "{tile.label}",
-                            class: "fx-tile",
-                            style: "cursor: default;",
-                            span { class: "fx-tile-label", "{tile.label}" }
-                            span { class: "fx-tile-value", "{tile.permissions.len()}" }
-                            span { class: "fx-tile-caption", "{tile.caption()}" }
+                    for (term, label, count, caption) in areas.clone() {
+                        button {
+                            key: "{label}",
+                            class: if area_now.as_deref() == Some(term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
+                            aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
+                            aria_label: "Open area: {label}",
+                            onclick: move |_| {
+                                area.set(Some(term.clone()));
+                                focus_id(TASKS_ID);
+                            },
+                            span { class: "fx-tile-label", "{label}" }
+                            span { class: "fx-tile-value", "{count}" }
+                            span { class: "fx-tile-caption", "{caption}" }
                             span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
+                            span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                         }
                     }
                 }
             }
-            if tiles_on {
+            if !secs.is_empty() {
                 section { class: "fx-tiles", aria_label: "Start page sections",
-                    for section in sections.clone() {
-                        div {
-                            key: "{section.id()}",
-                            class: "fx-tile",
-                            style: "cursor: default;",
-                            span { class: "fx-tile-label", "{section.label()}" }
-                            span { class: "fx-tile-caption", "{section.id()}" }
+                    for (term, label, caption) in secs.clone() {
+                        button {
+                            key: "{term}",
+                            class: if area_now.as_deref() == Some(term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
+                            aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
+                            aria_label: "Open area: {label}",
+                            onclick: move |_| {
+                                area.set(Some(term.clone()));
+                                focus_id(TASKS_ID);
+                            },
+                            span { class: "fx-tile-label", "{label}" }
+                            span { class: "fx-tile-caption", "{caption}" }
                             span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
+                            span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                         }
                     }
                 }
@@ -1586,13 +1664,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             main { class: "fx-main",
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
-                        h2 { class: "fx-h2", "Tasks" }
+                        h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
                         p { class: "fx-muted fx-inbox-meta", "{meta}" }
                         if let Some(line) = checked_line.clone() {
                             p { class: "fx-muted fx-last-checked", "{line}" }
                         }
                         if let Some(line) = probe_text.clone() {
                             p { class: "fx-muted fx-last-checked", "{line}" }
+                        }
+                        if let Some(term) = area_now.clone() {
+                            p { class: "fx-muted", "Area: {term}" }
                         }
                     }
                     if expired {
@@ -1653,6 +1734,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         filter.set(Filter::All);
                                         query.set(String::new());
                                         pending.set(None);
+                                        area.set(None);
                                     },
                                     "View all tasks"
                                 }
@@ -2100,6 +2182,49 @@ mod tests {
         assert!(!is_conflict_message(
             "http 401 UNAUTHENTICATED: Sign in to continue."
         ));
+    }
+
+    #[test]
+    fn landing_honours_only_a_permitted_saved_choice() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let denied = erpx_client::Preference::new(Some("admin".to_owned()), 3);
+        let absent = erpx_client::Preference::new(None, 3);
+
+        assert_eq!(landing(Some(&work), Some(&saved)), Some("finance".to_owned()));
+        assert_eq!(landing(Some(&work), Some(&denied)), None);
+        assert_eq!(landing(Some(&work), Some(&absent)), None);
+        assert_eq!(landing(Some(&work), None), None);
+        assert_eq!(landing(None, Some(&saved)), None);
+    }
+
+    #[test]
+    fn tile_action_lands_on_its_section_and_filters_rows_to_the_area() {
+        let rows = sample_rows();
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let land = landing(Some(&work), Some(&saved));
+
+        assert_eq!(ids(&area_rows(&rows, land.as_deref())), vec![3]);
+        assert_eq!(ids(&area_rows(&rows, Some("payroll"))), vec![1]);
+        assert_eq!(ids(&area_rows(&rows, Some("people_payroll"))), vec![1]);
+        assert_eq!(ids(&area_rows(&rows, None)), vec![1, 2, 3, 4, 5]);
+        let tile = AreaTile {
+            label: "Finance".to_owned(),
+            permissions: vec!["finance.read".to_owned()],
+        };
+        assert_eq!(area_term(&tile), "finance");
+        assert_eq!(ids(&area_rows(&rows, Some(&area_term(&tile)))), vec![3]);
+    }
+
+    #[test]
+    fn no_disabled_placeholder_tile_remains_in_the_source() {
+        let source = include_str!("foundation.rs");
+        let more = format!("More {}", "areas");
+        let soon = format!("Not available {}", "yet");
+        assert!(!source.contains(&more));
+        assert!(!source.contains(&soon));
+        assert!(!source.contains(&format!("fx-tile-{}", "inert")));
     }
 
     #[test]
@@ -2610,8 +2735,10 @@ mod tests {
     }
 
     #[test]
-    fn load_preference_without_the_tiles_flag_makes_no_extra_request() {
-        let mock = Mock::new(vec![ok(PAGE)], vec![]);
+    fn load_preference_without_a_valid_work_context_makes_no_request() {
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+        let invalid_body = context_body.replace("\"valid\":true", "\"valid\":false");
+        let mock = Mock::new(vec![ok(PAGE), ok(&invalid_body)], vec![]);
         let calls = mock.calls.clone();
         let mut http = erpx_client::HttpInbox::new(
             "https://acme.example.test",
@@ -2620,20 +2747,23 @@ mod tests {
             mock,
         );
         let _ = http.refresh();
+        let _ = http.fetch_work_context();
         let mut inbox = erpx_client::Inbox::new(http);
         calls.borrow_mut().clear();
 
-        load_preference(&mut inbox, false);
+        load_preference(&mut inbox);
 
         assert!(calls.borrow().is_empty());
         assert_eq!(inbox.preference(), None);
     }
 
     #[test]
-    fn load_preference_with_the_tiles_flag_fetches_the_saved_choice() {
+    fn load_preference_with_a_valid_work_context_fetches_the_saved_choice() {
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
         let mock = Mock::new(
             vec![
                 ok(PAGE),
+                ok(context_body),
                 ok(r#"{"data":{"sectionId":"finance","revision":3}}"#),
             ],
             vec![],
@@ -2646,9 +2776,11 @@ mod tests {
             mock,
         );
         let _ = http.refresh();
+        let _ = http.fetch_work_context();
         let mut inbox = erpx_client::Inbox::new(http);
+        calls.borrow_mut().clear();
 
-        load_preference(&mut inbox, true);
+        load_preference(&mut inbox);
 
         assert_eq!(
             inbox.preference(),
@@ -2657,6 +2789,12 @@ mod tests {
         assert_eq!(
             calls.borrow().iter().filter(|call| call.contains("workspace-preference")).count(),
             1
+        );
+        let work = inbox.work_context().cloned().unwrap();
+        assert_eq!(landing(Some(&work), inbox.preference()), Some("finance".to_owned()));
+        assert_eq!(
+            section_ids(&ordered_sections(Some(&work), inbox.preference()))[0],
+            "finance"
         );
     }
 
