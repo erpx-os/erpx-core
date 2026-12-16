@@ -2,9 +2,9 @@ import "server-only";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {nativeCommercialCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {clockScopedPurchaseExistsSql,nativeRecordExistsSql,transferDetailHeadSql} from './read-tail-sql';
 import contract from "./read-tail-sql.json" with { type: "json" };
 const seg = contract as { readonly transferRecordSources: readonly string[] };
@@ -23,7 +23,7 @@ export async function transferSourceReadScope(database:SqlDatabase,actor:WorkCon
  if(actor.departmentId||!hasPermission(actor,"inventory.read"))return {where:`NOT (${relevant})`,args:[]};
  const parent=`FROM inventory_transit d JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id AND t.source_warehouse_id=d.source_warehouse_id AND t.target_warehouse_id=d.target_warehouse_id AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id AND t.delivery_mode='transit'`;
  const sources=`${seg.transferRecordSources[0]}${transferDetailHeadSql}${seg.transferRecordSources[1]}${parent}${seg.transferRecordSources[2]}${parent}${seg.transferRecordSources[3]}`;
- const visible=await clockScopedPurchaseExistsSql('transfer_source',sources,id,company,'inventory.read',purchasedCapabilityPredicate("transfer_source.company_id","supply.transfers","history","transfer_source_clock.now_ms"));
+ const visible=await clockScopedPurchaseExistsSql('transfer_source',sources,id,company,'inventory.read',await nativeCommercialCapabilityPredicate("transfer_source.company_id","supply.transfers","history","transfer_source_clock.now_ms"));
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]};
 }
 

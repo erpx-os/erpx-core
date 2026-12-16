@@ -80,16 +80,6 @@ pub struct ProjectAttachmentCompleteHttpRequest<'a> {
     pub bytes: &'a [u8],
 }
 
-pub struct ProjectAttachmentCompleteSetHttpRequest<'a> {
-    pub host: &'a str,
-    pub holding_slug: &'a str,
-    pub headers: &'a HeaderMap,
-    pub set_id: &'a str,
-    pub upload_id: &'a str,
-    pub content_type: &'a str,
-    pub bytes: &'a [u8],
-}
-
 pub struct ProjectAttachmentUploadStatusHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -124,18 +114,6 @@ pub trait ProjectAttachmentIntakeHttpBackend: Send + Sync {
         &'a self,
         request: ProjectAttachmentCompleteHttpRequest<'a>,
     ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse>;
-    fn complete_set<'a>(
-        &'a self,
-        _request: ProjectAttachmentCompleteSetHttpRequest<'a>,
-    ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
-        Box::pin(async move {
-            Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "PROJECT_ATTACHMENT_INTAKE_UNAVAILABLE",
-                "Project attachment intake is unavailable.",
-            ))
-        })
-    }
     fn status<'a>(
         &'a self,
         request: ProjectAttachmentUploadStatusHttpRequest<'a>,
@@ -250,10 +228,6 @@ pub fn project_attachment_intake_router(
             post(reserve),
         )
         .route(&format!("{base}/uploads/{{upload_id}}/content"), put(complete))
-        .route(
-            "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/uploads/{upload_id}/content",
-            put(complete_set),
-        )
         .route(&format!("{base}/uploads/{{upload_id}}/status"), get(status))
         .with_state(Arc::new(ProjectAttachmentIntakeHttpState {
             targets: configured,
@@ -463,66 +437,6 @@ async fn reserve(
     .await;
     match result {
         Ok(reply) => bounded(StatusCode::CREATED, reply.value()),
-        Err(error) => error_response(error),
-    }
-}
-
-async fn complete_set(
-    State(state): State<Arc<ProjectAttachmentIntakeHttpState>>,
-    Path((slug, set_id, upload_id)): Path<(String, String, String)>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async move {
-        reject_query(&request)?;
-        let target = target(&state, &headers, &slug)?;
-        if set_id.len() > 180 || upload_id.len() > 180 {
-            return Err(request_invalid());
-        }
-        RecordId::new(set_id.as_str()).map_err(|_| request_invalid())?;
-        RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;
-        let origin = unique_header(&headers, "origin")?.ok_or_else(origin_forbidden)?;
-        if origin != target.origin {
-            return Err(origin_forbidden());
-        }
-        let content_type = unique_header(&headers, "content-type")?
-            .ok_or_else(request_invalid)?
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if content_type.is_empty() || content_type.len() > MAX_MEDIA_TYPE {
-            return Err(request_invalid());
-        }
-        let bytes = to_bytes(request.into_body(), UPLOAD_LIMIT)
-            .await
-            .map_err(|_| BusinessError::invalid(
-                "UPLOAD_SIZE",
-                "The uploaded bytes must exactly match the reserved size.",
-            ))?;
-        if bytes.is_empty() {
-            return Err(BusinessError::invalid(
-                "UPLOAD_SIZE",
-                "The uploaded bytes must exactly match the reserved size.",
-            ));
-        }
-        target
-            .backend
-            .complete_set(ProjectAttachmentCompleteSetHttpRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                set_id: set_id.as_str(),
-                upload_id: upload_id.as_str(),
-                content_type: &content_type,
-                bytes: &bytes,
-            })
-            .await
-    }
-    .await;
-    match result {
-        Ok(reply) => bounded(StatusCode::ACCEPTED, reply.value()),
         Err(error) => error_response(error),
     }
 }

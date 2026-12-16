@@ -20,12 +20,7 @@ pub struct OrganizationAccessHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
-    /// True only for the `technology/organization` alias handler. The
-    /// composition backend applies the retained technology permission
-    /// fence on this route; `people/access` keeps Exact `people.manage`.
-    pub technology_organization: bool,
 }
-
 
 /// Composition-owned Account session, current IAM authority and Company unit.
 pub trait OrganizationAccessHttpBackend: Send + Sync {
@@ -180,12 +175,7 @@ impl OrganizationAccessHttpState {
         Ok((target, host))
     }
 
-    pub async fn read(
-        &self,
-        headers: &HeaderMap,
-        holding_slug: &str,
-        technology_organization: bool,
-    ) -> Response {
+    pub async fn read(&self, headers: &HeaderMap, holding_slug: &str) -> Response {
         let result = async {
             let (target, host) = self.target(headers, holding_slug)?;
             let value = target
@@ -194,10 +184,8 @@ impl OrganizationAccessHttpState {
                     host,
                     holding_slug: &target.holding_slug,
                     headers,
-                    technology_organization,
                 })
                 .await?;
-
             Ok::<_, BusinessError>(json_response(StatusCode::OK, json!({"data": value})))
         }
         .await;
@@ -218,12 +206,7 @@ pub fn organization_access_router(
             "/api/v1/holdings/{holding_slug}/people/access",
             get(read_handler),
         )
-        .route(
-            "/api/v1/holdings/{holding_slug}/technology/organization",
-            get(technology_read_handler),
-        )
         .with_state(Arc::new(OrganizationAccessHttpState::new(targets)?)))
-
 }
 
 async fn read_handler(
@@ -231,13 +214,5 @@ async fn read_handler(
     Path(holding_slug): Path<String>,
     request: Request,
 ) -> Response {
-    state.read(request.headers(), &holding_slug, false).await
-}
-
-async fn technology_read_handler(
-    State(state): State<Arc<OrganizationAccessHttpState>>,
-    Path(holding_slug): Path<String>,
-    request: Request,
-) -> Response {
-    state.read(request.headers(), &holding_slug, true).await
+    state.read(request.headers(), &holding_slug).await
 }

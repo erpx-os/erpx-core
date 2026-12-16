@@ -10,23 +10,15 @@ pub use crate::adapters::postgres_authority_seats::{
 pub use crate::adapters::postgres_hierarchy::PgOrganizationReader;
 pub use crate::adapters::postgres_hierarchy::lock_hierarchy_sources;
 pub use crate::application::hierarchy::{
-    OrganizationReadFuture, OrganizationReadPort, read_company_context, resolve_holding_address, resolve_workspace,
+    OrganizationReadFuture, OrganizationReadPort, read_company_context, resolve_holding_address,
+    resolve_workspace,
 };
 pub use crate::domain::authority_seats::HrAuthoritySeat;
 pub use crate::domain::hierarchy::{
-    CompanyContext, HierarchyLineage, HoldingAddressQuery, NodeKind, NodeStatus, OrganizationNode, WorkspaceRouteQuery,
-    company_context,
+    CompanyContext, HierarchyLineage, HoldingAddressQuery, NodeKind, NodeStatus, OrganizationNode,
+    WorkspaceRouteQuery, company_context,
 };
 
-pub mod workspace_choices {
-    pub use crate::adapters::workspace_choices::{
-        FrontActiveCompanyRow, FrontCompanyBrandRow, PgWorkspaceChoices,
-    };
-    pub use crate::domain::workspace_choices::{
-        AssignmentRow, BrandFact, ChoiceAssignment, HoldingIdentity, NodeRow, filter_assignments,
-        workspace_choice,
-    };
-}
 pub mod journal_flow_department;
 pub mod native_r3_business_readiness;
 
@@ -79,10 +71,31 @@ pub mod people_core_facts {
     pub use crate::adapters::people_core_facts::{leave_defaults, organization_overview};
 }
 
+/// Organization Pg ports for people-payroll HR settings
+/// (`leave_defaults`, `organization`, `directory_options`).
+pub mod hr_settings_ports {
+    pub use crate::adapters::hr_settings_ports::{
+        PgHrSettingsDirectoryOptions, PgHrSettingsLeaveDefaults, PgHrSettingsOrganization,
+        SQL_PEOPLE_DIRECTORY_NODES_PG,
+    };
+}
+
 /// Organization-owned placement port composed into native People commands.
 pub mod people_staff_placement {
     pub use crate::adapters::people_staff_placement::{
         StaffPlacementRequest, apply_staff_placement, into_business,
+    };
+}
+/// Front company facts (`frontCompanyFacts` brand/slug legs).
+pub mod front_company_facts;
+/// Workspace choices (`workspaceChoices` / `workspaceChoicesForAssignment`).
+pub mod workspace_choices {
+    pub use crate::adapters::workspace_choices::{
+        FrontActiveCompanyRow, FrontCompanyBrandRow, PgWorkspaceChoices,
+    };
+    pub use crate::domain::workspace_choices::{
+        AssignmentRow, BrandFact, ChoiceAssignment, HoldingIdentity, NodeRow, filter_assignments,
+        workspace_choice,
     };
 }
 pub mod native_acceptance_read;
@@ -99,4 +112,3 @@ pub mod authority_flow_preview;
 pub mod authority_overview;
 pub mod authority_writes;
 pub mod native_r3_authority;
-pub mod front_company_facts;

@@ -108,8 +108,18 @@ pub fn encode_uri_component(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => encoded.push(byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => encoded.push(byte as char),
             _ => {
                 encoded.push('%');
                 encoded.push_str(&format!("{byte:02X}"));
@@ -148,10 +158,12 @@ mod tests {
 
     #[test]
     fn bodies_reject_unknown_fields() {
-        assert!(serde_json::from_str::<PortalReserveFileBody>(
-            r#"{"filename":"a.txt","mediaType":"text/plain","bytes":4,"extra":1}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<PortalReserveFileBody>(
+                r#"{"filename":"a.txt","mediaType":"text/plain","bytes":4,"extra":1}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

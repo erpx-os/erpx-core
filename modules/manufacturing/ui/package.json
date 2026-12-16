@@ -53,7 +53,9 @@
     "./routes/holdings/[holdingSlug]/@record/production/manufacturing/records/manufacturing_spec/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/production/manufacturing/records/manufacturing_spec/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/production/manufacturing/records/manufacturing_spec/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/production/manufacturing/records/manufacturing_spec/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/production/manufacturing/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/production/manufacturing/[id]/[recordSection]/page.tsx",
-    "./routes/holdings/[holdingSlug]/@record/production/manufacturing/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/production/manufacturing/[id]/page.tsx"
+    "./routes/holdings/[holdingSlug]/@record/production/manufacturing/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/production/manufacturing/[id]/page.tsx",
+    "./routes/api/v1/holdings/[holdingSlug]/production/initial-physical-stock/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/production/initial-physical-stock/[[...path]]/route.ts",
+    "./routes/api/v1/holdings/[holdingSlug]/production/posting-setup/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/production/posting-setup/[...path]/route.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

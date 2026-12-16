@@ -2,5 +2,5 @@
 pub use crate::adapters::organization_setup_http::{
     ApplyTemplateHttpRequest, InstallLevelsHttpRequest, OrganizationSetupHttpBackend,
     OrganizationSetupHttpFuture, OrganizationSetupHttpState, OrganizationSetupHttpTarget,
-    SaveLevelLeaveHttpRequest, SaveTemplateHttpRequest, organization_setup_router,
+    SaveTemplateHttpRequest, organization_setup_router,
 };

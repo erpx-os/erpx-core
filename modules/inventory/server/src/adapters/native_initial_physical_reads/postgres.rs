@@ -16,11 +16,10 @@
 //! is only guaranteed consistent between this native workspace and
 //! this native seed capture on the same connection shape.
 
-use crate::adapters::native_command_sql::{
-    RD_SCHEMA_READY_MANUFACTURING, RD_SCHEMA_READY_POS,
-};
 use crate::adapters::flow_purchase_guard::statement_sql;
-use crate::adapters::native_command_sql::RD_STOCK_HISTORY_EXISTS;
+use crate::adapters::native_command_sql::{
+    RD_SCHEMA_READY_MANUFACTURING, RD_SCHEMA_READY_POS, RD_STOCK_HISTORY_EXISTS,
+};
 use crate::adapters::native_initial_physical_reads::application::{
     FinanceFacts, InitialChoices, InitialPhysicalSourcePort,
 };
@@ -511,6 +510,14 @@ mod tests {
             hash(SQL_ORG_NODES),
             "884e6239956ea25739936acc37fdee49c341f7dfa062478905c548507826a501"
         );
+        assert_eq!(
+            hash(SQL_MFG_GOODS),
+            "04b0c75141da3598a5c33b943f4cc2100a5af1ca9e5d83c7ce9296de73d71669"
+        );
+        assert_eq!(
+            hash(SQL_MFG_STOCK_HISTORY),
+            "f0c4bf5922861bd1152a965183c89f9175125d30af2eab2c3c600ebd02c289cf"
+        );
     }
 
     #[test]
@@ -529,6 +536,12 @@ mod tests {
         assert_eq!(SQL_OPEN_PERIODS.matches('?').count(), 3);
         assert_eq!(SQL_FINANCE_IMAGE.matches('?').count(), 6);
         assert_eq!(SQL_ORG_NODES.matches('?').count(), 1);
+        assert_eq!(SQL_MFG_GOODS.matches('?').count(), 1);
+        // History binds are $1/$2/$3 (3 binds, each in both arms).
+        assert!(!SQL_MFG_STOCK_HISTORY.contains('?'));
+        assert_eq!(SQL_MFG_STOCK_HISTORY.matches("$1").count(), 2);
+        assert_eq!(SQL_MFG_STOCK_HISTORY.matches("$2").count(), 2);
+        assert_eq!(SQL_MFG_STOCK_HISTORY.matches("$3").count(), 2);
         assert_eq!(RD_STOCK_HISTORY_EXISTS, "inventory_rd_stock_history_exists");
     }
 

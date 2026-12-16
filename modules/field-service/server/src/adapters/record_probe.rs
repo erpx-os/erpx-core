@@ -23,7 +23,8 @@ struct FieldRecordProbeSources {
     workspace_record_probe: String,
 }
 
-static FIELD_RECORD_PROBES: std::sync::OnceLock<FieldRecordProbeSources> = std::sync::OnceLock::new();
+static FIELD_RECORD_PROBES: std::sync::OnceLock<FieldRecordProbeSources> =
+    std::sync::OnceLock::new();
 
 fn probes() -> &'static FieldRecordProbeSources {
     FIELD_RECORD_PROBES.get_or_init(|| {
@@ -47,14 +48,23 @@ pub fn field_record_probe(kind: &str) -> &'static str {
 mod record_probe_contract_tests {
     use super::*;
 
-    const IDS: &str = "SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders";
+    const IDS: &str =
+        "SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders";
 
     #[test]
     fn retired_typescript_probes_are_native_owner_fixed_selects() {
         let scope = field_record_probe("sourceReadScopeProbe");
         let record = field_record_probe("workspaceRecordProbe");
-        assert_eq!(scope, format!("SELECT 1 FROM ({IDS}) native_field_record WHERE native_field_record.id=workspace_records.id"));
-        assert_eq!(record, format!("SELECT 1 FROM ({IDS}) native_field_record WHERE id=?"));
+        assert_eq!(
+            scope,
+            format!(
+                "SELECT 1 FROM ({IDS}) native_field_record WHERE native_field_record.id=workspace_records.id"
+            )
+        );
+        assert_eq!(
+            record,
+            format!("SELECT 1 FROM ({IDS}) native_field_record WHERE id=?")
+        );
         for sql in [scope, record] {
             assert!(sql.starts_with("SELECT 1 FROM ("));
             assert!(sql.contains("native_field_record"));
@@ -62,7 +72,11 @@ mod record_probe_contract_tests {
             assert!(!sql.to_ascii_uppercase().contains("FOR UPDATE"));
             assert!(!sql.to_ascii_uppercase().contains("FOR SHARE"));
         }
-        assert_eq!(record.matches('?').count(), 1, "single-record guard binds exactly one id");
+        assert_eq!(
+            record.matches('?').count(),
+            1,
+            "single-record guard binds exactly one id"
+        );
     }
 
     #[test]

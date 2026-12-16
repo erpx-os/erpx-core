@@ -40,9 +40,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
         match bytes[index] {
             b'+' => out.push(b' '),
             b'%' => {
-                let hex = value
-                    .get(index + 1..index + 3)
-                    .ok_or_else(query_invalid)?;
+                let hex = value.get(index + 1..index + 3).ok_or_else(query_invalid)?;
                 let byte = u8::from_str_radix(hex, 16).map_err(|_| query_invalid())?;
                 out.push(byte);
                 index += 2;
@@ -77,7 +75,9 @@ pub fn parse_query(raw: Option<&str>) -> Result<FieldExecutiveQuery, BusinessErr
     let mut seen_metric = false;
     let mut seen_from = false;
     let mut seen_to = false;
-    let raw = raw.filter(|value| !value.is_empty()).ok_or_else(query_invalid)?;
+    let raw = raw
+        .filter(|value| !value.is_empty())
+        .ok_or_else(query_invalid)?;
     let mut seen: Vec<&str> = Vec::new();
     for pair in raw.split('&') {
         let (key, value) = pair.split_once('=').ok_or_else(query_invalid)?;
@@ -192,18 +192,24 @@ mod tests {
         assert_eq!(parsed.breakdown, FieldBreakdown::Status);
         assert_eq!(parsed.query, "a b");
         assert!(parse_query(Some("metric=open-service-orders&fromAt=0")).is_err());
-        assert!(parse_query(Some(
-            "metric=open-service-orders&fromAt=0&toAt=86400000&fromAt=0"
-        ))
-        .is_err());
-        assert!(parse_query(Some(
-            "metric=open-service-orders&fromAt=0&toAt=86400000&sql=select"
-        ))
-        .is_err());
-        assert!(parse_query(Some(
-            "metric=field-visit-completion&fromAt=0&toAt=86400000&evidenceLimit=0"
-        ))
-        .is_err());
+        assert!(
+            parse_query(Some(
+                "metric=open-service-orders&fromAt=0&toAt=86400000&fromAt=0"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_query(Some(
+                "metric=open-service-orders&fromAt=0&toAt=86400000&sql=select"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_query(Some(
+                "metric=field-visit-completion&fromAt=0&toAt=86400000&evidenceLimit=0"
+            ))
+            .is_err()
+        );
         assert!(parse_query(None).is_err());
     }
 

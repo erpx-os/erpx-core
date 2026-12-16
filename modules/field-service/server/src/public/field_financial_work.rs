@@ -38,8 +38,7 @@ pub use crate::adapters::field_financial_work::{
 };
 pub use crate::domain::field_financial_work::{
     FIELD_FINANCIAL_WORK_LIMIT, FIELD_FINANCIAL_WORK_SOURCE, FieldFinancialCategory,
-    FieldFinancialKind, FieldFinancialPurchaseAccess, FieldFinancialQueue,
-    FieldFinancialWorkActor, FieldFinancialWorkItem, FieldFinancialWorkRow,
-    field_financial_denied, field_financial_href, field_financial_work_item,
-    validate_field_financial_actor,
+    FieldFinancialKind, FieldFinancialPurchaseAccess, FieldFinancialQueue, FieldFinancialWorkActor,
+    FieldFinancialWorkItem, FieldFinancialWorkRow, field_financial_denied, field_financial_href,
+    field_financial_work_item, validate_field_financial_actor,
 };

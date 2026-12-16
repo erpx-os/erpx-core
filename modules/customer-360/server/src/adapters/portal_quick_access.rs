@@ -240,7 +240,10 @@ mod tests {
         );
         let save = at(".save(&mut *connection, &input, now)");
         let flush = at("sqlx::query(\"SET CONSTRAINTS ALL IMMEDIATE\")");
-        assert!(timeout < lock && lock < bindings && bindings < tables, "lock order");
+        assert!(
+            timeout < lock && lock < bindings && bindings < tables,
+            "lock order"
+        );
         assert!(tables < asserts[0] && asserts[0] < save, "first re-assert");
         assert!(save < flush && flush < asserts[1], "deferred re-assert");
     }

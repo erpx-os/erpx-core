@@ -1,6 +1,3 @@
-pub mod native_r3_staff;
-pub mod front_catalogue_postgres;
-pub mod self_service_work;
 pub(crate) mod identity_selection_preferences;
 
 pub mod account_switcher_backend;
@@ -14,7 +11,6 @@ pub mod calendar_read;
 pub mod calendar_read_http;
 pub mod daily_plan;
 pub mod daily_plan_ports;
-pub mod native_r3_daily_plan;
 pub mod daily_plan_postgres;
 pub mod home_read_cursor_http;
 pub mod home_read_cursor_postgres;
@@ -51,7 +47,9 @@ pub mod work_summary_http;
 
 pub mod front_authority_backend;
 pub mod front_catchall_http;
+pub mod front_catalogue_postgres;
 pub mod native_lane_29;
+pub mod native_r3_daily_plan;
 pub mod native_r3_front_quick_access_get;
 pub mod native_r3_me_page_layouts;
 pub mod native_r3_page_layouts_read;
@@ -59,7 +57,9 @@ pub mod native_r3_platform_page_layouts;
 pub mod native_r3_portal_quick_access;
 pub mod native_r3_quick_access_get;
 pub mod native_r3_quick_access_save;
-pub mod work_snapshot_read;
+pub mod native_r3_staff;
 pub mod native_r3_work_reports;
 pub mod native_r3_work_summary;
 pub mod native_r3_work_summary_ports;
+pub mod self_service_work;
+pub mod work_snapshot_read;

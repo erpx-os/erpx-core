@@ -1,4 +1,3 @@
-pub(crate) mod workspace_choices;
 pub(crate) mod access;
 pub(crate) mod native_r3_business_readiness;
 pub(crate) mod native_r3_authority;
@@ -12,3 +11,4 @@ pub(crate) mod organization_setup;
 pub(crate) mod organization_work;
 pub(crate) mod position;
 pub(crate) mod position_moves;
+pub(crate) mod workspace_choices;

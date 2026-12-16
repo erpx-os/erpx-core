@@ -113,8 +113,12 @@ mod tests {
         assert!(!admitted(json!({"data": {"available": true}})));
         assert!(!admitted(valid(json!({"available": "yes"}))));
         assert!(!admitted(valid(json!({"evidence": [], "raw": []}))));
-        assert!(!admitted(valid(json!({"raw": [{"value": "1"}], "sources": []}))));
+        assert!(!admitted(valid(
+            json!({"raw": [{"value": "1"}], "sources": []})
+        )));
         assert!(!admitted(valid(json!({"raw": [], "sources": {}}))));
-        assert!(!admitted(json!({"data": {"available": true}, "context": {}, "extra": 1})));
+        assert!(!admitted(
+            json!({"data": {"available": true}, "context": {}, "extra": 1})
+        ));
     }
 }

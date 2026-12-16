@@ -111,12 +111,17 @@ pub async fn read_field_executive_candidates(
     department: Option<&str>,
     query: FieldExecutiveQuery,
 ) -> Result<CurrentFieldExecutiveCandidates, Error> {
-    read_field_evidence_candidates(c,company,branch,department,query,None).await
+    read_field_evidence_candidates(c, company, branch, department, query, None).await
 }
 /// Exact record selection is owned SQL, not a client-side substring filter.
 pub async fn read_field_evidence_candidates(
-    c:&mut PgConnection,company:&CompanyId,branch:Option<&str>,department:Option<&str>,query:FieldExecutiveQuery,record_id:Option<&str>,
-)->Result<CurrentFieldExecutiveCandidates,Error>{
+    c: &mut PgConnection,
+    company: &CompanyId,
+    branch: Option<&str>,
+    department: Option<&str>,
+    query: FieldExecutiveQuery,
+    record_id: Option<&str>,
+) -> Result<CurrentFieldExecutiveCandidates, Error> {
     if record_id.is_some_and(|v| v.is_empty() || v.encode_utf16().count() > 200) {
         return Err(BusinessError::invalid(
             "INVALID_FIELD_REPORT_QUERY",
@@ -128,7 +133,10 @@ pub async fn read_field_evidence_candidates(
     let rows = rows(c, company, branch, department, &query, record_id).await?;
     if query.evidence_limit.is_some() {
         let mut seen = std::collections::BTreeSet::new();
-        if rows.iter().any(|r| !seen.insert(r.id.as_str()) || record_id.is_some_and(|id| r.id != id)) {
+        if rows
+            .iter()
+            .any(|r| !seen.insert(r.id.as_str()) || record_id.is_some_and(|id| r.id != id))
+        {
             return Err(BusinessError::invalid(
                 "FIELD_REPORT_SOURCE_INVALID",
                 "The Field evidence source changed.",
@@ -142,7 +150,7 @@ pub async fn read_field_evidence_candidates(
         branch: branch.map(str::to_owned),
         department: department.map(str::to_owned),
         query,
-        record_id:record_id.map(str::to_owned),
+        record_id: record_id.map(str::to_owned),
         rows,
     })
 }

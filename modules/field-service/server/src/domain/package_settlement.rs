@@ -66,12 +66,7 @@ pub fn visit_settlement_fact(
     facts: VisitSettlementFacts<'_>,
 ) -> Option<ServiceSettlementFact> {
     let base = package == ServiceSettlementPackage::Base;
-    if !base
-        && !facts.asset
-        && !facts.agreement_asset
-        && !facts.reservation
-        && !facts.consumption
-    {
+    if !base && !facts.asset && !facts.agreement_asset && !facts.reservation && !facts.consumption {
         return None;
     }
     // An old, fully discharged spare does not force unrelated live base work

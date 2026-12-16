@@ -73,7 +73,10 @@ impl CurrentFieldBilling {
         }
         let dates:(String,String)=sqlx::query_as("SELECT to_char(to_timestamp($1::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD'),to_char(to_timestamp(($1::double precision+2592000000)/1000) AT TIME ZONE 'UTC','YYYY-MM-DD')").bind(at.get()).fetch_one(&mut *c).await?;
         let (amount, discount, applied) = crate::domain::visit::visit_billing_price(
-            before.rate, before.discount, warranty_end.as_deref(), &dates.0,
+            before.rate,
+            before.discount,
+            warranty_end.as_deref(),
+            &dates.0,
         );
         let version = expected_version
             .checked_add(1)

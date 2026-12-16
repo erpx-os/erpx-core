@@ -212,7 +212,10 @@ fn parse(query: &str) -> Result<CustomerTimelineActivityQuery, BusinessError> {
     }
     let from = from.ok_or_else(invalid)?;
     let to = to.ok_or_else(invalid)?;
-    if search.as_deref().is_some_and(|value| value.len() > MAX_QUERY_LEN) {
+    if search
+        .as_deref()
+        .is_some_and(|value| value.len() > MAX_QUERY_LEN)
+    {
         return Err(invalid());
     }
     let query = CustomerTimelineActivityQuery {

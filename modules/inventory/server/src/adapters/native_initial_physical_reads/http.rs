@@ -20,8 +20,8 @@ use crate::adapters::native_initial_physical_reads::domain::{
     valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
@@ -66,7 +66,10 @@ pub struct InitialSeedHttpRequest<'a> {
 /// `read_initial_physical_*_pg` / `capture_initial_physical_seed_pg`
 /// functions on their own connection.
 pub trait InventoryInitialPhysicalReadHttpBackend: Send + Sync {
-    fn workspace<'a>(&'a self, request: &'a InitialWorkspaceHttpRequest<'a>) -> InitialHttpFuture<'a>;
+    fn workspace<'a>(
+        &'a self,
+        request: &'a InitialWorkspaceHttpRequest<'a>,
+    ) -> InitialHttpFuture<'a>;
     fn flow<'a>(&'a self, request: &'a InitialFlowHttpRequest<'a>) -> InitialHttpFuture<'a>;
     fn seed<'a>(&'a self, request: &'a InitialSeedHttpRequest<'a>) -> InitialHttpFuture<'a>;
 }
@@ -76,7 +79,10 @@ pub trait InventoryInitialPhysicalReadHttpBackend: Send + Sync {
 pub struct UnavailableInitialPhysicalHttpBackend;
 
 impl InventoryInitialPhysicalReadHttpBackend for UnavailableInitialPhysicalHttpBackend {
-    fn workspace<'a>(&'a self, _request: &'a InitialWorkspaceHttpRequest<'a>) -> InitialHttpFuture<'a> {
+    fn workspace<'a>(
+        &'a self,
+        _request: &'a InitialWorkspaceHttpRequest<'a>,
+    ) -> InitialHttpFuture<'a> {
         Box::pin(async { Err(unavailable()) })
     }
     fn flow<'a>(&'a self, _request: &'a InitialFlowHttpRequest<'a>) -> InitialHttpFuture<'a> {
@@ -197,10 +203,16 @@ pub fn router(targets: Vec<InitialPhysicalReadTarget>) -> Result<Router, Busines
         .route(WORKSPACE_PATH, get(workspace).post(seed))
         .route(RECORD_PATH, get(record))
         .route(FLOW_PATH, get(flow))
-        .with_state(Arc::new(ReadState { targets: configured })))
+        .with_state(Arc::new(ReadState {
+            targets: configured,
+        })))
 }
 
-fn target_for(state: &ReadState, headers: &HeaderMap, slug: &str) -> Result<InitialPhysicalReadTarget, BusinessError> {
+fn target_for(
+    state: &ReadState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<InitialPhysicalReadTarget, BusinessError> {
     let host = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -213,17 +225,16 @@ fn target_for(state: &ReadState, headers: &HeaderMap, slug: &str) -> Result<Init
         .ok_or_else(missing)
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<Result<&'a str, BusinessError>> {
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Option<Result<&'a str, BusinessError>> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
         return Some(Err(invalid_request()));
     }
-    Some(
-        first
-            .to_str()
-            .map_err(|_| invalid_request()),
-    )
+    Some(first.to_str().map_err(|_| invalid_request()))
 }
 
 fn percent_decode(text: &str) -> Result<String, BusinessError> {
@@ -323,7 +334,10 @@ async fn record(
             return Err(selection_context_invalid());
         }
         let target = target_for(&state, &headers, &slug)?;
-        let selection = InitialSelection { count_id: Some(id.clone()), ..InitialSelection::default() };
+        let selection = InitialSelection {
+            count_id: Some(id.clone()),
+            ..InitialSelection::default()
+        };
         let view = target
             .backend
             .workspace(&InitialWorkspaceHttpRequest {
@@ -445,7 +459,10 @@ mod tests {
     }
 
     impl InventoryInitialPhysicalReadHttpBackend for FakeBackend {
-        fn workspace<'a>(&'a self, request: &'a InitialWorkspaceHttpRequest<'a>) -> InitialHttpFuture<'a> {
+        fn workspace<'a>(
+            &'a self,
+            request: &'a InitialWorkspaceHttpRequest<'a>,
+        ) -> InitialHttpFuture<'a> {
             let selection = request.selection;
             self.seen.lock().unwrap().push(format!(
                 "workspace:{}:{}:{}:{}:{}",
@@ -464,9 +481,14 @@ mod tests {
         }
 
         fn flow<'a>(&'a self, request: &'a InitialFlowHttpRequest<'a>) -> InitialHttpFuture<'a> {
-            self.seen.lock().unwrap().push(format!("flow:{}", request.id));
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("flow:{}", request.id));
             Box::pin(async move {
-                Ok(serde_json::json!({"kind": "stock_count", "recordId": request.id, "canAct": true, "version": 0}))
+                Ok(
+                    serde_json::json!({"kind": "stock_count", "recordId": request.id, "canAct": true, "version": 0}),
+                )
             })
         }
 
@@ -497,7 +519,9 @@ mod tests {
     }
 
     async fn start(router: Router) -> SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
         let addr = listener.local_addr().expect("address");
         tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -511,7 +535,14 @@ mod tests {
         head: String,
     }
 
-    async fn call(addr: SocketAddr, method: &str, path: &str, host: &str, extra: &str, body: Option<&str>) -> Reply {
+    async fn call(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        host: &str,
+        extra: &str,
+        body: Option<&str>,
+    ) -> Reply {
         let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
         if !extra.is_empty() {
             raw.push_str(extra);
@@ -520,7 +551,10 @@ mod tests {
             }
         }
         if let Some(body) = body {
-            raw.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
+            raw.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            ));
         }
         raw.push_str("\r\n");
         if let Some(body) = body {
@@ -574,7 +608,15 @@ mod tests {
         let addr = start(router(vec![target]).expect("router")).await;
         let base = "/api/v1/holdings/acme/stock-counts/initial-physical";
 
-        let selection = call(addr, "GET", &format!("{base}?warehouseId=warehouse-1&productId=product-1&countDate=2026-09-06"), HOST, "", None).await;
+        let selection = call(
+            addr,
+            "GET",
+            &format!("{base}?warehouseId=warehouse-1&productId=product-1&countDate=2026-09-06"),
+            HOST,
+            "",
+            None,
+        )
+        .await;
         assert_eq!(selection.status, 200, "{}", selection.head);
         assert_eq!(selection.json["data"]["available"], true);
         assert!(selection.head.contains("cache-control: private, no-store"));
@@ -606,11 +648,26 @@ mod tests {
         let base = "/api/v1/holdings/acme/stock-counts/initial-physical";
 
         for (path, message) in [
-            (format!("{base}?companyId=foreign"), "Use the selected initial physical count context."),
-            (format!("{base}?warehouseId=a&warehouseId=b"), "Use the selected initial physical count context."),
-            (format!("{base}?countDate=invalid"), "Use the selected initial physical count context."),
-            (format!("{base}/count-1?productId=another"), "Use the selected initial physical count context."),
-            (format!("{base}/count-1/flow?warehouseId=another"), "The record Flow does not accept a selection query."),
+            (
+                format!("{base}?companyId=foreign"),
+                "Use the selected initial physical count context.",
+            ),
+            (
+                format!("{base}?warehouseId=a&warehouseId=b"),
+                "Use the selected initial physical count context.",
+            ),
+            (
+                format!("{base}?countDate=invalid"),
+                "Use the selected initial physical count context.",
+            ),
+            (
+                format!("{base}/count-1?productId=another"),
+                "Use the selected initial physical count context.",
+            ),
+            (
+                format!("{base}/count-1/flow?warehouseId=another"),
+                "The record Flow does not accept a selection query.",
+            ),
         ] {
             let reply = call(addr, "GET", &path, HOST, "", None).await;
             assert_eq!(reply.status, 422, "{path}: {}", reply.head);
@@ -619,7 +676,15 @@ mod tests {
         }
         assert!(seen.lock().unwrap().is_empty());
 
-        let unsupported = call(addr, "GET", &format!("{base}/count-1/approve"), HOST, "", None).await;
+        let unsupported = call(
+            addr,
+            "GET",
+            &format!("{base}/count-1/approve"),
+            HOST,
+            "",
+            None,
+        )
+        .await;
         assert_eq!(unsupported.status, 404);
         let foreign = call(addr, "GET", base, "northstar.example.test", "", None).await;
         assert_eq!(foreign.status, 404);
@@ -642,9 +707,18 @@ mod tests {
         .await;
         assert_eq!(reply.status, 201, "{}", reply.head);
         assert_eq!(reply.json["data"]["seed"]["kind"], "initial");
-        assert_eq!(reply.json["data"]["seed"]["proof"]["countId"], "count-actual-key");
-        assert_eq!(reply.json["data"]["input"]["lines"][0]["productId"], "product-1");
-        assert_eq!(seen.lock().unwrap().as_slice(), ["seed:actual-key:warehouse-1:product-1"].as_slice());
+        assert_eq!(
+            reply.json["data"]["seed"]["proof"]["countId"],
+            "count-actual-key"
+        );
+        assert_eq!(
+            reply.json["data"]["input"]["lines"][0]["productId"],
+            "product-1"
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["seed:actual-key:warehouse-1:product-1"].as_slice()
+        );
     }
 
     #[tokio::test]
@@ -653,7 +727,15 @@ mod tests {
         let addr = start(router(vec![target]).expect("router")).await;
         let base = "/api/v1/holdings/acme/stock-counts/initial-physical";
 
-        let foreign_origin = call(addr, "POST", base, HOST, "Origin: https://foreign.example\r\nIdempotency-Key: k\r\n", Some(&seed_body())).await;
+        let foreign_origin = call(
+            addr,
+            "POST",
+            base,
+            HOST,
+            "Origin: https://foreign.example\r\nIdempotency-Key: k\r\n",
+            Some(&seed_body()),
+        )
+        .await;
         assert_eq!(foreign_origin.status, 403);
         assert_eq!(foreign_origin.json["error"]["code"], "ORIGIN_FORBIDDEN");
 
@@ -661,18 +743,42 @@ mod tests {
         assert_eq!(missing_key.status, 422);
         assert_eq!(missing_key.json["error"]["code"], "COMMAND_KEY_REQUIRED");
 
-        let malformed = call(addr, "POST", base, HOST, "Idempotency-Key: k\r\n", Some("truncated")).await;
+        let malformed = call(
+            addr,
+            "POST",
+            base,
+            HOST,
+            "Idempotency-Key: k\r\n",
+            Some("truncated"),
+        )
+        .await;
         assert_eq!(malformed.status, 422);
         assert_eq!(malformed.json["error"]["code"], "INVALID_JSON");
 
         let bad_schema = seed_body().replace("\"expectedVersion\":0", "\"expectedVersion\":1");
-        let rejected = call(addr, "POST", base, HOST, "Idempotency-Key: k\r\n", Some(&bad_schema)).await;
+        let rejected = call(
+            addr,
+            "POST",
+            base,
+            HOST,
+            "Idempotency-Key: k\r\n",
+            Some(&bad_schema),
+        )
+        .await;
         assert_eq!(rejected.status, 422);
         assert_eq!(rejected.json["error"]["code"], "VALIDATION_FAILED");
 
         assert!(seen.lock().unwrap().is_empty());
 
-        let post_record = call(addr, "POST", &format!("{base}/count-1"), HOST, "Idempotency-Key: k\r\n", Some(&seed_body())).await;
+        let post_record = call(
+            addr,
+            "POST",
+            &format!("{base}/count-1"),
+            HOST,
+            "Idempotency-Key: k\r\n",
+            Some(&seed_body()),
+        )
+        .await;
         assert_eq!(post_record.status, 405);
     }
 
@@ -684,8 +790,19 @@ mod tests {
             backend: Arc::new(UnavailableInitialPhysicalHttpBackend),
         };
         let addr = start(router(vec![target]).expect("router")).await;
-        let reply = call(addr, "GET", "/api/v1/holdings/acme/stock-counts/initial-physical", HOST, "", None).await;
+        let reply = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/stock-counts/initial-physical",
+            HOST,
+            "",
+            None,
+        )
+        .await;
         assert_eq!(reply.status, 503);
-        assert_eq!(reply.json["error"]["code"], "INVENTORY_INITIAL_PHYSICAL_READ_UNAVAILABLE");
+        assert_eq!(
+            reply.json["error"]["code"],
+            "INVENTORY_INITIAL_PHYSICAL_READ_UNAVAILABLE"
+        );
     }
 }

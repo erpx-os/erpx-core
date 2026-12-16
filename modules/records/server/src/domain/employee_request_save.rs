@@ -69,6 +69,49 @@ pub struct SaveEmployeeRequestInput {
     #[serde(default = "one")]
     pub expected_version: i64,
 }
+
+/// Decision actions the act path routes to the decide arm.
+pub const DECISION_ACTIONS: &[&str] = &["approve", "return", "reject"];
+
+/// One employee-request action (`POST .../requests/{id}/actions` body).
+/// Field-for-field the composition act input; composition executes it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActEmployeeRequestInput {
+    pub action: String,
+    #[serde(default)]
+    pub expected_version: i64,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub asset_reference: String,
+    #[serde(default)]
+    pub assignee_user_id: Option<String>,
+    #[serde(default)]
+    pub team_id: Option<String>,
+    #[serde(default)]
+    pub purchase_order_id: Option<String>,
+    #[serde(default, rename = "override")]
+    pub override_decision: bool,
+    #[serde(default)]
+    pub approver_user_id: Option<String>,
+    #[serde(default)]
+    pub attachment_set_ids: Vec<String>,
+}
+
+impl ActEmployeeRequestInput {
+    /// Department-override decision arm: approve/reject with override set.
+    pub fn with_override(action: &str, expected_version: i64, note: &str) -> Self {
+        Self {
+            action: action.to_owned(),
+            expected_version,
+            note: note.to_owned(),
+            override_decision: true,
+            ..Self::default()
+        }
+    }
+}
+
 fn default_category() -> String {
     "it".into()
 }
@@ -392,5 +435,19 @@ mod tests {
         let mut item = input("service");
         item.expected_version = 0;
         assert!(validate(item).is_err());
+    }
+
+    #[test]
+    fn override_act_shape_matches_the_wire() {
+        let act = ActEmployeeRequestInput::with_override("approve", 3, "Covering");
+        assert_eq!(act.action, "approve");
+        assert!(act.override_decision);
+        let wire = serde_json::to_value(&act).unwrap();
+        assert_eq!(wire["override"], true);
+        assert_eq!(wire["expectedVersion"], 3);
+        let parsed: ActEmployeeRequestInput =
+            serde_json::from_value(serde_json::json!({"action":"reject","override":true})).unwrap();
+        assert!(parsed.override_decision);
+        assert_eq!(DECISION_ACTIONS, &["approve", "return", "reject"]);
     }
 }

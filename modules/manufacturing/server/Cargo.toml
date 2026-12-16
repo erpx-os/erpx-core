@@ -79,6 +79,10 @@ name = "manufacturing_order_events_http"
 path = "../../../tests/unit/manufacturing/rust-order-events-http.test.rs"
 
 [[test]]
+name = "manufacturing_production_subtrees_http"
+path = "../../../tests/unit/manufacturing/rust-production-subtrees-http.test.rs"
+
+[[test]]
 name = "manufacturing_posting_setup_http"
 path = "tests/rust-posting-setup-http.test.rs"
 

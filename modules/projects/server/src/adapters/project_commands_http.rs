@@ -488,7 +488,9 @@ fn digits(bytes: &[u8], start: usize, count: usize) -> Option<i64> {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value.checked_mul(10)?.checked_add(i64::from(*byte - b'0'))?;
+        value = value
+            .checked_mul(10)?
+            .checked_add(i64::from(*byte - b'0'))?;
     }
     Some(value)
 }
@@ -586,11 +588,17 @@ mod tests {
             status(FailureKind::InvalidInput),
             StatusCode::UNPROCESSABLE_ENTITY
         );
-        assert_eq!(status(FailureKind::Unauthenticated), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            status(FailureKind::Unauthenticated),
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(status(FailureKind::Forbidden), StatusCode::FORBIDDEN);
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
         assert_eq!(status(FailureKind::Conflict), StatusCode::CONFLICT);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]
@@ -611,10 +619,7 @@ mod tests {
             parse_timestamp("2026-11-04T12:30:00.123+07:00"),
             Some(1793770200123)
         );
-        assert_eq!(
-            parse_timestamp("2026-11-04T00:00:00Z"),
-            Some(1793750400000)
-        );
+        assert_eq!(parse_timestamp("2026-11-04T00:00:00Z"), Some(1793750400000));
         assert_eq!(parse_timestamp("2026-11-04T00:00:00"), None);
         assert_eq!(parse_timestamp("2026-02-30T00:00:00Z"), None);
     }

@@ -405,15 +405,18 @@ impl WorkReportsHttpState {
             if !candidate_passes(&parsed, candidate) {
                 continue;
             }
-            let kind = candidate.get("kind").and_then(Value::as_str).unwrap_or_default();
-            let id = candidate.get("id").and_then(Value::as_str).unwrap_or_default();
+            let kind = candidate
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let id = candidate
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             match backend.access(request(), &context, kind, id).await {
                 Ok(()) => {}
                 Err(error)
-                    if matches!(
-                        error.kind,
-                        FailureKind::Forbidden | FailureKind::NotFound
-                    ) =>
+                    if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound) =>
                 {
                     continue;
                 }
@@ -451,7 +454,9 @@ impl WorkReportsHttpState {
         let counts = backend.counts(request(), &context, &projection).await?;
         let money = backend.money(request(), &context, &projection).await?;
         let estimates = backend.estimates(request(), &context, &projection).await?;
-        let stage_counts = backend.stage_counts(request(), &context, &projection).await?;
+        let stage_counts = backend
+            .stage_counts(request(), &context, &projection)
+            .await?;
         let page = backend.page(request(), &context, &projection).await?;
         let all_rows = if export_all {
             backend.all_rows(request(), &context, &projection).await?
@@ -459,11 +464,8 @@ impl WorkReportsHttpState {
             Vec::new()
         };
         if export_all {
-            let mut response = (
-                StatusCode::OK,
-                Body::from(work_report_csv(&all_rows)),
-            )
-                .into_response();
+            let mut response =
+                (StatusCode::OK, Body::from(work_report_csv(&all_rows))).into_response();
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("text/csv; charset=utf-8"),
@@ -513,7 +515,10 @@ impl WorkReportsHttpState {
             "savedRoutes": page_routes(&page_ids, &saved_routes),
             "options": report_options(&rows),
         });
-        Ok(json_response(StatusCode::OK, canonical_envelope(page_value)))
+        Ok(json_response(
+            StatusCode::OK,
+            canonical_envelope(page_value),
+        ))
     }
 }
 
@@ -611,7 +616,9 @@ mod tests {
             _: &'a WorkReportsActorContext,
         ) -> WorkReportsHttpFuture<'a, Vec<Value>> {
             Box::pin(async move {
-                Ok(vec![json!({"user_id": "u1", "legal_name": "Requester One"})])
+                Ok(vec![
+                    json!({"user_id": "u1", "legal_name": "Requester One"}),
+                ])
             })
         }
         fn nodes<'a>(
@@ -684,9 +691,9 @@ mod tests {
             _: &'a WorkReportsActorContext,
             _: &'a WorkReportsProjection,
         ) -> WorkReportsHttpFuture<'a, Vec<Value>> {
-            Box::pin(async move {
-                Ok(vec![json!({"stage": "Review", "count": 1, "oldest": null})])
-            })
+            Box::pin(
+                async move { Ok(vec![json!({"stage": "Review", "count": 1, "oldest": null})]) },
+            )
         }
         fn page<'a>(
             &'a self,
@@ -775,7 +782,11 @@ mod tests {
         let bytes = block_on(body_bytes(response));
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.starts_with('\u{feff}'));
-        assert!(text.contains("\"\"Type\"\",\"\"ID\"\"") || text.contains("Type,ID") || text.contains("\"Type\""));
+        assert!(
+            text.contains("\"\"Type\"\",\"\"ID\"\"")
+                || text.contains("Type,ID")
+                || text.contains("\"Type\"")
+        );
         assert!(text.contains("Taxi"));
     }
 

@@ -81,7 +81,6 @@ path = "../../../tests/unit/organization/rust-organization-access.test.rs"
 name = "organization_access_http"
 path = "../../../tests/unit/organization/rust-organization-access-http.test.rs"
 
-
 [[test]]
 name = "organization_access_postgres"
 path = "../../../tests/integration/organization/rust-organization-access-postgres.test.rs"

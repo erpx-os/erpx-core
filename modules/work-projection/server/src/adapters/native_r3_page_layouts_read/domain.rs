@@ -51,10 +51,15 @@ pub fn validate(query: &ReadQuery) -> Result<(), BusinessError> {
         || query.page_key.len() > 128
         || query.base.is_empty()
         || query.base.len() > 200
-        || query.allowed_widget_ids.is_empty()
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
     {
         return Err(invalid());
+    }
+    if query.allowed_widget_ids.is_empty() {
+        return Err(forbidden(
+            "PAGE_LAYOUT_FORBIDDEN",
+            "This page is unavailable for your current role.",
+        ));
     }
     Ok(())
 }
@@ -426,7 +431,13 @@ mod tests {
         assert_eq!(validate(&bad).unwrap_err().code, "PAGE_LAYOUT_READ_INVALID");
         let mut bad = query();
         bad.allowed_widget_ids.clear();
-        assert!(validate(&bad).is_err());
+        let error = validate(&bad).unwrap_err();
+        assert_eq!(error.code, "PAGE_LAYOUT_FORBIDDEN");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(
+            error.message,
+            "This page is unavailable for your current role."
+        );
         let mut bad = query();
         bad.user = "../bad".into();
         assert!(validate(&bad).is_err());

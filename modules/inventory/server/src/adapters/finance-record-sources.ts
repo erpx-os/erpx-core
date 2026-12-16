@@ -3,7 +3,7 @@ import {posInitialPhysicalStockCountSourceRows,posInitialPhysicalStockMarkedRows
 import {supplyInventoryTerminalReceipts} from '@erpx/inventory-server/adapters/supply-terminal-receipts';
 import {manufacturingInitialPhysicalStockCountSourceRows,manufacturingInitialPhysicalStockMarkedRows} from '@erpx/inventory-server/adapters/manufacturing-initial-physical-stock-count-source-sql';
 import {initialPhysicalStockCountSourceRows,initialPhysicalStockMarkedRows} from '@erpx/inventory-server/adapters/initial-physical-stock-count-source-sql';
-import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {nativeCommercialCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import "server-only";
 import {landedCostPurchaseSourceRowsSql,landedCostSourceReadLocks} from "@erpx/inventory-server/adapters/landed-cost-purchases";
 import {INVENTORY_LOCK_FINANCE_TRANSFER_SOURCES,nativeInventoryLockContract} from './native-inventory-lock';
@@ -32,7 +32,7 @@ const salesInitialPhysicalCountJournal=initialPhysicalCountJournalSql(initialPhy
 let landedCostJournalCache: Promise<string> | undefined;
 function landedCostJournalSql(): Promise<string> {
  if (!landedCostJournalCache) {
-  landedCostJournalCache = landedCostPurchaseSourceRowsSql().then(rows => `${heads.landedCostJournal[0]}${clockCteSql('landed_finance_clock')}${heads.landedCostJournal[1]}${rows}${heads.landedCostJournal[2]}${purchasedCapabilityPredicate('source.company_id','supply.advanced-inventory','history','landed_finance_clock.now_ms')}${heads.landedCostJournal[3]}${journalLineSumSql('debit_minor')}${heads.landedCostJournal[4]}${journalLineSumSql('credit_minor')}${heads.landedCostJournal[5]}`);
+  landedCostJournalCache = landedCostPurchaseSourceRowsSql().then(async rows => `${heads.landedCostJournal[0]}${clockCteSql('landed_finance_clock')}${heads.landedCostJournal[1]}${rows}${heads.landedCostJournal[2]}${await nativeCommercialCapabilityPredicate('source.company_id','supply.advanced-inventory','history','landed_finance_clock.now_ms')}${heads.landedCostJournal[3]}${journalLineSumSql('debit_minor')}${heads.landedCostJournal[4]}${journalLineSumSql('credit_minor')}${heads.landedCostJournal[5]}`);
   landedCostJournalCache.catch(() => { landedCostJournalCache = undefined; });
  }
  return landedCostJournalCache;

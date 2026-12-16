@@ -6,7 +6,9 @@
 //! roster read on the detail route and the project attachment target policy
 //! consumed by the Files port. The `[[...path]]` catch-all router
 //! (`project_catchall_http`) dispatches the retained staff projects
-//! subpaths to composition-supplied reads and typed command slices.
+//! subpaths to composition-supplied reads and typed command slices;
+//! `project_catchall_backend` delegates those kinds to the typed sibling
+//! backends of this crate plus a composition-supplied tasks port.
 //! Operations-owned staff task commands remain in
 //! their owning retained paths until their native slices are implemented.
 mod adapters;

@@ -24,6 +24,8 @@ pub mod source_record;
 
 pub mod record_probe;
 
+pub mod service_count_probe;
+
 pub mod final_root_projection;
 
 pub mod final_root_consumer;

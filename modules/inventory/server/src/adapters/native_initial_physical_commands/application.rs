@@ -47,7 +47,7 @@ use crate::adapters::marked_count_authority::{
     MarkedCountAuthorityPort, MarkedCountKind, package_required, permission_required,
     scope_required,
 };
-use crate::adapters::native_command_sql::RD_COUNT_SCOPED;
+use crate::adapters::native_command_sql::{RD_COUNT_SCOPED, RD_INITIAL_COUNT_SOURCE_PROOF};
 use crate::adapters::native_initial_physical_commands::domain::{
     CountActionInput, FlowAssignInput, finance_image_changed, posting_source_changed,
     scoped_count_unavailable, seed_proof_invalid, seed_receipt_unavailable,
@@ -55,7 +55,7 @@ use crate::adapters::native_initial_physical_commands::domain::{
 };
 use crate::adapters::native_initial_physical_reads::application::InitialPhysicalSourcePort;
 use crate::adapters::native_initial_physical_reads::domain::{
-    InitialPhysicalActor, source_unavailable,
+    CAPABILITIES, InitialPhysicalActor, source_unavailable,
 };
 use crate::domain::service_initial_physical_count::CountAction;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -282,12 +282,7 @@ fn seed_text<'a>(proof: &'a Value, key: &str) -> Result<&'a str, BusinessError> 
 /// native create/seed command consumes. Identity bindings only
 /// (proof kind, `count-{key}`, command id); full proof-field
 /// validation stays with the create command's seed plan.
-/// `kind` selects the expected pair; `Initial` is the retained Sales pair.
-pub fn chain_seed_capture(
-    kind: MarkedCountKind,
-    captured: &Value,
-    key: &str,
-) -> Result<Value, BusinessError> {
+pub fn chain_seed_capture(captured: &Value, key: &str) -> Result<Value, BusinessError> {
     let object = captured.as_object().ok_or_else(seed_proof_invalid)?;
     let input = object
         .get("input")
@@ -297,14 +292,14 @@ pub fn chain_seed_capture(
         .get("seed")
         .and_then(Value::as_object)
         .ok_or_else(seed_proof_invalid)?;
-    if seed.get("kind").and_then(Value::as_str) != Some(kind.seed_kind()) {
+    if seed.get("kind").and_then(Value::as_str) != Some("initial") {
         return Err(seed_proof_invalid());
     }
     let proof_value = seed.get("proof").ok_or_else(seed_proof_invalid)?;
     if proof_value.as_object().is_none() {
         return Err(seed_proof_invalid());
     }
-    if seed_text(proof_value, "kind")? != kind.source_kind()
+    if seed_text(proof_value, "kind")? != "initial-physical-stock-count"
         || seed_text(proof_value, "countId")? != format!("count-{key}")
         || seed_text(proof_value, "countCommandId")? != key
     {
@@ -383,11 +378,10 @@ fn require_actor_flags(
 async fn proof_text(
     connection: &mut PgConnection,
     actor: &InitialPhysicalActor,
-    kind: MarkedCountKind,
     count_id: &str,
 ) -> TxResult<Option<String>> {
     let proof: Option<String> = sqlx::query_scalar::<_, String>(AssertSqlSafe(
-        statement_sql(kind.proof_kind()).as_str(),
+        statement_sql(RD_INITIAL_COUNT_SOURCE_PROOF).as_str(),
     ))
     .bind(count_id)
     .bind(&actor.company_id)
@@ -423,7 +417,6 @@ async fn scoped_count(
 async fn require_marked_proof(
     connection: &mut PgConnection,
     actor: &InitialPhysicalActor,
-    kind: MarkedCountKind,
     count_id: &str,
     now: TimestampMillis,
     authority: &dyn MarkedCountAuthorityPort,
@@ -432,11 +425,11 @@ async fn require_marked_proof(
         .require_marked_authority(
             connection,
             &flow_actor(actor),
-            kind,
+            MarkedCountKind::Initial,
             now,
         )
         .await?;
-    proof_text(connection, actor, kind, count_id)
+    proof_text(connection, actor, count_id)
         .await?
         .ok_or_else(|| PgTransactionError::Business(source_unavailable()))
 }
@@ -447,17 +440,15 @@ async fn require_marked_proof(
 async fn require_purpose_access(
     connection: &mut PgConnection,
     actor: &InitialPhysicalActor,
-    kind: MarkedCountKind,
     purpose: &str,
     now: TimestampMillis,
     facts: &dyn InventoryPurchaseAccessPort,
 ) -> TxResult<()> {
-    let capabilities = kind.capabilities();
     let accesses = facts
         .purchased_accesses(
             connection,
             &actor.company_id,
-            capabilities,
+            &CAPABILITIES,
             InventoryEnforcementMode::Enforced,
             now,
         )
@@ -473,7 +464,7 @@ async fn require_purpose_access(
         "history" => access.history,
         _ => access.settle_existing,
     };
-    if capabilities
+    if CAPABILITIES
         .iter()
         .any(|capability| !axis(pick(capability)))
     {
@@ -489,7 +480,6 @@ async fn require_purpose_access(
 pub async fn transition_initial_physical_pg(
     connection: &mut PgConnection,
     actor: &InitialPhysicalActor,
-    kind: MarkedCountKind,
     count_id: &str,
     action: CountAction,
     input: &CountActionInput,
@@ -502,8 +492,7 @@ pub async fn transition_initial_physical_pg(
 ) -> TxResult<Value> {
     require_actor_flags(actor, Some(action_permission(action)))
         .map_err(PgTransactionError::Business)?;
-    let before_proof =
-        require_marked_proof(connection, actor, kind, count_id, now, authority).await?;
+    let before_proof = require_marked_proof(connection, actor, count_id, now, authority).await?;
     let operation = action_operation(action);
     let replayed = transitions
         .replay_exists(connection, actor, &operation, count_id, key)
@@ -511,7 +500,6 @@ pub async fn transition_initial_physical_pg(
     require_purpose_access(
         connection,
         actor,
-        kind,
         resolved_purpose(replayed, action_purpose(action)),
         now,
         facts,
@@ -539,7 +527,7 @@ pub async fn transition_initial_physical_pg(
         require_finance_image_unchanged(before_image, &after.image)
             .map_err(PgTransactionError::Business)?;
     }
-    let after_proof = proof_text(connection, actor, kind, count_id).await?;
+    let after_proof = proof_text(connection, actor, count_id).await?;
     require_proof_unchanged(&before_proof, after_proof.as_deref())
         .map_err(PgTransactionError::Business)?;
     Ok(receipt)
@@ -552,7 +540,6 @@ pub async fn transition_initial_physical_pg(
 pub async fn assign_initial_physical_flow_pg(
     connection: &mut PgConnection,
     actor: &InitialPhysicalActor,
-    kind: MarkedCountKind,
     count_id: &str,
     input: &FlowAssignInput,
     key: &str,
@@ -562,8 +549,7 @@ pub async fn assign_initial_physical_flow_pg(
     flows: &dyn InitialCommandFlowPort,
 ) -> TxResult<Value> {
     require_actor_flags(actor, None).map_err(PgTransactionError::Business)?;
-    let before_proof =
-        require_marked_proof(connection, actor, kind, count_id, now, authority).await?;
+    let before_proof = require_marked_proof(connection, actor, count_id, now, authority).await?;
     let scoped = scoped_count(connection, actor, count_id).await?;
     let status = row_text(&scoped, "status").map_err(PgTransactionError::Business)?;
     let replayed = flows
@@ -572,7 +558,6 @@ pub async fn assign_initial_physical_flow_pg(
     require_purpose_access(
         connection,
         actor,
-        kind,
         resolved_purpose(replayed, flow_purpose(input, Some(&status))),
         now,
         facts,
@@ -581,7 +566,7 @@ pub async fn assign_initial_physical_flow_pg(
     let assigned = flows
         .assign_flow(connection, actor, count_id, input, key)
         .await?;
-    let after_proof = proof_text(connection, actor, kind, count_id).await?;
+    let after_proof = proof_text(connection, actor, count_id).await?;
     require_proof_unchanged(&before_proof, after_proof.as_deref())
         .map_err(PgTransactionError::Business)?;
     Ok(assigned)
@@ -813,7 +798,7 @@ mod tests {
 
     #[test]
     fn seed_chain_merges_validated_capture_into_create_body() {
-        let body = chain_seed_capture(MarkedCountKind::Initial, &captured("command-1"), "command-1").unwrap();
+        let body = chain_seed_capture(&captured("command-1"), "command-1").unwrap();
         assert_eq!(body["warehouseId"], "warehouse-1");
         assert_eq!(body["lines"][0]["productId"], "product-1");
         assert_eq!(body["seed"]["kind"], "initial");
@@ -821,13 +806,13 @@ mod tests {
         assert_eq!(body["seed"]["proof"]["countCommandId"], "command-1");
 
         let wrong_key =
-            chain_seed_capture(MarkedCountKind::Initial, &captured("command-1"), "command-2").expect_err("denied");
+            chain_seed_capture(&captured("command-1"), "command-2").expect_err("denied");
         assert_eq!(wrong_key.code, "COUNT_SEED_PROOF_INVALID");
 
         let mut wrong_kind = captured("command-1");
         wrong_kind["seed"]["kind"] = serde_json::json!("manufacturing");
         assert_eq!(
-            chain_seed_capture(MarkedCountKind::Initial, &wrong_kind, "command-1")
+            chain_seed_capture(&wrong_kind, "command-1")
                 .expect_err("denied")
                 .code,
             "COUNT_SEED_PROOF_INVALID"
@@ -836,7 +821,7 @@ mod tests {
         let mut wrong_proof_kind = captured("command-1");
         wrong_proof_kind["seed"]["proof"]["kind"] = serde_json::json!("other");
         assert_eq!(
-            chain_seed_capture(MarkedCountKind::Initial, &wrong_proof_kind, "command-1")
+            chain_seed_capture(&wrong_proof_kind, "command-1")
                 .expect_err("denied")
                 .code,
             "COUNT_SEED_PROOF_INVALID"
@@ -845,40 +830,13 @@ mod tests {
         let mut no_input = captured("command-1");
         no_input["input"] = serde_json::json!("text");
         assert_eq!(
-            chain_seed_capture(MarkedCountKind::Initial, &no_input, "command-1")
+            chain_seed_capture(&no_input, "command-1")
                 .expect_err("denied")
                 .code,
             "COUNT_SEED_PROOF_INVALID"
         );
         assert_eq!(
-            chain_seed_capture(MarkedCountKind::Initial, &serde_json::json!(["x"]), "command-1")
-                .expect_err("denied")
-                .code,
-            "COUNT_SEED_PROOF_INVALID"
-        );
-    }
-
-    #[test]
-    fn seed_chain_pos_capture_merges_and_rejects_sales_pair() {
-        let mut pos = captured("command-1");
-        pos["seed"]["kind"] = serde_json::json!("pos");
-        pos["seed"]["proof"]["kind"] =
-            serde_json::json!("pos-initial-physical-stock-count");
-        let body = chain_seed_capture(MarkedCountKind::Pos, &pos, "command-1").unwrap();
-        assert_eq!(body["seed"]["kind"], "pos");
-        assert_eq!(
-            body["seed"]["proof"]["kind"],
-            "pos-initial-physical-stock-count"
-        );
-        // The Sales pair must not pass as POS, and vice versa.
-        assert_eq!(
-            chain_seed_capture(MarkedCountKind::Pos, &captured("command-1"), "command-1")
-                .expect_err("denied")
-                .code,
-            "COUNT_SEED_PROOF_INVALID"
-        );
-        assert_eq!(
-            chain_seed_capture(MarkedCountKind::Initial, &pos, "command-1")
+            chain_seed_capture(&serde_json::json!(["x"]), "command-1")
                 .expect_err("denied")
                 .code,
             "COUNT_SEED_PROOF_INVALID"

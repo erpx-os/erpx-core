@@ -13,8 +13,8 @@ use crate::domain::portal::{
     PortalCommandOutcome, PortalCommandPurpose, PortalCustomerActor, PortalPurchaseScope,
     action_already_recorded, attachment_action, binding_changed, binding_expired,
     binding_unavailable, command_key_required, idempotency_conflict, identity_required,
-    projection_invalid, request_invalid, source_unavailable,
-    valid_identifier, valid_key, valid_read_id, valid_request_hash,
+    projection_invalid, request_invalid, source_unavailable, valid_identifier, valid_key,
+    valid_read_id, valid_request_hash,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::collections::BTreeMap;
@@ -31,7 +31,9 @@ pub enum PortalCommandError {
     AttachmentRequired { required: u8 },
 }
 impl From<BusinessError> for PortalCommandError {
-    fn from(error: BusinessError) -> Self { Self::Business(error) }
+    fn from(error: BusinessError) -> Self {
+        Self::Business(error)
+    }
 }
 
 /// Read and record primitives over the existing customer portal tables. The
@@ -189,7 +191,9 @@ pub async fn customer_portal_command<U, Err>(
     unit: &mut U,
 ) -> Result<PortalCommandOutcome, Err>
 where
-    U: CustomerPortalRepository<Error = Err> + CustomerPortalEffects<Error = Err> + PortalEventIdentifiers<Error = Err>,
+    U: CustomerPortalRepository<Error = Err>
+        + CustomerPortalEffects<Error = Err>
+        + PortalEventIdentifiers<Error = Err>,
     Err: From<BusinessError>,
 {
     if !valid_key(key) {
@@ -218,17 +222,16 @@ where
     if !unit.identity(&binding.binding_id, actor).await? {
         return Err(identity_required().into());
     }
-    unit
-        .authorize(
-            actor,
-            &binding,
-            if prior.is_some() {
-                PortalCommandPurpose::History
-            } else {
-                PortalCommandPurpose::SettleExisting
-            },
-        )
-        .await?;
+    unit.authorize(
+        actor,
+        &binding,
+        if prior.is_some() {
+            PortalCommandPurpose::History
+        } else {
+            PortalCommandPurpose::SettleExisting
+        },
+    )
+    .await?;
     if let Some(prior) = prior {
         if prior.user_id != actor.user_id || prior.request_hash != request_hash {
             return Err(idempotency_conflict().into());

@@ -13,7 +13,11 @@ use super::postgres::PgLaneRead;
 use crate::public::read_source;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, post}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -65,9 +69,9 @@ fn plan_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -286,7 +290,10 @@ impl LaneState {
                 from.as_deref(),
                 to.as_deref(),
             )?
-        } else if matches!(kind, KIND_EXECUTIVE_SHORTAGE | KIND_EXECUTIVE_RECOMMENDATION) {
+        } else if matches!(
+            kind,
+            KIND_EXECUTIVE_SHORTAGE | KIND_EXECUTIVE_RECOMMENDATION
+        ) {
             LaneScope::new_executive(
                 kind,
                 company,
@@ -457,13 +464,17 @@ mod tests {
     #[tokio::test]
     async fn exact_target_and_company_are_required() {
         let state = state();
-        let response = state.read(&headers("company-1"), "acme", "recommendations", None).await;
+        let response = state
+            .read(&headers("company-1"), "acme", "recommendations", None)
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, no-store"
         );
-        let wrong_host = state.read(&headers("company-1"), "other", "recommendations", None).await;
+        let wrong_host = state
+            .read(&headers("company-1"), "other", "recommendations", None)
+            .await;
         assert_eq!(wrong_host.status(), StatusCode::NOT_FOUND);
         let mut without_company = headers("company-1");
         without_company.remove(CONTEXT_COMPANY);
@@ -496,17 +507,24 @@ mod tests {
         let wrong_count =
             br#"{"kind":"resources.guard-resource-version","values":["resource","company-1"]}"#;
         assert_eq!(
-            state.read_plan(&headers("company-1"), "acme", wrong_count).status(),
+            state
+                .read_plan(&headers("company-1"), "acme", wrong_count)
+                .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         let unknown = br#"{"kind":"bogus.read","values":[]}"#;
         assert_eq!(
-            state.read_plan(&headers("company-1"), "acme", unknown).status(),
+            state
+                .read_plan(&headers("company-1"), "acme", unknown)
+                .status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
-        let wrong_target = br#"{"kind":"resources.guard-resource-version","values":["r","c","b",1]}"#;
+        let wrong_target =
+            br#"{"kind":"resources.guard-resource-version","values":["r","c","b",1]}"#;
         assert_eq!(
-            state.read_plan(&headers("company-1"), "other", wrong_target).status(),
+            state
+                .read_plan(&headers("company-1"), "other", wrong_target)
+                .status(),
             StatusCode::NOT_FOUND
         );
         let guard = br#"{"kind":"attachments.planning-scenario-version-guard","values":["scenario-1","company-1",2]}"#;
@@ -558,16 +576,32 @@ mod tests {
             .await;
         assert_eq!(proposed.status(), StatusCode::OK);
         for (kind, query) in [
-            (KIND_EXECUTIVE_RECOMMENDATION, "id=recommendation-1&from=2026-01-01&to=2026-12-31"),
-            (KIND_EXECUTIVE_RECOMMENDATION, "id=recommendation-1&from=2026-01-01&to=2026-12-31&eligibility=approved"),
-            (KIND_EXECUTIVE_SHORTAGE, "id=scenario-1&from=2026-01-01&to=2026-12-31&eligibility=capacity"),
+            (
+                KIND_EXECUTIVE_RECOMMENDATION,
+                "id=recommendation-1&from=2026-01-01&to=2026-12-31",
+            ),
+            (
+                KIND_EXECUTIVE_RECOMMENDATION,
+                "id=recommendation-1&from=2026-01-01&to=2026-12-31&eligibility=approved",
+            ),
+            (
+                KIND_EXECUTIVE_SHORTAGE,
+                "id=scenario-1&from=2026-01-01&to=2026-12-31&eligibility=capacity",
+            ),
             (KIND_EXECUTIVE_SHORTAGE, "id=scenario-1&from=2026-01-01"),
-            (KIND_EXECUTIVE_SHORTAGE, "id=scenario-1&from=2026-01-01&to=2026/12/31"),
+            (
+                KIND_EXECUTIVE_SHORTAGE,
+                "id=scenario-1&from=2026-01-01&to=2026/12/31",
+            ),
         ] {
             let response = state
                 .read(&headers("company-1"), "acme", kind, Some(query))
                 .await;
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{query}"
+            );
         }
     }
 
@@ -584,7 +618,9 @@ mod tests {
             let response = state.read(&headers("company-1"), "acme", kind, None).await;
             assert_eq!(response.status(), StatusCode::OK, "{kind}");
         }
-        let response = state.read(&headers("company-1"), "acme", "warehouses", None).await;
+        let response = state
+            .read(&headers("company-1"), "acme", "warehouses", None)
+            .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let response = state
             .read(
@@ -750,10 +786,7 @@ mod tests {
 
         let acme = headers("company-1");
         let mut north = headers("company-1");
-        north.insert(
-            header::HOST,
-            HeaderValue::from_static("north.example.com"),
-        );
+        north.insert(header::HOST, HeaderValue::from_static("north.example.com"));
         assert_eq!(injected_marker(&state, &acme, "acme").await, "acme-pool");
         assert_eq!(injected_marker(&state, &north, "north").await, "north-pool");
         // A crossed host/slug pair must not fall back to the other Holding's pool.
@@ -815,7 +848,12 @@ mod tests {
             "shape=month&from=2026-01-01&to=2026-12-31",
         ] {
             let response = state
-                .read(&headers("company-1"), "acme", "executive-metric", Some(query))
+                .read(
+                    &headers("company-1"),
+                    "acme",
+                    "executive-metric",
+                    Some(query),
+                )
                 .await;
             assert_eq!(
                 response.status(),

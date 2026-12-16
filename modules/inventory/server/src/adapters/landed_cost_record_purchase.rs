@@ -254,7 +254,7 @@ fn purchased(company: &str, capability: &str) -> String {
 
 /// Retained landed-cost capabilities (`:15`) in retained order; ALL
 /// three history predicates must hold.
-const CAPABILITIES: [&str; 3] = [
+pub const CAPABILITIES: [&str; 3] = [
     "supply.advanced-inventory",
     "supply.receiving",
     "supply.stock",

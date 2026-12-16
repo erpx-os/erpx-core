@@ -15,6 +15,7 @@ pub mod native_r3_front_quick_access;
 pub mod native_r3_account_quick_access;
 pub mod native_r3_quick_access_ports;
 pub mod portal_session;
+pub mod front_authority;
 pub mod private_session_preferences;
 pub mod provider_context;
 pub use crate::adapters::account_crypto::{
@@ -330,4 +331,3 @@ pub mod platform_assignments_active;
 pub mod portal_private_session_lease;
 pub mod rfq_request_membership;
 pub mod rfq_target_authority;
-pub mod front_authority;
