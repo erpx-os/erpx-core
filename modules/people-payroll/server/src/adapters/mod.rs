@@ -59,6 +59,8 @@ pub(crate) mod payroll_accounting_input;
 pub(crate) mod payroll_record_scope;
 pub(crate) mod payroll_run;
 pub(crate) mod payroll_run_http;
+pub(crate) mod final_pay_cancellation;
+pub(crate) mod final_pay_cancellation_http;
 pub(crate) mod payroll_schedule;
 pub(crate) mod payroll_summary_http;
 pub(crate) mod payroll_summary_read;

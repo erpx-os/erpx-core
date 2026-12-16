@@ -20,4 +20,5 @@ pub(crate) mod payroll_accounting_date;
 pub(crate) mod payroll_accounting_operand;
 pub(crate) mod payroll_run;
 pub(crate) mod payroll_schedule;
+pub(crate) mod final_pay_cancellation;
 pub(crate) mod payroll_summary;

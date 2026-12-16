@@ -7848,6 +7848,8 @@ async fn assemble_checked(
         let mut operations_targets = Vec::new();
         let mut people_payroll_targets = Vec::new();
         let mut people_payroll_command_targets = Vec::new();
+        let mut people_final_pay_targets = Vec::new();
+
         let mut people_payroll_native_companies = std::collections::BTreeMap::new();
         let mut people_evaluation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -12259,6 +12261,24 @@ Arc::new(crate::legal::LegalService::new(
                         backend: people_payroll_backend.clone(),
                     },
                 );
+                people_final_pay_targets.push(
+                    erpx_people_payroll_server::public::final_pay_cancellation_http::FinalPayCancellationHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            crate::people_final_pay_cancellation::PeopleFinalPayBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer.clone(),
+                                holding.registration.holding_id.clone(),
+                                company.clone(),
+                                Arc::new(SharedClock(clock.clone())),
+                            ),
+                        ),
+                    },
+                );
+
                 people_evaluation_targets.push(crate::people_evaluation::bind_evaluation(
                     holding.host.clone(),
                     holding.registration.slug.clone(),
@@ -17298,6 +17318,14 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_people_payroll_server::public::payroll_run_http::people_payroll_command_router(
                     people_payroll_command_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !people_final_pay_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::final_pay_cancellation_http::people_final_pay_cancellation_router(
+                    people_final_pay_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
             );

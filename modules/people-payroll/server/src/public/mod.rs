@@ -65,6 +65,25 @@ pub mod field_service_worker;
 pub mod payroll_accounting;
 pub mod payroll_run;
 pub mod payroll_run_http;
+pub mod final_pay_cancellation {
+    pub use crate::adapters::final_pay_cancellation::{
+        FinalPayCancellationActor, cancel_final_pay_preparation, cancellation_grant,
+        cancellation_receipt_prior, lock_final_pay_cancellation_sources,
+        read_final_pay_cancellation,
+    };
+    pub use crate::domain::final_pay_cancellation::{
+        CANCELLATION_OPERATION, FinalPayCancellationInput, FinalPayCancellationResult,
+        FinalPayCancellationView, cancellation_blocker, grant_forbidden, parse_input,
+    };
+}
+pub mod final_pay_cancellation_http {
+    pub use crate::adapters::final_pay_cancellation_http::{
+        FinalPayCancellationHttpBackend, FinalPayCancellationHttpFuture,
+        FinalPayCancellationHttpKind, FinalPayCancellationHttpRequest,
+        FinalPayCancellationHttpResponse, FinalPayCancellationHttpTarget,
+        people_final_pay_cancellation_router,
+    };
+}
 pub mod payroll_schedule;
 
 pub mod payroll_summary;

@@ -1312,7 +1312,7 @@
         "Catch-all serves dozens of payroll/organization/directory subpaths; only some have native subroutes",
         "TS branches still execute raw SQL and nativePpStatement bindings",
         "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)",
-        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D)."
+        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
@@ -1357,6 +1357,9 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/approve",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/calculate",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/cancel",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
+
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/liabilities",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-liabilities",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/payslips",
@@ -1410,6 +1413,9 @@
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/approve",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/calculate",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/cancel",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
+
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/liabilities",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-liabilities",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/payslips",
@@ -1463,6 +1469,8 @@
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/approve",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/calculate",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/cancel",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/liabilities",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-liabilities",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/payslips",

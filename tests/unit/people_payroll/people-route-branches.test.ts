@@ -73,6 +73,10 @@ const deletedBranches = [
   'payrollScheduleSchema',
   'nativePeoplePayrollCommand',
   'payrollCommand(',
+  // Packet D1b: final-pay-cancellation GET+POST arms deleted (native pin).
+  'getFinalPayCancellation',
+  'cancelFinalPayPreparation',
+  'finalPayCancellationSchema',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -86,7 +90,11 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/cancel'],
   ['POST', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/post'],
   ['POST', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/approve'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/final-pay-cancellation'],
+  ['POST', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/final-pay-cancellation'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/spending-template'],
+
+--- T3 retained-markers remove final-pay-cancellation ---
   ['POST', '/api/v1/holdings/{slug}/people/organization/positions/{positionId}/default-pay'],
   ['GET', '/api/v1/holdings/{slug}/people/{personId}'],
   ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/readiness'],
@@ -187,7 +195,6 @@ describe('people catch-all retired payroll branches are native transport', () =>
     for (const marker of [
       'posting-prerequisites',
       'directory-operations',
-      'final-pay-cancellation',
       'nativeOrganizationWorkspace',
     ]) {
       expect(source, marker).toContain(marker);
@@ -326,5 +333,14 @@ describe('people catch-all retired payroll branches are native transport', () =>
     const caller = read('modules/people-payroll/ui/src/components/payroll-schedule-settings.tsx');
     expect(caller).toContain('payroll/groups/${encodeURIComponent(schedule.id)}/schedule');
     expect(caller).not.toContain('pay-groups/${encodeURIComponent(schedule.id)}/schedule');
+  it('serves the Packet D1b final-pay-cancellation GET+POST from exact native axum routes', () => {
+    const http = read('modules/people-payroll/server/src/adapters/final_pay_cancellation_http.rs');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{run_id}/final-pay-cancellation"');
+    expect(http).toContain('get(read_final_pay)');
+    expect(http).toContain('post(cancel_final_pay)');
+    const pda = read(gateway);
+    expect(pda).toContain('final_pay_cancellation_http::people_final_pay_cancellation_router(');
+    expect(pda).toContain('people_final_pay_targets');
+  });
   });
 });

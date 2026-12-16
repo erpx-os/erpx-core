@@ -869,6 +869,14 @@
     },
     {
       "method": "GET",
+      "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/runs/{id}/final-pay-cancellation"
+    },
+    {
+      "method": "GET",
       "path": "messaging/people"
     },
     {
