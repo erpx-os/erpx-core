@@ -217,7 +217,11 @@
     {
       "id": "P06-LINK",
       "title": "Pair companies and define per-app permissions, data types, and fields",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-p06",
+      "resources": [
+        "docs/status/foundation/delivery/p06-link.md"
+      ]
     },
     {
       "id": "P06-OFF",
@@ -242,7 +246,11 @@
     {
       "id": "P07-MENU",
       "title": "Build menus and forms with mock data via BYOK, Local AI, and ERPX AI",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-p07",
+      "resources": [
+        "docs/status/foundation/delivery/p07-menu.md"
+      ]
     },
     {
       "id": "P07-REVIEW",
@@ -262,7 +270,11 @@
     {
       "id": "P08-MATRIX",
       "title": "Build a readiness matrix by app, version, operating system, and install mode",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-p08",
+      "resources": [
+        "docs/status/foundation/delivery/p08-matrix.md"
+      ]
     },
     {
       "id": "P08-UPGRADE",
