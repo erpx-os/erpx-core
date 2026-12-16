@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "a53aceb128637ba3cc576d0d5476e51f1c283410",
-  "generatedAt": "2026-12-16T05:25:47Z",
+  "sourceSha": "0582279791ba02c24fda94aeda95ac1d616d0538",
+  "generatedAt": "2026-12-16T06:02:17Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 241,
-    "remaining": 7,
-    "deleteReady": 87,
+    "retired": 242,
+    "remaining": 6,
+    "deleteReady": 88,
     "catchAlls": 8,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -2690,7 +2690,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/pms/rooms",
@@ -2723,6 +2723,22 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pms",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pms",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -2730,19 +2746,20 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/pms/route.ts"
       ],
       "blockers": [
-        "No exact Rust route for GET/POST /pms; native routes are narrower (/pms/rooms, /pms/front-desk, command-plan)",
-        "POST pmsCommand executes TS SQL on a Holding transaction; GET falls back to TS pmsWorkspace for non-list sections",
-        "Three app re-exports depend on this route",
-        "No gateway entry and no route-gone/native-payload test"
+        "WAIVER W3/W4: provider/stripe-authority bare operations (stay.replace, booking.cancellation_fee, payment.stripe*, payment.stripe_*refund, refund reserve/liability/settle/unallocated) exact-reject 409 PMS_PROVIDER_AUTHORITY at composition \u2014 parity with TS (staff bare-path calls always refused; live paths are provider sibling services).",
+        "WAIVER NotYetNative (18): stay.upgrade/change_dates, guest_account.close/credit/merge, payment.receive/deposit/apply_deposit (cashier settle via existing arm), refund.request/approve/reject/pay, payment.request_transfer/cancel_transfer/verify_transfer, charge.correction.request/review, ota.settle fail closed 503 PMS_WORKSPACE_COMMAND_UNAVAILABLE until family lanes land; no TS execution path remains.",
+        "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover (all GET views/sections, POST families incl. records stock effects posting downstream via outbox payload, property bootstrap chart creation). Route-gone witnesses green (pms-bare-route-gone + pms-action-route-gone, 7/7).",
+        "WAIVER D9: folio vocabulary canonicalization is owner-decoder-local (bare shape follow); D8 attachment gate: bare commands carrying attachmentSetIds fail closed at composition dispatch prologue (HEAD precedent retained)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pms",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pms"
+      ],
       "deletionPlan": [
-        "Expose native room-board/front-desk reads at the public /pms contract and migrate all sections",
-        "Move pmsCommand writes to a Rust owner-write route that executes SQL",
-        "Add gateway entry, switch three app callers, then delete handler and re-exports"
+        "done: bare GET read flip (all views via owner read_pms_workspace + cross-owner precompute; Setup/Report board composition retained) and POST dispatch completed at composition (stay-lifecycle/guest/inventory/property/records entries + cashier credit/shift arms + provider 409 exact-reject) in bind 0582279791ba02c24fda94aeda95ac1d616d0538; GET/POST pms pins added; TS handler + apps/pms + apps/finance re-exports + workplace package export + 2 globals.css @source lines deleted. Retained TS consumers untouched (front route pmsWorkspace/pmsCommand in-process, SSR presenters, home-api, agent assistant, pos room-charge, work-projection)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
