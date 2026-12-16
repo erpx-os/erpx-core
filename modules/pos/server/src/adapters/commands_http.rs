@@ -203,7 +203,7 @@ impl PosCommandHttpState {
         let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| invalid())?;
         let command = PosCommand::parse(operation_kind, key, &value)?;
         let key = command.key.as_str().to_owned();
-        let acknowledgement_command=command.clone();
+        let acknowledgement_command = command.clone();
         let response = target
             .backend
             .execute(PosCommandHttpRequest {
@@ -239,6 +239,7 @@ impl PosCommandHttpState {
                 | PosOperation::SettingsSchedules
                 | PosOperation::SettingsServicePolicy
                 | PosOperation::AccountingApprove
+                | PosOperation::SettingsBootstrap
         ) && result.id != target.backend.company_id()
         {
             return Err(crate::domain::commands::source_invalid());
@@ -258,6 +259,8 @@ impl PosCommandHttpState {
                 | PosOperation::PaymentCreate
                 | PosOperation::TableCreate
                 | PosOperation::RefundRequest
+                | PosOperation::RoomChargeReversalRequest
+                | PosOperation::CustomerCreate
         );
         if id.is_empty()
             || id.len() > 200

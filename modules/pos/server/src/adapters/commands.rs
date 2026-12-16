@@ -3,7 +3,8 @@
 //! hotel facts remain caller-supplied ports.
 use crate::application::commands::{PosCommandRepository, PosFuture};
 use crate::domain::commands::{
-    CashApproveInput, CatalogSaveInput, PosActor, PosCashMovement, PosCommand, PosExceptionJob,
+    CashApproveInput, CatalogSaveInput, PosActor, PosBootstrapCommerceSettings,
+    PosBootstrapWarehouse, PosCashMovement, PosCommand, PosExceptionJob,
     PosFulfillment, PosFulfillmentInsert, PosFulfillmentReturnFacts, PosFulfillmentSplitFacts,
     PosFulfillmentStock, PosLine, PosLineDetail, PosLineDiscountRow, PosLineInsert,
     PosLineOptionsUpdate, PosLineSplitRow, PosPayment, PosPaymentInsert, PosPaymentRefundRow,
@@ -27,31 +28,11 @@ use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
 type Fut<'a, T> = PosFuture<'a, T, Error>;
 
-/// Composition draft-bind for `catalog.image` (TS bind mode,
-/// pos-image-source.ts:72-78). The POS adapter owns no files policy
-/// or SR SQL (the pos crate has no files-server dependency), so
-/// composition injects the single bind implementation
-/// (`PosCatalogImageBinder`); an absent port keeps the fail-closed
-/// draft arm below. Receipt fencing stays with `execute_pos_command`
-/// (pre-check + insert around the whole command).
-pub trait PosCatalogImageBindPort: Send + Sync {
-    fn bind_draft_catalog_image<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        actor: &'a PosActor,
-        product_id: &'a str,
-        image_id: &'a str,
-        command_key: &'a str,
-        now: TimestampMillis,
-    ) -> Fut<'a, ()>;
-}
-
 pub struct PgPosCommandRepository<'c> {
     connection: &'c mut PgConnection,
     sale_documents: Vec<crate::domain::commands::PosSaleDocumentRequest>,
     stripe_realm: Option<crate::domain::stripe::StripeRealm>,
     stripe_binding: Option<String>,
-    catalog_image_bind: Option<std::sync::Arc<dyn PosCatalogImageBindPort>>,
 }
 
 impl<'c> PgPosCommandRepository<'c> {
@@ -61,18 +42,10 @@ impl<'c> PgPosCommandRepository<'c> {
             sale_documents: Vec::new(),
             stripe_realm: None,
             stripe_binding: None,
-            catalog_image_bind: None,
         }
     }
     pub fn with_stripe_binding(mut self, binding: String) -> Self {
         self.stripe_binding = Some(binding);
-        self
-    }
-    pub fn with_catalog_image_bind(
-        mut self,
-        bind: std::sync::Arc<dyn PosCatalogImageBindPort>,
-    ) -> Self {
-        self.catalog_image_bind = Some(bind);
         self
     }
     pub fn with_stripe_realm(mut self, realm: Option<crate::domain::stripe::StripeRealm>) -> Self {
@@ -1339,19 +1312,15 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
         actor: &'a PosActor,
         product_id: &'a str,
         image_id: &'a str,
-        command_key: &'a str,
-        now: TimestampMillis,
+        _command_key: &'a str,
     ) -> Fut<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
             // PG form of PRODUCT_IMAGE_SOURCE_LOCK
             // (read_tail_r34_reads.rs, kind pos_lock_product_image_source).
-            // Bound sets answer Ok; draft sets delegate to the injected
-            // composition bind port (TS bind mode, pos-image-source.ts:
-            // 72-78) when bound, else fail closed with the TS bound-state
-            // error. The port runs guard evals + SR_058/SR_020/SR_021 with
-            // rows_affected fences on this same unit; execute_pos_command
-            // receipt-fences replay around it.
+            // The files draft-bind step (pos-image-source.ts:72-78) has no
+            // Rust port in this crate yet, so draft sets fail closed with
+            // the TS bound-state error until composition binds it.
             let row: Option<(String, String)> = sqlx::query_as(
                 "SELECT set_row.state,link.state FROM pos_product_images image \
                  JOIN attachments source ON source.id=image.attachment_source_id AND source.company_id=image.company_id \
@@ -1372,25 +1341,6 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             match row {
                 Some((set_state, link_state)) if set_state == "bound" && link_state == "bound" => {
                     Ok(())
-                }
-                Some((set_state, link_state)) if set_state == "draft" && link_state == "draft" => {
-                    match &self.catalog_image_bind {
-                        Some(bind) => {
-                            bind.bind_draft_catalog_image(
-                                &mut *self.connection,
-                                actor,
-                                product_id,
-                                image_id,
-                                command_key,
-                                now,
-                            )
-                            .await
-                        }
-                        None => Err(image_unavailable(
-                            "Product image has no current bound File Source.",
-                        )
-                        .into()),
-                    }
                 }
                 Some(_) => Err(image_unavailable(
                     "Product image has no current bound File Source.",
@@ -1425,6 +1375,399 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .await?
             .rows_affected();
             Ok(changed == 1)
+        })
+    }
+    fn pos_customer_duplicate_name<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        name: &'a str,
+        phone_digits: &'a str,
+        email: &'a str,
+    ) -> Fut<'a, Option<String>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // finance_rd_pos_customer_by_contact ($n form).
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT name FROM finance_parties WHERE company_id=$1 AND kind='customer' AND status='active' \
+                 AND (lower(trim(name))=lower($2) OR ($3<>'' AND regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=$4) \
+                 OR ($5<>'' AND lower(notification_email)=lower($6))) LIMIT 1",
+            )
+            .bind(company.as_str())
+            .bind(name)
+            .bind(phone_digits)
+            .bind(phone_digits)
+            .bind(email)
+            .bind(email)
+            .fetch_optional(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn insert_pos_customer<'a>(
+        &'a mut self,
+        customer_id: &'a str,
+        company: &'a CompanyId,
+        code: &'a str,
+        name: &'a str,
+        currency: &'a str,
+        phone: Option<&'a str>,
+        email: Option<&'a str>,
+        address_json: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // finance_pos_party ($n form).
+            sqlx::query(
+                "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,phone,notification_email,address_json,created_at,updated_at) \
+                 VALUES($1,$2,'customer',$3,$4,$5,'active',$6,$7,$8::jsonb,$9,$10)",
+            )
+            .bind(customer_id)
+            .bind(company.as_str())
+            .bind(code)
+            .bind(name)
+            .bind(currency)
+            .bind(phone)
+            .bind(email)
+            .bind(address_json)
+            .bind(now.get())
+            .bind(now.get())
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn bootstrap_company_exists<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // org_lock_pos_company.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM organization_nodes WHERE id=$1 AND kind='company' FOR UPDATE",
+            )
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
+        })
+    }
+    fn bootstrap_settings_exists<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_readpossettings2lock_546.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT company_id FROM pos_settings WHERE company_id=$1 FOR UPDATE",
+            )
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
+        })
+    }
+    fn bootstrap_registers<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        mode: &'a str,
+    ) -> Fut<'a, Vec<PosRegister>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_readposregisters1lock_547.
+            let rows = sqlx::query(
+                "SELECT id,company_id,branch_id,warehouse_id,name,mode,active,property_id \
+                 FROM pos_registers WHERE company_id=$1 AND mode=$2 ORDER BY name,id FOR UPDATE",
+            )
+            .bind(company.as_str())
+            .bind(mode)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok::<_, Error>(PosRegister {
+                        id: row.try_get("id")?,
+                        company_id: row.try_get("company_id")?,
+                        branch_id: row.try_get("branch_id")?,
+                        warehouse_id: row.try_get("warehouse_id")?,
+                        name: row.try_get("name")?,
+                        mode: row.try_get("mode")?,
+                        active: row.try_get("active")?,
+                        property_id: row.try_get("property_id")?,
+                    })
+                })
+                .collect()
+        })
+    }
+    fn bootstrap_commerce_settings<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> Fut<'a, Option<PosBootstrapCommerceSettings>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // commerce_lock_settings_row_update.
+            let row = sqlx::query(
+                "SELECT chart_id,currency,cash_account_id,receivable_account_id,revenue_account_id,output_tax_account_id,inventory_account_id,cogs_account_id \
+                 FROM commerce_settings WHERE company_id=$1 FOR UPDATE",
+            )
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.map(|row| {
+                Ok::<_, Error>(PosBootstrapCommerceSettings {
+                    chart_id: row.try_get("chart_id")?,
+                    currency: row.try_get("currency")?,
+                    cash_account_id: row.try_get("cash_account_id")?,
+                    receivable_account_id: row.try_get("receivable_account_id")?,
+                    revenue_account_id: row.try_get("revenue_account_id")?,
+                    output_tax_account_id: row.try_get("output_tax_account_id")?,
+                    inventory_account_id: row.try_get("inventory_account_id")?,
+                    cogs_account_id: row.try_get("cogs_account_id")?,
+                })
+            })
+            .transpose()
+        })
+    }
+    fn bootstrap_chart_currency<'a>(
+        &'a mut self,
+        chart_id: &'a str,
+        company: &'a CompanyId,
+    ) -> Fut<'a, Option<String>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // finance_lock_charts_base_rows.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' FOR SHARE",
+            )
+            .bind(chart_id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn bootstrap_account_exists<'a>(
+        &'a mut self,
+        account_id: &'a str,
+        company: &'a CompanyId,
+        chart_id: &'a str,
+        category: &'a str,
+        currency: &'a str,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // finance_lock_pos_account_by_id_rows.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM finance_accounts WHERE id=$1 AND company_id=$2 AND chart_id=$3 AND category=$4 \
+                 AND status='active' AND (currency IS NULL OR currency=$5) FOR SHARE",
+            )
+            .bind(account_id)
+            .bind(company.as_str())
+            .bind(chart_id)
+            .bind(category)
+            .bind(currency)
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
+        })
+    }
+    fn bootstrap_warehouse_in_branch<'a>(
+        &'a mut self,
+        warehouse_id: &'a str,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // commerce_lock_warehouse_active_share.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM commerce_warehouses WHERE id=$1 AND company_id=$2 AND branch_id=$3 AND status='active' FOR SHARE",
+            )
+            .bind(warehouse_id)
+            .bind(company.as_str())
+            .bind(branch_id)
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
+        })
+    }
+    fn bootstrap_warehouses<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> Fut<'a, Vec<PosBootstrapWarehouse>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // commerce_lock_warehouses_active_share.
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id,branch_id FROM commerce_warehouses WHERE company_id=$1 AND status='active' ORDER BY name,id FOR SHARE",
+            )
+            .bind(company.as_str())
+            .fetch_all(&mut *self.connection)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(id, branch_id)| PosBootstrapWarehouse { id, branch_id })
+                .collect())
+        })
+    }
+    fn bootstrap_bank_accounts<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        chart_id: &'a str,
+        currency: &'a str,
+    ) -> Fut<'a, Vec<String>> {
+        Box::pin(async move {
+            self.ready().await?;
+            // finance_lock_pos_bank_accounts_rowu.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM finance_accounts WHERE company_id=$1 AND chart_id=$2 AND category='asset' \
+                 AND control_kind='bank' AND status='active' AND (currency IS NULL OR currency=$3) ORDER BY code,id FOR UPDATE",
+            )
+            .bind(company.as_str())
+            .bind(chart_id)
+            .bind(currency)
+            .fetch_all(&mut *self.connection)
+            .await?)
+        })
+    }
+    fn bootstrap_account_code_exists<'a>(
+        &'a mut self,
+        chart_id: &'a str,
+        code: &'a str,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // finance_rd_pos_account_id_by_chart_code.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM finance_accounts WHERE chart_id=$1 AND code=$2",
+            )
+            .bind(chart_id)
+            .bind(code)
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
+        })
+    }
+    fn insert_bootstrap_account<'a>(
+        &'a mut self,
+        account_id: &'a str,
+        chart_id: &'a str,
+        company: &'a CompanyId,
+        code: &'a str,
+        name: &'a str,
+        category: &'a str,
+        currency: Option<&'a str>,
+        is_control: bool,
+        control_kind: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // pos_account_insert ($n form).
+            sqlx::query(
+                "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            )
+            .bind(account_id)
+            .bind(chart_id)
+            .bind(company.as_str())
+            .bind(code)
+            .bind(name)
+            .bind(category)
+            .bind(currency)
+            .bind(i64::from(is_control))
+            .bind(control_kind)
+            .bind(now.get())
+            .bind(now.get())
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn bootstrap_register_name_exists<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        name: &'a str,
+    ) -> Fut<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            // pos_core_register_by_name.
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT id FROM pos_registers WHERE company_id=$1 AND branch_id=$2 AND name=$3",
+            )
+            .bind(company.as_str())
+            .bind(branch_id)
+            .bind(name)
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .is_some())
+        })
+    }
+    fn insert_bootstrap_settings<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        currency: &'a str,
+        accounts_json: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_writepossettings1_198.
+            sqlx::query(
+                "INSERT INTO pos_settings(company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps) VALUES($1,true,$2,'Asia/Bangkok',$3,0)",
+            )
+            .bind(company.as_str())
+            .bind(currency)
+            .bind(accounts_json)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn insert_bootstrap_register<'a>(
+        &'a mut self,
+        register_id: &'a str,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        warehouse_id: &'a str,
+        name: &'a str,
+        mode: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_writeposregisters1_206.
+            sqlx::query(
+                "INSERT INTO pos_registers(id,company_id,branch_id,warehouse_id,name,mode,active) VALUES($1,$2,$3,$4,$5,$6,true)",
+            )
+            .bind(register_id)
+            .bind(company.as_str())
+            .bind(branch_id)
+            .bind(warehouse_id)
+            .bind(name)
+            .bind(mode)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+    fn prepare_bootstrap_accounting<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        accounts_json: &'a str,
+        prepared_by: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            // core_prepareaccounting_43.
+            sqlx::query(
+                "UPDATE pos_settings SET accounts_json=$1,accounting_prepared_by=$2,accounting_approved_by=NULL WHERE company_id=$3",
+            )
+            .bind(accounts_json)
+            .bind(prepared_by)
+            .bind(company.as_str())
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
         })
     }
     fn save_register<'a>(

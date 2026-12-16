@@ -1,4 +1,5 @@
-//! Native POS product-image application and store port.
+//! Native POS product-image application, store port and PostgreSQL store.
+pub use crate::adapters::images_pg::PgPosImageStore;
 pub use crate::application::images::{
     ImageMetadata, ImageSourceFacts, PosImageStorePort, ProductImageRow, ServedPosImage,
     StoreUploadRequest, StoredImageFacts, UnavailablePosImageStore, pos_product_image,

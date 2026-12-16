@@ -568,11 +568,12 @@ fn parse_account(value: &Value) -> Result<AccountInput, BusinessError> {
             "controlKind",
         ],
     )?;
+    // TS `chartId: z.string().min(1)` carries no maximum.
     let chart_id = raw_string(
         obj,
         "chartId",
         1,
-        128,
+        usize::MAX,
         "Invalid input: string must contain at least 1 character(s)",
     )?;
     let code = trimmed_string(
@@ -1363,6 +1364,21 @@ mod tests {
             }
             other => panic!("expected account, got {other:?}"),
         }
+        // TS chartId is min(1) with no maximum.
+        let mut raw = json!({
+            "expectedVersion": 0,
+            "contextKey": CTX,
+            "input": {"chartId": "c".repeat(200), "code": "1000", "name": "Cash", "category": "asset"}
+        });
+        let command = StartupCommand::parse(StartupAction::Accounts, key(), &raw).unwrap();
+        match command {
+            StartupCommand::Account { request, .. } => {
+                assert_eq!(request.input.chart_id.len(), 200);
+            }
+            other => panic!("expected account, got {other:?}"),
+        }
+        raw["input"]["chartId"] = json!(" ");
+        assert!(StartupCommand::parse(StartupAction::Accounts, key(), &raw).is_ok());
     }
 
     #[test]

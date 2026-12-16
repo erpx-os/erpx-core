@@ -1,5 +1,6 @@
 pub mod cash_movement;
 pub mod cash_movement_http;
+pub mod front;
 pub mod commands;
 pub mod commands_http;
 pub mod read;

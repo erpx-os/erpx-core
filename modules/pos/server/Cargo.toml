@@ -113,6 +113,14 @@ name = "pos_settlement_refresh"
 path = "tests/settlement_refresh.rs"
 
 [[test]]
+name = "pos_settlement_map_match"
+path = "tests/settlement_map_match.rs"
+
+[[test]]
+name = "pos_room_charge_commands"
+path = "tests/room_charge_commands.rs"
+
+[[test]]
 name = "pos_stripe"
 path = "../../../tests/unit/pos/rust-pos-stripe.test.rs"
 
@@ -131,3 +139,15 @@ path = "../../../tests/unit/pos/rust-pos-startup-http.test.rs"
 [[test]]
 name = "pos_startup_commands_http"
 path = "tests/startup_commands_http.rs"
+
+[[test]]
+name = "pos_initial_stock_http"
+path = "../../../tests/unit/pos/rust-pos-initial-stock-http.test.rs"
+
+[[test]]
+name = "pos_stripe_oauth_http"
+path = "../../../tests/unit/pos/rust-pos-stripe-oauth-http.test.rs"
+
+[[test]]
+name = "pos_images_pg"
+path = "../../../tests/unit/pos/rust-pos-images-pg.test.rs"

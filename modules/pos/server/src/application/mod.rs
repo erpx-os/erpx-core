@@ -8,3 +8,4 @@ pub mod startup_workspace;
 
 pub mod stripe;
 pub mod images;
+pub mod front;

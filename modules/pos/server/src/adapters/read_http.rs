@@ -552,7 +552,25 @@ impl PosWorkspaceHttpState {
         query: Option<&str>,
     ) -> Response {
         match self
-            .read_day_report_inner(headers, holding_slug, query)
+            .read_day_report_inner(headers, holding_slug, query, false)
+            .await
+        {
+            Ok(value) => bounded(value),
+            Err(error) => error_response(error),
+        }
+    }
+
+    /// Retained TS catch-all `GET pos/day/report` alias: same read as
+    /// `pos/day-report`, except a missing `branch` query falls back to the
+    /// forwarded workspace-branch header (TS `actor.branchId ?? branch`).
+    pub async fn read_day_report_alias(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+    ) -> Response {
+        match self
+            .read_day_report_inner(headers, holding_slug, query, true)
             .await
         {
             Ok(value) => bounded(value),
@@ -564,6 +582,7 @@ impl PosWorkspaceHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query: Option<&str>,
+        header_branch_fallback: bool,
     ) -> Result<serde_json::Value, BusinessError> {
         let host = unique_header(headers, header::HOST.as_str())?
             .filter(|v| !v.is_empty())
@@ -595,6 +614,20 @@ impl PosWorkspaceHttpState {
         }
         let branch = branch
             .filter(|b| erpx_platform_shared_server::public::RecordId::new(b.as_str()).is_ok())
+            .or_else(|| {
+                if header_branch_fallback {
+                    unique_header(headers, "x-erpx-workspace-branch")
+                        .ok()
+                        .flatten()
+                        .and_then(|value| {
+                            erpx_platform_shared_server::public::RecordId::new(value)
+                                .ok()
+                                .map(|value| value.as_str().to_owned())
+                        })
+                } else {
+                    None
+                }
+            })
             .ok_or_else(request_invalid)?;
         let date = date
             .filter(|d| valid_report_date(d))
@@ -788,6 +821,11 @@ fn exact_is_backoffice(query: Option<&str>) -> bool {
     })
 }
 
+/// Retained TS catch-all `GET pos/day/report` (alias of `pos/day-report`).
+pub const DAY_REPORT_ALIAS_PATH: &str = "/api/v1/holdings/{holding_slug}/pos/day/report";
+/// Native `GET pos/day-report`.
+pub const DAY_REPORT_PATH: &str = "/api/v1/holdings/{holding_slug}/pos/day-report";
+
 pub fn pos_workspace_router(targets: Vec<PosWorkspaceHttpTarget>) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
@@ -798,10 +836,8 @@ pub fn pos_workspace_router(targets: Vec<PosWorkspaceHttpTarget>) -> Result<Rout
             "/api/v1/holdings/{holding_slug}/pos/backoffice-workspace",
             get(read_backoffice_workspace),
         )
-        .route(
-            "/api/v1/holdings/{holding_slug}/pos/day-report",
-            get(read_day_report),
-        )
+        .route(DAY_REPORT_PATH, get(read_day_report))
+        .route(DAY_REPORT_ALIAS_PATH, get(read_day_report_alias))
         .route(
             "/api/v1/holdings/{holding_slug}/pos/catalogue-settings",
             get(read_catalogue_settings),
@@ -906,6 +942,15 @@ async fn read_day_report(
 ) -> Response {
     state
         .read_day_report(request.headers(), &slug, request.uri().query())
+        .await
+}
+async fn read_day_report_alias(
+    State(state): State<Arc<PosWorkspaceHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    state
+        .read_day_report_alias(request.headers(), &slug, request.uri().query())
         .await
 }
 

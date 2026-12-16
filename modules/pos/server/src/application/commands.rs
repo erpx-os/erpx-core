@@ -5,8 +5,8 @@
 //! cross-owner SQL is constructed here.
 #![allow(clippy::too_many_arguments)]
 use crate::domain::commands::{
-    AccountingApproveInput, CashApproveInput, CatalogImageInput, CatalogSaveInput,
-    PaymentCancelTransferInput,
+    AccountingApproveInput, BOOTSTRAP_ACCOUNT_SPECS, BOOTSTRAP_COMMERCE_DEFAULTS, CashApproveInput,
+    CatalogImageInput, CatalogSaveInput, CustomerCreateInput, PaymentCancelTransferInput,
     PaymentCreateInput, PaymentVerifyTransferInput, PosAcknowledgement, PosActor,
     PosBankTransaction, PosCashMovement, PosCatalogSnapshot, PosCommand, PosCommandInput,
     PosConsumptionPart, PosFulfillment, PosFulfillmentInsert, PosFulfillmentReturnFacts,
@@ -20,7 +20,8 @@ use crate::domain::commands::{
     RefundRejectInput, RefundRequestInput, RegisterSaveInput, SaleAddInput,
     SaleApproveDiscountInput, SaleCreateInput, SaleCustomerInput, SaleDiscountInput,
     SaleMergeInput, SaleMoveTableInput, SaleRemoveInput, SaleSplitInput, SaleUpdateLineInput,
-    SaleVersionInput, SettingsOperationsInput, SettingsSaveInput, SettingsSchedulesInput,
+    PosBootstrapAccount, PosBootstrapCommerceSettings, PosBootstrapWarehouse, SaleVersionInput,
+    SettingsBootstrapInput, SettingsOperationsInput, SettingsSaveInput, SettingsSchedulesInput,
     ShiftCloseInput, ShiftOpenInput, ShiftReviewInput, StripePaymentActionInput, TableCreateInput,
     accounting_review_required, conflict, day_closed, idempotency_conflict, image_unavailable,
     independent_review, not_found, parse_receipt_result, period_closed, request_invalid,
@@ -393,8 +394,6 @@ pub trait PosCommandRepository: Send {
     /// TS `requirePosImageSource(actor, imageId, productId, commandKey)`
     /// (pos-image-source.ts:67-84): authorize the product image target and
     /// bind a draft set/link, or require an already bound File Source.
-    /// `now` threads the command timestamp to the composition bind port
-    /// (SR bound_at / set.bound event created_at stay on the command clock).
     /// Fail-closed until the composition files binding port is bound.
     fn require_catalog_image_source<'a>(
         &'a mut self,
@@ -402,9 +401,8 @@ pub trait PosCommandRepository: Send {
         product_id: &'a str,
         image_id: &'a str,
         command_key: &'a str,
-        now: TimestampMillis,
     ) -> PosFuture<'a, (), Self::Error> {
-        let _ = (actor, product_id, image_id, command_key, now);
+        let _ = (actor, product_id, image_id, command_key);
         Box::pin(async {
             Err(image_unavailable("Product image has no current bound File Source.").into())
         })
@@ -420,6 +418,189 @@ pub trait PosCommandRepository: Send {
     ) -> PosFuture<'a, bool, Self::Error> {
         let _ = (company, product_id, image_id, expected_version);
         Box::pin(async { Ok(false) })
+    }
+    /// TS `readFinanceParties3` duplicate probe for `customer.create`
+    /// (pos-daily.ts:188, finance_rd_pos_customer_by_contact): the matching
+    /// active customer name, if any. Default fails closed.
+    fn pos_customer_duplicate_name<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        name: &'a str,
+        phone_digits: &'a str,
+        email: &'a str,
+    ) -> PosFuture<'a, Option<String>, Self::Error> {
+        let _ = (company, name, phone_digits, email);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// TS `writeFinanceParties1` (pos-daily.ts:194, finance_pos_party):
+    /// insert the POS-created Finance customer party. Default fails closed.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_pos_customer<'a>(
+        &'a mut self,
+        customer_id: &'a str,
+        company: &'a CompanyId,
+        code: &'a str,
+        name: &'a str,
+        currency: &'a str,
+        phone: Option<&'a str>,
+        email: Option<&'a str>,
+        address_json: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (
+            customer_id, company, code, name, currency, phone, email, address_json, now,
+        );
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    /// `settings.bootstrap` source reads/writes (TS pos-core.ts:1058-1163).
+    /// Every default fails closed until composition binds the PG repository.
+    fn bootstrap_company_exists<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = company;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_settings_exists<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = company;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_registers<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        mode: &'a str,
+    ) -> PosFuture<'a, Vec<PosRegister>, Self::Error> {
+        let _ = (company, mode);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_commerce_settings<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, Option<PosBootstrapCommerceSettings>, Self::Error> {
+        let _ = company;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_chart_currency<'a>(
+        &'a mut self,
+        chart_id: &'a str,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, Option<String>, Self::Error> {
+        let _ = (chart_id, company);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_account_exists<'a>(
+        &'a mut self,
+        account_id: &'a str,
+        company: &'a CompanyId,
+        chart_id: &'a str,
+        category: &'a str,
+        currency: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (account_id, company, chart_id, category, currency);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_warehouse_in_branch<'a>(
+        &'a mut self,
+        warehouse_id: &'a str,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (warehouse_id, company, branch_id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_warehouses<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, Vec<PosBootstrapWarehouse>, Self::Error> {
+        let _ = company;
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_bank_accounts<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        chart_id: &'a str,
+        currency: &'a str,
+    ) -> PosFuture<'a, Vec<String>, Self::Error> {
+        let _ = (company, chart_id, currency);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_account_code_exists<'a>(
+        &'a mut self,
+        chart_id: &'a str,
+        code: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (chart_id, code);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn insert_bootstrap_account<'a>(
+        &'a mut self,
+        account_id: &'a str,
+        chart_id: &'a str,
+        company: &'a CompanyId,
+        code: &'a str,
+        name: &'a str,
+        category: &'a str,
+        currency: Option<&'a str>,
+        is_control: bool,
+        control_kind: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (
+            account_id,
+            chart_id,
+            company,
+            code,
+            name,
+            category,
+            currency,
+            is_control,
+            control_kind,
+            now,
+        );
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bootstrap_register_name_exists<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        name: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        let _ = (company, branch_id, name);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_bootstrap_settings<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        currency: &'a str,
+        accounts_json: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (company, currency, accounts_json);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_bootstrap_register<'a>(
+        &'a mut self,
+        register_id: &'a str,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        warehouse_id: &'a str,
+        name: &'a str,
+        mode: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (register_id, company, branch_id, warehouse_id, name, mode);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn prepare_bootstrap_accounting<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        accounts_json: &'a str,
+        prepared_by: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        let _ = (company, accounts_json, prepared_by);
+        Box::pin(async { Err(source_invalid().into()) })
     }
     fn save_register<'a>(
         &'a mut self,
@@ -1852,6 +2033,14 @@ where
         // TS pos-core.ts:1549 requires pos.approve or finance.approve by
         // the stored job kind; the handler enforces it after the job read.
         PosOperation::ExceptionRetry => {}
+        // TS pos-core.ts:991,1014-1017: accounting.prepare + configure +
+        // finance.write. CustomerCreate falls through to pos.sell (:998).
+        PosOperation::SettingsBootstrap => {
+            actor.require_accounting_prepare(now)?;
+            actor.require_configure(now)?;
+            actor.require_finance_write(now)?;
+        }
+        PosOperation::CustomerCreate => actor.require_sell(now)?,
         _ => actor.require_sell(now)?,
     }
     let identity = command.receipt_identity(actor);
@@ -2035,7 +2224,7 @@ where
             catalog_save(actor, input, repository, inventory).await?
         }
         PosCommandInput::CatalogImage(input) => {
-            catalog_image(actor, input, repository, command.key.as_str(), now).await?
+            catalog_image(actor, input, repository, command.key.as_str()).await?
         }
         PosCommandInput::RegisterSave(input) => {
             register_save(actor, input, repository, inventory).await?
@@ -2116,6 +2305,12 @@ where
         }
         PosCommandInput::SaleReverseRoomCharge(input) => {
             sale_reverse_room_charge(actor, input, repository).await?
+        }
+        PosCommandInput::CustomerCreate(input) => {
+            customer_create(actor, input, repository, now).await?
+        }
+        PosCommandInput::SettingsBootstrap(input) => {
+            settings_bootstrap(actor, input, repository, now).await?
         }
     };
     if !result.acknowledges(command) {
@@ -3044,7 +3239,6 @@ async fn catalog_image<R: PosCommandRepository>(
     input: &CatalogImageInput,
     repository: &mut R,
     command_key: &str,
-    now: TimestampMillis,
 ) -> Result<PosResult, R::Error> {
     let current = repository
         .catalog_image_version(&actor.company_id, &input.product_id)
@@ -3072,7 +3266,7 @@ async fn catalog_image<R: PosCommandRepository>(
         .into());
     }
     repository
-        .require_catalog_image_source(actor, &input.product_id, &input.image_id, command_key, now)
+        .require_catalog_image_source(actor, &input.product_id, &input.image_id, command_key)
         .await?;
     if !repository
         .set_catalog_image(
@@ -3088,6 +3282,369 @@ async fn catalog_image<R: PosCommandRepository>(
     Ok(PosResult::new(input.product_id.clone(), None).acknowledged(
         PosAcknowledgement::CatalogImage {
             image_id: input.image_id.clone(),
+        },
+    ))
+}
+
+/// TS pos-daily.ts:186-196. Permission is `pos.sell` via `permissionFor`
+/// fallthrough (pos-core.ts:998), enforced by the caller before dispatch.
+/// The TS duplicate message interpolates the existing name; the crate error
+/// type carries only static messages, so the name is omitted.
+async fn customer_create<R: PosCommandRepository>(
+    actor: &PosActor,
+    input: &CustomerCreateInput,
+    repository: &mut R,
+    now: TimestampMillis,
+) -> Result<PosResult, R::Error> {
+    let phone_digits: String = input
+        .phone
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .collect();
+    if repository
+        .pos_customer_duplicate_name(&actor.company_id, &input.name, &phone_digits, &input.email)
+        .await?
+        .is_some()
+    {
+        return Err(BusinessError::invalid(
+            "POS_CUSTOMER_DUPLICATE",
+            "พบลูกค้าที่อาจซ้ำ กรุณาค้นหาและเลือกลูกค้าเดิม",
+        )
+        .into());
+    }
+    let customer_id = repository.new_id().await?;
+    let settings = repository.settings(&actor.company_id).await?;
+    let Some(settings) = settings else {
+        return Err(
+            conflict("POS_SETUP_REQUIRED", "Configure POS before creating customers").into(),
+        );
+    };
+    let code = format!(
+        "POS-{}",
+        customer_id.get(..8).unwrap_or(&customer_id)
+    );
+    let address_json = input
+        .address
+        .as_ref()
+        .map_or_else(|| "{}".to_owned(), |address| address.to_json());
+    repository
+        .insert_pos_customer(
+            &customer_id,
+            &actor.company_id,
+            &code,
+            &input.name,
+            &settings.currency,
+            (!input.phone.is_empty()).then_some(input.phone.as_str()),
+            (!input.email.is_empty()).then_some(input.email.as_str()),
+            &address_json,
+            now,
+        )
+        .await?;
+    Ok(PosResult::new(customer_id, None).acknowledged(
+        PosAcknowledgement::CustomerCreated {
+            name: input.name.clone(),
+        },
+    ))
+}
+
+/// TS pos-core.ts:1058-1163 `bootstrapRetail`, step order preserved.
+/// Permissions (accounting.prepare + configure + finance.write) are enforced
+/// by the caller before dispatch.
+async fn settings_bootstrap<R: PosCommandRepository>(
+    actor: &PosActor,
+    input: &SettingsBootstrapInput,
+    repository: &mut R,
+    now: TimestampMillis,
+) -> Result<PosResult, R::Error> {
+    actor.require_company_settings()?;
+    let company = &actor.company_id;
+    if !repository.bootstrap_company_exists(company).await? {
+        return Err(BusinessError::new(
+            FailureKind::NotFound,
+            "POS_COMPANY_SETTINGS",
+            "Company workspace not found",
+        )
+        .into());
+    }
+    if repository.bootstrap_settings_exists(company).await? {
+        return Err(conflict(
+            "POS_ALREADY_CONFIGURED",
+            "POS is already configured. Review the detailed POS settings instead.",
+        )
+        .into());
+    }
+    let registers = repository.bootstrap_registers(company, &input.mode).await?;
+    let Some(commerce) = repository.bootstrap_commerce_settings(company).await? else {
+        return Err(conflict(
+            "POS_COMMERCE_SETUP_REQUIRED",
+            "Set up Commerce and Finance before configuring POS",
+        )
+        .into());
+    };
+    let chart_id = commerce.chart_id.clone();
+    let currency = commerce.currency.clone();
+    let Some(base_currency) = repository
+        .bootstrap_chart_currency(&chart_id, company)
+        .await?
+    else {
+        return Err(conflict(
+            "POS_COMMERCE_CHART_REQUIRED",
+            "Select an active Commerce chart of accounts in Finance first",
+        )
+        .into());
+    };
+    if base_currency != currency {
+        return Err(BusinessError::invalid(
+            "POS_CURRENCY_MISMATCH",
+            "Commerce currency must match the chart base currency",
+        )
+        .into());
+    }
+    let mut accounts: Vec<(&'static str, String)> = vec![("chartId", chart_id.clone())];
+    for default in BOOTSTRAP_COMMERCE_DEFAULTS {
+        let account_id = commerce.account_id(default.field);
+        let valid = !account_id.is_empty()
+            && repository
+                .bootstrap_account_exists(account_id, company, &chart_id, default.category, &currency)
+                .await?;
+        if !valid {
+            let message = match default.label {
+                "Cash" => "Review the Commerce Cash account in Finance before setting up POS",
+                "POS receivables" => {
+                    "Review the Commerce POS receivables account in Finance before setting up POS"
+                }
+                "Revenue" => {
+                    "Review the Commerce Revenue account in Finance before setting up POS"
+                }
+                "Output tax" => {
+                    "Review the Commerce Output tax account in Finance before setting up POS"
+                }
+                "Inventory" => {
+                    "Review the Commerce Inventory account in Finance before setting up POS"
+                }
+                _ => "Review the Commerce Cost of sales account in Finance before setting up POS",
+            };
+            return Err(conflict("POS_COMMERCE_ACCOUNT_INVALID", message).into());
+        }
+        accounts.push((default.key, account_id.to_owned()));
+    }
+    let mut register_id = String::new();
+    let mut register_name = String::new();
+    let warehouse_id: String;
+    let branch_id: String;
+    let mut reuse_register = false;
+    if !registers.is_empty() {
+        let active: Vec<&PosRegister> = registers.iter().filter(|row| row.active).collect();
+        if active.is_empty() {
+            return Err(conflict(
+                "POS_RETAIL_REGISTER_EXISTS",
+                "An existing retail register is inactive. Reactivate it in Advanced POS settings first.",
+            )
+            .into());
+        }
+        if active.len() > 1 && input.register_id.is_none() {
+            return Err(BusinessError::invalid(
+                "POS_REGISTER_SELECTION_REQUIRED",
+                "Choose which active retail register will use the new POS settings",
+            )
+            .into());
+        }
+        let existing = match &input.register_id {
+            Some(chosen) => active.iter().find(|row| &row.id == chosen),
+            None if active.len() == 1 => Some(&active[0]),
+            None => None,
+        };
+        let Some(existing) = existing else {
+            return Err(BusinessError::invalid(
+                "POS_REGISTER_INVALID",
+                "Choose an active retail register in this Company",
+            )
+            .into());
+        };
+        register_id = existing.id.clone();
+        register_name = existing.name.clone();
+        warehouse_id = existing.warehouse_id.clone();
+        branch_id = existing.branch_id.clone();
+        reuse_register = true;
+        if let Some(chosen) = &input.warehouse_id
+            && chosen != &warehouse_id
+        {
+            return Err(BusinessError::invalid(
+                "POS_WAREHOUSE_INVALID",
+                "The selected register already uses a different warehouse",
+            )
+            .into());
+        }
+        if !repository
+            .bootstrap_warehouse_in_branch(&warehouse_id, company, &branch_id)
+            .await?
+        {
+            return Err(conflict(
+                "POS_WAREHOUSE_INVALID",
+                "The selected register must use an active warehouse in its branch",
+            )
+            .into());
+        }
+    } else {
+        if input.register_id.is_some() {
+            return Err(BusinessError::invalid(
+                "POS_REGISTER_INVALID",
+                "Choose an active retail register in this Company",
+            )
+            .into());
+        }
+        let warehouses = repository.bootstrap_warehouses(company).await?;
+        if warehouses.is_empty() {
+            return Err(conflict(
+                "POS_WAREHOUSE_REQUIRED",
+                "Add an active warehouse in Commerce before setting up POS",
+            )
+            .into());
+        }
+        warehouse_id = match &input.warehouse_id {
+            Some(chosen) => chosen.clone(),
+            None if warehouses.len() == 1 => warehouses[0].id.clone(),
+            None => String::new(),
+        };
+        let warehouse = warehouses.iter().find(|row| row.id == warehouse_id);
+        if warehouses.len() > 1 && input.warehouse_id.is_none() {
+            return Err(BusinessError::invalid(
+                "POS_WAREHOUSE_SELECTION_REQUIRED",
+                "Choose the warehouse this retail register will use",
+            )
+            .into());
+        }
+        let Some(warehouse) = warehouse else {
+            return Err(BusinessError::invalid(
+                "POS_WAREHOUSE_INVALID",
+                "Choose an active warehouse in this Company",
+            )
+            .into());
+        };
+        branch_id = warehouse.branch_id.clone();
+    }
+    let bank_accounts = repository
+        .bootstrap_bank_accounts(company, &chart_id, &currency)
+        .await?;
+    let mut bank_account_id = String::new();
+    if bank_accounts.len() > 1 && input.bank_account_id.is_none() {
+        return Err(BusinessError::invalid(
+            "POS_BANK_ACCOUNT_SELECTION_REQUIRED",
+            "Choose which bank account POS transfers will use",
+        )
+        .into());
+    }
+    if !bank_accounts.is_empty() {
+        bank_account_id = input
+            .bank_account_id
+            .clone()
+            .unwrap_or_else(|| bank_accounts[0].clone());
+        if !bank_accounts.iter().any(|id| id == &bank_account_id) {
+            return Err(BusinessError::invalid(
+                "POS_BANK_ACCOUNT_INVALID",
+                "Choose an active bank account in the Commerce chart and currency",
+            )
+            .into());
+        }
+    } else if input.bank_account_id.is_some() {
+        return Err(BusinessError::invalid(
+            "POS_BANK_ACCOUNT_INVALID",
+            "No eligible Finance bank account is available for POS transfers",
+        )
+        .into());
+    }
+    let mut created: Vec<PosBootstrapAccount> = Vec::new();
+    for spec in BOOTSTRAP_ACCOUNT_SPECS {
+        if spec.key == "bank" && !bank_account_id.is_empty() {
+            accounts.push(("bank", bank_account_id.clone()));
+            continue;
+        }
+        let mut code = spec.code.to_owned();
+        let mut suffix = 2;
+        while repository
+            .bootstrap_account_code_exists(&chart_id, &code)
+            .await?
+        {
+            code = format!("{}-{}", spec.code, suffix);
+            suffix += 1;
+        }
+        let account_id = repository.new_id().await?;
+        let is_bank = spec.control_kind == "bank";
+        repository
+            .insert_bootstrap_account(
+                &account_id,
+                &chart_id,
+                company,
+                &code,
+                spec.name,
+                spec.category,
+                is_bank.then_some(currency.as_str()),
+                is_bank,
+                spec.control_kind,
+                now,
+            )
+            .await?;
+        accounts.push((spec.key, account_id.clone()));
+        created.push(PosBootstrapAccount {
+            id: account_id,
+            code,
+            name: spec.name.to_owned(),
+            category: spec.category.to_owned(),
+        });
+    }
+    if !reuse_register {
+        register_id = repository.new_id().await?;
+        let base_name = input
+            .register_name
+            .clone()
+            .unwrap_or_else(|| format!("Main {} register", input.mode));
+        register_name = base_name.clone();
+        let mut suffix = 2;
+        while repository
+            .bootstrap_register_name_exists(company, &branch_id, &register_name)
+            .await?
+        {
+            register_name = format!("{base_name} {suffix}");
+            suffix += 1;
+        }
+    }
+    let mut map = serde_json::Map::new();
+    for (key, value) in &accounts {
+        map.insert((*key).to_owned(), serde_json::json!(value));
+    }
+    let accounts_json =
+        serde_json::to_string(&serde_json::Value::Object(map)).map_err(|_| source_invalid())?;
+    repository
+        .insert_bootstrap_settings(company, &currency, &accounts_json)
+        .await?;
+    if !reuse_register {
+        repository
+            .insert_bootstrap_register(
+                &register_id,
+                company,
+                &branch_id,
+                &warehouse_id,
+                &register_name,
+                &input.mode,
+            )
+            .await?;
+    }
+    repository
+        .prepare_bootstrap_accounting(company, &accounts_json, actor.user_id.as_str())
+        .await?;
+    let bank = accounts
+        .iter()
+        .find(|(key, _)| *key == "bank")
+        .map_or_else(String::new, |(_, value)| value.clone());
+    Ok(PosResult::new(actor.company_id.as_str().to_owned(), None).acknowledged(
+        PosAcknowledgement::SettingsBootstrapped {
+            mode: input.mode.clone(),
+            register_id,
+            register_name,
+            warehouse_id,
+            bank_account_id: bank,
+            register_reused: reuse_register,
+            accounts_created: created,
         },
     ))
 }
@@ -7788,4 +8345,1202 @@ pub async fn settle_native_stripe_refund<R: PosCommandRepository, F: PosFinanceP
     repository
         .settle_native_refund(refund_payment_id, &id, now)
         .await
+}
+
+#[cfg(test)]
+mod customer_bootstrap_tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CommandKey, HoldingId, RecordId, UserId};
+
+    const NOW: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
+
+    #[derive(Default)]
+    #[allow(clippy::type_complexity)]
+    struct FakeRepo {
+        duplicate_name: Option<String>,
+        duplicate_args: Vec<(String, String, String)>,
+        settings_row: Option<PosSettings>,
+        inserted_customer: Option<(String, String, String, String, Option<String>, Option<String>, String)>,
+        ids: Vec<String>,
+        company_exists: bool,
+        settings_exists: bool,
+        registers: Vec<PosRegister>,
+        commerce: Option<PosBootstrapCommerceSettings>,
+        chart_currency: Option<String>,
+        valid_accounts: bool,
+        warehouse_in_branch: bool,
+        warehouses: Vec<PosBootstrapWarehouse>,
+        bank_accounts: Vec<String>,
+        existing_codes: Vec<String>,
+        inserted_accounts: Vec<(String, String, String, String, Option<String>, bool, String)>,
+        existing_register_names: Vec<String>,
+        inserted_settings: Option<(String, String)>,
+        inserted_register: Option<(String, String, String, String, String, String)>,
+        prepared: Option<(String, String)>,
+        receipts: Vec<(String, String, String)>,
+    }
+
+    fn id_queue(count: u64) -> Vec<String> {
+        (1..=count)
+            .map(|n| format!("00000000-0000-4000-8000-{n:012}"))
+            .collect()
+    }
+
+    #[allow(unused_variables, clippy::useless_conversion)]
+    impl PosCommandRepository for FakeRepo {
+        type Error = BusinessError;
+
+        fn digest<'a>(&'a mut self, value: &'a str) -> PosFuture<'a, String, Self::Error> {
+            Box::pin(async move { Ok("0".repeat(64)) })
+        }
+        fn receipt<'a>(&'a mut self, key: &'a str) -> PosFuture<'a, Option<PosReceipt>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn insert_receipt<'a>(
+            &'a mut self,
+            key: &'a str,
+            company: &'a CompanyId,
+            request_hash: &'a str,
+            result_json: &'a str,
+            now: TimestampMillis,
+        ) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move {
+                self.receipts
+                    .push((key.to_owned(), request_hash.to_owned(), result_json.to_owned()));
+                Ok(true)
+            })
+        }
+        fn audit<'a>(
+            &'a mut self,
+            actor: &'a PosActor,
+            operation: &'a str,
+            record_id: &'a str,
+            input: &'a str,
+            result: &'a str,
+            now: TimestampMillis,
+        ) -> PosFuture<'a, (), Self::Error> {
+            Box::pin(async move { Ok(()) })
+        }
+        fn new_id(&mut self) -> PosFuture<'_, String, Self::Error> {
+            Box::pin(async move {
+                Ok(self
+                    .ids
+                    .pop()
+                    .unwrap_or_else(|| "00000000-0000-4000-8000-000000000999".to_owned()))
+            })
+        }
+        fn settings<'a>(
+            &'a mut self,
+            company: &'a CompanyId,
+        ) -> PosFuture<'a, Option<PosSettings>, Self::Error> {
+            Box::pin(async move { Ok(self.settings_row.clone()) })
+        }
+        fn pos_customer_duplicate_name<'a>(
+            &'a mut self,
+            company: &'a CompanyId,
+            name: &'a str,
+            phone_digits: &'a str,
+            email: &'a str,
+        ) -> PosFuture<'a, Option<String>, Self::Error> {
+            Box::pin(async move {
+                self.duplicate_args
+                    .push((name.to_owned(), phone_digits.to_owned(), email.to_owned()));
+                Ok(self.duplicate_name.clone())
+            })
+        }
+        fn insert_pos_customer<'a>(
+            &'a mut self,
+            customer_id: &'a str,
+            company: &'a CompanyId,
+            code: &'a str,
+            name: &'a str,
+            currency: &'a str,
+            phone: Option<&'a str>,
+            email: Option<&'a str>,
+            address_json: &'a str,
+            now: TimestampMillis,
+        ) -> PosFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.inserted_customer = Some((
+                    customer_id.to_owned(),
+                    code.to_owned(),
+                    name.to_owned(),
+                    currency.to_owned(),
+                    phone.map(str::to_owned),
+                    email.map(str::to_owned),
+                    address_json.to_owned(),
+                ));
+                Ok(())
+            })
+        }
+        fn bootstrap_company_exists<'a>(&'a mut self, company: &'a CompanyId) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.company_exists) })
+        }
+        fn bootstrap_settings_exists<'a>(&'a mut self, company: &'a CompanyId) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.settings_exists) })
+        }
+        fn bootstrap_registers<'a>(&'a mut self, company: &'a CompanyId, mode: &'a str) -> PosFuture<'a, Vec<PosRegister>, Self::Error> {
+            Box::pin(async move { Ok(self.registers.clone()) })
+        }
+        fn bootstrap_commerce_settings<'a>(&'a mut self, company: &'a CompanyId) -> PosFuture<'a, Option<PosBootstrapCommerceSettings>, Self::Error> {
+            Box::pin(async move { Ok(self.commerce.clone()) })
+        }
+        fn bootstrap_chart_currency<'a>(&'a mut self, chart_id: &'a str, company: &'a CompanyId) -> PosFuture<'a, Option<String>, Self::Error> {
+            Box::pin(async move { Ok(self.chart_currency.clone()) })
+        }
+        fn bootstrap_account_exists<'a>(&'a mut self, account_id: &'a str, company: &'a CompanyId, chart_id: &'a str, category: &'a str, currency: &'a str) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.valid_accounts) })
+        }
+        fn bootstrap_warehouse_in_branch<'a>(&'a mut self, warehouse_id: &'a str, company: &'a CompanyId, branch_id: &'a str) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.warehouse_in_branch) })
+        }
+        fn bootstrap_warehouses<'a>(&'a mut self, company: &'a CompanyId) -> PosFuture<'a, Vec<PosBootstrapWarehouse>, Self::Error> {
+            Box::pin(async move { Ok(self.warehouses.clone()) })
+        }
+        fn bootstrap_bank_accounts<'a>(&'a mut self, company: &'a CompanyId, chart_id: &'a str, currency: &'a str) -> PosFuture<'a, Vec<String>, Self::Error> {
+            Box::pin(async move { Ok(self.bank_accounts.clone()) })
+        }
+        fn bootstrap_account_code_exists<'a>(&'a mut self, chart_id: &'a str, code: &'a str) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.existing_codes.iter().any(|c| c == code)) })
+        }
+        fn insert_bootstrap_account<'a>(
+            &'a mut self,
+            account_id: &'a str,
+            chart_id: &'a str,
+            company: &'a CompanyId,
+            code: &'a str,
+            name: &'a str,
+            category: &'a str,
+            currency: Option<&'a str>,
+            is_control: bool,
+            control_kind: &'a str,
+            now: TimestampMillis,
+        ) -> PosFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.inserted_accounts.push((
+                    account_id.to_owned(),
+                    code.to_owned(),
+                    name.to_owned(),
+                    category.to_owned(),
+                    currency.map(str::to_owned),
+                    is_control,
+                    control_kind.to_owned(),
+                ));
+                Ok(())
+            })
+        }
+        fn bootstrap_register_name_exists<'a>(&'a mut self, company: &'a CompanyId, branch_id: &'a str, name: &'a str) -> PosFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(self.existing_register_names.iter().any(|n| n == name)) })
+        }
+        fn insert_bootstrap_settings<'a>(&'a mut self, company: &'a CompanyId, currency: &'a str, accounts_json: &'a str) -> PosFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.inserted_settings = Some((currency.to_owned(), accounts_json.to_owned()));
+                Ok(())
+            })
+        }
+        fn insert_bootstrap_register<'a>(&'a mut self, register_id: &'a str, company: &'a CompanyId, branch_id: &'a str, warehouse_id: &'a str, name: &'a str, mode: &'a str) -> PosFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.inserted_register = Some((
+                    register_id.to_owned(),
+                    branch_id.to_owned(),
+                    warehouse_id.to_owned(),
+                    name.to_owned(),
+                    mode.to_owned(),
+                    company.as_str().to_owned(),
+                ));
+                Ok(())
+            })
+        }
+        fn prepare_bootstrap_accounting<'a>(&'a mut self, company: &'a CompanyId, accounts_json: &'a str, prepared_by: &'a str) -> PosFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.prepared = Some((accounts_json.to_owned(), prepared_by.to_owned()));
+                Ok(())
+            })
+        }
+            fn business_date<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, String, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn same_person<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        left: &'a str,
+        right: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn save_operational_settings<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        expected_version: i64,
+        enabled: bool,
+        cashier_discount_bps: i64,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn approve_accounting<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        approved_by: &'a str,
+        expected_version: i64,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn table_name_exists<'a>(
+        &'a mut self,
+        register_id: &'a str,
+        name: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_table<'a>(
+        &'a mut self,
+        id: &'a str,
+        register_id: &'a str,
+        name: &'a str,
+        seats: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn approve_discount<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        expected_version: i64,
+        approved_by: &'a str,
+        reason: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn register<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        register_id: &'a str,
+    ) -> PosFuture<'a, Option<PosRegister>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn shift<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        shift_id: &'a str,
+    ) -> PosFuture<'a, Option<PosShift>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn shift_open_exists<'a>(
+        &'a mut self,
+        register_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn day_writable<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        business_date: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_shift<'a>(
+        &'a mut self,
+        id: &'a str,
+        register: &'a PosRegister,
+        actor: &'a PosActor,
+        opening_minor: i64,
+        business_date: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn open_sales<'a>(&'a mut self, shift_id: &'a str) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn unapproved_cash<'a>(&'a mut self, shift_id: &'a str) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn cash_sales<'a>(&'a mut self, shift_id: &'a str) -> PosFuture<'a, i64, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn cash_refunds<'a>(&'a mut self, shift_id: &'a str) -> PosFuture<'a, i64, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn approved_movements<'a>(&'a mut self, shift_id: &'a str) -> PosFuture<'a, i64, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn close_shift<'a>(
+        &'a mut self,
+        shift_id: &'a str,
+        expected_version: i64,
+        counted_minor: i64,
+        expected_minor: i64,
+        variance_minor: i64,
+        denominations: Option<&'a str>,
+        actor: &'a PosActor,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn cash_movement<'a>(
+        &'a mut self,
+        shift_id: &'a str,
+        movement_id: &'a str,
+    ) -> PosFuture<'a, Option<PosCashMovement>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn approve_cash<'a>(
+        &'a mut self,
+        movement_id: &'a str,
+        expected_version: i64,
+        actor: &'a PosActor,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bump_shift<'a>(
+        &'a mut self,
+        shift_id: &'a str,
+        expected_version: i64,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn review_shift<'a>(
+        &'a mut self,
+        shift_id: &'a str,
+        expected_version: i64,
+        actor: &'a PosActor,
+        reason: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_posting<'a>(
+        &'a mut self,
+        source_key: &'a str,
+        company: &'a CompanyId,
+        journal_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Option<PosSale>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_lines<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, Vec<PosLine>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn payment_started<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn set_sale_state<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        expected_version: i64,
+        state: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_fulfillments<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosFulfillment>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn fulfillment_shared<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn cancel_fulfillment<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn cancel_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        expected_version: i64,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn table_exists<'a>(
+        &'a mut self,
+        register_id: &'a str,
+        table_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_sale<'a>(
+        &'a mut self,
+        id: &'a str,
+        shift: &'a PosShift,
+        register: &'a PosRegister,
+        settings: &'a PosSettings,
+        input: &'a SaleCreateInput,
+        number: &'a str,
+        issuer_json: &'a str,
+        actor: &'a PosActor,
+        business_date: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_fulfillment<'a>(
+        &'a mut self,
+        fulfillment: &'a PosFulfillmentInsert,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_line<'a>(&'a mut self, line: &'a PosLineInsert) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn refresh_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_line<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        line_id: &'a str,
+    ) -> PosFuture<'a, Option<PosLineDetail>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn update_fulfillment<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        quantity_milli: i64,
+        note: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn update_line<'a>(
+        &'a mut self,
+        line_id: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        subtotal_minor: i64,
+        tax_minor: i64,
+        note: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn set_sale_party<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        party_id: Option<&'a str>,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn set_sale_table<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        table_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn delete_reservations<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn delete_line<'a>(&'a mut self, line_id: &'a str) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_lines_discount<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosLineDiscountRow>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn update_line_discount<'a>(
+        &'a mut self,
+        line_id: &'a str,
+        discount_minor: i64,
+        bill_discount_minor: i64,
+        subtotal_minor: i64,
+        tax_minor: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn move_lines<'a>(
+        &'a mut self,
+        target_id: &'a str,
+        source_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn mark_merged<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_line_split<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        line_id: &'a str,
+    ) -> PosFuture<'a, Option<PosLineSplitRow>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn fulfillment_split<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> PosFuture<'a, Option<PosFulfillmentSplitFacts>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn create_split_sale<'a>(
+        &'a mut self,
+        target_id: &'a str,
+        source_id: &'a str,
+        number: &'a str,
+        user: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn move_line_to_sale<'a>(
+        &'a mut self,
+        target_id: &'a str,
+        line_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn create_split_fulfillment<'a>(
+        &'a mut self,
+        new_id: &'a str,
+        source_id: &'a str,
+        quantity_milli: i64,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn reduce_fulfillment<'a>(
+        &'a mut self,
+        source_id: &'a str,
+        quantity_milli: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn create_split_line<'a>(
+        &'a mut self,
+        new_line_id: &'a str,
+        target_id: &'a str,
+        new_fulfillment_id: &'a str,
+        source_line_id: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        bill_discount_minor: i64,
+        subtotal_minor: i64,
+        tax_minor: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn reduce_line<'a>(
+        &'a mut self,
+        line_id: &'a str,
+        quantity_milli: i64,
+        subtotal_minor: i64,
+        tax_minor: i64,
+        discount_minor: i64,
+        bill_discount_minor: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn payment_reserved<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, i64, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_gross<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, i64, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_fulfillment_stock<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosFulfillmentStock>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_payment<'a>(
+        &'a mut self,
+        payment: &'a PosPaymentInsert,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn settle_payment<'a>(
+        &'a mut self,
+        payment_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn attach_finance_payment<'a>(
+        &'a mut self,
+        payment_id: &'a str,
+        finance_payment_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn reserve_stock<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        quantity_milli: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn mark_fulfillment_reserved<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bump_payment_pending<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_paid_total<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, i64, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_pending_payments<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn delete_reservation<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        product_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_stock_move<'a>(
+        &'a mut self,
+        id: &'a str,
+        company_id: &'a str,
+        fulfillment_id: &'a str,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        quantity_milli: i64,
+        value_minor: i64,
+        movement_date: &'a str,
+        source_number: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn mark_fulfillment_delivered<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+        cost_minor: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn complete_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn attach_invoice<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        invoice_id: &'a str,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn payment<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        payment_id: &'a str,
+    ) -> PosFuture<'a, Option<PosPayment>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn cancel_payment<'a>(
+        &'a mut self,
+        payment_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn reopen_sale<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        state: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn refund_detail<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        refund_id: &'a str,
+    ) -> PosFuture<'a, Option<PosRefundDetail>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_succeeded_payments<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosPaymentRefundRow>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn sale_settled_payments<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosSettledPayment>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn refund_line<'a>(
+        &'a mut self,
+        sale_id: &'a str,
+        line_id: &'a str,
+    ) -> PosFuture<'a, Option<PosRefundLineRow>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn fulfillment_return_facts<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> PosFuture<'a, Option<PosFulfillmentReturnFacts>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn update_line_return<'a>(
+        &'a mut self,
+        line_id: &'a str,
+        quantity_milli: i64,
+        value_minor: i64,
+        tax_minor: i64,
+        cost_minor: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_stock_return<'a>(
+        &'a mut self,
+        id: &'a str,
+        company_id: &'a str,
+        fulfillment_id: &'a str,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+        quantity_milli: i64,
+        value_minor: i64,
+        movement_date: &'a str,
+        source_id: &'a str,
+        source_number: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_refund_payment<'a>(
+        &'a mut self,
+        id: &'a str,
+        refund_id: &'a str,
+        payment_id: &'a str,
+        amount_minor: i64,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn bump_payment_refunded<'a>(
+        &'a mut self,
+        payment_id: &'a str,
+        amount_minor: i64,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn complete_refund<'a>(
+        &'a mut self,
+        refund_id: &'a str,
+        actor_id: &'a str,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn company_hotel_registers<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn prepared_day_close<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        branch_id: &'a str,
+        business_date: &'a str,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn insert_refund<'a>(
+        &'a mut self,
+        id: &'a str,
+        sale: &'a PosSale,
+        input: &'a RefundRequestInput,
+        kind: &'a str,
+        lines_json: &'a str,
+        amount_minor: i64,
+        tax_minor: i64,
+        accounting_date: &'a str,
+        actor: &'a PosActor,
+        now: TimestampMillis,
+    ) -> PosFuture<'a, (), Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn refund<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        refund_id: &'a str,
+    ) -> PosFuture<'a, Option<PosRefund>, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    fn reject_refund<'a>(
+        &'a mut self,
+        refund_id: &'a str,
+        expected_version: i64,
+        actor: &'a PosActor,
+    ) -> PosFuture<'a, bool, Self::Error> {
+        Box::pin(async { Err(source_invalid().into()) })
+    }
+    }
+
+    struct FakeFinance;
+    #[allow(unused_variables)]
+    impl PosFinancePort for FakeFinance {
+        fn open_period<'a>(&'a mut self, company: &'a CompanyId, date: &'a str) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn post_journal<'a>(&'a mut self, request: &'a PosJournalRequest) -> PosFuture<'a, Option<String>> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn party_exists<'a>(&'a mut self, company: &'a CompanyId, party_id: &'a str) -> PosFuture<'a, bool> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn record_receipt<'a>(&'a mut self, request: &'a PosReceiptRequest) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn record_invoice<'a>(&'a mut self, request: &'a PosInvoiceRequest) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn bank_transaction<'a>(&'a mut self, company: &'a CompanyId, id: &'a str) -> PosFuture<'a, Option<PosBankTransaction>> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn attach_bank_payment<'a>(&'a mut self, bank_transaction_id: &'a str, finance_payment_id: &'a str) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn record_refund_payment<'a>(&'a mut self, request: &'a PosRefundPaymentRequest) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn capture_sale_money<'a>(&'a mut self, request: &'a PosSaleMoneyRequest) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn allocate_invoice<'a>(&'a mut self, request: &'a PosInvoiceAllocationRequest) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+    }
+
+    struct FakeInventory;
+    #[allow(unused_variables)]
+    impl PosInventoryPort for FakeInventory {
+        fn queue_consumption<'a>(&'a mut self, parts: &'a [PosConsumptionPart]) -> PosFuture<'a, i64> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+        fn queue_return<'a>(&'a mut self, parts: &'a [PosReturnPart]) -> PosFuture<'a, ()> {
+            Box::pin(async { Err(source_invalid()) })
+        }
+    }
+
+    struct FakeHospitality;
+    #[allow(unused_variables)]
+    impl PosHospitalityPort for FakeHospitality {
+        fn hotel_day_open<'a>(&'a mut self, company: &'a CompanyId, property_id: &'a str, branch_id: &'a str, date: &'a str) -> PosFuture<'a, bool> {
+            Box::pin(async { Ok(false) })
+        }
+        fn room_charge_exists<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, bool> {
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    struct FakeOrganization;
+    #[allow(unused_variables)]
+    impl PosOrganizationPort for FakeOrganization {
+        fn issuer_name<'a>(&'a mut self, company: &'a CompanyId) -> PosFuture<'a, String> {
+            Box::pin(async { Ok("Issuer".to_owned()) })
+        }
+    }
+
+    fn actor(permissions: &[&str], branch: Option<&str>) -> PosActor {
+        PosActor {
+            user_id: UserId::new("user-1").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: branch.and_then(|b| RecordId::new(b).ok()),
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            modules: vec!["pos".to_owned()],
+            expires_at: NOW.get() + 60_000,
+        }
+    }
+
+    fn command(operation: PosOperation, value: serde_json::Value) -> PosCommand {
+        PosCommand::parse(operation, CommandKey::new("customer-bootstrap-01").unwrap(), &value).unwrap()
+    }
+
+    async fn run(actor: &PosActor, repo: &mut FakeRepo, command: &PosCommand) -> Result<PosResult, BusinessError> {
+        execute_pos_command(
+            actor,
+            command,
+            repo,
+            None,
+            None,
+            &mut FakeFinance,
+            &mut FakeInventory,
+            &mut FakeHospitality,
+            &mut FakeOrganization,
+            NOW,
+        )
+        .await
+    }
+
+    fn settings_row() -> PosSettings {
+        PosSettings {
+            enabled: true,
+            currency: "THB".to_owned(),
+            cashier_discount_bps: 0,
+            accounts_json: "{}".to_owned(),
+            accounting_approved_by: None,
+            accounting_prepared_by: None,
+            catalogue_schedules_json: "{}".to_owned(),
+            version: 1,
+        }
+    }
+
+    fn bootstrap_repo() -> FakeRepo {
+        FakeRepo {
+            company_exists: true,
+            commerce: Some(PosBootstrapCommerceSettings {
+                chart_id: "chart-1".to_owned(),
+                currency: "THB".to_owned(),
+                cash_account_id: "acc-cash".to_owned(),
+                receivable_account_id: "acc-receivable".to_owned(),
+                revenue_account_id: "acc-revenue".to_owned(),
+                output_tax_account_id: "acc-tax".to_owned(),
+                inventory_account_id: "acc-inventory".to_owned(),
+                cogs_account_id: "acc-cogs".to_owned(),
+            }),
+            chart_currency: Some("THB".to_owned()),
+            valid_accounts: true,
+            warehouse_in_branch: true,
+            warehouses: vec![PosBootstrapWarehouse {
+                id: "wh-1".to_owned(),
+                branch_id: "branch-1".to_owned(),
+            }],
+            ..Default::default()
+        }
+    }
+    #[tokio::test]
+    async fn customer_create_inserts_party_and_acknowledges() {
+        let actor = actor(&["pos.sell"], None);
+        let mut repo = FakeRepo {
+            settings_row: Some(settings_row()),
+            ids: vec!["123e4567-e89b-42d3-a456-426614174000".to_owned()],
+            ..Default::default()
+        };
+        let cmd = command(
+            PosOperation::CustomerCreate,
+            serde_json::json!({
+                "name": " Ann ",
+                "phone": "081-234",
+                "email": "ann@example.com",
+                "address": {"line1": "1 Rd", "city": "Bangkok", "postalCode": "10110"}
+            }),
+        );
+        let result = run(&actor, &mut repo, &cmd).await.unwrap();
+        assert_eq!(result.id, "123e4567-e89b-42d3-a456-426614174000");
+        assert_eq!(result.to_wire()["name"], "Ann");
+        assert_eq!(
+            repo.duplicate_args,
+            vec![("Ann".to_owned(), "081234".to_owned(), "ann@example.com".to_owned())]
+        );
+        let (id, code, name, currency, phone, email, address) = repo.inserted_customer.unwrap();
+        assert_eq!(id, "123e4567-e89b-42d3-a456-426614174000");
+        assert_eq!(code, "POS-123e4567");
+        assert_eq!(name, "Ann");
+        assert_eq!(currency, "THB");
+        assert_eq!(phone.as_deref(), Some("081-234"));
+        assert_eq!(email.as_deref(), Some("ann@example.com"));
+        let address: serde_json::Value = serde_json::from_str(&address).unwrap();
+        assert_eq!(address["postalCode"], "10110");
+        assert_eq!(address["countryCode"], "TH");
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn customer_duplicate_wins_before_settings_gate() {
+        let actor = actor(&["pos.sell"], None);
+        let mut repo = FakeRepo {
+            duplicate_name: Some("Ann".to_owned()),
+            ..Default::default()
+        };
+        let cmd = command(PosOperation::CustomerCreate, serde_json::json!({"name": "ann"}));
+        let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_CUSTOMER_DUPLICATE");
+        assert!(repo.inserted_customer.is_none());
+    }
+
+    #[tokio::test]
+    async fn customer_without_settings_requires_setup() {
+        let actor = actor(&["pos.sell"], None);
+        let mut repo = FakeRepo {
+            ids: vec!["123e4567-e89b-42d3-a456-426614174000".to_owned()],
+            ..Default::default()
+        };
+        let cmd = command(PosOperation::CustomerCreate, serde_json::json!({"name": "Ann"}));
+        let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_SETUP_REQUIRED");
+        assert!(repo.inserted_customer.is_none());
+    }
+
+    #[tokio::test]
+    async fn customer_without_sell_permission_is_denied() {
+        let actor = actor(&["pos.read"], None);
+        let mut repo = FakeRepo::default();
+        let cmd = command(PosOperation::CustomerCreate, serde_json::json!({"name": "Ann"}));
+        let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_PERMISSION_REQUIRED");
+        assert!(repo.duplicate_args.is_empty());
+    }
+
+    fn bootstrap_actor() -> PosActor {
+        actor(&["pos.accounting.prepare", "pos.configure", "finance.write"], None)
+    }
+
+    #[tokio::test]
+    async fn bootstrap_creates_accounts_register_and_settings() {
+        let actor = bootstrap_actor();
+        let mut repo = bootstrap_repo();
+        repo.existing_codes = vec!["POS-BANK".to_owned()];
+        repo.existing_register_names = vec!["Main retail register".to_owned()];
+        repo.ids = id_queue(13);
+        let cmd = command(PosOperation::SettingsBootstrap, serde_json::json!({}));
+        let result = run(&actor, &mut repo, &cmd).await.unwrap();
+        let wire = result.to_wire();
+        assert_eq!(wire["id"], "company-1");
+        assert_eq!(wire["mode"], "retail");
+        assert_eq!(wire["registerReused"], false);
+        assert_eq!(wire["warehouseId"], "wh-1");
+        assert_eq!(wire["registerName"], "Main retail register 2");
+        let created = wire["accountsCreated"].as_array().unwrap();
+        assert_eq!(created.len(), 11);
+        assert_eq!(created[0]["code"], "POS-BANK-2");
+        assert_eq!(wire["bankAccountId"], created[0]["id"]);
+        assert_eq!(repo.inserted_accounts.len(), 11);
+        assert_eq!(repo.inserted_accounts[0].1, "POS-BANK-2");
+        assert_eq!(repo.inserted_accounts[0].4.as_deref(), Some("THB"));
+        assert!(repo.inserted_accounts[0].5);
+        assert_eq!(repo.inserted_accounts[1].4, None);
+        assert!(!repo.inserted_accounts[1].5);
+        let (currency, accounts_json) = repo.inserted_settings.clone().unwrap();
+        assert_eq!(currency, "THB");
+        let accounts: serde_json::Value = serde_json::from_str(&accounts_json).unwrap();
+        assert_eq!(accounts["chartId"], "chart-1");
+        assert_eq!(accounts["cash"], "acc-cash");
+        assert_eq!(accounts["bank"], wire["bankAccountId"]);
+        let register = repo.inserted_register.clone().unwrap();
+        assert_eq!(register.1, "branch-1");
+        assert_eq!(register.2, "wh-1");
+        assert_eq!(register.3, "Main retail register 2");
+        assert_eq!(register.4, "retail");
+        assert_eq!(repo.prepared.unwrap().1, "user-1");
+    }
+
+    #[tokio::test]
+    async fn bootstrap_reuses_register_and_existing_bank_account() {
+        let actor = bootstrap_actor();
+        let mut repo = bootstrap_repo();
+        repo.registers = vec![PosRegister {
+            id: "reg-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: "branch-9".to_owned(),
+            warehouse_id: "wh-9".to_owned(),
+            name: "Front".to_owned(),
+            mode: "retail".to_owned(),
+            active: true,
+            property_id: None,
+        }];
+        repo.bank_accounts = vec!["bank-9".to_owned()];
+        repo.ids = id_queue(10);
+        let cmd = command(PosOperation::SettingsBootstrap, serde_json::json!({}));
+        let result = run(&actor, &mut repo, &cmd).await.unwrap();
+        let wire = result.to_wire();
+        assert_eq!(wire["registerReused"], true);
+        assert_eq!(wire["registerId"], "reg-1");
+        assert_eq!(wire["warehouseId"], "wh-9");
+        assert_eq!(wire["bankAccountId"], "bank-9");
+        assert_eq!(wire["accountsCreated"].as_array().unwrap().len(), 10);
+        assert!(repo.inserted_register.is_none());
+        assert!(repo.inserted_settings.is_some());
+    }
+
+    #[tokio::test]
+    async fn bootstrap_rejects_already_configured_and_branch_actor() {
+        let company_actor = bootstrap_actor();
+        let mut repo = bootstrap_repo();
+        repo.settings_exists = true;
+        let cmd = command(PosOperation::SettingsBootstrap, serde_json::json!({}));
+        let err = run(&company_actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_ALREADY_CONFIGURED");
+        assert!(repo.inserted_settings.is_none());
+
+        let branch_actor = actor(&["pos.accounting.prepare", "pos.configure", "finance.write"], Some("branch-1"));
+        let mut repo = bootstrap_repo();
+        let err = run(&branch_actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_COMPANY_SETTINGS");
+    }
+
+    #[tokio::test]
+    async fn bootstrap_requires_finance_write_and_matching_currency() {
+        let cmd = command(PosOperation::SettingsBootstrap, serde_json::json!({}));
+        let actor = actor(&["pos.accounting.prepare", "pos.configure"], None);
+        let mut repo = bootstrap_repo();
+        let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_PERMISSION_REQUIRED");
+
+        let mut repo = bootstrap_repo();
+        repo.chart_currency = Some("USD".to_owned());
+        let err = run(&bootstrap_actor(), &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_CURRENCY_MISMATCH");
+    }
+
+    #[tokio::test]
+    async fn bootstrap_selection_and_account_gates() {
+        let actor = bootstrap_actor();
+        let register = |id: &str, active: bool| PosRegister {
+            id: id.to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            warehouse_id: "wh-1".to_owned(),
+            name: id.to_owned(),
+            mode: "retail".to_owned(),
+            active,
+            property_id: None,
+        };
+        let mut repo = bootstrap_repo();
+        repo.registers = vec![register("reg-1", true), register("reg-2", true)];
+        let cmd = command(PosOperation::SettingsBootstrap, serde_json::json!({}));
+        let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_REGISTER_SELECTION_REQUIRED");
+
+        let mut repo = bootstrap_repo();
+        repo.valid_accounts = false;
+        let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
+        assert_eq!(err.code, "POS_COMMERCE_ACCOUNT_INVALID");
+    }
 }

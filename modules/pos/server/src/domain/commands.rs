@@ -40,6 +40,8 @@ pub const OPERATION_SETTINGS_OPERATIONS: &str = "settings.operations";
 pub const OPERATION_ACCOUNTING_APPROVE: &str = "accounting.approve";
 pub const OPERATION_TABLE_CREATE: &str = "table.create";
 pub const OPERATION_SALE_APPROVE_DISCOUNT: &str = "sale.approve_discount";
+pub const OPERATION_CUSTOMER_CREATE: &str = "customer.create";
+pub const OPERATION_SETTINGS_BOOTSTRAP: &str = "settings.bootstrap";
 
 const AMOUNT_LIMIT: i64 = 99_999_999_999;
 const REASON_MIN: usize = 3;
@@ -150,6 +152,10 @@ impl PosActor {
     pub fn require_accounting_prepare(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "pos.accounting.prepare")
     }
+    /// TS pos-core.ts:1016 `settings.bootstrap` also requires Finance write.
+    pub fn require_finance_write(&self, now: TimestampMillis) -> Result<(), BusinessError> {
+        self.require_scope(now, "finance.write")
+    }
     pub fn require_configure(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "pos.configure")
     }
@@ -222,6 +228,8 @@ pub enum PosOperation {
     RoomChargeReversalRejectPms,
     SaleChargeToRoom,
     SaleReverseRoomCharge,
+    CustomerCreate,
+    SettingsBootstrap,
 }
 
 impl PosOperation {
@@ -283,6 +291,8 @@ impl PosOperation {
             "room_charge_reversal.reject_pms" => Self::RoomChargeReversalRejectPms,
             "sale.charge_to_room" => Self::SaleChargeToRoom,
             "sale.reverse_room_charge" => Self::SaleReverseRoomCharge,
+            OPERATION_CUSTOMER_CREATE => Self::CustomerCreate,
+            OPERATION_SETTINGS_BOOTSTRAP => Self::SettingsBootstrap,
             _ => return None,
         })
     }
@@ -344,6 +354,8 @@ impl PosOperation {
             Self::RoomChargeReversalRejectPms => "room_charge_reversal.reject_pms",
             Self::SaleChargeToRoom => "sale.charge_to_room",
             Self::SaleReverseRoomCharge => "sale.reverse_room_charge",
+            Self::CustomerCreate => OPERATION_CUSTOMER_CREATE,
+            Self::SettingsBootstrap => OPERATION_SETTINGS_BOOTSTRAP,
         }
     }
 }
@@ -558,6 +570,122 @@ pub struct CatalogImageInput {
     pub product_id: String,
     pub image_id: String,
     pub expected_version: i64,
+}
+/// `customer.create` (TS pos-daily.ts:186-196): trimmed name/phone/address
+/// facts; email is validated untrimmed like the TS zod union.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CustomerCreateInput {
+    pub name: String,
+    pub phone: String,
+    pub email: String,
+    pub address: Option<PosCustomerAddressInput>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosCustomerAddressInput {
+    pub line1: String,
+    pub line2: String,
+    pub city: String,
+    pub region: String,
+    pub postal_code: String,
+    pub country_code: String,
+}
+impl PosCustomerAddressInput {
+    /// TS `JSON.stringify(p.address ?? {})` (pos-daily.ts:194).
+    pub fn to_json(&self) -> String {
+        serde_json::json!({
+            "line1": self.line1,
+            "line2": self.line2,
+            "city": self.city,
+            "region": self.region,
+            "postalCode": self.postal_code,
+            "countryCode": self.country_code,
+        })
+        .to_string()
+    }
+}
+/// `settings.bootstrap` (TS pos-core.ts:1059): every field optional.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingsBootstrapInput {
+    pub register_id: Option<String>,
+    pub warehouse_id: Option<String>,
+    pub bank_account_id: Option<String>,
+    pub mode: String,
+    pub register_name: Option<String>,
+}
+/// Commerce settings facts for `settings.bootstrap` (TS
+/// `readCommerceSettings1`, `commerce_lock_settings_row_update`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosBootstrapCommerceSettings {
+    pub chart_id: String,
+    pub currency: String,
+    pub cash_account_id: String,
+    pub receivable_account_id: String,
+    pub revenue_account_id: String,
+    pub output_tax_account_id: String,
+    pub inventory_account_id: String,
+    pub cogs_account_id: String,
+}
+impl PosBootstrapCommerceSettings {
+    pub fn account_id(&self, field: &str) -> &str {
+        match field {
+            "cash_account_id" => &self.cash_account_id,
+            "receivable_account_id" => &self.receivable_account_id,
+            "revenue_account_id" => &self.revenue_account_id,
+            "output_tax_account_id" => &self.output_tax_account_id,
+            "inventory_account_id" => &self.inventory_account_id,
+            _ => &self.cogs_account_id,
+        }
+    }
+}
+/// TS `posCommerceAccountDefaults` (pos-bootstrap.ts:3-15).
+pub struct BootstrapCommerceDefault {
+    pub key: &'static str,
+    pub field: &'static str,
+    pub label: &'static str,
+    pub category: &'static str,
+}
+pub const BOOTSTRAP_COMMERCE_DEFAULTS: &[BootstrapCommerceDefault] = &[
+    BootstrapCommerceDefault { key: "cash", field: "cash_account_id", label: "Cash", category: "asset" },
+    BootstrapCommerceDefault { key: "receivable", field: "receivable_account_id", label: "POS receivables", category: "asset" },
+    BootstrapCommerceDefault { key: "revenue", field: "revenue_account_id", label: "Revenue", category: "revenue" },
+    BootstrapCommerceDefault { key: "outputTax", field: "output_tax_account_id", label: "Output tax", category: "liability" },
+    BootstrapCommerceDefault { key: "inventory", field: "inventory_account_id", label: "Inventory", category: "asset" },
+    BootstrapCommerceDefault { key: "cogs", field: "cogs_account_id", label: "Cost of sales", category: "expense" },
+];
+/// TS `posGeneratedAccountSpecs` (pos-bootstrap.ts:17-28).
+pub struct BootstrapAccountSpec {
+    pub key: &'static str,
+    pub code: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub control_kind: &'static str,
+}
+pub const BOOTSTRAP_ACCOUNT_SPECS: &[BootstrapAccountSpec] = &[
+    BootstrapAccountSpec { key: "bank", code: "POS-BANK", name: "POS bank deposits", category: "asset", control_kind: "bank" },
+    BootstrapAccountSpec { key: "edc", code: "POS-EDC-CLEARING", name: "POS EDC clearing", category: "asset", control_kind: "none" },
+    BootstrapAccountSpec { key: "stripe", code: "POS-STRIPE-CLEARING", name: "POS Stripe clearing", category: "asset", control_kind: "none" },
+    BootstrapAccountSpec { key: "advance", code: "POS-CUSTOMER-ADVANCES", name: "POS customer advances", category: "liability", control_kind: "none" },
+    BootstrapAccountSpec { key: "wip", code: "POS-WORK-IN-PROGRESS", name: "POS work in progress", category: "asset", control_kind: "none" },
+    BootstrapAccountSpec { key: "waste", code: "POS-WASTE-EXPENSE", name: "POS waste expense", category: "expense", control_kind: "none" },
+    BootstrapAccountSpec { key: "refund", code: "POS-CUSTOMER-REFUNDS", name: "POS customer refunds payable", category: "liability", control_kind: "none" },
+    BootstrapAccountSpec { key: "fees", code: "POS-FEES", name: "POS fees and losses", category: "expense", control_kind: "none" },
+    BootstrapAccountSpec { key: "cashDifference", code: "POS-CASH-VARIANCE", name: "POS cash variance", category: "expense", control_kind: "none" },
+    BootstrapAccountSpec { key: "cashTransfer", code: "POS-CASH-TRANSFERS", name: "POS cash transfers", category: "asset", control_kind: "none" },
+    BootstrapAccountSpec { key: "disputes", code: "POS-DISPUTES", name: "POS disputes pending", category: "asset", control_kind: "none" },
+];
+/// One active Commerce warehouse fact for `settings.bootstrap`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosBootstrapWarehouse {
+    pub id: String,
+    pub branch_id: String,
+}
+/// One Finance account created by `settings.bootstrap`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosBootstrapAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegisterSaveInput {
@@ -913,6 +1041,8 @@ pub enum PosCommandInput {
     RoomChargeReversalReview(RoomChargeReversalReviewInput),
     SaleChargeToRoom(SaleChargeToRoomInput),
     SaleReverseRoomCharge(SaleReverseRoomChargeInput),
+    CustomerCreate(CustomerCreateInput),
+    SettingsBootstrap(SettingsBootstrapInput),
 }
 
 #[derive(Clone, Debug)]
@@ -1843,6 +1973,18 @@ pub enum PosAcknowledgement {
     CatalogImage {
         image_id: String,
     },
+    CustomerCreated {
+        name: String,
+    },
+    SettingsBootstrapped {
+        mode: String,
+        register_id: String,
+        register_name: String,
+        warehouse_id: String,
+        bank_account_id: String,
+        register_reused: bool,
+        accounts_created: Vec<PosBootstrapAccount>,
+    },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PosResult {
@@ -1919,6 +2061,36 @@ impl PosResult {
             }
             Some(PosAcknowledgement::CatalogImage { image_id }) => {
                 value["imageId"] = serde_json::json!(image_id);
+            }
+            Some(PosAcknowledgement::CustomerCreated { name }) => {
+                value["name"] = serde_json::json!(name);
+            }
+            Some(PosAcknowledgement::SettingsBootstrapped {
+                mode,
+                register_id,
+                register_name,
+                warehouse_id,
+                bank_account_id,
+                register_reused,
+                accounts_created,
+            }) => {
+                value["mode"] = serde_json::json!(mode);
+                value["registerId"] = serde_json::json!(register_id);
+                value["registerName"] = serde_json::json!(register_name);
+                value["warehouseId"] = serde_json::json!(warehouse_id);
+                value["bankAccountId"] = serde_json::json!(bank_account_id);
+                value["registerReused"] = serde_json::json!(register_reused);
+                value["accountsCreated"] = serde_json::json!(
+                    accounts_created
+                        .iter()
+                        .map(|account| serde_json::json!({
+                            "id": account.id,
+                            "code": account.code,
+                            "name": account.name,
+                            "category": account.category,
+                        }))
+                        .collect::<Vec<_>>()
+                );
             }
             Some(PosAcknowledgement::RoomChargeReversed {
                 sale_id,
@@ -2055,6 +2227,37 @@ impl PosResult {
             (PosCommandInput::CatalogImage(input), Some(PosAcknowledgement::CatalogImage { image_id })) => {
                 self.id == input.product_id && self.version.is_none() && image_id == &input.image_id
             }
+            (
+                PosCommandInput::CustomerCreate(input),
+                Some(PosAcknowledgement::CustomerCreated { name }),
+            ) => self.version.is_none() && valid_uuid(&self.id) && name == &input.name,
+            (
+                PosCommandInput::SettingsBootstrap(input),
+                Some(PosAcknowledgement::SettingsBootstrapped {
+                    mode,
+                    register_id,
+                    register_name: _,
+                    warehouse_id,
+                    bank_account_id,
+                    register_reused,
+                    accounts_created,
+                }),
+            ) => {
+                self.version.is_none()
+                    && mode == &input.mode
+                    && !register_id.is_empty()
+                    && register_id.len() <= 200
+                    && !warehouse_id.is_empty()
+                    && warehouse_id.len() <= 200
+                    && !bank_account_id.is_empty()
+                    && bank_account_id.len() <= 200
+                    && accounts_created.len() <= BOOTSTRAP_ACCOUNT_SPECS.len()
+                    && (!*register_reused
+                        || input
+                            .register_id
+                            .as_ref()
+                            .is_none_or(|chosen| chosen == register_id))
+            }
             (PosCommandInput::SettingsServicePolicy(input), Some(PosAcknowledgement::Prepared)) => {
                 self.version == Some(input.expected_version + 1)
             }
@@ -2066,6 +2269,8 @@ impl PosResult {
                 | PosCommandInput::PaymentVerifyTransfer(_)
                 | PosCommandInput::PaymentCancelTransfer(_)
                 | PosCommandInput::CatalogImage(_)
+                | PosCommandInput::CustomerCreate(_)
+                | PosCommandInput::SettingsBootstrap(_)
                 | PosCommandInput::SaleComplete(_),
                 _,
             ) => false,
@@ -2411,6 +2616,37 @@ fn optional_note(value: &serde_json::Value, key: &str) -> Result<String, Busines
 }
 fn optional_json(value: Option<&str>) -> String {
     value.map_or_else(|| "null".into(), json_string)
+}
+/// TS `z.string().trim().max(n)` field (pos-daily.ts:187, pos-core.ts:1059):
+/// present strings are JS-trimmed, then bounded by character count.
+fn bounded_trimmed(
+    value: &serde_json::Value,
+    name: &str,
+    maximum: usize,
+    code: &'static str,
+    message: &'static str,
+) -> Result<String, BusinessError> {
+    let raw = value
+        .get(name)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| request_invalid(code, message))?;
+    let trimmed = js_trim(raw);
+    if trimmed.chars().count() > maximum {
+        return Err(request_invalid(code, message));
+    }
+    Ok(trimmed.to_owned())
+}
+fn optional_bounded_trimmed(
+    value: &serde_json::Value,
+    name: &str,
+    maximum: usize,
+    code: &'static str,
+    message: &'static str,
+) -> Result<String, BusinessError> {
+    match value.get(name) {
+        None => Ok(String::new()),
+        Some(_) => bounded_trimmed(value, name, maximum, code, message),
+    }
 }
 fn lines_json(lines: &[RefundLineInput]) -> String {
     format!(
@@ -4182,6 +4418,160 @@ impl PosCommand {
                     ]),
                 )
             }
+            PosOperation::CustomerCreate => {
+                // TS pos-daily.ts:187 zod shape (name trimmed 1..200, phone
+                // trimmed max 50, email untrimmed union, nullable address).
+                object(value, &["name", "phone", "email", "address"], &["name"])?;
+                let name = bounded_trimmed(
+                    value,
+                    "name",
+                    200,
+                    "POS_COMMAND_INVALID",
+                    "Review the customer details.",
+                )?;
+                if name.is_empty() {
+                    return Err(request_invalid(
+                        "POS_COMMAND_INVALID",
+                        "Review the customer details.",
+                    ));
+                }
+                let phone = optional_bounded_trimmed(
+                    value,
+                    "phone",
+                    50,
+                    "POS_COMMAND_INVALID",
+                    "Review the customer details.",
+                )?;
+                let email = match value.get("email") {
+                    None => String::new(),
+                    Some(raw) => {
+                        let raw = raw.as_str().ok_or_else(|| {
+                            request_invalid(
+                                "POS_COMMAND_INVALID",
+                                "Review the customer details.",
+                            )
+                        })?;
+                        if !raw.is_empty() && !valid_email(raw) {
+                            return Err(request_invalid(
+                                "POS_COMMAND_INVALID",
+                                "Review the customer details.",
+                            ));
+                        }
+                        raw.to_owned()
+                    }
+                };
+                let address = match value.get("address") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(raw) => {
+                        object(
+                            raw,
+                            &["line1", "line2", "city", "region", "postalCode", "countryCode"],
+                            &["line1", "city", "postalCode"],
+                        )?;
+                        let country_code = match raw.get("countryCode") {
+                            None => "TH".to_owned(),
+                            Some(value) if value.as_str() == Some("TH") => "TH".to_owned(),
+                            Some(_) => {
+                                return Err(request_invalid(
+                                    "POS_COMMAND_INVALID",
+                                    "Review the customer address.",
+                                ))
+                            }
+                        };
+                        Some(PosCustomerAddressInput {
+                            line1: bounded_trimmed(raw, "line1", 200, "POS_COMMAND_INVALID", "Review the customer address.")?,
+                            line2: optional_bounded_trimmed(raw, "line2", 200, "POS_COMMAND_INVALID", "Review the customer address.")?,
+                            city: bounded_trimmed(raw, "city", 100, "POS_COMMAND_INVALID", "Review the customer address.")?,
+                            region: optional_bounded_trimmed(raw, "region", 100, "POS_COMMAND_INVALID", "Review the customer address.")?,
+                            postal_code: bounded_trimmed(raw, "postalCode", 30, "POS_COMMAND_INVALID", "Review the customer address.")?,
+                            country_code,
+                        })
+                    }
+                };
+                let input = CustomerCreateInput {
+                    name,
+                    phone,
+                    email,
+                    address,
+                };
+                let canonical_input = canonical(&[
+                    ("name", json_string(&input.name)),
+                    ("phone", json_string(&input.phone)),
+                    ("email", json_string(&input.email)),
+                    (
+                        "address",
+                        input
+                            .address
+                            .as_ref()
+                            .map_or_else(|| "null".into(), |a| a.to_json()),
+                    ),
+                ]);
+                (PosCommandInput::CustomerCreate(input), canonical_input)
+            }
+            PosOperation::SettingsBootstrap => {
+                // TS pos-core.ts:1059 strict zod shape; ids are untrimmed
+                // min(1) strings, registerName is trimmed 1..200.
+                object(
+                    value,
+                    &["registerId", "warehouseId", "bankAccountId", "mode", "registerName"],
+                    &[],
+                )?;
+                let optional_id = |name: &str| -> Result<Option<String>, BusinessError> {
+                    match value.get(name) {
+                        None => Ok(None),
+                        Some(_) => text(value, name).map(Some),
+                    }
+                };
+                let register_id = optional_id("registerId")?;
+                let warehouse_id = optional_id("warehouseId")?;
+                let bank_account_id = optional_id("bankAccountId")?;
+                let mode = match value.get("mode") {
+                    None => "retail".to_owned(),
+                    Some(value) => match value.as_str() {
+                        Some(mode @ ("retail" | "restaurant")) => mode.to_owned(),
+                        _ => {
+                            return Err(request_invalid(
+                                "POS_COMMAND_INVALID",
+                                "Review the retail setup choices.",
+                            ))
+                        }
+                    },
+                };
+                let register_name = match value.get("registerName") {
+                    None => None,
+                    Some(_) => {
+                        let name = bounded_trimmed(
+                            value,
+                            "registerName",
+                            200,
+                            "POS_COMMAND_INVALID",
+                            "Review the retail setup choices.",
+                        )?;
+                        if name.is_empty() {
+                            return Err(request_invalid(
+                                "POS_COMMAND_INVALID",
+                                "Review the retail setup choices.",
+                            ));
+                        }
+                        Some(name)
+                    }
+                };
+                let input = SettingsBootstrapInput {
+                    register_id,
+                    warehouse_id,
+                    bank_account_id,
+                    mode,
+                    register_name,
+                };
+                let canonical_input = canonical(&[
+                    ("registerId", optional_json(input.register_id.as_deref())),
+                    ("warehouseId", optional_json(input.warehouse_id.as_deref())),
+                    ("bankAccountId", optional_json(input.bank_account_id.as_deref())),
+                    ("mode", json_string(&input.mode)),
+                    ("registerName", optional_json(input.register_name.as_deref())),
+                ]);
+                (PosCommandInput::SettingsBootstrap(input), canonical_input)
+            }
         };
         Ok(Self {
             key,
@@ -4356,6 +4746,80 @@ pub fn parse_receipt_result(value: &str) -> Result<PosResult, BusinessError> {
             None if !object.contains_key("state") && exact(&["imageId"]) && version.is_none() => {
                 Some(PosAcknowledgement::CatalogImage {
                     image_id: text("imageId")?,
+                })
+            }
+            None if !object.contains_key("state") && exact(&["name"]) && version.is_none() => {
+                let name = object
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+                    .ok_or_else(source_invalid)?;
+                Some(PosAcknowledgement::CustomerCreated {
+                    name: name.to_owned(),
+                })
+            }
+            None
+                if !object.contains_key("state")
+                    && exact(&[
+                        "mode",
+                        "registerId",
+                        "registerName",
+                        "warehouseId",
+                        "bankAccountId",
+                        "registerReused",
+                        "accountsCreated",
+                    ])
+                    && version.is_none() =>
+            {
+                let mode = text("mode")?;
+                if !["retail", "restaurant"].contains(&mode.as_str()) {
+                    return Err(source_invalid());
+                }
+                let register_name = object
+                    .get("registerName")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+                    .ok_or_else(source_invalid)?;
+                let rows = object
+                    .get("accountsCreated")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|rows| rows.len() <= BOOTSTRAP_ACCOUNT_SPECS.len())
+                    .ok_or_else(source_invalid)?;
+                let mut accounts_created = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let item = row.as_object().ok_or_else(source_invalid)?;
+                    if item.len() != 4
+                        || !item
+                            .keys()
+                            .all(|key| ["id", "code", "name", "category"].contains(&key.as_str()))
+                    {
+                        return Err(source_invalid());
+                    }
+                    let field = |name: &str| -> Result<String, BusinessError> {
+                        item.get(name)
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|value| !value.is_empty() && value.len() <= 200)
+                            .map(str::to_owned)
+                            .ok_or_else(source_invalid)
+                    };
+                    accounts_created.push(PosBootstrapAccount {
+                        id: field("id")?,
+                        code: field("code")?,
+                        name: field("name")?,
+                        category: field("category")?,
+                    });
+                }
+                Some(PosAcknowledgement::SettingsBootstrapped {
+                    mode,
+                    register_id: text("registerId")?,
+                    register_name: register_name.to_owned(),
+                    warehouse_id: text("warehouseId")?,
+                    bank_account_id: text("bankAccountId")?,
+                    register_reused: object
+                        .get("registerReused")
+                        .and_then(serde_json::Value::as_bool)
+                        .ok_or_else(source_invalid)?,
+                    accounts_created,
                 })
             }
             None if !object.contains_key("state") && exact(&[]) => None,
@@ -4651,4 +5115,180 @@ pub fn build_pos_sale_document(
         return Err(receipt_source_invalid());
     }
     Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> CommandKey {
+        CommandKey::new("customer-bootstrap-01").unwrap()
+    }
+    fn customer_command(body: serde_json::Value) -> Result<PosCommand, BusinessError> {
+        PosCommand::parse(PosOperation::CustomerCreate, key(), &body)
+    }
+    fn bootstrap_command(body: serde_json::Value) -> Result<PosCommand, BusinessError> {
+        PosCommand::parse(PosOperation::SettingsBootstrap, key(), &body)
+    }
+
+    #[test]
+    fn operations_parse_and_render() {
+        assert_eq!(
+            PosOperation::parse("customer.create"),
+            Some(PosOperation::CustomerCreate)
+        );
+        assert_eq!(
+            PosOperation::parse("settings.bootstrap"),
+            Some(PosOperation::SettingsBootstrap)
+        );
+        assert_eq!(PosOperation::CustomerCreate.as_str(), "customer.create");
+        assert_eq!(
+            PosOperation::SettingsBootstrap.as_str(),
+            "settings.bootstrap"
+        );
+    }
+
+    #[test]
+    fn customer_defaults_and_trims() {
+        let command = customer_command(serde_json::json!({"name": "  Ann  "})).unwrap();
+        let PosCommandInput::CustomerCreate(input) = &command.input else {
+            panic!("customer input");
+        };
+        assert_eq!(input.name, "Ann");
+        assert_eq!(input.phone, "");
+        assert_eq!(input.email, "");
+        assert_eq!(input.address, None);
+    }
+
+    #[test]
+    fn customer_full_address_defaults_country() {
+        let command = customer_command(serde_json::json!({
+            "name": "Ann",
+            "phone": " 081-234 ",
+            "email": "ann@example.com",
+            "address": {"line1": " 1 Rd ", "city": "Bangkok", "postalCode": "10110"}
+        }))
+        .unwrap();
+        let PosCommandInput::CustomerCreate(input) = &command.input else {
+            panic!("customer input");
+        };
+        assert_eq!(input.phone, "081-234");
+        let address = input.address.as_ref().unwrap();
+        assert_eq!(address.line1, "1 Rd");
+        assert_eq!(address.line2, "");
+        assert_eq!(address.region, "");
+        assert_eq!(address.country_code, "TH");
+        let parsed: serde_json::Value = serde_json::from_str(&address.to_json()).unwrap();
+        assert_eq!(parsed["postalCode"], "10110");
+        assert_eq!(parsed["countryCode"], "TH");
+    }
+
+    #[test]
+    fn customer_rejects_bad_shapes() {
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({"name": "   "}),
+            serde_json::json!({"name": "x".repeat(201)}),
+            serde_json::json!({"name": "Ann", "phone": "1".repeat(51)}),
+            serde_json::json!({"name": "Ann", "email": "not-an-email"}),
+            serde_json::json!({"name": "Ann", "email": " ann@example.com "}),
+            serde_json::json!({"name": "Ann", "extra": 1}),
+            serde_json::json!({"name": "Ann", "address": {"line1": "1", "postalCode": "10110"}}),
+            serde_json::json!({"name": "Ann", "address": {"line1": "1", "city": "B", "postalCode": "1", "countryCode": "US"}}),
+        ] {
+            assert!(customer_command(body).is_err());
+        }
+        // Null address is the TS nullable default path.
+        assert!(customer_command(serde_json::json!({"name": "Ann", "address": null})).is_ok());
+    }
+
+    #[test]
+    fn bootstrap_defaults_and_choices() {
+        let command = bootstrap_command(serde_json::json!({})).unwrap();
+        let PosCommandInput::SettingsBootstrap(input) = &command.input else {
+            panic!("bootstrap input");
+        };
+        assert_eq!(input.mode, "retail");
+        assert_eq!(input.register_id, None);
+        assert_eq!(input.warehouse_id, None);
+        assert_eq!(input.bank_account_id, None);
+        assert_eq!(input.register_name, None);
+        let command = bootstrap_command(serde_json::json!({
+            "mode": "restaurant",
+            "registerName": "  Front  ",
+            "warehouseId": "wh-1"
+        }))
+        .unwrap();
+        let PosCommandInput::SettingsBootstrap(input) = &command.input else {
+            panic!("bootstrap input");
+        };
+        assert_eq!(input.mode, "restaurant");
+        assert_eq!(input.register_name.as_deref(), Some("Front"));
+        assert_eq!(input.warehouse_id.as_deref(), Some("wh-1"));
+    }
+
+    #[test]
+    fn bootstrap_rejects_bad_shapes() {
+        for body in [
+            serde_json::json!({"mode": "cafe"}),
+            serde_json::json!({"registerName": "   "}),
+            serde_json::json!({"registerId": ""}),
+            serde_json::json!({"registerId": null}),
+            serde_json::json!({"unknown": 1}),
+        ] {
+            assert!(bootstrap_command(body).is_err());
+        }
+    }
+
+    #[test]
+    fn customer_receipt_replay_and_acknowledgement() {
+        let command = customer_command(serde_json::json!({"name": "Ann"})).unwrap();
+        let result = parse_receipt_result(
+            r#"{"id":"123e4567-e89b-42d3-a456-426614174000","name":"Ann"}"#,
+        )
+        .unwrap();
+        assert!(result.acknowledges(&command));
+        let wrong = parse_receipt_result(
+            r#"{"id":"123e4567-e89b-42d3-a456-426614174000","name":"Bob"}"#,
+        )
+        .unwrap();
+        assert!(!wrong.acknowledges(&command));
+        let no_ack = PosResult::new("123e4567-e89b-42d3-a456-426614174000".into(), None);
+        assert!(!no_ack.acknowledges(&command));
+        assert!(parse_receipt_result(
+            r#"{"id":"123e4567-e89b-42d3-a456-426614174000","name":"Ann","version":1}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn bootstrap_receipt_replay_and_wire() {
+        let command = bootstrap_command(serde_json::json!({})).unwrap();
+        let result = PosResult::new("company-1".into(), None).acknowledged(
+            PosAcknowledgement::SettingsBootstrapped {
+                mode: "retail".into(),
+                register_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+                register_name: "Main retail register".into(),
+                warehouse_id: "wh-1".into(),
+                bank_account_id: "bank-1".into(),
+                register_reused: false,
+                accounts_created: vec![PosBootstrapAccount {
+                    id: "acc-1".into(),
+                    code: "POS-BANK".into(),
+                    name: "POS bank deposits".into(),
+                    category: "asset".into(),
+                }],
+            },
+        );
+        let wire = result.to_wire();
+        assert_eq!(wire["registerReused"], false);
+        assert_eq!(wire["accountsCreated"][0]["code"], "POS-BANK");
+        let replayed = parse_receipt_result(&wire.to_string()).unwrap();
+        assert!(replayed.acknowledges(&command));
+        let mut tampered = wire.clone();
+        tampered["accountsCreated"][0]["extra"] = serde_json::json!(1);
+        assert!(parse_receipt_result(&tampered.to_string()).is_err());
+        let no_ack = PosResult::new("company-1".into(), None);
+        assert!(!no_ack.acknowledges(&command));
+    }
 }
