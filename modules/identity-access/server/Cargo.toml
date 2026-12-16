@@ -77,6 +77,10 @@ name = "work_context"
 path = "../../../tests/unit/identity_access/rust-work-context.test.rs"
 
 [[test]]
+name = "user_management_preview_purity"
+path = "../../../tests/integration/identity_access/rust-user-management-preview-purity.test.rs"
+
+[[test]]
 name = "portal_private_session_lease_postgres"
 path = "../../../tests/integration/identity_access/rust-portal-private-session-lease-postgres.test.rs"
 

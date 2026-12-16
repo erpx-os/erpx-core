@@ -3459,12 +3459,6 @@
         },
         {
           "runner": "vitest",
-          "file": "tests/integration/legal/legal-download-route.test.ts",
-          "title": "returns native scoped 404 envelopes without bytes for confidential originals and honors current member withdrawal",
-          "proof": "Real native confidential owner creation, canonical scanned-fixture PDF upload and current membership commands feed the actual GET route. Owner and granted reader receive byte-exact original with private no-store; unassigned, foreign Company and withdrawn members receive exact 404 JSON with no data or attachment headers, no denied export audit and unchanged original checksum."
-        },
-        {
-          "runner": "vitest",
           "file": "tests/integration/legal/legal-citation-page.test.ts",
           "title": "opens an encoded reviewed law page from the installed Next params and retains exact dates, original checksum and current scope",
           "proof": "The actual installed Next getDynamicParam encodes the source ID; the actual Citation Page renders exact retained Thai text after native independent law revision and Company applicability review. The selected source retains printed page1 and original checksum; before-effective date, real foreign Company and native membership withdrawal each produce exact unavailable 404 while immutable original stays unchanged."
@@ -3576,18 +3570,6 @@
           "file": "tests/integration/legal/legal-law-corpus.test.ts",
           "title": "rechecks direct document citation membership and Company scope after the passage was selected",
           "proof": "Exact source citation is readable only in current Company and current membership; withdrawal immediately refuses citation."
-        },
-        {
-          "runner": "vitest",
-          "file": "tests/integration/legal/legal-download-route.test.ts",
-          "title": "returns native scoped 404 envelopes without bytes for confidential originals and honors current member withdrawal",
-          "proof": "Real native confidential owner creation, canonical scanned-fixture PDF upload and current membership commands feed the actual GET route. Owner and granted reader receive byte-exact original with private no-store; unassigned, foreign Company and withdrawn members receive exact 404 JSON with no data or attachment headers, no denied export audit and unchanged original checksum."
-        },
-        {
-          "runner": "vitest",
-          "file": "tests/integration/legal/legal-download-route.test.ts",
-          "title": "returns native portal 404 envelopes without bytes for mismatched and revoked shares while preserving the exact authorized original",
-          "proof": "Real native immutable document share permits only its matching authenticated boundary email and returns byte-exact original once. Mismatched email and native share revocation return exact 404 LEGAL_SHARE_UNAVAILABLE without bytes or data; retained checksum and exactly one portal delivery audit are asserted."
         },
         {
           "runner": "vitest",

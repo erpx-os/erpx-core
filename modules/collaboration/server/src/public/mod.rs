@@ -328,43 +328,33 @@ pub mod wf1a7 {
 /// receipt/audit/outbox ledger on one caller-owned serializable unit.
 pub mod native_command {
     pub use crate::adapters::native_command_http::{
-        collaboration_native_command_router, native_command_company_router,
-        native_command_router, NativeCommandHttpBackend, NativeCommandHttpFuture,
-        NativeCommandHttpRequest, NativeCommandHttpResponse, NativeCommandHttpTarget,
+        NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
+        NativeCommandHttpResponse, NativeCommandHttpTarget, collaboration_native_command_router,
+        native_command_company_router, native_command_router,
     };
     pub use crate::adapters::native_command_postgres::PgCollaborationNativeBackend;
     pub use crate::application::native_command::{
-        admit, admit_statement, execute_native_command, AdmittedStatement, NativeCommandFuture,
-        NativeCommandOutcome, NativeCommandRepository,
+        AdmittedStatement, NativeCommandFuture, NativeCommandOutcome, NativeCommandRepository,
+        admit, admit_statement, execute_native_command,
     };
     pub use crate::domain::native_command::{
-        invalid as native_command_invalid, unavailable as native_command_unavailable, NativeCommand,
-        NativeFollowup, MAX_STATEMENTS, MAX_VALUES,
+        MAX_STATEMENTS, MAX_VALUES, NativeCommand, NativeFollowup,
+        invalid as native_command_invalid, unavailable as native_command_unavailable,
     };
 }
-pub mod native_lane_15;
-pub mod native_lane_16;
 pub mod guided_intake_quota;
 pub mod inbox_post_http;
+pub mod native_lane_15;
+pub mod native_lane_16;
 
 pub mod beta_http;
 
-/// One-post view projection shared with composition bindings
-/// (Organization member-profile view `posts` port).
-pub mod beta_reads {
-    pub use crate::domain::beta_reads::{
-        AiDraftKind, AiDraftRequest, assemble_post_view, parse_ai_request,
-    };
-}
-
-pub mod daily_plan_http;
-
-pub mod executive_report_http;
-/// (`domain::social_ai`): draft identity, prior-draft replay
+/// Native Social AI draft slice for `POST posts/{id}/ai-drafts`
+/// (`wave2_posts_collab::social_ai`): draft identity, prior-draft replay
 /// decisions, provider-result validation and the reserve/provider failure
 /// shapes composition binds behind [`beta_http`]'s `ai_draft` port.
 pub mod social_ai {
-    pub use crate::domain::social_ai::{
+    pub use crate::adapters::wave2_posts_collab::social_ai::{
         AiResult, CONCURRENT_LIMIT, DRAFT_TTL_MS, PER_MINUTE_LIMIT, PRIOR_DRAFT_SQL, PriorAction,
         PriorCheck, PriorDraft, RATE_WINDOW_MS, RESERVE_LEASE_MS, RESULT_JSON_SCHEMA, ROSTER_LIMIT,
         actor_json, check_refs, check_summary, comments_json, draft_id, draft_reply, kind_str,

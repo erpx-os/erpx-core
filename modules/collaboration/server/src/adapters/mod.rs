@@ -175,3 +175,12 @@ pub(crate) mod daily_plan_pg;
 pub(crate) mod executive_report_http;
 
 pub(crate) mod executive_report_pg;
+
+pub(crate) mod native_r3_post_ai_drafts;
+
+pub(crate) mod native_r3_post_task;
+
+pub(crate) mod beta_ai_draft_adapter;
+
+pub(crate) mod native_r3_collaboration;
+pub mod wave2_posts_collab;

@@ -267,6 +267,30 @@ mod tests {
         }
     }
 
+    /// Reserve phase exhausted: answers the TS `429 AI_LIMIT` shape.
+    struct Limited;
+
+    impl BetaBackend for Limited {
+        fn home<'a>(&'a self, _request: BetaHomeRequest<'a>) -> BetaFuture<'a, JsonValue> {
+            unimplemented()
+        }
+
+        fn task_source<'a>(
+            &'a self,
+            _request: BetaTaskSourceRequest<'a>,
+        ) -> BetaFuture<'a, JsonValue> {
+            unimplemented()
+        }
+
+        fn task<'a>(&'a self, _request: BetaTaskRequest<'a>) -> BetaFuture<'a, JsonValue> {
+            unimplemented()
+        }
+
+        fn ai_draft<'a>(&'a self, _request: BetaAiDraftRequest<'a>) -> BetaFuture<'a, JsonValue> {
+            Box::pin(async { Err(crate::adapters::wave2_posts_collab::social_ai::reserve_failure()) })
+        }
+    }
+
     async fn start_backend(backend: Arc<dyn BetaBackend>) -> std::net::SocketAddr {
         let router = post_ai_drafts_router(vec![PostAiDraftsTarget {
             host: "acme.example.test".into(),

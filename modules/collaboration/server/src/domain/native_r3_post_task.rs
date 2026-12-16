@@ -11,12 +11,12 @@
 //! the schema declarations, unknown keys are stripped, and `.trim()`
 //! fields are stored trimmed exactly as Zod returns them. String
 //! lengths count UTF-16 units, matching Zod. No SQL or I/O lives here.
-use crate::wave2_posts_collab::social_ai::valid_iso_datetime_offset;
+use crate::adapters::wave2_posts_collab::social_ai::valid_iso_datetime_offset;
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-fn validation(message: impl Into<String>) -> BusinessError {
-    BusinessError::invalid("VALIDATION_FAILED", message.into())
+fn validation(message: &'static str) -> BusinessError {
+    BusinessError::invalid("VALIDATION_FAILED", message)
 }
 
 fn utf16_len(value: &str) -> usize {

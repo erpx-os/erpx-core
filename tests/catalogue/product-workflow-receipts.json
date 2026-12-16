@@ -465,24 +465,6 @@
       "cases": [
         {
           "runner": "vitest",
-          "file": "tests/integration/legal/legal-download-route.test.ts",
-          "title": "returns native portal 404 envelopes without bytes for mismatched and revoked shares while preserving the exact authorized original",
-          "proof": "Mismatched and revoked shares return non-enumerating 404 responses without bytes, while the exact authorized original remains readable."
-        },
-        {
-          "runner": "vitest",
-          "file": "tests/integration/legal/legal-download-route.test.ts",
-          "title": "legalPortalRead orders a normal share withdrawal after buffered original bytes and the complete owned access audits",
-          "proof": "The read buffers the authorized original and commits complete owned access audits before a normal share withdrawal; late changes roll back access."
-        },
-        {
-          "runner": "vitest",
-          "file": "tests/integration/legal/legal-download-route.test.ts",
-          "title": "legalPortalDetailRead keeps a normal share withdrawal after the original private detail and view audit",
-          "proof": "The authorized private detail and view audit finish before share withdrawal, retaining exact bytes and audit ordering."
-        },
-        {
-          "runner": "vitest",
           "file": "tests/integration/legal/legal-portal-download-session.test.ts",
           "title": "holds the actual normally authenticated Legal Portal family through lazy original bytes and both Holding audits before normal product sign-out",
           "proof": "A normally authenticated Legal Portal session remains current through original private bytes and both Holding access audits before sign-out."

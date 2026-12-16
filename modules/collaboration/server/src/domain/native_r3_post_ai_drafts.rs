@@ -25,7 +25,7 @@
 //! unbound default answers 503 `SOCIAL_AI_DRAFT_PORT_UNAVAILABLE` —
 //! never a fabricated draft.
 use crate::domain::beta_reads::{AiDraftKind, AiDraftRequest, parse_ai_request, valid_command_key};
-use crate::wave2_posts_collab::social_ai::kind_str;
+use crate::adapters::wave2_posts_collab::social_ai::kind_str;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 

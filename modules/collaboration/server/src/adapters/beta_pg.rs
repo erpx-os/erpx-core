@@ -38,7 +38,7 @@ use crate::domain::beta_reads::{
     serialize_sources,
 };
 use crate::domain::social::post_not_found;
-use crate::wave2_posts_collab::social_ai::{
+use crate::adapters::wave2_posts_collab::social_ai::{
     PriorAction, PriorCheck, PriorDraft, draft_id, draft_reply, month_key, parse_stored_result,
     prior_decision, read_prior_draft,
 };
@@ -109,7 +109,7 @@ pub struct BetaAiDraftContext {
 /// call, source/provider rechecks and finish/failure phases (the
 /// cross-owner remainder of TS `createAiDraft`), answering
 /// `reserve_failure()`/`provider_failure()` shapes from
-/// `domain::social_ai` on those phases. `snapshot` is the
+/// `wave2_posts_collab::social_ai` on those phases. `snapshot` is the
 /// [`assemble_snapshot`] output (`post`, `sources`, `hash`,
 /// `commentIds`); `roster` holds readable `{id, name}` entries only.
 pub struct BetaAiDraftRun<'a> {
@@ -912,7 +912,7 @@ impl BetaBackend for PgBetaBackend {
             for person in context
                 .staff_people
                 .iter()
-                .take(crate::domain::social_ai::ROSTER_LIMIT)
+                .take(crate::adapters::wave2_posts_collab::social_ai::ROSTER_LIMIT)
             {
                 let probe = BetaActor {
                     company_id: actor.company_id.clone(),
@@ -1083,7 +1083,7 @@ mod tests {
     }
 
     fn ready_prior() -> PriorDraft {
-        use crate::domain::social_ai::{actor_json, comments_json};
+        use crate::adapters::wave2_posts_collab::social_ai::{actor_json, comments_json};
         PriorDraft {
             actor_json: Some(actor_json("as1", "member", &json!("holding"))),
             post_id: "p1".into(),
@@ -1125,7 +1125,7 @@ mod tests {
 
     #[test]
     fn replay_reply_answers_ready_prior_with_current_snapshot() {
-        use crate::domain::social_ai::actor_json;
+        use crate::adapters::wave2_posts_collab::social_ai::actor_json;
         let prior = ready_prior();
         let expected = actor_json("as1", "member", &json!("holding"));
         let reply = replay_reply(
@@ -1153,7 +1153,7 @@ mod tests {
 
     #[test]
     fn replay_reply_propagates_conflicts_and_corrupt_rows() {
-        use crate::domain::social_ai::actor_json;
+        use crate::adapters::wave2_posts_collab::social_ai::actor_json;
         let expected = actor_json("as1", "member", &json!("holding"));
         let mut other_actor = ready_prior();
         other_actor.actor_json = Some("{\"assignmentId\":\"as2\"}".into());
