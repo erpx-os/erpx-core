@@ -12,6 +12,25 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directory (rebuilt from Rust/Dioxus on 2026-09-02). The accepted Rust modular-monolith and domain-aligned frontend migration is recorded in `docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md`; implementation status is explicit and foundation code is not a migrated business backend.
 
+## Foundation branch coordination
+
+On `codex/erpx-dioxus-foundation`, follow `docs/production-plan.md#foundation` and `docs/status/foundation/queue.json`. The previous migration coordinator and its branch-only push instructions apply only on the migration branch. Do not change its ledger, claim its tasks or overwrite its evidence. Codex coordinates Foundation, reviews shared contracts and owns Git. Run independent, bounded tasks with `muse exec --model muse-ember-1.1 --contributor-mode off`. Keep one writer per path and resource. Never commit credentials or raw agent logs.
+
+## Development with AI agents
+
+- Codex leads. Delegate routine analysis, refactoring, implementation and tests to parallel Muse CLI workers with disjoint write scopes.
+- Apply Domain-Driven Design and Hexagonal Architecture using Ports and Adapters. Keep each business rule with its bounded context and point dependencies inward.
+- Separate commands and queries with CQRS. Queries must not change business state. Use the simplest storage and deployment model that satisfies the use case.
+- Migrate user tasks from Next.js to Dioxus. Preserve business outcomes, data, permissions and supported links. Redesign screens and flows for usability across platforms.
+- Use one Dioxus business UI for standalone and Shell. Keep platform-specific behavior behind adapters.
+- Search existing Rust code before adding new code. Reuse equivalent behavior and consolidate duplicate implementations as part of the current task.
+- Keep business rules with their owner. Use the smallest shared unit that reduces maintenance. Preserve API compatibility, permissions and data behavior.
+- Share the smallest working Dev Container base across products. Add tools only for the tasks that need them. Measure image, download and cache growth.
+- Write code only in source and test files. Add no comments, including line, block, TODO, FIXME and Rust documentation comments. Do not leave commented-out code.
+- Express intent through names, types, small functions and executable tests. Keep rationale, examples and API guides in docs/ and ADRs. Update affected documentation in the same change.
+- Preserve required legal notices and existing evidence. Do not modify generated files by hand or disable checks to bypass these rules.
+- Verify affected callers before removing obsolete code. Return a concise result with changed paths, checks, blockers and evidence references.
+
 ## Rust migration task coordination
 
 For Rust migration work, every AI/model starts at `docs/production-plan.md#rust-migration-current` and reads `executionPlan` in `docs/status/rust-delivery-bundles.json`. The 2026-11-10 migration-first instructions supersede older model-specific assignments and browser-first queues. The lead goal must name that plan, its stable task ID and its goal ID; a chat-local checklist is not the shared work queue.

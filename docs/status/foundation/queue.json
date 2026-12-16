@@ -1,0 +1,694 @@
+{
+  "version": "1.5",
+  "branch": "codex/erpx-dioxus-foundation",
+  "baseline": "d1f9fee6ee1be2b888a6421271c0c0aa555f23da",
+  "tasks": [
+    {
+      "id": "M00-HANDOFF",
+      "title": "รับมอบจากผู้ประสานงาน migration ตรวจหลักฐานจบงาน ผู้ที่ยังเขียนไฟล์ การจองงาน และงานค้าง",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-REFS",
+      "title": "เทียบ branch ในเครื่องกับ remote ระบุ SHA ต้นทางและปลายทางที่ตกลงใช้ ตรวจสิทธิ์และกฎการรวม",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-CANDIDATE",
+      "title": "จำลองผลรวมจาก SHA ที่ตรึงไว้ แจกงานแก้ข้อขัดแย้งตามเจ้าของ และบันทึกผลรวมที่จะตรวจ",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-CHECK",
+      "title": "ตรวจผลรวมทั้ง Rust และผู้ใช้ API เดิม ทำซ้ำกรณีเสี่ยง พร้อมเตรียมวิธีย้อนกลับ",
+      "status": "waived",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-MERGE",
+      "title": "Codex ทวนฐานอีกครั้ง ตรวจผล CI และการอนุมัติที่ repo กำหนด แล้วจึงรวมเข้า `development` ตามสิทธิ์",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-VERIFY",
+      "title": "เทียบผลที่ remote กับผลที่ตรวจ ทดสอบซ้ำ บันทึก SHA และหลักฐานให้ P00-BASE",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "P00-BASE",
+      "title": "บันทึก SHA ผลรวม R จาก M00-VERIFY และตรวจย้อนกลับถึงหลักฐานการย้าย Rust",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "P00-MAP",
+      "title": "สำรวจหน้า เส้นทาง API และงานเบื้องหลังจากฐานหลัง merge จับคู่กับเป้าหมายผู้ใช้ของทุกฟีเจอร์และเจ้าของบริการ",
+      "status": "in_progress"
+    },
+    {
+      "id": "P00-WIP",
+      "title": "ระบุงานค้าง ทรัพยากรที่มีผู้ใช้ และสัญญาที่ห้ามเปลี่ยนเอง",
+      "status": "in_progress"
+    },
+    {
+      "id": "P00-RECOVERY",
+      "title": "กำหนดฐานย้อนกลับและขอบเขตที่ต้องรักษา",
+      "status": "planned"
+    },
+    {
+      "id": "P01-INDEX",
+      "title": "จัด README, คู่มือผู้ร่วมพัฒนา และ docs/TOC.md ให้พาไปถึงงานจริง",
+      "status": "planned"
+    },
+    {
+      "id": "P01-OWN",
+      "title": "ออกแบบ Cargo workspace เดียวสำหรับ Rust และ Dioxus จัด apps, products, modules และ platform ตาม DDD ระบุผู้เขียนข้อมูล พอร์ตและตัวเชื่อมของแต่ละบริบท พร้อมแผนย้ายและรวม crate",
+      "status": "planned"
+    },
+    {
+      "id": "P01-WORDS",
+      "title": "จัดศัพท์ธุรกิจ ขอบเขตเจ้าของข้อมูล และบันทึกเหตุผลการตัดสินใจ",
+      "status": "planned"
+    },
+    {
+      "id": "P01-BRANCH",
+      "title": "กำหนดฐาน Foundation และวิธีรวมงานรายแอป",
+      "status": "planned"
+    },
+    {
+      "id": "P01-OPEN",
+      "title": "แยกขอบเขต Community และ Enterprise วาง Roadmap สาธารณะของ Community ทุกระยะ และกำหนดสิ่งที่ต้องตรวจสิทธิ์ก่อนเผยแพร่",
+      "status": "planned"
+    },
+    {
+      "id": "P01-QUEUE",
+      "title": "วางทะเบียน JSON ใน Git และกำหนดใน `AGENTS.md` ให้ Muse CLI ใช้โค้ดเดิม ลดส่วนซ้ำ งดคอมเมนต์ในซอร์สและเทสต์ และส่งผลย่อให้ Codex จัดการคิวพร้อมซิงก์ Markdown กับ GitHub Projects",
+      "status": "planned"
+    },
+    {
+      "id": "P02-APP",
+      "title": "กำหนด manifest ของแอป วิธีติดตั้ง การเปิดใน Shell และการถอดออก",
+      "status": "planned"
+    },
+    {
+      "id": "P02-AUTH",
+      "title": "ทำตารางสิทธิ์บุคคล บริษัท สาขา บทบาท และหน้าต่าง แยกอำนาจรายแอป โมดูล และ Field",
+      "status": "planned"
+    },
+    {
+      "id": "P02-DATA",
+      "title": "แยกสิทธิ์ส่ง เก็บ เลิกแชร์ และนำข้อมูลไปใช้ต่อ พร้อมข้อยกเว้นราย Field เมื่อแยกสาขา",
+      "status": "planned"
+    },
+    {
+      "id": "P02-TX",
+      "title": "ระบุเจ้าของผลธุรกรรมและสัญญาตรวจอัตโนมัติด้วยรหัสเดิม รวมเงื่อนไขส่งเข้า Inbox แยก Command และ Query ตาม CQRS ทดสอบการอ่านสถานะซ้ำโดยไม่ก่อธุรกรรมใหม่",
+      "status": "planned"
+    },
+    {
+      "id": "P02-UI",
+      "title": "จัดตัวอย่างมาตรฐาน Horizon + Pulse ระดับ Stunning สำหรับ Core และทุกบริการ ออกแบบ Dioxus จากงานของผู้ใช้ เลือกวิธีจัดหน้าตามพื้นที่และอุปกรณ์",
+      "status": "planned"
+    },
+    {
+      "id": "P02-AI",
+      "title": "กำหนดขอบเขตเมนูเพิ่ม สิทธิ์และการคิดค่าใช้จ่าย",
+      "status": "planned"
+    },
+    {
+      "id": "P02-OPS",
+      "title": "ออกแบบฐาน Dev Container ร่วมขนาดเล็ก แยกเครื่องมือเสริม ระบุวิธีวัดขนาดและแคช พร้อมแผน macOS, LAN และการอัปเกรด",
+      "status": "planned"
+    },
+    {
+      "id": "P02-TEST",
+      "title": "เชื่อมจุดประสงค์ สิทธิ์ และผลทางธุรกิจของทุกฟีเจอร์กับกรณีทดสอบ วัดความง่ายของขั้นตอนใหม่และตรวจคุณภาพภาพกับการเคลื่อนไหว",
+      "status": "planned"
+    },
+    {
+      "id": "P03-CUT",
+      "title": "ตั้งฐาน Rust และ Dioxus จาก commit ที่ยืนยันไว้ ย้ายทางเข้า HTTP และ SSO",
+      "status": "planned"
+    },
+    {
+      "id": "P03-DEV",
+      "title": "ทดสอบ Dev Container จาก fork บน macOS, Linux และ WSL 2 พร้อมวัดการใช้แคชซ้ำ เทียบขนาดอิมเมจ ยอดดาวน์โหลด และพื้นที่ใช้งานจริงของแต่ละชุดบน ARM64 และ AMD64",
+      "status": "planned"
+    },
+    {
+      "id": "P03-RENDER",
+      "title": "ทดสอบหน้าตัวอย่างที่อ่านและบันทึกข้อมูลจำลองผ่าน Rust",
+      "status": "planned"
+    },
+    {
+      "id": "P03-CAT",
+      "title": "พิสูจน์การเพิ่มผลิตภัณฑ์ที่ไม่อยู่ในชุด build ของ Core",
+      "status": "planned"
+    },
+    {
+      "id": "P03-QUALITY",
+      "title": "ตรวจคุณภาพโค้ด การใช้ Rust ร่วมกัน การไม่เพิ่มคอมเมนต์ ผลทดสอบผู้เรียก สัญญา เอกสาร และการซิงก์ Markdown กับ GitHub Projects ตรวจทิศทาง dependency การสลับ adapter และผลต่างของจำนวนจุดที่ต้องดูแล",
+      "status": "planned"
+    },
+    {
+      "id": "P04-LOGIN",
+      "title": "ตั้งผู้ดูแลเครื่องแรกและทดสอบบัญชีสาขากับบัญชีองค์กร",
+      "status": "planned"
+    },
+    {
+      "id": "P04-SHELL",
+      "title": "เปิด Tiles + Inbox หน้าเริ่มตามบทบาทและลิงก์ตรง",
+      "status": "planned"
+    },
+    {
+      "id": "P04-LOCAL",
+      "title": "ทดสอบ macOS แบบ Local, Server และการแชร์ LAN ฟรี",
+      "status": "planned"
+    },
+    {
+      "id": "P04-READY",
+      "title": "รับรองฐานร่วมให้ทีมรายแอป",
+      "status": "planned"
+    },
+    {
+      "id": "P06-LINK",
+      "title": "จับคู่บริษัทและกำหนดสิทธิ์รายแอป ประเภทข้อมูล และ Field",
+      "status": "planned"
+    },
+    {
+      "id": "P06-OFF",
+      "title": "จำลองสาขาขาดการติดต่อกับสำนักงานใหญ่ขณะนโยบายราย Field เปลี่ยน",
+      "status": "planned"
+    },
+    {
+      "id": "P06-RETRY",
+      "title": "ทดสอบการย้อนรายการในฐานเดียวและการตรวจผลอัตโนมัติข้ามเซิร์ฟเวอร์",
+      "status": "planned"
+    },
+    {
+      "id": "P06-REVOKE",
+      "title": "ตรวจว่าข้อมูลที่เลิกแชร์ไม่กลับมาจากคิวเก่าหรือการกู้สำรอง",
+      "status": "planned"
+    },
+    {
+      "id": "P06-EXIT",
+      "title": "ซ้อมถอดเซิร์ฟเวอร์อิสระและย้ายสาขาจากฐานร่วม พร้อมข้อยกเว้นราย Field",
+      "status": "planned"
+    },
+    {
+      "id": "P07-MENU",
+      "title": "สร้างเมนูและฟอร์มด้วยข้อมูลจำลองผ่าน BYOK, Local AI และ ERPX AI",
+      "status": "planned"
+    },
+    {
+      "id": "P07-REVIEW",
+      "title": "ตรวจผลกระทบการแก้เมนูและสิทธิ์เมนู รายการ และ Field",
+      "status": "planned"
+    },
+    {
+      "id": "P07-BILL",
+      "title": "ทดสอบยอด ERPX AI ตามต้นทุนที่ตรวจสอบได้บวกค่าบริการในระบบจำลอง",
+      "status": "planned"
+    },
+    {
+      "id": "P07-ENT",
+      "title": "ตรวจคำสั่งจากส่วนกลางรายแอป โมดูล และ Field พร้อมแยกสิทธิ์ Enterprise กับ Community",
+      "status": "planned"
+    },
+    {
+      "id": "P08-MATRIX",
+      "title": "จัดตารางความพร้อมต่อแอป รุ่น ระบบปฏิบัติการ และรูปแบบติดตั้ง",
+      "status": "planned"
+    },
+    {
+      "id": "P08-UPGRADE",
+      "title": "ซ้อมติดตั้ง อัปเกรด N และ N−1 คืนค่า และตรวจข้อมูล",
+      "status": "planned"
+    },
+    {
+      "id": "P08-NOTES",
+      "title": "เตรียมบันทึกรุ่น คู่มือติดตั้ง ปัญหาที่ทราบ และทางแจ้งปัญหา",
+      "status": "planned"
+    },
+    {
+      "id": "P08-RELEASE",
+      "title": "แยกการอนุมัติปล่อยรุ่นออกจากผลพัฒนาเสร็จ",
+      "status": "planned"
+    },
+    {
+      "id": "P05-APPS-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-APPS-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-APPS-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-APPS-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-APPS-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-POS-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-POS-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-POS-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-POS-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-POS-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PMS-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PMS-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PMS-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PMS-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PMS-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-FINANCE-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-FINANCE-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-FINANCE-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-FINANCE-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-FINANCE-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PEOPLE-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PEOPLE-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PEOPLE-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PEOPLE-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PEOPLE-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SALES-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SALES-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SALES-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SALES-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SALES-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPLY-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPLY-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPLY-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPLY-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPLY-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-ASSETS-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-ASSETS-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-ASSETS-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-ASSETS-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-ASSETS-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PROJECTS-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PROJECTS-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PROJECTS-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PROJECTS-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-PROJECTS-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-RECRUIT-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-RECRUIT-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-RECRUIT-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-RECRUIT-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-RECRUIT-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEARN-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEARN-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEARN-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEARN-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEARN-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPORT-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPORT-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPORT-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPORT-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SUPPORT-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SERVICE-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SERVICE-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SERVICE-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SERVICE-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-SERVICE-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEGAL-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEGAL-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEGAL-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEGAL-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-LEGAL-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-MANUFACTURING-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-MANUFACTURING-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-MANUFACTURING-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-MANUFACTURING-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-MANUFACTURING-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-IT-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-IT-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-IT-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-IT-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-IT-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CRM-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CRM-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CRM-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CRM-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CRM-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CUSTOMER-01",
+      "title": "กำหนดขอบเขต",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CUSTOMER-02",
+      "title": "ใช้งานแบบเดี่ยว",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CUSTOMER-03",
+      "title": "เปิดใน ERPX",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CUSTOMER-04",
+      "title": "ตรวจความถูกต้อง",
+      "status": "planned"
+    },
+    {
+      "id": "P05-CUSTOMER-05",
+      "title": "ส่งตรวจรุ่น",
+      "status": "planned"
+    }
+  ]
+}

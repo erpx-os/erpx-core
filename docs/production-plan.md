@@ -1,5 +1,9 @@
 # ERPX — Rust and Next.js capability integration
 
+## Foundation
+
+The active delivery track on `codex/erpx-dioxus-foundation` is [ERPX 1.5](status/foundation/README.md). Use its [task register](status/foundation/queue.json) for this branch and the original migration ledger for historical evidence. Migration completion and production acceptance remain unverified. The migration instructions below govern work on `codex/rust-backend-migration`.
+
 <a id="rust-migration-current"></a>
 
 ## Migration-first execution — 2026-11-10

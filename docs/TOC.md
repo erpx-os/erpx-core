@@ -2,6 +2,7 @@
 
 | What do you want to do? | Where to start |
 | --- | --- |
+| Continue ERPX Foundation | [Integration baseline, queue and architecture](status/foundation/README.md) |
 | Run a local demo | [Service Count quickstart](start-here.md) |
 | Find a screen, business rule, or test | [Find the code](find-the-code.md) |
 | Prepare a change for review | [Contributing](../CONTRIBUTING.md) and [verification commands](testing/README.md) |
