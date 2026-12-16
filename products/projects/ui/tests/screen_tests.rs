@@ -99,7 +99,7 @@ fn sample_milestone(id: &str, title: &str) -> Milestone {
         project_id: "project-1".to_owned(),
         title: title.to_owned(),
         description: "Pour slab".to_owned(),
-        state: "open".to_owned(),
+        state: "planned".to_owned(),
         due_at: 1_768_435_200_000,
         owner: "Ada".to_owned(),
         overdue: false,
@@ -215,7 +215,7 @@ fn mock_milestone_list_then_record_selection() {
     let rows = milestone_rows(&page);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "Foundation");
-    assert_eq!(rows[0].sub, "open · Ada · 2026-01-15");
+    assert_eq!(rows[0].sub, "planned · Ada · 2026-01-15");
     assert_eq!(pick_milestone(&page, "ms-1"), Pick::Show("ms-1".to_owned()));
     assert_eq!(pick_milestone(&page, "nope"), Pick::Missing("nope".to_owned()));
     assert!(find_milestone(&page, "ms-1").is_some());
@@ -372,7 +372,7 @@ fn http_get_project_parse_detail() {
 fn http_list_milestones_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":[{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"open","is_overdue":false,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":["ms-0"],"depends_on_titles":["Site prep"],"blocked_by_titles":[],"blocked_by_count":0}]}"#,
+        r#"{"data":[{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":["ms-0"],"depends_on_titles":["Site prep"],"blocked_by_titles":[],"blocked_by_count":0}]}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_milestones("project-1")).expect("page");
@@ -380,7 +380,7 @@ fn http_list_milestones_parse_page() {
     let ms = &page.items[0];
     assert_eq!(ms.title, "Foundation");
     assert_eq!(ms.owner, "Ada");
-    assert_eq!(ms.state, "open");
+    assert_eq!(ms.state, "planned");
     assert_eq!(ms.due_at, 1_768_435_200_000);
     assert!(!ms.overdue);
     assert_eq!(ms.depends_on, vec!["Site prep".to_owned()]);
@@ -395,7 +395,7 @@ fn http_list_milestones_parse_page() {
 fn http_get_wbs_parse_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"project":{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000},"milestones":[{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"open","is_overdue":true,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":[],"depends_on_titles":[],"blocked_by_titles":[],"blocked_by_count":0}]},"context":{}}"#,
+        r#"{"data":{"project":{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000},"milestones":[{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":true,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":[],"depends_on_titles":[],"blocked_by_titles":[],"blocked_by_count":0}]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_wbs("project-1")).expect("wbs");
@@ -430,20 +430,45 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Project not found."}}"#,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
     ));
     assert_eq!(run(port.get_project("gone")).expect("read"), None);
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
     ));
     assert_eq!(run(port.get_wbs("gone")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+    ));
+    let err = run(port.list_milestones("gone")).expect_err("absent parent must fail");
+    assert_eq!(err, ProjectsError::NotFound);
+}
+
+#[test]
+fn http_generic_not_found_is_unavailable() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_project("gone")).expect_err("generic 404 must fail");
+    assert_eq!(err, ProjectsError::Unavailable("Not found.".to_owned()));
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_wbs("gone")).expect_err("generic 404 must fail");
+    assert_eq!(err, ProjectsError::Unavailable("Not found.".to_owned()));
     let port = http(Rec::new(
         404,
         r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
     ));
     let err = run(port.list_projects()).expect_err("list 404 must fail");
-    assert_eq!(err, ProjectsError::NotFound);
+    assert_eq!(err, ProjectsError::Unavailable("gone".to_owned()));
+    let port = http(Rec::new(404, r#"{"error":{"message":"gone"}}"#));
+    let err = run(port.get_project("gone")).expect_err("codeless 404 must fail");
+    assert_eq!(err, ProjectsError::Unavailable("gone".to_owned()));
 }
 
 #[test]
@@ -490,5 +515,171 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         ProjectsError::Invalid("project id is required".to_owned())
+    );
+}
+
+const PROJ: &str = r#"{"id":"project-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000}"#;
+const MS: &str = r#"{"id":"ms-1","company_id":"co1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"created_by":"user-1","completed_at":null,"created_at":1768435200000,"updated_at":1768435200000,"depends_on_ids":["ms-0"],"depends_on_titles":["Site prep"],"blocked_by_titles":[],"blocked_by_count":0}"#;
+
+fn bad_project() -> ProjectsError {
+    ProjectsError::Unavailable("malformed project row in projects response".to_owned())
+}
+
+fn bad_milestone() -> ProjectsError {
+    ProjectsError::Unavailable("malformed milestone row in projects response".to_owned())
+}
+
+#[test]
+fn http_malformed_project_rows_are_unavailable() {
+    let cases: Vec<String> = vec![
+        format!(r#"{{"data":[{}]}}"#, PROJ.replace(r#""title":"Alpha","#, "")),
+        format!(r#"{{"data":[{}]}}"#, PROJ.replace(r#""version":2,"#, "")),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            PROJ.replace(r#""version":2"#, r#""version":0"#)
+        ),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            PROJ.replace(r#""lifecycle_status":"active""#, r#""lifecycle_status":"archived""#)
+        ),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            PROJ.replace(r#""updated_at":1768435200000"#, r#""updated_at":"soon""#)
+        ),
+        r#"{"data":[{"id":"project-9","name":"Alpha","status":"active","owner":"user-1","version":2,"updatedAt":1768435200000}]}"#
+            .to_owned(),
+        format!(r#"{{"data":[{PROJ},{{"title":"NoId"}}]}}"#),
+    ];
+    for body in cases {
+        let err = run(http(Rec::new(200, &body)).list_projects()).expect_err("must fail");
+        assert_eq!(err, bad_project(), "{body}");
+    }
+    for body in [
+        format!(r#"{{"data":{{"items":[{PROJ}]}}}}"#),
+        r#"{"data":null}"#.to_owned(),
+        r#"{"data":"gone"}"#.to_owned(),
+    ] {
+        let err = run(http(Rec::new(200, &body)).list_projects()).expect_err("must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("malformed project list in projects response".to_owned()),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn http_malformed_milestone_rows_are_unavailable() {
+    let cases: Vec<String> = vec![
+        format!(r#"{{"data":[{}]}}"#, MS.replace(r#""is_overdue":false,"#, "")),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            MS.replace(r#""depends_on_titles":["Site prep"],"#, "")
+        ),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            MS.replace(r#""depends_on_titles":["Site prep"]"#, r#""depends_on_titles":[7]"#)
+        ),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            MS.replace(r#""state":"planned""#, r#""state":"open""#)
+        ),
+        format!(r#"{{"data":[{}]}}"#, MS.replace(r#""owner_name":"Ada","#, "")),
+        format!(
+            r#"{{"data":[{}]}}"#,
+            MS.replace(r#""project_id":"project-1""#, r#""project_id":"project-2""#)
+        ),
+        format!(r#"{{"data":[{MS},{{"title":"NoId"}}]}}"#),
+    ];
+    for body in cases {
+        let err = run(http(Rec::new(200, &body)).list_milestones("project-1"))
+            .expect_err("must fail");
+        assert_eq!(err, bad_milestone(), "{body}");
+    }
+}
+
+#[test]
+fn http_milestone_owner_name_null_is_empty_owner() {
+    let body = format!(
+        r#"{{"data":[{}]}}"#,
+        MS.replace(r#""owner_name":"Ada""#, r#""owner_name":null"#)
+    );
+    let page = run(http(Rec::new(200, &body)).list_milestones("project-1")).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].owner, "");
+}
+
+#[test]
+fn http_get_project_malformed_detail_is_unavailable() {
+    let body = format!(r#"{{"data":{}}}"#, PROJ.replace(r#""title":"Alpha","#, ""));
+    let err = run(http(Rec::new(200, &body)).get_project("project-1")).expect_err("must fail");
+    assert_eq!(err, bad_project());
+    let body = format!(r#"{{"data":{PROJ}}}"#);
+    let err = run(http(Rec::new(200, &body)).get_project("project-2")).expect_err("must fail");
+    assert_eq!(err, bad_project());
+    let body = r#"{"data":{"project":{"id":"project-1"}}}"#.to_owned();
+    let err = run(http(Rec::new(200, &body)).get_project("project-1")).expect_err("must fail");
+    assert_eq!(err, bad_project());
+}
+
+#[test]
+fn http_get_wbs_malformed_detail_is_unavailable() {
+    let bad_wbs = ProjectsError::Unavailable("malformed wbs row in projects response".to_owned());
+    let cases: Vec<(String, ProjectsError)> = vec![
+        (format!(r#"{{"data":{{"project":{PROJ}}}}}"#), bad_wbs.clone()),
+        (r#"{"data":{"milestones":[]}}"#.to_owned(), bad_wbs.clone()),
+        (
+            format!(r#"{{"data":{{"project":{PROJ},"milestones":"none"}}}}"#),
+            bad_wbs,
+        ),
+        (
+            format!(
+                r#"{{"data":{{"project":{},"milestones":[{MS}]}}}}"#,
+                PROJ.replace(r#""id":"project-1""#, r#""id":"project-9""#)
+            ),
+            bad_project(),
+        ),
+        (
+            format!(
+                r#"{{"data":{{"project":{PROJ},"milestones":[{}]}}}}"#,
+                MS.replace(r#""project_id":"project-1""#, r#""project_id":"project-2""#)
+            ),
+            bad_milestone(),
+        ),
+    ];
+    for (body, want) in cases {
+        let err = run(http(Rec::new(200, &body)).get_wbs("project-1")).expect_err("must fail");
+        assert_eq!(err, want, "{body}");
+    }
+}
+
+#[test]
+fn http_denied_and_transport_never_empty_or_none() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Project work requires its purchased capability or retained history."}}"#,
+    ));
+    let err = run(port.list_projects()).expect_err("denied list must fail");
+    assert_eq!(err, ProjectsError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_project("project-1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_wbs("project-1")).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"PROJECT_WBS_SOURCE_INVALID","message":"The current project work structure is invalid."}}"#,
+    ));
+    let err = run(port.get_wbs("project-1")).expect_err("server error must fail");
+    assert_eq!(
+        err,
+        ProjectsError::Unavailable("The current project work structure is invalid.".to_owned())
     );
 }

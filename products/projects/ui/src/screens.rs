@@ -385,7 +385,7 @@ pub fn ProjectRecord(
         let want = want.clone();
         async move {
             if want.is_empty() {
-                Ok(None)
+                Err(ProjectsError::Invalid("project id is required".into()))
             } else {
                 p.get_project(&want).await
             }
@@ -423,7 +423,13 @@ pub fn MilestoneList(
     let list = use_resource(move || {
         let p = first.clone();
         let want_project = want_project.clone();
-        async move { p.list_milestones(&want_project).await }
+        async move {
+            if want_project.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                p.list_milestones(&want_project).await
+            }
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
@@ -501,7 +507,7 @@ pub fn WbsRecord(
         let want = want.clone();
         async move {
             if want.is_empty() {
-                Ok(None)
+                Err(ProjectsError::Invalid("project id is required".into()))
             } else {
                 p.get_wbs(&want).await
             }

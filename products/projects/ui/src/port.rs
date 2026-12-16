@@ -188,10 +188,19 @@ fn map_status(status: u16, body: &str) -> ProjectsError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
         401 | 403 => ProjectsError::Unauthorized,
-        404 => ProjectsError::NotFound,
+        404 if error_code(body).as_deref() == Some("PROJECT_NOT_FOUND") => ProjectsError::NotFound,
+        404 => ProjectsError::Unavailable(message),
         400 | 422 => ProjectsError::Invalid(message),
         _ => ProjectsError::Unavailable(message),
     }
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?
+        .get("code")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn error_message(body: &str) -> Option<String> {
@@ -215,69 +224,109 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
+fn malformed(kind: &str) -> ProjectsError {
+    ProjectsError::Unavailable(format!("malformed {kind} row in projects response"))
+}
+
+fn req_text(row: &Value, key: &str, kind: &str) -> Result<String, ProjectsError> {
+    row.get(key)
+        .and_then(Value::as_str)
         .map(str::to_owned)
-        .unwrap_or_default()
+        .ok_or_else(|| malformed(kind))
 }
 
-fn num_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn req_nonempty(row: &Value, key: &str, kind: &str) -> Result<String, ProjectsError> {
+    let found = req_text(row, key, kind)?;
+    if found.is_empty() {
+        Err(malformed(kind))
+    } else {
+        Ok(found)
+    }
 }
 
-fn list_of<'a>(row: &Value, keys: &[&str]) -> Vec<String> {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_array))
-        .map(|rows| {
-            rows.iter()
-                .filter_map(Value::as_str)
+fn req_num(row: &Value, key: &str, kind: &str) -> Result<i64, ProjectsError> {
+    row.get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| malformed(kind))
+}
+
+fn req_bool(row: &Value, key: &str, kind: &str) -> Result<bool, ProjectsError> {
+    row.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed(kind))
+}
+
+fn req_list(row: &Value, key: &str, kind: &str) -> Result<Vec<String>, ProjectsError> {
+    let rows = row
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    rows.iter()
+        .map(|found| {
+            found
+                .as_str()
                 .map(str::to_owned)
-                .collect()
+                .ok_or_else(|| malformed(kind))
         })
-        .unwrap_or_default()
+        .collect()
 }
 
-fn project_of(row: &Value) -> Option<Project> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    let title = {
-        let found = text_of(row, &["title"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
-    Some(Project {
-        id,
-        title,
-        description: text_of(row, &["description"]),
-        owner: text_of(row, &["owner_user_id", "owner_id", "owner"]),
-        state: text_of(row, &["lifecycle_status", "status", "state"]),
-        version: num_of(row, &["version"]),
-        updated_at: num_of(row, &["updated_at", "updatedAt"]),
+fn owner_name_of(row: &Value) -> Result<String, ProjectsError> {
+    match row.get("owner_name") {
+        Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(found)) => Ok(found.clone()),
+        _ => Err(malformed("milestone")),
+    }
+}
+
+fn project_of(row: &Value) -> Result<Project, ProjectsError> {
+    let state = req_text(row, "lifecycle_status", "project")?;
+    if !matches!(
+        state.as_str(),
+        "active" | "handoff_pending" | "completed" | "cancelled"
+    ) {
+        return Err(malformed("project"));
+    }
+    let version = req_num(row, "version", "project")?;
+    let updated_at = req_num(row, "updated_at", "project")?;
+    if version < 1 || updated_at < 0 {
+        return Err(malformed("project"));
+    }
+    Ok(Project {
+        id: req_nonempty(row, "id", "project")?,
+        title: req_nonempty(row, "title", "project")?,
+        description: req_text(row, "description", "project")?,
+        owner: req_nonempty(row, "owner_user_id", "project")?,
+        state,
+        version,
+        updated_at,
     })
 }
 
-fn milestone_of(row: &Value) -> Option<Milestone> {
-    let id = row.get("id")?.as_str()?.to_owned();
-    let title = {
-        let found = text_of(row, &["title"]);
-        if found.is_empty() { id.clone() } else { found }
-    };
-    Some(Milestone {
-        id,
-        project_id: text_of(row, &["project_id", "projectId"]),
-        title,
-        description: text_of(row, &["description"]),
-        state: text_of(row, &["state", "status"]),
-        due_at: num_of(row, &["due_at", "dueAt"]),
-        owner: text_of(row, &["owner_name", "ownerName", "owner_user_id", "owner_id"]),
-        overdue: row
-            .get("is_overdue")
-            .and_then(Value::as_bool)
-            .or_else(|| row.get("isOverdue").and_then(Value::as_bool))
-            .unwrap_or(false),
-        depends_on: list_of(row, &["depends_on_titles", "dependsOnTitles"]),
-        blocked_by: list_of(row, &["blocked_by_titles", "blockedByTitles"]),
+fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
+    let state = req_text(row, "state", "milestone")?;
+    if !matches!(
+        state.as_str(),
+        "planned" | "in_progress" | "completed" | "cancelled"
+    ) {
+        return Err(malformed("milestone"));
+    }
+    let due_at = req_num(row, "due_at", "milestone")?;
+    if due_at < 0 {
+        return Err(malformed("milestone"));
+    }
+    req_nonempty(row, "owner_user_id", "milestone")?;
+    Ok(Milestone {
+        id: req_nonempty(row, "id", "milestone")?,
+        project_id: req_nonempty(row, "project_id", "milestone")?,
+        title: req_nonempty(row, "title", "milestone")?,
+        description: req_text(row, "description", "milestone")?,
+        state,
+        due_at,
+        owner: owner_name_of(row)?,
+        overdue: req_bool(row, "is_overdue", "milestone")?,
+        depends_on: req_list(row, "depends_on_titles", "milestone")?,
+        blocked_by: req_list(row, "blocked_by_titles", "milestone")?,
     })
 }
 
@@ -289,30 +338,9 @@ fn data_of(body: &str) -> Result<Value, ProjectsError> {
         .ok_or_else(|| ProjectsError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
-}
-
-fn rows_of<'a>(data: &'a Value) -> &'a [Value] {
-    if let Some(rows) = data.as_array() {
-        return rows;
-    }
-    data.get("items")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-}
-
-fn wbs_of(data: &Value) -> Option<Wbs> {
-    let project = project_of(nested(data, "project"))?;
-    let milestones = data
-        .get("milestones")
-        .and_then(Value::as_array)
-        .map(|rows| rows.iter().filter_map(milestone_of).collect())
-        .unwrap_or_default();
-    Some(Wbs {
-        project,
-        milestones,
+fn rows_of<'a>(data: &'a Value, kind: &str) -> Result<&'a [Value], ProjectsError> {
+    data.as_array().map(Vec::as_slice).ok_or_else(|| {
+        ProjectsError::Unavailable(format!("malformed {kind} list in projects response"))
     })
 }
 
@@ -321,7 +349,10 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         Box::pin(async move {
             let reply = self.get("")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data).iter().filter_map(project_of).collect();
+            let items = rows_of(&data, "project")?
+                .iter()
+                .map(project_of)
+                .collect::<Result<Vec<Project>, ProjectsError>>()?;
             Ok(ProjectPage { items })
         })
     }
@@ -336,7 +367,11 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(project_of(nested(&data, "project")))
+            let project = project_of(&data)?;
+            if project.id != id {
+                return Err(malformed("project"));
+            }
+            Ok(Some(project))
         })
     }
 
@@ -348,7 +383,13 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             let suffix = format!("/{}/milestones", escape(project_id));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data).iter().filter_map(milestone_of).collect();
+            let items = rows_of(&data, "milestone")?
+                .iter()
+                .map(milestone_of)
+                .collect::<Result<Vec<Milestone>, ProjectsError>>()?;
+            if items.iter().any(|found| found.project_id != project_id) {
+                return Err(malformed("milestone"));
+            }
             Ok(MilestonePage { items })
         })
     }
@@ -363,7 +404,26 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(wbs_of(&data))
+            let row = data.get("project").ok_or_else(|| malformed("wbs"))?;
+            let project = project_of(row)?;
+            if project.id != project_id {
+                return Err(malformed("project"));
+            }
+            let rows = data
+                .get("milestones")
+                .and_then(Value::as_array)
+                .ok_or_else(|| malformed("wbs"))?;
+            let milestones = rows
+                .iter()
+                .map(milestone_of)
+                .collect::<Result<Vec<Milestone>, ProjectsError>>()?;
+            if milestones.iter().any(|found| found.project_id != project_id) {
+                return Err(malformed("milestone"));
+            }
+            Ok(Some(Wbs {
+                project,
+                milestones,
+            }))
         })
     }
 }
