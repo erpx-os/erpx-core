@@ -833,6 +833,133 @@ impl<'a> PgStripeWorkRepository<'a> {
         }
         Ok(())
     }
+
+    /// Mint one Connect OAuth state row (TS `writePosOauthStates1` insert,
+    /// registry `CORE_WRITEPOSOAUTHSTATES1_213`). Caller supplies the minted
+    /// uuid, Company/user scope and `now + OAUTH_STATE_TTL_MS` expiry inside
+    /// its owner transaction; the pair is claimed once by
+    /// [`Self::claim_oauth_state`] before the provider exchange.
+    pub async fn create_oauth_state(
+        &mut self,
+        state_id: &str,
+        company_id: &str,
+        user_id: &str,
+        expires_at: i64,
+        livemode: bool,
+    ) -> Result<(), StripeDbError> {
+        self.ready().await?;
+        if [state_id, company_id, user_id]
+            .iter()
+            .any(|v| v.is_empty() || v.len() > 200)
+            || expires_at <= 0
+        {
+            return Err(invalid().into());
+        }
+        sqlx::query(
+            "INSERT INTO pos_oauth_states(id,company_id,user_id,expires_at,livemode) VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(state_id)
+        .bind(company_id)
+        .bind(user_id)
+        .bind(expires_at)
+        .bind(livemode)
+        .execute(&mut *self.connection)
+        .await?;
+        Ok(())
+    }
+
+    /// Bind one exchanged Connect account to its Company (TS `bindAccount`
+    /// transaction: history insert, then the `writePosConnections1` upsert).
+    /// The caller supplies provider-fetched facts and has already checked
+    /// platform control routing; this executes only the POS-owned writes in
+    /// the caller's serializable unit. An account already bound to another
+    /// Company fails closed with `POS_STRIPE_ACCOUNT_BOUND`.
+    pub async fn bind_oauth_connection(
+        &mut self,
+        company_id: &str,
+        bind: &OAuthConnectionBind,
+        now: i64,
+    ) -> Result<(), StripeDbError> {
+        self.ready().await?;
+        let requirements: Value = serde_json::from_str(&bind.requirements_json)
+            .map_err(|_| invalid())?;
+        if company_id.is_empty()
+            || company_id.len() > 200
+            || !stripe_id(&bind.account_id, "acct_")
+            || now <= 0
+            || !requirements.is_object()
+            || bind.requirements_json.len() > 8192
+            || bind
+                .payout_interval
+                .as_ref()
+                .is_some_and(|v| v.is_empty() || v.len() > 32)
+        {
+            return Err(invalid().into());
+        }
+        sqlx::query(
+            "INSERT INTO pos_connection_history(company_id,account_id,livemode) VALUES($1,$2,$3) ON CONFLICT(account_id,livemode) DO NOTHING",
+        )
+        .bind(company_id)
+        .bind(&bind.account_id)
+        .bind(bind.livemode)
+        .execute(&mut *self.connection)
+        .await?;
+        let owner: String = sqlx::query_scalar(
+            "SELECT company_id FROM pos_connection_history WHERE account_id=$1 AND livemode=$2",
+        )
+        .bind(&bind.account_id)
+        .bind(bind.livemode)
+        .fetch_one(&mut *self.connection)
+        .await?;
+        if owner != company_id {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "POS_STRIPE_ACCOUNT_BOUND",
+                "This Stripe account is already connected to another company",
+            )
+            .into());
+        }
+        let state = crate::domain::stripe::oauth_connection_state(
+            bind.charges_enabled,
+            bind.payouts_enabled,
+            bind.thb_bank_ready,
+            bind.payout_interval.as_deref(),
+        );
+        sqlx::query("INSERT INTO pos_connections(company_id,account_id,livemode,charges_enabled,payouts_enabled,card_enabled,promptpay_enabled,requirements_json,state,payout_interval,thb_bank_ready,last_checked_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(company_id) DO UPDATE SET account_id=excluded.account_id,livemode=excluded.livemode,charges_enabled=excluded.charges_enabled,payouts_enabled=excluded.payouts_enabled,card_enabled=excluded.card_enabled,promptpay_enabled=excluded.promptpay_enabled,requirements_json=excluded.requirements_json,state=excluded.state,payout_interval=excluded.payout_interval,thb_bank_ready=excluded.thb_bank_ready,last_checked_at=excluded.last_checked_at,version=pos_connections.version+1")
+            .bind(company_id)
+            .bind(&bind.account_id)
+            .bind(bind.livemode)
+            .bind(bind.charges_enabled)
+            .bind(bind.payouts_enabled)
+            .bind(bind.card_enabled)
+            .bind(bind.promptpay_enabled)
+            .bind(&bind.requirements_json)
+            .bind(state)
+            .bind(bind.payout_interval.as_deref())
+            .bind(bind.thb_bank_ready)
+            .bind(now)
+            .execute(&mut *self.connection)
+            .await?;
+        Ok(())
+    }
+}
+
+/// Provider-fetched facts for one legacy OAuth account bind (TS
+/// `bindAccount` facts). Composition fetches the account and its external
+/// bank accounts, derives THB readiness and requirements JSON, and checks
+/// platform control routing before calling
+/// [`PgStripeWorkRepository::bind_oauth_connection`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OAuthConnectionBind {
+    pub account_id: String,
+    pub livemode: bool,
+    pub charges_enabled: bool,
+    pub payouts_enabled: bool,
+    pub card_enabled: bool,
+    pub promptpay_enabled: bool,
+    pub requirements_json: String,
+    pub payout_interval: Option<String>,
+    pub thb_bank_ready: bool,
 }
 
 /// Opaque owner source: a public job snapshot or JSON cannot construct this.
@@ -1834,5 +1961,80 @@ impl PgStripeWorkRepository<'_> {
             .execute(&mut *self.connection)
             .await?;
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::path_allowed;
+    #[test]
+    fn billing_payment_paths_are_admitted() {
+        for path in [
+            "billing_portal/sessions",
+            "payment_methods",
+            "customers/cus_Test123",
+            "invoices/in_Test123",
+            "checkout/sessions",
+        ] {
+            assert!(path_allowed(path), "{path}");
+        }
+    }
+    #[test]
+    fn billing_payment_paths_keep_id_guards() {
+        for path in [
+            "billing_portal",
+            "billing_portal/sessions/extra",
+            "billing_portal/other",
+            "payment_methods/pm_Test123",
+            "customers",
+            "customers/acct_Test123",
+            "customers/cus_",
+            "customers/cus_Test-123",
+            "customers/cus_Test123/extra",
+            "invoices",
+            "invoices/pi_Test123",
+            "invoices/in_",
+            "invoices/in_Test-123",
+            "invoices/in_Test123/extra",
+            "subscriptions/sub_Test123",
+            "payment_methods?customer=cus_Test123",
+        ] {
+            assert!(!path_allowed(path), "{path}");
+        }
+    }
+    #[test]
+    fn existing_pos_paths_are_unchanged() {
+        for path in [
+            "accounts",
+            "accounts/acct_Test123",
+            "account_links",
+            "refunds",
+            "refunds/re_Test123",
+            "checkout/sessions/cs_Test123",
+            "checkout/sessions/cs_Test123/expire",
+            "payment_intents/pi_Test123",
+            "payment_intents/pi_Test123/cancel",
+            "charges/ch_Test123",
+            "payouts/po_Test123",
+            "disputes/dp_Test123",
+            "balance_transactions",
+            "balance_transactions/txn_Test123",
+            "events",
+            "events/evt_Test123",
+            "country_specs/TH",
+        ] {
+            assert!(path_allowed(path), "{path}");
+        }
+        for path in [
+            "accounts/cus_Test123",
+            "country_specs/th",
+            "country_specs/THA",
+            "events/pi_Test123",
+            "",
+            "/accounts",
+            "accounts/",
+            "accounts//acct_Test123",
+        ] {
+            assert!(!path_allowed(path), "{path}");
+        }
     }
 }

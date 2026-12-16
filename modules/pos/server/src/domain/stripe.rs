@@ -660,6 +660,225 @@ impl StripeRealm {
         ))
     }
 }
+/// Connect OAuth state lifetime (TS `writePosOauthStates1` expiry of
+/// `now + 600000` for `connection.oauth`).
+pub const OAUTH_STATE_TTL_MS: i64 = 600_000;
+pub const OAUTH_AUTHORIZE_BASE: &str = "https://connect.stripe.com/oauth/authorize";
+pub const MAX_OAUTH_CODE_LEN: usize = 4096;
+
+fn oauth_input_invalid() -> BusinessError {
+    BusinessError::invalid("POS_COMMAND_INVALID", "Review the POS command fields.")
+}
+
+/// TS `connection.oauth` input: strict `{ livemode?: boolean }`, default false.
+pub fn parse_oauth_begin_input(value: &Value) -> Result<bool, BusinessError> {
+    let object = value.as_object().ok_or_else(oauth_input_invalid)?;
+    if object.keys().any(|key| key != "livemode") {
+        return Err(oauth_input_invalid());
+    }
+    match object.get("livemode") {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(oauth_input_invalid),
+    }
+}
+
+/// TS callback states are `z.string().uuid()` values minted by `id()`.
+pub fn valid_oauth_state(value: &str) -> bool {
+    crate::domain::commands::valid_uuid(value)
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let hex = value.get(index + 1..index + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                index += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// TS `oauthUrl`: `connect.stripe.com/oauth/authorize` with the fixed
+/// `code`/`read_write`/TH/thb parameters. Production gate, secret presence
+/// and client-id source remain composition facts supplied by the caller.
+pub fn oauth_authorize_url(
+    client_id: &str,
+    callback_url: &str,
+    state: &str,
+) -> Result<String, BusinessError> {
+    if client_id.is_empty()
+        || client_id.len() > 200
+        || !client_id.bytes().all(|byte| byte > 0x20 && byte < 0x7f)
+    {
+        return Err(stripe_invalid(
+            "POS_STRIPE_OAUTH_NOT_CONFIGURED",
+            "Platform has not configured Connect OAuth",
+        ));
+    }
+    if !valid_oauth_state(state)
+        || callback_url.is_empty()
+        || callback_url.len() > 2048
+        || !callback_url.starts_with("https://")
+        || callback_url
+            .bytes()
+            .any(|byte| byte <= 0x20 || byte >= 0x7f)
+        || !callback_url.ends_with("/pos/connect/callback")
+    {
+        return Err(oauth_input_invalid());
+    }
+    Ok(format!(
+        "{OAUTH_AUTHORIZE_BASE}?response_type=code&client_id={}&scope=read_write&state={}&redirect_uri={}&stripe_user%5Bcountry%5D=TH&stripe_user%5Bcurrency%5D=thb",
+        percent_encode(client_id),
+        percent_encode(state),
+        percent_encode(callback_url),
+    ))
+}
+
+/// Structural guard for a backend-built authorize URL: exact Stripe host and
+/// path, `state` bound to the minted state, fixed scope/country/currency and
+/// a `connect/callback` redirect. Anything else fails closed.
+pub fn valid_oauth_authorize_url(url: &str, state: &str) -> bool {
+    let Some(query) = url.strip_prefix(&format!("{OAUTH_AUTHORIZE_BASE}?")) else {
+        return false;
+    };
+    if query.is_empty() || query.len() > 4096 {
+        return false;
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let (Some(key), Some(value)) = (percent_decode(key), percent_decode(value)) else {
+            return false;
+        };
+        let expected: Option<&str> = match key.as_str() {
+            "response_type" => Some("code"),
+            "scope" => Some("read_write"),
+            "state" => Some(state),
+            "stripe_user[country]" => Some("TH"),
+            "stripe_user[currency]" => Some("thb"),
+            "client_id" | "redirect_uri" => None,
+            _ => return false,
+        };
+        if seen.contains(&key.as_str()) {
+            return false;
+        }
+        seen.push(match key.as_str() {
+            "response_type" => "response_type",
+            "client_id" => "client_id",
+            "scope" => "scope",
+            "state" => "state",
+            "redirect_uri" => "redirect_uri",
+            "stripe_user[country]" => "stripe_user[country]",
+            _ => "stripe_user[currency]",
+        });
+        if let Some(want) = expected {
+            if value != want {
+                return false;
+            }
+        } else if key == "client_id"
+            && (value.is_empty()
+                || value.len() > 200
+                || !value.bytes().all(|byte| byte > 0x20 && byte < 0x7f))
+        {
+            return false;
+        } else if key == "redirect_uri" {
+            let path_ok = value.starts_with("https://")
+                && value.ends_with("/pos/connect/callback")
+                && value
+                    .bytes()
+                    .all(|byte| byte > 0x20 && byte < 0x7f);
+            if !path_ok || value.len() > 2048 {
+                return false;
+            }
+        }
+    }
+    seen.len() == 7
+}
+
+/// Parsed TS `connect/callback` query: `state` (uuid) and `code` (non-empty).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectCallback {
+    pub state: String,
+    pub code: String,
+}
+
+/// Mirrors the TS GET fences in order: any `error` parameter cancels first,
+/// then the uuid `state` and non-empty `code` are required exactly once.
+pub fn parse_connect_callback(query: Option<&str>) -> Result<ConnectCallback, BusinessError> {
+    let invalid = || BusinessError::invalid("VALIDATION_FAILED", "Invalid input.");
+    let query = query.filter(|value| !value.is_empty()).ok_or_else(invalid)?;
+    let mut state: Option<String> = None;
+    let mut code: Option<String> = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(key).ok_or_else(invalid)?;
+        if key == "error" {
+            return Err(BusinessError::invalid(
+                "STRIPE_CONNECT_CANCELLED",
+                "Connection was cancelled. Start again from POS settings.",
+            ));
+        }
+        let value = percent_decode(value).ok_or_else(invalid)?;
+        match key.as_str() {
+            "state" if state.is_none() => state = Some(value),
+            "code" if code.is_none() => code = Some(value),
+            _ => return Err(invalid()),
+        }
+    }
+    let state = state.filter(|value| valid_oauth_state(value)).ok_or_else(invalid)?;
+    let code = code
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= MAX_OAUTH_CODE_LEN
+                && value.bytes().all(|byte| byte > 0x20 && byte < 0x7f)
+        })
+        .ok_or_else(invalid)?;
+    Ok(ConnectCallback { state, code })
+}
+
+/// TS `bindAccount` connection state: `ready` only when charges and
+/// payouts are enabled, a usable THB bank account exists, and the payout
+/// interval is daily; otherwise `onboarding`.
+pub fn oauth_connection_state(
+    charges_enabled: bool,
+    payouts_enabled: bool,
+    thb_bank_ready: bool,
+    payout_interval: Option<&str>,
+) -> &'static str {
+    if charges_enabled && payouts_enabled && thb_bank_ready && payout_interval == Some("daily") {
+        "ready"
+    } else {
+        "onboarding"
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StripeConnectionSnapshot {
     pub profile: StripeAccountProfile,
@@ -684,4 +903,34 @@ pub struct StripeRefundPaymentFacts {
     pub state: String,
     pub amount_minor: i64,
     pub finance_payment_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::oauth_connection_state;
+
+    #[test]
+    fn oauth_connection_state_requires_all_ready_facts() {
+        assert_eq!(
+            oauth_connection_state(true, true, true, Some("daily")),
+            "ready"
+        );
+        assert_eq!(
+            oauth_connection_state(false, true, true, Some("daily")),
+            "onboarding"
+        );
+        assert_eq!(
+            oauth_connection_state(true, false, true, Some("daily")),
+            "onboarding"
+        );
+        assert_eq!(
+            oauth_connection_state(true, true, false, Some("daily")),
+            "onboarding"
+        );
+        assert_eq!(
+            oauth_connection_state(true, true, true, Some("weekly")),
+            "onboarding"
+        );
+        assert_eq!(oauth_connection_state(true, true, true, None), "onboarding");
+    }
 }

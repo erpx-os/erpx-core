@@ -9,23 +9,18 @@ use erpx_commerce_server::public::order::{
     OrderCommandReceipt, OutboxEntry, PurchaseCapabilityScope, ReceiptEntry, ReservationInput,
     SalesOrderLineRow, SalesOrderRow, SaveOrderCommand, SaveOrderInput, SaveOrderLinePlan,
     SaveOrderPlan, SaveOrderPriceList, SaveOrderProduct, SaveOrderWarehouse,
-    SaveHandoffPreparation, SaveRequestFact,
-
     ServiceCompletionCommand, ServiceCompletionLineInput, TransitionCommand, TransitionPlan,
     fulfill_service_order, order_detail, save_order_outcome_native, transition_order_guarded,
 };
 use erpx_commerce_server::public::order_http::ServiceCompletionInput;
 use erpx_commerce_server::public::order_http::{
-    CommerceFulfillFacts, CommerceOrderHttpBackend, CommerceOrderHttpCommand,
-    CommerceOrderHttpFuture, CommerceOrderHttpRequest, CommerceOrderHttpResponse,
-    CommerceOrderHttpTarget, CommerceOrderReservationHttpRequest,
-    CommercePurchaseReceiptHttpBackend, CommercePurchaseReceiptHttpRequest,
-    CommercePurchaseReceiptHttpTarget, CommerceSalesDeliveryHttpBackend,
+    CommerceOrderHttpBackend, CommerceOrderHttpCommand, CommerceOrderHttpFuture,
+    CommerceOrderHttpRequest, CommerceOrderHttpResponse, CommerceOrderHttpTarget,
+    CommerceOrderReservationHttpRequest, CommerceSalesDeliveryHttpBackend,
     CommerceSalesDeliveryHttpRequest,
 };
 use erpx_commerce_server::public::receipt::{
-    CommerceReceipt, PgCommerceReceipt, ReceiptCommand,
-    receive_purchase_order_with_goods_valuation,
+    PgCommerceReceipt, ReceiptCommand, receive_purchase_order_with_goods_valuation,
 };
 use erpx_commerce_server::public::receipt_http::{
     CommerceReceiptHttpBackend, CommerceReceiptHttpFuture, CommerceReceiptHttpRequest,
@@ -40,10 +35,7 @@ use erpx_commerce_server::public::sales_delivery::{
 };
 use erpx_commercial_server::public::{
     capability_decision::PgCapabilityDecisionReader,
-    purchases::{
-        CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
-        current_package_catalogue,
-    },
+    purchases::{CapabilityPurpose, PackageEnforcementMode, current_package_catalogue},
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -60,7 +52,7 @@ use erpx_inventory_server::public::stock_issue::{
     prepare_stock_issue, read_stock_issue_source, validate_stock_issue_plan,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
 };
@@ -380,55 +372,6 @@ impl CommerceOrderSaveRepository for ComposedCommerceOrders<'_> {
         id: &'a str,
     ) -> CommerceOrderFuture<'a, Option<SaveOrderProduct>, Self::Error> {
         self.inner.save_product(company, id)
-    }
-
-    fn save_linked_request_id<'a>(
-        &'a mut self,
-        company: &'a CompanyId,
-        order_id: &'a str,
-    ) -> CommerceOrderFuture<'a, Option<String>, Self::Error> {
-        self.inner.save_linked_request_id(company, order_id)
-    }
-
-    fn save_request_fact<'a>(
-        &'a mut self,
-        company: &'a CompanyId,
-        request_id: &'a str,
-    ) -> CommerceOrderFuture<'a, Option<SaveRequestFact>, Self::Error> {
-        self.inner.save_request_fact(company, request_id)
-    }
-
-    fn prepare_save_handoffs<'a>(
-        &'a mut self,
-        actor: &'a CommerceOrderActor,
-        command: &'a SaveOrderCommand,
-        order_id: &'a str,
-        editing: bool,
-        effective_request: Option<&'a SaveRequestFact>,
-        currency: &'a str,
-        now: TimestampMillis,
-    ) -> CommerceOrderFuture<'a, SaveHandoffPreparation, Self::Error> {
-        self.inner.prepare_save_handoffs(
-            actor,
-            command,
-            order_id,
-            editing,
-            effective_request,
-            currency,
-            now,
-        )
-    }
-
-    fn apply_save_handoffs<'a>(
-        &'a mut self,
-        actor: &'a CommerceOrderActor,
-        command: &'a SaveOrderCommand,
-        order_id: &'a str,
-        preparation: &'a SaveHandoffPreparation,
-        now: TimestampMillis,
-    ) -> CommerceOrderFuture<'a, (), Self::Error> {
-        self.inner
-            .apply_save_handoffs(actor, command, order_id, preparation, now)
     }
 
     fn save_party_valid<'a>(
@@ -904,59 +847,6 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
             .await
     }
 
-    /// Routing-only kind/state read for fulfill dispatch [C-3: READ pair —
-    /// input(false) here, resolve_rendered_read() in the backend arm].
-    /// Writes nothing; each branch backend re-validates under its own lock.
-    /// Missing order returns not_found() (404 NOT_FOUND); order_http maps
-    /// NotFound to the 503 TS unavailable code.
-    pub async fn fulfill_facts<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        order_id: String,
-    ) -> Result<CommerceFulfillFacts, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let holding = self.configuration.holding.clone();
-        let companies = self.configuration.companies.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                self.input(input, false),
-                Self::access(),
-                CommerceSources { money: false },
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let companies = companies.clone();
-                    let order_id = order_id.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || !companies.contains(&current.selection().workspace().company_id)
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("commerce.read")?;
-                        let actor = commerce_actor(current)?;
-                        let row = sqlx::query_as::<_, (String, String)>(
-                            "SELECT kind, state FROM commerce_orders \
-                             WHERE id=$1 AND company_id=$2",
-                        )
-                        .bind(&order_id)
-                        .bind(actor.company_id.as_str())
-                        .fetch_optional(connection)
-                        .await?;
-                        let (kind, state) =
-                            row.ok_or_else(|| PgTransactionError::Business(not_found()))?;
-                        Ok(CommerceFulfillFacts { kind, state })
-                    })
-                },
-            )
-            .await
-    }
-
     async fn pending_quotation_count<Input>(
         &self,
         host: &str,
@@ -1382,16 +1272,13 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
             .await
     }
 
-    /// Shared purchase-receipt unit for the standalone receipt route and the
-    /// folded fulfill branch. Returns (receipt, rendered context); callers
-    /// own wire mapping so the standalone shape stays byte-identical.
-    async fn receive_goods_unit<Input>(
+    pub async fn receive_goods<Input>(
         &self,
         host: &str,
         proof: DeviceProof,
         input: Input,
         command: ReceiptCommand,
-    ) -> Result<(CommerceReceipt, Value), Error>
+    ) -> Result<CommerceReceiptHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
@@ -1432,62 +1319,21 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                             now,
                         )
                         .await?;
-                        Ok((receipt, context(current)))
+                        let data = receipt
+                            .to_result_json()
+                            .map_err(PgTransactionError::Business)
+                            .and_then(|json| {
+                                serde_json::from_str::<Value>(&json)
+                                    .map_err(|_| PgTransactionError::Business(unavailable()))
+                            })?;
+                        Ok(CommerceReceiptHttpResponse {
+                            data,
+                            context: context(current),
+                        })
                     })
                 },
             )
             .await
-    }
-
-    pub async fn receive_goods<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        command: ReceiptCommand,
-    ) -> Result<CommerceReceiptHttpResponse, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let (receipt, rendered) =
-            self.receive_goods_unit(host, proof, input, command).await?;
-        let data = receipt
-            .to_result_json()
-            .map_err(PgTransactionError::Business)
-            .and_then(|json| {
-                serde_json::from_str::<Value>(&json)
-                    .map_err(|_| PgTransactionError::Business(unavailable()))
-            })?;
-        Ok(CommerceReceiptHttpResponse {
-            data,
-            context: rendered,
-        })
-    }
-
-    /// Folded fulfill purchase branch [WRITE pair: input(true) in the unit,
-    /// resolve() in the backend arm]. Exact-4 wire for
-    /// valid_fulfillment_receipt; standalone route keeps {orderId,...}.
-    pub async fn receive_purchase_fulfill<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        command: ReceiptCommand,
-    ) -> Result<CommerceOrderHttpResponse, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
-        let (receipt, rendered) =
-            self.receive_goods_unit(host, proof, input, command).await?;
-        Ok(CommerceOrderHttpResponse {
-            data: serde_json::json!({
-                "id": receipt.order_id,
-                "fulfillmentId": receipt.fulfillment_id,
-                "version": receipt.version,
-                "state": receipt.state,
-            }),
-            context: rendered,
-        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2129,26 +1975,6 @@ impl<C: Clock + Send + Sync + 'static> CommerceOrderHttpBackend for CommerceBack
                 .map_err(business)
         })
     }
-
-    fn fulfill_facts<'a>(
-        &'a self,
-        host: &'a str,
-        headers: &'a HeaderMap,
-        order_id: &'a str,
-    ) -> CommerceOrderHttpFuture<'a, CommerceFulfillFacts> {
-        Box::pin(async move {
-            let (proof, selection) = self.context(headers)?;
-            self.service
-                .fulfill_facts(
-                    host,
-                    proof,
-                    move || selection?.resolve_rendered_read(),
-                    order_id.to_owned(),
-                )
-                .await
-                .map_err(business)
-        })
-    }
 }
 
 impl<C: Clock + Send + Sync + 'static> CommerceSalesDeliveryHttpBackend for CommerceBackend<C> {
@@ -2182,28 +2008,6 @@ impl<C: Clock + Send + Sync + 'static> CommerceReceiptHttpBackend for CommerceBa
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .receive_goods(
-                    request.host,
-                    proof,
-                    move || selection?.resolve(),
-                    request.command,
-                )
-                .await
-                .map_err(business)
-        })
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> CommercePurchaseReceiptHttpBackend
-    for CommerceBackend<C>
-{
-    fn receive_purchase<'a>(
-        &'a self,
-        request: CommercePurchaseReceiptHttpRequest<'a>,
-    ) -> CommerceOrderHttpFuture<'a, CommerceOrderHttpResponse> {
-        Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
-            self.service
-                .receive_purchase_fulfill(
                     request.host,
                     proof,
                     move || selection?.resolve(),
@@ -2270,417 +2074,5 @@ pub(crate) fn commerce_returns_session_adapter(
         sessions: Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
             authorizer, policy,
         )),
-    })
-}
-// Commerce GET-read session ports: the posting-prerequisites session
-// adapter (Holding work authorizer, as commerce_returns_session_adapter
-// above) projected onto the pricing / overview actor facts, plus the
-// owner scope reads and the Commercial purchased-access read on the
-// Holding write pool. Gate order stays in the owner backends
-// (`commerce_pricing_backend` / `commerce_overview_backend`); these
-// adapters only supply facts, except the overview current-assignment
-// denial, which TS raises from `commerceOrderReadKinds` itself.
-use erpx_commerce_server::public::commerce_overview_backend::{
-    CommerceOverviewActor, CommerceOverviewBackendFuture, CommerceOverviewSessionPort,
-};
-use erpx_commerce_server::public::commerce_overview_http::CommerceOverviewHttpRequest;
-use erpx_commerce_server::public::commerce_pricing_backend::{
-    CommercePricingActor, CommercePricingBackendFuture, CommercePricingMode,
-    CommercePricingPurchase, CommercePricingSessionPort,
-};
-use erpx_commerce_server::public::commerce_pricing_http::CommercePricingHttpRequest;
-
-fn commerce_reads_unavailable(code: &'static str, message: &'static str) -> BusinessError {
-    BusinessError::new(FailureKind::Unavailable, code, message)
-}
-
-fn commerce_reads_renumber(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 16);
-    let mut index = 0usize;
-    for ch in sql.chars() {
-        if ch == '?' {
-            index += 1;
-            out.push('$');
-            out.push_str(&index.to_string());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// TS `commercePackageEnforcementMode` (same reader as work_probe).
-fn commerce_package_mode() -> Result<PackageEnforcementMode, BusinessError> {
-    crate::work_probe::package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
-}
-
-/// TS pricing-purchases `authority()` scope read for one permission
-/// (`sales_rd_pricing_scope_read` / `sales_rd_pricing_scope_sales`,
-/// binds `[assignmentId, userId, role, companyId]`).
-async fn pricing_scope_allowed(
-    connection: &mut PgConnection,
-    kind: &str,
-    assignment_id: &str,
-    user_id: &str,
-    role: &str,
-    company_id: &str,
-) -> Result<bool, BusinessError> {
-    use sqlx::Row as _;
-    let unavailable = || {
-        commerce_reads_unavailable(
-            "COMMERCE_PRICING_UNAVAILABLE",
-            "The Commerce pricing workspace service is unavailable.",
-        )
-    };
-    let statement = erpx_sales_server::public::native_sales_read_sql::read_statement(kind)
-        .ok_or_else(unavailable)?;
-    let sql = commerce_reads_renumber(statement.sql);
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(assignment_id)
-        .bind(user_id)
-        .bind(role)
-        .bind(company_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|_| unavailable())?;
-    row.map(|row| row.try_get::<bool, _>("allowed"))
-        .transpose()
-        .map_err(|_| unavailable())
-        .map(|value| value.unwrap_or(false))
-}
-
-/// TS purchase-boundary `requireCurrent` identity read for one
-/// permission (`commerce_rd_purchase_scope_allowed`, binds
-/// `[assignmentId, userId, role, permission, companyId, branchId,
-/// departmentId]` with the actor's own workspace scope).
-async fn commerce_read_scope_allowed(
-    connection: &mut PgConnection,
-    assignment_id: &str,
-    user_id: &str,
-    role: &str,
-    company_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-) -> Result<bool, BusinessError> {
-    use sqlx::Row as _;
-    let unavailable = || {
-        commerce_reads_unavailable(
-            "COMMERCE_OVERVIEW_UNAVAILABLE",
-            "The Commerce overview service is unavailable.",
-        )
-    };
-    let statement = erpx_commerce_server::public::native_commerce_read_sql::read_statement(
-        erpx_commerce_server::public::native_commerce_read_sql::RD_PURCHASE_SCOPE_ALLOWED,
-    )
-    .ok_or_else(unavailable)?;
-    let sql = commerce_reads_renumber(statement.sql);
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(assignment_id)
-        .bind(user_id)
-        .bind(role)
-        .bind("commerce.read")
-        .bind(company_id)
-        .bind(branch_id)
-        .bind(department_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|_| unavailable())?;
-    row.map(|row| row.try_get::<bool, _>("allowed"))
-        .transpose()
-        .map_err(|_| unavailable())
-        .map(|value| value.unwrap_or(false))
-}
-
-/// TS `readPurchasedAccesses(database, mode, companyId, capabilities)`:
-/// per-capability (newWork, settleExisting, history) axes plus the
-/// inspection revision, mirroring PostingPrereqPurchaseAdapter.
-async fn commerce_purchased_facts(
-    connection: &mut PgConnection,
-    holding: &HoldingId,
-    company_id: &str,
-    capabilities: &[&str],
-    mode: PackageEnforcementMode,
-    code: &'static str,
-    message: &'static str,
-) -> Result<(std::collections::BTreeMap<String, (bool, bool, bool)>, String), BusinessError> {
-    let catalogue = current_package_catalogue()?;
-    let company = CompanyId::new(company_id.to_owned())?;
-    let now = TimestampMillis::new(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis().min(i64::MAX as u128) as i64)
-            .unwrap_or(0),
-    );
-    let mut reader =
-        PgCompanyPurchaseReader::new(holding.clone(), company, connection, &catalogue);
-    let wanted: Vec<String> = capabilities
-        .iter()
-        .map(|capability| (*capability).to_owned())
-        .collect();
-    let mut axes: std::collections::BTreeMap<(String, &'static str), bool> =
-        std::collections::BTreeMap::new();
-    let mut revision = String::new();
-    for (purpose, axis) in [
-        (CapabilityPurpose::NewWork, "new_work"),
-        (CapabilityPurpose::SettleExisting, "settle_existing"),
-        (CapabilityPurpose::History, "history"),
-    ] {
-        let inspection = reader
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: wanted.clone(),
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await
-            .map_err(business)?;
-        if revision.is_empty() {
-            revision = inspection.revision.clone();
-        }
-        for access in &inspection.access {
-            axes.insert((access.capability.clone(), axis), access.allowed_by_mode);
-        }
-    }
-    let mut facts = std::collections::BTreeMap::new();
-    for capability in capabilities {
-        let get = |axis: &str| {
-            axes.get(&((*capability).to_owned(), axis))
-                .copied()
-                .ok_or_else(|| commerce_reads_unavailable(code, message))
-        };
-        facts.insert(
-            (*capability).to_owned(),
-            (get("new_work")?, get("settle_existing")?, get("history")?),
-        );
-    }
-    Ok((facts, revision))
-}
-
-pub(crate) struct CommercePricingSessionAdapter {
-    sessions: Arc<crate::posting_prereq_bind::PostingPrereqSessionAdapter>,
-    pool: DatabasePool,
-    holding: HoldingId,
-}
-
-impl CommercePricingSessionPort for CommercePricingSessionAdapter {
-    fn resolve<'a>(
-        &'a self,
-        request: CommercePricingHttpRequest<'a>,
-    ) -> CommercePricingBackendFuture<'a, CommercePricingActor> {
-        Box::pin(async move {
-            let session = self
-                .sessions
-                .resolve(request.host, request.holding_slug, request.headers)
-                .await?;
-            let mode = commerce_package_mode()?;
-            // TS: disabled -> `purchase` is undefined and `authority()`
-            // never runs; the backend's disabled branch ignores
-            // `current`, so `true` here is inert. On (shadow/enforced)
-            // TS runs both scope reads, then readPurchasedAccesses for
-            // 'sales.orders'; the backend re-enforces Company scope ->
-            // access-changed -> enforced-history order over these facts.
-            // TS `authority()` checks Company scope before any read; mirror
-            // that here so a scoped actor keeps the backend's
-            // COMPANY_PRICING_SCOPE_REQUIRED even if a read would fail.
-            let scoped_out =
-                session.actor.branch_id.is_some() || session.actor.department_id.is_some();
-            let (current, purchase) = if mode == PackageEnforcementMode::Disabled {
-                (true, None)
-            } else if scoped_out {
-                (false, None)
-            } else {
-                let mut connection = self.pool.raw().acquire().await.map_err(|_| {
-                    commerce_reads_unavailable(
-                        "COMMERCE_PRICING_UNAVAILABLE",
-                        "The Commerce pricing workspace service is unavailable.",
-                    )
-                })?;
-                let read_current = pricing_scope_allowed(
-                    &mut connection,
-                    erpx_sales_server::public::native_sales_read_sql::RD_PRICING_SCOPE_READ,
-                    &session.actor.assignment_id,
-                    &session.actor.user_id,
-                    &session.actor.role,
-                    &session.actor.company_id,
-                )
-                .await?;
-                let sales_current = pricing_scope_allowed(
-                    &mut connection,
-                    erpx_sales_server::public::native_sales_read_sql::RD_PRICING_SCOPE_SALES,
-                    &session.actor.assignment_id,
-                    &session.actor.user_id,
-                    &session.actor.role,
-                    &session.actor.company_id,
-                )
-                .await?;
-                let (axes, revision) = commerce_purchased_facts(
-                    &mut connection,
-                    &self.holding,
-                    &session.actor.company_id,
-                    &["sales.orders"],
-                    mode,
-                    "COMMERCE_PRICING_UNAVAILABLE",
-                    "The Commerce pricing workspace service is unavailable.",
-                )
-                .await?;
-                let (new_work, settle_existing, history) = axes
-                    .get("sales.orders")
-                    .copied()
-                    .ok_or_else(|| {
-                        commerce_reads_unavailable(
-                            "COMMERCE_PRICING_UNAVAILABLE",
-                            "The Commerce pricing workspace service is unavailable.",
-                        )
-                    })?;
-                (
-                    read_current && sales_current,
-                    Some(CommercePricingPurchase {
-                        new_work,
-                        settle_existing,
-                        history,
-                        revision,
-                    }),
-                )
-            };
-            Ok(CommercePricingActor {
-                company_id: session.actor.company_id.clone(),
-                branch_id: session.actor.branch_id.clone(),
-                department_id: session.actor.department_id.clone(),
-                commerce_read: session.has_permission("commerce.read"),
-                commerce_sales: session.has_permission("commerce.sales"),
-                can_approve: session.has_permission("commerce.approve"),
-                current,
-                mode: match mode {
-                    PackageEnforcementMode::Disabled => CommercePricingMode::Disabled,
-                    PackageEnforcementMode::Shadow => CommercePricingMode::Shadow,
-                    PackageEnforcementMode::Enforced => CommercePricingMode::Enforced,
-                },
-                purchase,
-            })
-        })
-    }
-}
-
-pub(crate) fn commerce_pricing_session_adapter(
-    authorizer: Arc<HoldingWorkAuthorizer>,
-    policy: Arc<AccountPolicy>,
-    holding: HoldingId,
-    pool: DatabasePool,
-) -> Arc<CommercePricingSessionAdapter> {
-    Arc::new(CommercePricingSessionAdapter {
-        sessions: Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
-            authorizer, policy,
-        )),
-        pool,
-        holding,
-    })
-}
-
-pub(crate) struct CommerceOverviewSessionAdapter {
-    sessions: Arc<crate::posting_prereq_bind::PostingPrereqSessionAdapter>,
-    pool: DatabasePool,
-    holding: HoldingId,
-}
-
-impl CommerceOverviewSessionPort for CommerceOverviewSessionAdapter {
-    fn resolve<'a>(
-        &'a self,
-        request: CommerceOverviewHttpRequest<'a>,
-    ) -> CommerceOverviewBackendFuture<'a, CommerceOverviewActor> {
-        Box::pin(async move {
-            let session = self
-                .sessions
-                .resolve(request.host, request.holding_slug, request.headers)
-                .await?;
-            let commerce_read = session.has_permission("commerce.read");
-            // TS `commerceOverview`: `allowed(actor, "read")` first, so a
-            // missing permission wins over mode/kinds and the backend
-            // raises PERMISSION_REQUIRED before any read (kinds unused).
-            // Enforcement on: `commerceOrderReadKinds` requireCurrent
-            // denial is COMMERCE_ACCESS_CHANGED, raised here exactly as
-            // TS raises it; otherwise Some(csv) of history-entitled kinds
-            // in quote/sales/purchase order (empty -> Some("")), and
-            // disabled -> None (TS finance-joined fallback read).
-            let order_kinds = if !commerce_read {
-                None
-            } else {
-                match commerce_package_mode()? {
-                    PackageEnforcementMode::Disabled => None,
-                    mode => {
-                        let mut connection =
-                            self.pool.raw().acquire().await.map_err(|_| {
-                                commerce_reads_unavailable(
-                                    "COMMERCE_OVERVIEW_UNAVAILABLE",
-                                    "The Commerce overview service is unavailable.",
-                                )
-                            })?;
-                        let allowed = commerce_read_scope_allowed(
-                            &mut connection,
-                            &session.actor.assignment_id,
-                            &session.actor.user_id,
-                            &session.actor.role,
-                            &session.actor.company_id,
-                            session.actor.branch_id.as_deref(),
-                            session.actor.department_id.as_deref(),
-                        )
-                        .await?;
-                        if !allowed {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "COMMERCE_ACCESS_CHANGED",
-                                "Choose a current authorized Commerce work role.",
-                            ));
-                        }
-                        let (axes, _revision) = commerce_purchased_facts(
-                            &mut connection,
-                            &self.holding,
-                            &session.actor.company_id,
-                            &["sales.quotes", "sales.orders", "supply.purchasing"],
-                            mode,
-                            "COMMERCE_OVERVIEW_UNAVAILABLE",
-                            "The Commerce overview service is unavailable.",
-                        )
-                        .await?;
-                        let kinds: Vec<&str> = ["quote", "sales", "purchase"]
-                            .into_iter()
-                            .filter(|kind| {
-                                let capability = match *kind {
-                                    "quote" => "sales.quotes",
-                                    "sales" => "sales.orders",
-                                    _ => "supply.purchasing",
-                                };
-                                axes.get(capability)
-                                    .is_some_and(|(_, _, history)| *history)
-                            })
-                            .collect();
-                        Some(kinds.join(","))
-                    }
-                }
-            };
-            Ok(CommerceOverviewActor {
-                company_id: session.actor.company_id.clone(),
-                branch_id: session.actor.branch_id.clone(),
-                department_id: session.actor.department_id.clone(),
-                commerce_read,
-                order_kinds,
-            })
-        })
-    }
-}
-
-pub(crate) fn commerce_overview_session_adapter(
-    authorizer: Arc<HoldingWorkAuthorizer>,
-    policy: Arc<AccountPolicy>,
-    holding: HoldingId,
-    pool: DatabasePool,
-) -> Arc<CommerceOverviewSessionAdapter> {
-    Arc::new(CommerceOverviewSessionAdapter {
-        sessions: Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
-            authorizer, policy,
-        )),
-        pool,
-        holding,
     })
 }
