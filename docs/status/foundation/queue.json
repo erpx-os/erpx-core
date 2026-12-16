@@ -386,7 +386,12 @@
     {
       "id": "P05-PMS-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pms.md",
+      "resources": [
+        "products/pms/ui"
+      ]
     },
     {
       "id": "P05-PMS-05",
@@ -402,7 +407,7 @@
     {
       "id": "P05-FINANCE-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-finance.md",
       "resources": [
@@ -422,7 +427,12 @@
     {
       "id": "P05-FINANCE-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-finance.md",
+      "resources": [
+        "products/finance/ui"
+      ]
     },
     {
       "id": "P05-FINANCE-05",
@@ -496,7 +506,12 @@
     {
       "id": "P05-SALES-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-sales.md",
+      "resources": [
+        "products/sales/ui"
+      ]
     },
     {
       "id": "P05-SALES-05",
@@ -718,7 +733,12 @@
     {
       "id": "P05-SUPPORT-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-support.md",
+      "resources": [
+        "products/support/ui"
+      ]
     },
     {
       "id": "P05-SUPPORT-05",
@@ -792,7 +812,12 @@
     {
       "id": "P05-LEGAL-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-legal.md",
+      "resources": [
+        "products/legal/ui"
+      ]
     },
     {
       "id": "P05-LEGAL-05",

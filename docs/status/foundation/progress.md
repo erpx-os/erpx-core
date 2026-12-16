@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 18/95 | 0 | 0 | 8 | 34 | 35 |
+| P05 | 18/95 | 0 | 0 | 12 | 35 | 30 |
 | P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
@@ -81,12 +81,12 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-PMS-01 · [done](delivery/p05-pms.md) · Define scope
 - [ ] P05-PMS-02 · [review](delivery/p05-pms.md) · Standalone use
 - [ ] P05-PMS-03 · [review](delivery/p05-pms.md) · Open in ERPX
-- [ ] P05-PMS-04 · planned · Verify correctness
+- [ ] P05-PMS-04 · [in_progress](delivery/p05-pms.md) · Verify correctness
 - [ ] P05-PMS-05 · planned · Submit for release review
 - [x] P05-FINANCE-01 · [done](delivery/p05-finance.md) · Define scope
-- [ ] P05-FINANCE-02 · [in_progress](delivery/p05-finance.md) · Standalone use
+- [ ] P05-FINANCE-02 · [review](delivery/p05-finance.md) · Standalone use
 - [ ] P05-FINANCE-03 · [review](delivery/p05-finance.md) · Open in ERPX
-- [ ] P05-FINANCE-04 · planned · Verify correctness
+- [ ] P05-FINANCE-04 · [in_progress](delivery/p05-finance.md) · Verify correctness
 - [ ] P05-FINANCE-05 · planned · Submit for release review
 - [x] P05-PEOPLE-01 · [done](delivery/p05-people.md) · Define scope
 - [ ] P05-PEOPLE-02 · [review](delivery/p05-people.md) · Standalone use
@@ -96,7 +96,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-SALES-01 · [done](delivery/p05-sales.md) · Define scope
 - [ ] P05-SALES-02 · [review](delivery/p05-sales.md) · Standalone use
 - [ ] P05-SALES-03 · [review](delivery/p05-sales.md) · Open in ERPX
-- [ ] P05-SALES-04 · planned · Verify correctness
+- [ ] P05-SALES-04 · [in_progress](delivery/p05-sales.md) · Verify correctness
 - [ ] P05-SALES-05 · planned · Submit for release review
 - [x] P05-SUPPLY-01 · [done](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · [review](delivery/p05-supply.md) · Standalone use
@@ -126,7 +126,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-SUPPORT-01 · [done](delivery/p05-support.md) · Define scope
 - [ ] P05-SUPPORT-02 · [review](delivery/p05-support.md) · Standalone use
 - [ ] P05-SUPPORT-03 · [review](delivery/p05-support.md) · Open in ERPX
-- [ ] P05-SUPPORT-04 · planned · Verify correctness
+- [ ] P05-SUPPORT-04 · [in_progress](delivery/p05-support.md) · Verify correctness
 - [ ] P05-SUPPORT-05 · planned · Submit for release review
 - [x] P05-SERVICE-01 · [done](delivery/p05-service.md) · Define scope
 - [ ] P05-SERVICE-02 · [review](delivery/p05-service.md) · Standalone use
@@ -136,7 +136,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-LEGAL-01 · [done](delivery/p05-legal.md) · Define scope
 - [ ] P05-LEGAL-02 · [review](delivery/p05-legal.md) · Standalone use
 - [ ] P05-LEGAL-03 · [review](delivery/p05-legal.md) · Open in ERPX
-- [ ] P05-LEGAL-04 · planned · Verify correctness
+- [ ] P05-LEGAL-04 · [in_progress](delivery/p05-legal.md) · Verify correctness
 - [ ] P05-LEGAL-05 · planned · Submit for release review
 - [x] P05-MANUFACTURING-01 · [done](delivery/p05-manufacturing.md) · Define scope
 - [ ] P05-MANUFACTURING-02 · [review](delivery/p05-manufacturing.md) · Standalone use
