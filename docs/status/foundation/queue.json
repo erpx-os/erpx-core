@@ -186,20 +186,30 @@
     {
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
-      "status": "review",
-      "evidence": "delivery/p04-shell.md"
+      "status": "in_progress",
+      "worker": "w-g7",
+      "resources": [
+        "platform/client",
+        "platform/ui/src/foundation.rs"
+      ]
     },
     {
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
-      "status": "review",
-      "evidence": "delivery/p04-local.md"
+      "status": "in_progress",
+      "worker": "w-localg2",
+      "resources": [
+        "docs/status/foundation/delivery/p04-local-g2.md"
+      ]
     },
     {
       "id": "P04-READY",
       "title": "Certify the shared base for per-app teams",
-      "status": "review",
-      "evidence": "delivery/p04-ready-plan.md"
+      "status": "in_progress",
+      "worker": "w-g4disc",
+      "resources": [
+        "docs/status/foundation/delivery/p04-shell-context.md"
+      ]
     },
     {
       "id": "P06-LINK",
