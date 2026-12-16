@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 1/5 | 0 | 1 | 1 | 2 | 0 |
 | P04 | 1/4 | 0 | 0 | 0 | 3 | 0 |
-| P05 | 18/95 | 0 | 0 | 3 | 34 | 40 |
+| P05 | 18/95 | 0 | 0 | 7 | 34 | 36 |
 | P06 | 0/5 | 0 | 0 | 0 | 1 | 4 |
 | P07 | 0/4 | 0 | 0 | 0 | 1 | 3 |
 | P08 | 0/4 | 0 | 0 | 0 | 1 | 3 |
@@ -141,22 +141,22 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [x] P05-MANUFACTURING-01 · [done](delivery/p05-manufacturing.md) · Define scope
 - [ ] P05-MANUFACTURING-02 · [review](delivery/p05-manufacturing.md) · Standalone use
 - [ ] P05-MANUFACTURING-03 · [review](delivery/p05-manufacturing.md) · Open in ERPX
-- [ ] P05-MANUFACTURING-04 · planned · Verify correctness
+- [ ] P05-MANUFACTURING-04 · [in_progress](delivery/p05-manufacturing.md) · Verify correctness
 - [ ] P05-MANUFACTURING-05 · planned · Submit for release review
 - [x] P05-IT-01 · [done](delivery/p05-it.md) · Define scope
 - [ ] P05-IT-02 · [review](delivery/p05-it.md) · Standalone use
 - [ ] P05-IT-03 · [review](delivery/p05-it.md) · Open in ERPX
-- [ ] P05-IT-04 · planned · Verify correctness
+- [ ] P05-IT-04 · [in_progress](delivery/p05-it.md) · Verify correctness
 - [ ] P05-IT-05 · planned · Submit for release review
 - [x] P05-CRM-01 · [done](delivery/p05-crm.md) · Define scope
 - [ ] P05-CRM-02 · [review](delivery/p05-crm.md) · Standalone use
 - [ ] P05-CRM-03 · [review](delivery/p05-crm.md) · Open in ERPX
-- [ ] P05-CRM-04 · planned · Verify correctness
+- [ ] P05-CRM-04 · [in_progress](delivery/p05-crm.md) · Verify correctness
 - [ ] P05-CRM-05 · planned · Submit for release review
 - [x] P05-CUSTOMER-01 · [done](delivery/p05-customer.md) · Define scope
 - [ ] P05-CUSTOMER-02 · [review](delivery/p05-customer.md) · Standalone use
 - [ ] P05-CUSTOMER-03 · [review](delivery/p05-customer.md) · Open in ERPX
-- [ ] P05-CUSTOMER-04 · planned · Verify correctness
+- [ ] P05-CUSTOMER-04 · [in_progress](delivery/p05-customer.md) · Verify correctness
 - [ ] P05-CUSTOMER-05 · planned · Submit for release review
 - [ ] P05-EXIT-NEXT-MAP · [review](delivery/p05-exit-next.md) · Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement
 - [ ] P05-EXIT-NEXT-RUNTIME · planned · Remove active Next.js and React runtimes after replacements are proven

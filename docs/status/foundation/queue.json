@@ -824,7 +824,12 @@
     {
       "id": "P05-MANUFACTURING-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-manufacturing.md",
+      "resources": [
+        "products/manufacturing/ui"
+      ]
     },
     {
       "id": "P05-MANUFACTURING-05",
@@ -861,7 +866,12 @@
     {
       "id": "P05-IT-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-it.md",
+      "resources": [
+        "products/it/ui"
+      ]
     },
     {
       "id": "P05-IT-05",
@@ -898,7 +908,12 @@
     {
       "id": "P05-CRM-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-crm.md",
+      "resources": [
+        "products/crm/ui"
+      ]
     },
     {
       "id": "P05-CRM-05",
@@ -935,7 +950,12 @@
     {
       "id": "P05-CUSTOMER-04",
       "title": "Verify correctness",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-customer.md",
+      "resources": [
+        "products/customer/ui"
+      ]
     },
     {
       "id": "P05-CUSTOMER-05",
