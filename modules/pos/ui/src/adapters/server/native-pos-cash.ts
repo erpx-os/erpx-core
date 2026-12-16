@@ -37,7 +37,7 @@ export type NativePosCashBody = Readonly<{
 }>;
 
 export type NativePosCashReceipt = Readonly<{ id: string }>;
-export type NativePosCommandReceipt = Readonly<{ id: string; version?: number; state?: 'queued'|'preparing'|'ready'|'delivered'|'prepared'|'approved'|'completed'|'succeeded'|'cancelled'|'requested'|'pos_approved'|'rejected'; saleId?:string; invoiceId?:string|null; bankTransactionId?:string; queued?:true; operation?:string; tender?:string; propertyId?:string; stayId?:string; guestAccountEntryId?:string }>;
+export type NativePosCommandReceipt = Readonly<{ id: string; version?: number; state?: 'queued'|'preparing'|'ready'|'delivered'|'prepared'|'approved'|'completed'|'succeeded'|'cancelled'|'requested'|'pos_approved'|'rejected'|'room_charge_reversed'; saleId?:string; invoiceId?:string|null; bankTransactionId?:string; queued?:true; operation?:string; tender?:string; propertyId?:string; stayId?:string; guestAccountEntryId?:string; reversalEntryId?:string; restoredCostMinor?:number; wastedCostMinor?:number }>;
 
 /** Closed native command set. Operations outside this set remain on the
  * retained TypeScript POS application until their public ports exist. */
@@ -55,6 +55,7 @@ export const NATIVE_POS_COMMANDS = new Set([
   'settlement.refresh','settlement.map_external','settlement.match',
   'exception.attach_provider','exception.retry',
   'sale.charge_to_room','room_charge_reversal.request','room_charge_reversal.approve_pos','room_charge_reversal.reject_pos',
+  'catalog.image','customer.create','settings.bootstrap','sale.reverse_room_charge','room_charge_reversal.approve_pms','room_charge_reversal.reject_pms',
 ]);
 /** Day-close commands are served by the dedicated native axum day router. */
 export const NATIVE_POS_DAY_COMMANDS = new Set(['day.prepare', 'day.confirm']);

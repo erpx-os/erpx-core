@@ -95,6 +95,14 @@ impl PosInventoryPort for Inventory {
     ) -> PosFuture<'a, i64> {
         Box::pin(async move { Ok(parts.iter().map(|part| part.expected_value_minor).sum()) })
     }
+    fn require_consumption_date<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        _parts: &'a [PosConsumptionPart],
+        _date: &'a str,
+    ) -> PosFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
     fn queue_return<'a>(&'a mut self, _: &'a [PosReturnPart]) -> PosFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }

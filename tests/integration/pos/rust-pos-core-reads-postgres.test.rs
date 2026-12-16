@@ -40,13 +40,14 @@ const CORE_READ_KINDS: &[&str] = &[
     "pos_core_registers_by_kind",
     "pos_core_restaurant_register_property",
     "pos_core_open_shift_by_id",
+    "pos_core_startup_registers",
 ];
 
 /// Expected positional bind count for each closed kind.
 fn core_binds(kind: &str) -> usize {
     match kind {
         "pos_core_shifts" | "pos_core_tables" | "pos_core_cash_movements"
-        | "pos_core_register_by_name" => 3,
+        | "pos_core_register_by_name" | "pos_core_startup_registers" => 3,
         "pos_core_table_by_name" => 2,
         "pos_core_registers_by_kind" => 4,
         "pos_core_open_shift_by_register" | "pos_core_restaurant_register_property"
@@ -67,6 +68,7 @@ fn legacy_core_sql(kind: &str) -> Option<&'static str> {
         "pos_core_registers_by_kind" => "SELECT id FROM pos_registers WHERE company_id=? AND (?::text IS NULL OR branch_id=?) AND (?<>'recipe' OR mode='restaurant')",
         "pos_core_restaurant_register_property" => "SELECT id,property_id FROM pos_registers WHERE id=? AND mode='restaurant'",
         "pos_core_open_shift_by_id" => "SELECT id FROM pos_shifts WHERE id=? AND state='open'",
+        "pos_core_startup_registers" => "SELECT id,branch_id,warehouse_id,name,mode,active,version FROM pos_registers WHERE company_id=? AND (?::text IS NULL OR branch_id=?) ORDER BY id",
         _ => return None,
     })
 }
@@ -91,6 +93,35 @@ fn core_kinds_are_mounted_and_match_the_owner_statements() {
         assert_eq!(sql, legacy_core_sql(kind).unwrap(), "mounted SQL drifted for {kind}");
     }
     assert!(mounted::sql("pos_core_unlisted").is_none());
+}
+
+/// Per-kind positional bind vectors for the parity loop, sized by
+/// `core_binds` (1 = register/shift ids, 2 = register+name, 4 =
+/// company/branch/branch/mode, 3 = company scopes).
+fn scope_values(kind: &str) -> Vec<Vec<Option<&'static str>>> {
+    match core_binds(kind) {
+        1 => vec![
+            vec![Some("register")],
+            vec![Some("register-other")],
+            vec![Some("missing")],
+        ],
+        2 => vec![
+            vec![Some("register"), Some("T1")],
+            vec![Some("register-other"), Some("TO")],
+            vec![Some("missing"), Some("T1")],
+        ],
+        4 => vec![
+            vec![Some("company"), None, None, Some("retail")],
+            vec![Some("company"), Some("other"), Some("other"), Some("recipe")],
+            vec![Some("foreign"), None, None, Some("retail")],
+        ],
+        _ => vec![
+            vec![Some("company"), None, None],
+            vec![Some("company"), Some("branch"), Some("branch")],
+            vec![Some("company"), Some("other"), Some("other")],
+            vec![Some("foreign"), None, None],
+        ],
+    }
 }
 
 async fn rows(connection: &mut PgConnection, sql: &str, values: &[Option<&str>]) -> Vec<Value> {
@@ -239,12 +270,7 @@ fn core_read_statements_execute_and_scope_on_postgres() {
         for kind in CORE_READ_KINDS {
             let mounted_sql = mounted::sql(kind).unwrap();
             let retained_sql = legacy_core_sql(kind).unwrap();
-            for values in [
-                vec![Some("company"), None, None],
-                vec![Some("company"), Some("branch"), Some("branch")],
-                vec![Some("company"), Some("other"), Some("other")],
-                vec![Some("foreign"), None, None],
-            ] {
+            for values in scope_values(kind) {
                 let via_owner = rows(&mut connection, mounted_sql, &values).await;
                 let via_retained = rows(&mut connection, retained_sql, &values).await;
                 assert_eq!(via_owner, via_retained, "parity for {kind} at {values:?}");
@@ -354,12 +380,14 @@ const KEYED_CORE_READ_KINDS: &[&str] = &[
     "pos_core_keyed_prepared_day_close",
     "pos_core_keyed_pending_reversal_request",
     "pos_core_keyed_reversal_by_sale",
+    "pos_core_keyed_commerce_attachment_image",
 ];
 
 fn keyed_core_binds(kind: &str) -> usize {
     match kind {
         "pos_core_keyed_sale_document" => 2,
         "pos_core_keyed_prepared_day_close" => 3,
+        "pos_core_keyed_commerce_attachment_image" => 4,
         _ => 1,
     }
 }
@@ -374,6 +402,7 @@ fn legacy_keyed_core_sql(kind: &str) -> Option<&'static str> {
         "pos_core_keyed_prepared_day_close" => "SELECT id FROM pos_day_closes WHERE company_id=? AND branch_id=? AND business_date=? AND state='prepared'",
         "pos_core_keyed_pending_reversal_request" => "SELECT id FROM pos_room_charge_reversal_requests WHERE sale_id=? AND state IN ('requested','pos_approved')",
         "pos_core_keyed_reversal_by_sale" => "SELECT sale_id FROM pos_room_charge_reversals WHERE sale_id=?",
+        "pos_core_keyed_commerce_attachment_image" => "SELECT jsonb_build_object('catalog',(SELECT jsonb_agg(to_jsonb(c) ORDER BY c.product_id) FROM pos_catalog c WHERE c.product_id=? AND c.company_id=?),'registers',(SELECT jsonb_agg(jsonb_build_object('selection',to_jsonb(s),'register',to_jsonb(r)) ORDER BY s.register_id) FROM pos_register_catalog s JOIN pos_registers r ON r.id=s.register_id AND r.company_id=? WHERE s.product_id=?))::text image",
         _ => return None,
     })
 }

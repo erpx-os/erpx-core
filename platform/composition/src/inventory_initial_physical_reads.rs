@@ -582,6 +582,8 @@ enum InitialOp {
     Workspace(InitialSelection),
     Flow(String),
     SeedCapture(SeedInput, String),
+    PosFlow(String),
+    PosSeedCapture(SeedInput, String),
 }
 
 impl InitialOp {
@@ -590,6 +592,8 @@ impl InitialOp {
             InitialOp::Workspace(_) => "inventory.count.read",
             InitialOp::Flow(_) => "flow.read",
             InitialOp::SeedCapture(..) => "inventory.count.create",
+            InitialOp::PosFlow(_) => "flow.read",
+            InitialOp::PosSeedCapture(..) => "inventory.count.create",
         }
     }
 }
@@ -740,6 +744,18 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
                                 )
                                 .await
                             }
+                            InitialOp::PosFlow(count_id) => {
+                                read_pos_initial_physical_flow_pg(
+                                    connection, &actor, count_id, now, &facts, &marked, &flow_port,
+                                )
+                                .await
+                            }
+                            InitialOp::PosSeedCapture(input, key) => {
+                                capture_pos_initial_physical_seed_pg(
+                                    connection, &actor, input, key, &sources,
+                                )
+                                .await
+                            }
                         }
                     })
                 },
@@ -764,7 +780,86 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let captured = self
             .execute(host, headers, InitialOp::SeedCapture(input, key.to_owned()))
             .await?;
-        let chained = chain_seed_capture(MarkedCountKind::Initial, &captured, key)?;
+        let chained = chain_seed_capture(&captured, key)?;
+        let seed_value = captured
+            .get("seed")
+            .cloned()
+            .ok_or_else(seed_proof_invalid)?;
+        let seed_input: CountSeedInput =
+            serde_json::from_value(seed_value).map_err(|_| seed_proof_invalid())?;
+        let command = self
+            .commands
+            .iter()
+            .find(|(bound, _)| bound == &company)
+            .map(|(_, command)| command.clone())
+            .ok_or_else(initial_unavailable)?;
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        let (branch, department) = self.scopes.slugs(headers)?.clone();
+        let captured_mutation = CapturedHoldingMutation::capture(headers, branch, department);
+        let body_input = captured
+            .get("input")
+            .cloned()
+            .ok_or_else(seed_proof_invalid)?;
+        let wire = CommandJson::from_serializable(&body_input)?;
+        let outcome = command
+            .save(
+                host,
+                inbound.into_proof(),
+                move || captured_mutation.resolve(),
+                None,
+                chained,
+                Some(seed_input),
+                wire,
+                CommandKey::new(key)?,
+            )
+            .await
+            .map_err(business)?;
+        let data: serde_json::Value =
+            serde_json::from_str(outcome.as_str()).map_err(|_| initial_unavailable())?;
+        require_seed_receipt(&data, key)?;
+        Ok(data)
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
+    /// POS workspace read: identical selection semantics and owner fn
+    /// as the inventory workspace (TS `posInitialPhysicalStockCountWorkspace`
+    /// delegates the same inventory workspace read).
+    pub(crate) async fn pos_workspace(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        selection: InitialSelection,
+    ) -> Result<serde_json::Value, BusinessError> {
+        self.execute(host, headers, InitialOp::Workspace(selection))
+            .await
+    }
+
+    /// POS flow read (`posInitialPhysicalStockCountFlow`, Pos marked kind).
+    pub(crate) async fn pos_flow(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        count_id: String,
+    ) -> Result<serde_json::Value, BusinessError> {
+        self.execute(host, headers, InitialOp::PosFlow(count_id)).await
+    }
+
+    /// POS seed chain: `capture_pos_initial_physical_seed_pg` in one
+    /// authorizer unit, then the generic create in a second unit —
+    /// the retained TS two-step seed semantics.
+    pub(crate) async fn pos_seed(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        key: &str,
+        input: SeedInput,
+    ) -> Result<serde_json::Value, BusinessError> {
+        let company = self.resolve_company(headers)?;
+        let captured = self
+            .execute(host, headers, InitialOp::PosSeedCapture(input, key.to_owned()))
+            .await?;
+        let chained = chain_seed_capture(&captured, key)?;
         let seed_value = captured
             .get("seed")
             .cloned()

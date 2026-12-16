@@ -192606,14 +192606,14 @@
       ]
     },
     {
-      "id": "marketing.native-marketing-route-gone.unit",
+      "id": "pos.catchall-stock-route-gone.unit",
       "lane": "unit",
-      "owner": "marketing",
+      "owner": "pos",
       "modules": [
-        "marketing"
+        "pos"
       ],
       "files": [
-        "tests/unit/marketing/native-marketing-route-gone.test.ts"
+        "tests/unit/pos/pos-catchall-stock-route-gone.test.ts"
       ],
       "fixture": "none",
       "requires": {
@@ -192622,50 +192622,22 @@
       },
       "ci": {
         "critical": true,
-        "reason": "Marketing exact-path GET is native-owned in Rust; the TS handler must never return."
+        "reason": "POS catch-all + initial-physical-stock handlers are deleted; native owner routes and pins must stay exact and the TS handlers must stay gone."
       },
       "apps": [
-        "sales"
+        "pos"
       ],
-      "packages": [
-        "@erpx/marketing-ui"
-      ]
+      "packages": []
     },
     {
-      "id": "pos.native-pos-startup-route-gone.unit",
+      "id": "pos.stripe-webhook-route-gone.unit",
       "lane": "unit",
       "owner": "pos",
       "modules": [
         "pos"
       ],
       "files": [
-        "tests/unit/pos/native-pos-startup-route-gone.test.ts"
-      ],
-      "fixture": "none",
-      "requires": {
-        "jobs": false,
-        "scanner": false
-      },
-      "ci": {
-        "critical": true,
-        "reason": "POS startup GET is native-owned in Rust; the TS handler must never return."
-      },
-      "apps": [
-        "pos"
-      ],
-      "packages": [
-        "@erpx/pos-ui"
-      ]
-    },
-    {
-      "id": "pos.native-pos-initial-stock-route-gone.unit",
-      "lane": "unit",
-      "owner": "pos",
-      "modules": [
-        "pos"
-      ],
-      "files": [
-        "tests/unit/pos/native-pos-initial-stock-route-gone.test.ts"
+        "tests/unit/pos/stripe-webhook-route-gone.test.ts"
       ],
       "fixture": "none",
       "requires": {

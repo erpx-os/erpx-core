@@ -202,8 +202,16 @@ fn path_allowed(value: &str) -> bool {
     // Every variable path segment is a verified Stripe identifier. Query
     // strings and user-controlled URLs are absent from this provider protocol.
     match value.split('/').collect::<Vec<_>>().as_slice() {
-        ["accounts"] | ["account_links"] | ["refunds"] | ["checkout", "sessions"] => true,
+        ["accounts"]
+        | ["account_links"]
+        | ["refunds"]
+        | ["checkout", "sessions"]
+        | ["billing_portal", "sessions"]
+        | ["payment_methods"] => true,
         ["accounts", id] => stripe_id(id, "acct_"),
+        ["accounts", id, "external_accounts"] => stripe_id(id, "acct_"),
+        ["customers", id] => stripe_id(id, "cus_"),
+        ["invoices", id] => stripe_id(id, "in_"),
         ["country_specs", country] => {
             country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
         }

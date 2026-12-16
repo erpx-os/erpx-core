@@ -104,7 +104,7 @@ impl HoldingWorkSourcePreparation for PosSources {
 }
 
 #[derive(Clone, Copy)]
-struct PosCommandSources;
+pub(crate) struct PosCommandSources;
 
 impl HoldingWorkSourcePreparation for PosCommandSources {
     fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
@@ -594,7 +594,8 @@ impl PosConfiguration {
     pub fn company(&self) -> &CompanyId {
         &self.company
     }
-    pub fn holding(&self) -> &HoldingId {
+
+    pub(crate) fn holding(&self) -> &HoldingId {
         &self.holding
     }
 }
@@ -664,6 +665,18 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
 
     pub fn company(&self) -> &CompanyId {
         self.configuration.company()
+    }
+
+    pub(crate) fn holding(&self) -> &HoldingId {
+        &self.configuration.holding
+    }
+
+    pub(crate) fn authorizer(&self) -> &Arc<HoldingWorkAuthorizer> {
+        &self.authorizer
+    }
+
+    pub(crate) fn clock(&self) -> &Arc<C> {
+        &self.clock
     }
 
     fn access() -> WorkAuthorizationRequest {
@@ -1646,6 +1659,28 @@ impl<C: Clock + Send + Sync + 'static> PosBackend<C> {
                 mutation: false,
             },
         ))
+    }
+
+    pub(crate) fn service(&self) -> &Arc<PosService<C>> {
+        &self.service
+    }
+
+    /// Plain session context (no mutation selection; e.g. the Stripe
+    /// OAuth callback redirect carrying only the session cookie).
+    pub(crate) fn session_context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        self.context(headers)
+    }
+
+    /// Mutation context (revision/assignment required), mirroring
+    /// `command_context` exactly.
+    pub(crate) fn mutation_context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        self.command_context(headers)
     }
 }
 

@@ -2567,8 +2567,6 @@
 @source "../../../../modules/pos/ui/src/lib/workspace-command.ts";
 @source "../../../../modules/pos/ui/src/public/native-pos-cash.ts";
 @source "../../../../modules/pos/ui/src/public/native-pos-workspace.ts";
-@source "../../../../modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts";
-@source "../../../../modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/initial-physical-stock/[[...path]]/route.ts";
 @source "../../../../modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts";
 @source "../../../../modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/startup/route.ts";
 @source "../../../../modules/pos/ui/src/routes/holdings/[holdingSlug]/@record/pos/records/pos_report/[id]/[recordSection]/page.tsx";

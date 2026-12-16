@@ -142,6 +142,24 @@ impl StripeProviderRequest {
             form: vec![],
         })
     }
+    /// TS `bindAccount` bank list (`accounts/{id}/external_accounts` with
+    /// `object=bank_account&limit=20`; GET form rides the query string).
+    pub fn external_accounts(account: &str, mode: StripeMode) -> Result<Self, BusinessError> {
+        if !stripe_id(account, "acct_") {
+            return Err(provider_mismatch());
+        }
+        Ok(Self {
+            mode,
+            method: StripeHttpMethod::Get,
+            path: format!("accounts/{account}/external_accounts"),
+            account_id: None,
+            idempotency_key: None,
+            form: vec![
+                ("object".into(), "bank_account".into()),
+                ("limit".into(), "20".into()),
+            ],
+        })
+    }
     pub fn checkout(
         snapshot: &StripePaymentSnapshot,
         return_url: &str,

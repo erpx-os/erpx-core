@@ -613,6 +613,18 @@
     },
     {
       "method": "GET",
+      "path": "pos/day/report"
+    },
+    {
+      "method": "POST",
+      "path": "pos/connection/oauth"
+    },
+    {
+      "method": "GET",
+      "path": "pos/connect/callback"
+    },
+    {
+      "method": "GET",
       "path": "work/card-preferences"
     },
     {

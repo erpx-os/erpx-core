@@ -85,7 +85,7 @@ use erpx_files_server::public::attachment_reserve::{
 use erpx_files_server::public::attachment_upload::{
     CompleteGenericUploadOutcome, GenericUploadAuthority, GenericUploadEnvironment,
     GenericUploadQuarantineWriter, GenericUploadReservation, GenericUploadScanner,
-    complete_direct_upload_in_unit,
+    complete_generic_upload_in_unit,
 };
 use erpx_files_server::public::canonical_original::{
     LocalOriginalStore, OriginalByteStore,
@@ -108,7 +108,7 @@ use erpx_platform_shared_server::public::{
     TimestampMillis,
 };
 use erpx_pos_server::public::commands::{
-    PosAcknowledgement, PosActor, PosCatalogImageBindPort, PosCommand, PosFuture, PosOperation,
+    PosAcknowledgement, PosActor, PosCommand, PosFuture, PosOperation,
     PosResult,
 };
 use erpx_pos_server::public::images::{
@@ -812,7 +812,7 @@ impl PosImageStorePort for PgPosImageStore<'_> {
                 component_ref: Some(request.image_id),
                 purpose_key: "product_image",
                 expected_target_version: request.product_version,
-                compatibility_adapter: true,
+                compatibility_adapter: false,
             };
             let readiness = self
                 .intake
@@ -840,7 +840,7 @@ impl PosImageStorePort for PgPosImageStore<'_> {
                         .map(|v| v.as_str().to_owned()),
                 };
             let length = request.bytes.len().to_string();
-            let outcome = complete_direct_upload_in_unit(
+            let outcome = complete_generic_upload_in_unit(
                 self.connection,
                 self.generic_authority.as_ref(),
                 self.writer.as_ref(),
@@ -856,10 +856,18 @@ impl PosImageStorePort for PgPosImageStore<'_> {
             )
             .await
             .map_err(business)?;
+            // WT generic complete: NonCompatibility plan (starter
+            // product/record, non-compat reservation) stages bytes and
+            // inserts the quarantined source; scan-now drains below.
             let source_id = match outcome {
-                CompleteGenericUploadOutcome::Direct(_) => {
-                    format!("attachment-{}", reserved.upload_intent_id)
-                }
+                CompleteGenericUploadOutcome::NonCompatibility(value) => value
+                    .get("sourceId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        format!("attachment-{}", reserved.upload_intent_id)
+                    }),
                 _ => return Err(store_failure()),
             };
             let scan_state = self
@@ -1637,24 +1645,6 @@ impl PosCatalogImageBinder {
         .execute(&mut *connection)
         .await)?;
         Ok(())
-    }
-}
-
-impl PosCatalogImageBindPort for PosCatalogImageBinder {
-    fn bind_draft_catalog_image<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        actor: &'a PosActor,
-        product_id: &'a str,
-        image_id: &'a str,
-        command_key: &'a str,
-        now: TimestampMillis,
-    ) -> PosFuture<'a, (), PgTransactionError<BusinessError>> {
-        Box::pin(async move {
-            self.bind_draft(connection, actor, product_id, image_id, command_key, now)
-                .await
-                .map_err(PgTransactionError::Business)
-        })
     }
 }
 

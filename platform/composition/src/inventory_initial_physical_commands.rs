@@ -864,6 +864,37 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
     }
 }
 
+impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C> {
+    /// POS Flow assignment (`assignPosInitialPhysicalStockCountFlow`):
+    /// identical unit, purpose derivation and workflow assign as the
+    /// inventory Flow assignment.
+    pub(crate) async fn pos_assign_flow(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        id: String,
+        input: FlowAssignInput,
+        key: String,
+    ) -> Result<serde_json::Value, BusinessError> {
+        self.execute_assign(host, headers, id, input, key).await
+    }
+
+    /// POS Count transition (`nativeStockCountTransition`): identical
+    /// marked/Finance guards and generic transition execute as the
+    /// inventory Count transitions.
+    pub(crate) async fn pos_transition(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        id: String,
+        action: CountAction,
+        input: CountActionInput,
+        key: String,
+    ) -> Result<serde_json::Value, BusinessError> {
+        self.execute_transition(host, headers, id, action, input, key).await
+    }
+}
+
 impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandHttpBackend
     for InventoryInitialPhysicalCommandBackend<C>
 {

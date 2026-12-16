@@ -344,8 +344,11 @@ struct PosStripeRuntimeConfig {
     realm: erpx_pos_server::public::stripe::StripeRealm,
     secret_key: String,
     webhook_secret: String,
+    test_secret_key: Option<String>,
     live_secret_key: Option<String>,
     live_webhook_secret: Option<String>,
+    test_client_id: Option<String>,
+    live_client_id: Option<String>,
 }
 struct PosStripeRealmSpec {
     prefix: &'static str,
@@ -353,6 +356,8 @@ struct PosStripeRealmSpec {
     webhook_secret: &'static str,
     live_secret_key: &'static str,
     live_webhook_secret: &'static str,
+    test_client_id: &'static str,
+    live_client_id: &'static str,
     holding_id: &'static str,
     company_id: &'static str,
     holding_slug: &'static str,
@@ -373,6 +378,8 @@ fn pos_stripe_runtime_configs() -> Result<Vec<PosStripeRuntimeConfig>, &'static 
             webhook_secret: "POS_STRIPE_TEST_WEBHOOK_SECRET",
             live_secret_key: "POS_STRIPE_LIVE_SECRET_KEY",
             live_webhook_secret: "POS_STRIPE_LIVE_WEBHOOK_SECRET",
+            test_client_id: "POS_STRIPE_TEST_CLIENT_ID",
+            live_client_id: "POS_STRIPE_LIVE_CLIENT_ID",
             holding_id: "h004",
             company_id: "ezze-co",
             holding_slug: "ezze",
@@ -387,6 +394,8 @@ fn pos_stripe_runtime_configs() -> Result<Vec<PosStripeRuntimeConfig>, &'static 
             webhook_secret: "POS_STRIPE_H001_TEST_WEBHOOK_SECRET",
             live_secret_key: "POS_STRIPE_H001_LIVE_SECRET_KEY",
             live_webhook_secret: "POS_STRIPE_H001_LIVE_WEBHOOK_SECRET",
+            test_client_id: "POS_STRIPE_H001_TEST_CLIENT_ID",
+            live_client_id: "POS_STRIPE_H001_LIVE_CLIENT_ID",
             holding_id: "h001",
             company_id: "acme-co",
             holding_slug: "acme",
@@ -442,6 +451,9 @@ fn pos_stripe_runtime_configs() -> Result<Vec<PosStripeRuntimeConfig>, &'static 
         let test_webhook_secret = read_optional(spec.webhook_secret);
         let live_secret_key = read_optional(spec.live_secret_key);
         let live_webhook_secret = read_optional(spec.live_webhook_secret);
+        let test_client_id = read_optional(spec.test_client_id);
+        let live_client_id = read_optional(spec.live_client_id);
+        let raw_test_secret_key = test_secret_key.clone();
         let (secret_key, webhook_secret) = match (test_secret_key, test_webhook_secret) {
             (Some(secret), Some(webhook)) => (secret, webhook),
             (None, None) => match (&live_secret_key, &live_webhook_secret) {
@@ -456,8 +468,11 @@ fn pos_stripe_runtime_configs() -> Result<Vec<PosStripeRuntimeConfig>, &'static 
             realm,
             secret_key,
             webhook_secret,
+            test_secret_key: raw_test_secret_key,
             live_secret_key,
             live_webhook_secret,
+            test_client_id,
+            live_client_id,
         });
     }
     if configs.is_empty() {
@@ -7084,6 +7099,22 @@ async fn assemble_checked(
             .collect();
     #[cfg(not(feature = "files-scan-worker"))]
     let messaging_files_roots: BTreeMap<HoldingId, std::path::PathBuf> = BTreeMap::new();
+    #[cfg(feature = "files-scan-worker")]
+    let pos_image_providers: BTreeMap<
+        HoldingId,
+        (
+            std::path::PathBuf,
+            crate::files_scan_native::NativeFilesScanConfiguration,
+        ),
+    > = field_files_provider_targets
+        .iter()
+        .map(|target| {
+            (
+                target.holding_id.clone(),
+                (target.files_root.clone(), target.providers.clone()),
+            )
+        })
+        .collect();
     #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
     let project_files_stores: BTreeMap<_, _> = messaging_files_roots.iter()
         .filter_map(|(holding, root)| {
@@ -7609,6 +7640,7 @@ async fn assemble_checked(
         let native_legal_portal_holdings = native_legal_portal_holdings()?;
         let mut pos_targets = Vec::new();
         let mut pos_command_targets = Vec::new();
+        let mut pos_oauth_targets = Vec::new();
         let mut pos_workspace_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut pos_startup_targets = Vec::new();
@@ -8297,6 +8329,27 @@ async fn assemble_checked(
                         backend: pos_backend.clone(),
                     },
                 );
+                // Stripe Connect OAuth pair: pushed for every POS
+                // company so callback resolution stays total; a missing
+                // credential fails closed per request, h004 via sandbox.
+                pos_oauth_targets.push(
+                    erpx_pos_server::public::stripe_oauth_http::PosStripeOAuthHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::pos_stripe_oauth::PosStripeOAuthBackend::new(
+                            pos_backend.clone(),
+                            holding.registration.slug.clone(),
+                            format!("https://{}", holding.host),
+                            pools[i + 1].clone(),
+                            pools[0].clone(),
+                            stripe_target.and_then(|s| s.test_secret_key.clone()),
+                            stripe_target.and_then(|s| s.live_secret_key.clone()),
+                            stripe_target.and_then(|s| s.test_client_id.clone()),
+                            stripe_target.and_then(|s| s.live_client_id.clone()),
+                        ).map_err(|_| "PRIVATE_API_POS_STRIPE_OAUTH_CONFIGURATION_INVALID")?),
+                    },
+                );
                 pos_workspace_targets.push(
                     erpx_pos_server::public::read_http::PosWorkspaceHttpTarget {
                         host: holding.host.clone(),
@@ -8383,16 +8436,28 @@ async fn assemble_checked(
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
-                            backend: Arc::new(crate::pos_initial_stock::PosInitialStockBackend {
-                                policy: config.policy.clone(),
-                                scopes: Arc::new(FinanceJournalReadScopeHeaders),
-                                authorizer: authorizer.clone(),
-                                holding: holding.registration.holding_id.clone(),
-                                company: company.clone(),
-                                catalogue,
-                                clock: Arc::new(SharedClock(clock.clone())),
-                                commands: pos_initial_command,
-                            }),
+                            backend: Arc::new(crate::pos_initial_stock::PosInitialStockBackend::new(
+                                Arc::new(crate::inventory_initial_physical_reads::InventoryInitialPhysicalReadBackend {
+                                    policy: config.policy.clone(),
+                                    scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer: authorizer.clone(),
+                                    holding: holding.registration.holding_id.clone(),
+                                    companies: vec![company.clone()],
+                                    catalogue: catalogue.clone(),
+                                    clock: Arc::new(SharedClock(clock.clone())),
+                                    commands: vec![(company.clone(), pos_initial_command)],
+                                }),
+                                Arc::new(crate::inventory_initial_physical_commands::InventoryInitialPhysicalCommandBackend {
+                                    policy: config.policy.clone(),
+                                    scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer: authorizer.clone(),
+                                    holding: holding.registration.holding_id.clone(),
+                                    companies: vec![company.clone()],
+                                    catalogue: catalogue.clone(),
+                                    clock: Arc::new(SharedClock(clock.clone())),
+                                }),
+                                company.as_str().to_owned(),
+                            )),
                         },
                     );
                 }
@@ -14764,6 +14829,14 @@ Arc::new(crate::legal::LegalService::new(
                     .map_err(|_| "PRIVATE_API_POS_COMMAND_CONFIGURATION_INVALID")?,
             );
         }
+        if !pos_oauth_targets.is_empty() {
+            router = router.merge(
+                erpx_pos_server::public::stripe_oauth_http::pos_stripe_oauth_router(
+                    pos_oauth_targets,
+                )
+                .map_err(|_| "PRIVATE_API_POS_STRIPE_OAUTH_CONFIGURATION_INVALID")?,
+            );
+        }
         if !pos_workspace_targets.is_empty() {
             router = router.merge(
                 erpx_pos_server::public::read_http::pos_workspace_router(pos_workspace_targets)
@@ -20315,18 +20388,39 @@ if !daily_plan_parts.is_empty() {
             crate::uploads_impls::UploadIdentifiers,
         ));
         for company in companies {
-            let Some(intake) = reserve_intake_for(
-                &field_files_provider_targets,
-                &holding_id,
-                company,
-                StdArc::new(SharedClock(clock.clone())),
-            ) else {
+            let Some((local_root, providers)) =
+                pos_image_providers.get(&holding_id)
+            else {
                 continue;
             };
-            let local_root = field_files_provider_targets
-                .iter()
-                .find(|t| t.holding_id == holding_id && &t.company_id == company)
-                .map(|t| t.files_root.clone());
+            let intake: StdArc<
+                dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort,
+            > = {
+                let Ok(scanner) =
+                    erpx_files_server::public::malware_scanner::ClamAvScanner::new(
+                        providers.scanner.clone(),
+                    )
+                else {
+                    continue;
+                };
+                let Ok(renderer) =
+                    erpx_files_server::public::preview::BoundedPreviewRenderer::new(
+                        &providers.preview_binary,
+                        &providers.temporary_root,
+                        providers.preview_tools.clone(),
+                    )
+                else {
+                    continue;
+                };
+                StdArc::new(
+                    erpx_files_server::public::attachment_create_set::ProviderIntakeReadiness::new(
+                        scanner,
+                        renderer,
+                        StdArc::new(SharedClock(clock.clone())),
+                    ),
+                )
+            };
+            let local_root = Some(local_root.clone());
             let byte_reader = crate::pos_images::pos_image_byte_reader(
                 &config,
                 &holding_id,
