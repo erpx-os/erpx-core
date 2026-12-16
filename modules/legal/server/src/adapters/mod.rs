@@ -109,3 +109,5 @@ pub(crate) mod runtime_mutation_authority;
 pub(crate) mod legal_http_document_download;
 pub(crate) mod legal_http_release;
 pub(crate) mod postgres_legal_download;
+pub(crate) mod legal_http_submission_download;
+pub(crate) mod postgres_legal_submission_download;

@@ -138,6 +138,11 @@ use erpx_legal_server::public::legal_gate::{
     LegalReleaseCommandKind, LegalReleaseFuture, LegalReleaseHttpBackend, LegalReleaseHttpFuture,
     LegalReleaseHttpRequest, LegalReleasePorts, PgLegalDownload, attachment_link_required,
     download_legal_document, review_legal_release, revoke_legal_release, submit_legal_release,
+    LegalSubmissionDownload, LegalSubmissionDownloadBytesFuture, LegalSubmissionDownloadFuture,
+    LegalSubmissionDownloadHttpBackend, LegalSubmissionDownloadHttpFuture,
+    LegalSubmissionDownloadHttpRequest, LegalSubmissionDownloadOriginalPort,
+    LegalSubmissionDownloadPorts, LegalSubmissionDownloadSource, PgLegalSubmissionDownload,
+    download_legal_submission, submission_attachment_link_required,
 };
 use std::sync::Arc;
 
@@ -1966,6 +1971,62 @@ impl PgOriginalReadPolicy for LegalDownloadOriginalPolicy<'_> {
     }
 }
 
+/// Canonical-original policy for one already-authorized submission source.
+/// The Legal source query in the same transaction enforced visibility and
+/// `legal.export`; this policy re-checks the session identity and binds the
+/// Files facts to that exact source before any byte is read. Portal
+/// submissions bind their link under `legal_portal_submission` with the
+/// upload id as binding_id (the query's document_id slot).
+struct LegalSubmissionDownloadOriginalPolicy<'c> {
+    current: &'c AuthorizedWorkContext,
+    holding_id: HoldingId,
+    company_id: CompanyId,
+    source: LegalSubmissionDownloadSource,
+}
+
+impl PgOriginalReadPolicy for LegalSubmissionDownloadOriginalPolicy<'_> {
+    async fn prepare(
+        &mut self,
+        _connection: &mut PgConnection,
+        actor: &OriginalReadActor,
+        _query: &LegalOriginalQuery,
+    ) -> Result<(), Error> {
+        if actor != &legal_download_original_actor(self.current)?
+            || actor.holding_id != self.holding_id
+            || actor.company_id != self.company_id
+        {
+            return Err(scope().into());
+        }
+        Ok(())
+    }
+
+    async fn authorize(
+        &mut self,
+        _connection: &mut PgConnection,
+        actor: &OriginalReadActor,
+        query: &LegalOriginalQuery,
+        facts: &CanonicalOriginalFacts,
+    ) -> Result<String, Error> {
+        if actor != &legal_download_original_actor(self.current)? {
+            return Err(scope().into());
+        }
+        self.current.require_permission("legal.export")?;
+        let source = &self.source;
+        if source.attachment_link_id.as_deref() != Some(query.link_id.as_str())
+            || source.attachment_source_id.as_deref() != Some(facts.source_id.as_str())
+            || source.checksum != query.expected_checksum_sha256
+            || source.media_type != query.expected_media_type.as_mime()
+            || source.bytes != facts.bytes
+            || facts.source_owner_type != "legal_item"
+            || facts.source_owner_id != query.item_id.as_str()
+            || facts.source_purpose != "legal_portal_submission"
+        {
+            return Err(scope().into());
+        }
+        Ok(actor.selection_revision.clone())
+    }
+}
+
 /// One transaction object for both download port traits: the Legal owner
 /// Postgres source/event reads plus the Files canonical-original bytes.
 /// Methods run sequentially inside the download use case, so a single
@@ -2052,6 +2113,106 @@ impl<C: Clock + Send + Sync> LegalDownloadOriginalPort for LegalDownloadPgConnec
                     FailureKind::Unavailable,
                     "LEGAL_DOCUMENT_UNAVAILABLE",
                     "The original document is unavailable.",
+                ),
+            })?;
+            Ok(read.bytes)
+        })
+    }
+}
+
+/// One transaction object for both submission port traits: the Legal owner
+/// Postgres source/event reads plus the Files canonical-original bytes.
+/// Methods run sequentially inside the submission use case, so a single
+/// connection borrow serves every call.
+struct LegalSubmissionDownloadPgConnection<'c, C> {
+    ports: PgLegalSubmissionDownload<'c>,
+    current: &'c AuthorizedWorkContext,
+    holding_id: HoldingId,
+    company_id: CompanyId,
+    store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync> LegalSubmissionDownloadPorts for LegalSubmissionDownloadPgConnection<'_, C> {
+    fn source<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        id: &'a str,
+    ) -> LegalSubmissionDownloadFuture<'a, Option<LegalSubmissionDownloadSource>> {
+        self.ports.source(actor, id)
+    }
+
+    fn require_enabled<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+    ) -> LegalSubmissionDownloadFuture<'a, ()> {
+        self.ports.require_enabled(actor)
+    }
+
+    fn record_submission_read<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        source: &'a LegalSubmissionDownloadSource,
+        now: i64,
+    ) -> LegalSubmissionDownloadFuture<'a, ()> {
+        self.ports.record_submission_read(actor, source, now)
+    }
+}
+
+impl<C: Clock + Send + Sync> LegalSubmissionDownloadOriginalPort for LegalSubmissionDownloadPgConnection<'_, C> {
+    fn original<'a>(
+        &'a mut self,
+        _actor: &'a LegalRecordsActor,
+        source: &'a LegalSubmissionDownloadSource,
+    ) -> LegalSubmissionDownloadBytesFuture<'a> {
+        Box::pin(async move {
+            let store = self.store.as_ref().ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "LEGAL_STORAGE_UNAVAILABLE",
+                    "Submission storage is unavailable.",
+                )
+            })?;
+            let link_id = source
+                .attachment_link_id
+                .clone()
+                .ok_or_else(submission_attachment_link_required)?;
+            let actor = legal_download_original_actor(self.current)?;
+            let query = LegalOriginalQuery {
+                holding_id: self.holding_id.clone(),
+                company_id: self.company_id.clone(),
+                item_id: RecordId::new(source.item_id.clone())?,
+                // The upload id is the legal_portal_submission binding_id.
+                document_id: RecordId::new(source.id.clone())?,
+                link_id: RecordId::new(link_id)?,
+                expected_checksum_sha256: source.checksum.clone(),
+                expected_media_type: LegalOriginalMediaType::try_from(source.media_type.as_str())?,
+                max_bytes: ORIGINAL_LIMIT,
+            };
+            let mut policy = LegalSubmissionDownloadOriginalPolicy {
+                current: self.current,
+                holding_id: self.holding_id.clone(),
+                company_id: self.company_id.clone(),
+                source: source.clone(),
+            };
+            let mut ids = crate::legal_owner_bridge::LegalWorkerIdentifiers;
+            let read = PgCanonicalOriginalReader::new(
+                self.holding_id.clone(),
+                self.company_id.clone(),
+                self.ports.connection_mut(),
+                &mut policy,
+                store.as_ref(),
+                self.clock.as_ref(),
+                &mut ids,
+            )
+            .read(&actor, &query)
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => BusinessError::new(
+                    FailureKind::Unavailable,
+                    "LEGAL_SUBMISSION_UNAVAILABLE",
+                    "The original submission is unavailable.",
                 ),
             })?;
             Ok(read.bytes)
@@ -2194,6 +2355,58 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
             .await
     }
 
+    pub async fn submission_download<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        id: String,
+    ) -> Result<LegalSubmissionDownload, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let slug = self.configuration.holding_slug.clone();
+        let clock = self.clock.clone();
+        let store = self.store.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                LegalSources { records: false },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let slug = slug.clone();
+                    let clock = clock.clone();
+                    let store = store.clone();
+                    let id = id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("legal.export")?;
+                        let actor = legal_actor(current, &slug)?;
+                        let mut ports = LegalSubmissionDownloadPgConnection {
+                            ports: PgLegalSubmissionDownload::new(connection),
+                            current,
+                            holding_id: holding.clone(),
+                            company_id: company.clone(),
+                            store,
+                            clock: clock.clone(),
+                        };
+                        download_legal_submission(&mut ports, &actor, &id, clock.as_ref()).await
+                    })
+                },
+            )
+            .await
+    }
+
     pub async fn document_download<Input>(
         &self,
         host: &str,
@@ -2295,6 +2508,26 @@ impl<C: Clock + Send + Sync + 'static> LegalReleaseHttpBackend for LegalBackend<
                         raw: request.raw.clone(),
                         key: request.key.clone(),
                     },
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> LegalSubmissionDownloadHttpBackend for LegalBackend<C> {
+    fn download<'a>(
+        &'a self,
+        request: LegalSubmissionDownloadHttpRequest<'a>,
+    ) -> LegalSubmissionDownloadHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .submission_download(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.id.to_owned(),
                 )
                 .await
                 .map_err(business)

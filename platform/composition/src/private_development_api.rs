@@ -7717,6 +7717,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut legal_document_download_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut legal_submission_download_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut legal_retention_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut legal_trust_targets = Vec::new();
@@ -9638,6 +9640,15 @@ Arc::new(crate::legal::LegalService::new(
                         origin: format!("https://{}", holding.host),
                         backend: legal_backend.clone(),
                     });
+                    #[cfg(feature = "existing-business")]
+                    legal_submission_download_targets.push(
+                        erpx_legal_server::public::legal_gate::LegalSubmissionDownloadHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: legal_backend.clone(),
+                        },
+                    );
                     #[cfg(feature = "existing-business")]
                     legal_document_download_targets.push(
                         erpx_legal_server::public::legal_gate::LegalDocumentDownloadHttpTarget {
@@ -16045,6 +16056,15 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_legal_server::public::legal_gate::legal_release_router(legal_release_targets)
                     .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !legal_submission_download_targets.is_empty() {
+            router = router.merge(
+                erpx_legal_server::public::legal_gate::legal_submission_download_router(
+                    legal_submission_download_targets,
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
