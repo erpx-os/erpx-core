@@ -55,6 +55,12 @@ pub mod http_scope;
 #[cfg(feature = "private-field-api")]
 pub mod native_lane_mounts;
 #[cfg(feature = "private-field-api")]
+pub mod front_ingress;
+#[cfg(feature = "private-field-api")]
+pub mod front_actor;
+#[cfg(feature = "private-field-api")]
+pub mod front_backend;
+#[cfg(feature = "private-field-api")]
 pub mod leave_r3;
 #[cfg(feature = "private-field-api")]
 pub mod expenses_r3;

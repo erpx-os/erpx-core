@@ -154,7 +154,7 @@ pub struct PostSource {
 
 /// Exact source version selected by the handover author. These facts must be
 /// rechecked by the Operations/PMS owners inside the command transaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HandoverSource {
     pub kind: String,
     pub id: String,

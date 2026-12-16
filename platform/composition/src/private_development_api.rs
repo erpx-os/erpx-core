@@ -146,6 +146,7 @@ use erpx_identity_access_server::public::{
 use erpx_organization_server::public::workspace_choices::{HoldingIdentity, PgWorkspaceChoices};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_work_projection_server::public::{
+    account_switcher::{PgAccountSwitcherHolding, PgAccountSwitcherPorts},
     front_app::FrontAppKind,
     front_catalogue_postgres::PgFrontCataloguePorts,
     front_quick_access::{front_company_choice_ids, front_company_choices},
@@ -6056,6 +6057,10 @@ async fn assemble_checked(
             })
             .collect::<Result<Vec<_>, BusinessError>>()
             .map_err(|_| "PRIVATE_API_FRONT_QUICK_ACCESS_INVALID")?;
+        let front_inspectors = front_access_entries
+            .iter()
+            .map(|entry| (entry.slug.clone(), entry.inspector.clone()))
+            .collect::<Vec<_>>();
         let front_access = Arc::new(
             PgQuickAccessAccess::new(
                 config.policy.clone(),
@@ -6073,16 +6078,17 @@ async fn assemble_checked(
                 display_name: holding.registration.slug.clone(),
             })
             .collect::<Vec<_>>();
-        let front_choices = PgWorkspaceChoices::new(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(index, holding)| {
-                    (holding.registration.slug.clone(), pools[index + 1].clone())
-                })
-                .collect(),
-        );
+        let front_choice_pools: Vec<(String, DatabasePool)> = config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(index, holding)| {
+                (holding.registration.slug.clone(), pools[index + 1].clone())
+            })
+            .collect();
+        let front_choices = PgWorkspaceChoices::new(front_choice_pools.clone());
+        let front_access_actor = front_access.clone();
+        let front_session_actor = front_session.clone();
         let front_catalogue = PgFrontCataloguePorts::new(
             front_choices,
             front_holdings,
@@ -6111,6 +6117,7 @@ async fn assemble_checked(
             .find(|product| product.audience == "pos")
             .map(|product| product.host.clone());
         if let (Some(pms_host), Some(pos_host)) = (pms_host, pos_host) {
+            let front_ports_backend = front_ports.clone();
             router = router.merge(
                 native_r3_front_quick_access_router(
                     vec![
@@ -6121,8 +6128,99 @@ async fn assemble_checked(
                 )
                 .map_err(|_| "PRIVATE_API_FRONT_QUICK_ACCESS_INVALID")?,
             );
+            let switcher_holdings = front_inspectors
+                .iter()
+                .map(|(slug, inspector)| PgAccountSwitcherHolding {
+                    slug: slug.clone(),
+                    inspector: inspector.clone(),
+                })
+                .collect();
+            let switcher_front = Arc::new(
+                PgAccountSwitcherPorts::new(
+                    pools[0].clone(),
+                    config.policy.clone(),
+                    config.holdings_registry.clone(),
+                    clock.clone(),
+                    switcher_holdings,
+                )
+                .map_err(|_| "PRIVATE_API_FRONT_ACTOR_INVALID")?,
+            );
+            let mut front_authorizers = BTreeMap::new();
+            for (index, holding) in config.holdings.iter().enumerate() {
+                front_authorizers.insert(
+                    holding.registration.slug.clone(),
+                    Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            pools[index + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_FRONT_ACTOR_INVALID")?,
+                    ),
+                );
+            }
+            let front_pools_by_slug: BTreeMap<String, DatabasePool> =
+                front_choice_pools.iter().cloned().collect();
+            let front_backend = Arc::new(
+                crate::front_backend::PgFrontIngressBackend::new(
+                    front_pools_by_slug,
+                    front_authorizers.clone(),
+                    config.policy.clone(),
+                    Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+                    front_ports_backend,
+                    Arc::new(
+                        erpx_commercial_server::public::purchases::current_package_catalogue()
+                            .map_err(|_| "PRIVATE_API_FRONT_BACKEND_INVALID")?,
+                    ),
+                    finance_composition_environment(config),
+                    matches!(
+                        finance_composition_environment(config),
+                        crate::finance_journal_environment::FinanceJournalEnvironment::Production
+                    ),
+                    BTreeMap::new(),
+                    clock.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_FRONT_BACKEND_INVALID")?,
+            );
+            let front_actor = Arc::new(
+                crate::front_actor::PgFrontActor::new(
+                    PgWorkspaceChoices::new(front_choice_pools),
+                    front_access_actor,
+                    front_session_actor,
+                    switcher_front,
+                    front_authorizers,
+                    front_inspectors,
+                    config.policy.clone(),
+                    clock.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_FRONT_ACTOR_INVALID")?,
+            );
+            router = router.merge(
+                crate::front_ingress::front_ingress_router(
+                    vec![
+                        crate::front_ingress::FrontIngressTarget {
+                            host: pms_host.clone(),
+                            origin: format!("https://{pms_host}"),
+                            app: FrontAppKind::Pms,
+                        },
+                        crate::front_ingress::FrontIngressTarget {
+                            host: pos_host.clone(),
+                            origin: format!("https://{pos_host}"),
+                            app: FrontAppKind::Pos,
+                        },
+                    ],
+                    front_actor,
+                    front_backend,
+                )
+                .map_err(|_| "PRIVATE_API_FRONT_INGRESS_INVALID")?,
+            );
         }
     }
+
+
     let invitations_repository = Arc::new(PostgresAccountInvitations::new(
         pools[0].clone(),
         config
