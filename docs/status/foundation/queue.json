@@ -198,15 +198,20 @@
       "id": "P04-SHELL",
       "title": "Open Tiles + Inbox as the role-based start page with direct links",
       "status": "in_progress",
-      "worker": "w-shell",
+      "worker": "w-shell2",
       "resources": [
-        "docs/status/foundation/delivery/p04-shell.md"
+        "platform/ui/src/foundation.rs",
+        "platform/client"
       ]
     },
     {
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "w-local",
+      "resources": [
+        "docs/status/foundation/delivery/p04-local.md"
+      ]
     },
     {
       "id": "P04-READY",
@@ -750,9 +755,9 @@
       "id": "P05-EXIT-NEXT-MAP",
       "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
       "status": "in_progress",
-      "worker": "w-exit",
+      "worker": "w-exit2",
       "resources": [
-        "docs/status/foundation/delivery/p05-exit-next.md"
+        "docs/status/foundation/delivery/p05-exit-owners.md"
       ]
     },
     {

@@ -9,7 +9,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P01 | 6/6 | 0 | 0 | 0 | 0 | 0 |
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 0/5 | 0 | 1 | 2 | 2 | 0 |
-| P04 | 0/4 | 0 | 0 | 2 | 0 | 2 |
+| P04 | 0/4 | 0 | 0 | 3 | 0 | 1 |
 | P05 | 18/95 | 0 | 0 | 1 | 0 | 76 |
 | P06 | 0/5 | 0 | 0 | 0 | 0 | 5 |
 | P07 | 0/4 | 0 | 0 | 0 | 0 | 4 |
@@ -63,7 +63,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 - [ ] P04-LOGIN · in_progress · Set up the first machine administrator and test branch and organization accounts
 - [ ] P04-SHELL · in_progress · Open Tiles + Inbox as the role-based start page with direct links
-- [ ] P04-LOCAL · planned · Test macOS Local, Server, and free LAN sharing modes
+- [ ] P04-LOCAL · in_progress · Test macOS Local, Server, and free LAN sharing modes
 - [ ] P04-READY · planned · Certify the shared base for per-app teams
 
 ## P05
