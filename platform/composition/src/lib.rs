@@ -349,6 +349,8 @@ pub mod pms_owner_write;
 #[cfg(feature = "existing-business")]
 pub mod portal_enrollment;
 pub mod pos;
+#[cfg(any(feature = "business-http", feature = "finance-field-write"))]
+pub mod pos_images;
 #[cfg(feature = "existing-business")]
 pub mod pos_initial_stock;
 #[cfg(feature = "existing-business")]

@@ -2564,6 +2564,14 @@
       "path": "pos/day/{operation}"
     },
     {
+      "method": "POST",
+      "path": "pos/images/upload"
+    },
+    {
+      "method": "GET",
+      "path": "pos/images/{image_id}"
+    },
+    {
       "method": "GET",
       "path": "customers/{id}/timeline"
     },

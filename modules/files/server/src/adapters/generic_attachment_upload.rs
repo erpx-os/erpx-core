@@ -23,8 +23,9 @@
 use crate::application::attachment_upload::{
     GenericUploadActor, GenericUploadAuthority, GenericUploadEnvironment, GenericUploadPlan,
     GenericUploadQuarantineWriter, GenericUploadReservation, GenericUploadScanner,
-    GenericUploadTarget, compatibility_stage_reply, generic_upload_reply, plan_generic_upload,
-    require_replay_checksum, require_scanned_available, require_upload_intake, upload_preflight,
+    GenericUploadTarget, compatibility_stage_reply, generic_upload_reply, plan_direct_upload,
+    plan_generic_upload, require_replay_checksum, require_scanned_available, require_upload_intake,
+    upload_preflight,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -111,6 +112,11 @@ pub enum CompleteGenericUploadOutcome {
         set_id: String,
         expected_version: i64,
     },
+    /// Server-side direct completion: completed and quarantined, NOT
+    /// scanned here — the direct caller owns scan-now (POS scans after
+    /// complete, TS pos-images.ts:161-162). Carries the TS
+    /// `completeAttachmentUploadInternal` reply (`scan_pending`).
+    Direct(serde_json::Value),
 }
 
 async fn finish(
@@ -144,6 +150,14 @@ async fn finish(
                 expected_version: reservation.expected_target_version,
             }
         }
+        GenericUploadPlan::Direct => {
+            // No scan inside complete: the direct caller scans after
+            // (POS `scanAttachmentNow`, pos-images.ts:162), matching
+            // TS server-side complete (`scan_pending` reply).
+            CompleteGenericUploadOutcome::Direct(generic_upload_reply(
+                upload_id, link, source, state,
+            ))
+        }
     })
 }
 
@@ -169,10 +183,69 @@ pub async fn complete_generic_upload_in_unit(
     now: i64,
 ) -> Result<CompleteGenericUploadOutcome, Error> {
     serializable(connection).await?;
-    // Intake precedes any load that could 404 (retained read-only
-    // precedence), then the plan, then the fused byte preflight.
     require_upload_intake(environment, reservation.compatibility_adapter)?;
     let plan = plan_generic_upload(reservation)?;
+    complete_generic_upload_planned_in_unit(
+        connection, authority, writer, scanner, actor, upload_id, reservation, content_type,
+        content_length, bytes, now, plan,
+    )
+    .await
+}
+
+/// Complete one server-side direct upload inside the caller's
+/// serializable unit (D1-i): identical intake, preflight, advisory
+/// lock, locked reload with reservation-drift check, in-unit
+/// authorize, exclusive quarantine put, atomic batch and
+/// exact-witness re-read as [`complete_generic_upload_in_unit`], but
+/// planned by `plan_direct_upload` so no bare-route legacy-mapping
+/// gate runs. Only composition code that already owns the reservation
+/// inside its unit may call this (POS product images); the bare PUT
+/// route keeps [`complete_generic_upload_in_unit`] and its gate.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_direct_upload_in_unit(
+    connection: &mut PgConnection,
+    authority: &dyn GenericUploadAuthority,
+    writer: &dyn GenericUploadQuarantineWriter,
+    scanner: &dyn GenericUploadScanner,
+    actor: &GenericUploadActor,
+    upload_id: &str,
+    reservation: &GenericUploadReservation<'_>,
+    content_type: Option<&str>,
+    content_length: Option<&str>,
+    bytes: &[u8],
+    environment: &GenericUploadEnvironment,
+    now: i64,
+) -> Result<CompleteGenericUploadOutcome, Error> {
+    serializable(connection).await?;
+    require_upload_intake(environment, reservation.compatibility_adapter)?;
+    let plan = plan_direct_upload(reservation)?;
+    complete_generic_upload_planned_in_unit(
+        connection, authority, writer, scanner, actor, upload_id, reservation, content_type,
+        content_length, bytes, now, plan,
+    )
+    .await
+}
+
+/// Shared planned body: byte preflight, advisory lock, locked reload,
+/// in-unit authorize, conditional quarantine put, the atomic batch
+/// and the exact-witness re-read. Serializable check, intake and
+/// planning already ran in the wrapper, in retained order
+/// (serializable, intake, plan, preflight).
+#[allow(clippy::too_many_arguments)]
+async fn complete_generic_upload_planned_in_unit(
+    connection: &mut PgConnection,
+    authority: &dyn GenericUploadAuthority,
+    writer: &dyn GenericUploadQuarantineWriter,
+    scanner: &dyn GenericUploadScanner,
+    actor: &GenericUploadActor,
+    upload_id: &str,
+    reservation: &GenericUploadReservation<'_>,
+    content_type: Option<&str>,
+    content_length: Option<&str>,
+    bytes: &[u8],
+    now: i64,
+    plan: GenericUploadPlan,
+) -> Result<CompleteGenericUploadOutcome, Error> {
     let checksum = upload_preflight(reservation, content_type, content_length, bytes)?;
 
     let company = actor.company_id.as_str();
@@ -747,6 +820,39 @@ mod tests {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn call_direct(
+        c: &mut PgConnection,
+        authority: &StubAuthority,
+        writer: &StubWriter,
+        scanner: &StubScanner,
+        spec: Spec,
+        upload_id: &str,
+        user_id: &str,
+        bytes: &[u8],
+        content_type: Option<&str>,
+        content_length: Option<&str>,
+    ) -> Result<CompleteGenericUploadOutcome, Error> {
+        let mut who = actor();
+        who.user_id = user_id.to_owned();
+        let res = spec.reservation();
+        complete_direct_upload_in_unit(
+            c,
+            authority,
+            writer,
+            scanner,
+            &who,
+            upload_id,
+            &res,
+            content_type,
+            Some(content_length.unwrap_or("8")),
+            bytes,
+            &environment(),
+            NOW,
+        )
+        .await
+    }
+
     async fn run<T, F>(pool: &DatabasePool, work: F) -> Result<T, Error>
     where
         T: Send + 'static,
@@ -1145,6 +1251,115 @@ mod tests {
             .await
             .unwrap();
             assert_eq!((set_state.as_str(), link_state.as_str()), ("draft", "draft"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn direct_upload_completes_pos_shaped_reservation_without_scan() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            migrate(&pool).await;
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let scanner = StubScanner {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                state: "available".into(),
+            };
+            // POS-shaped set/intent: product/record/product_image with a
+            // compatibility reservation. Seed pins component_ref to
+            // 'legacy-upload-adapter'; the executor drift check only
+            // requires reservation/set equality, so the spec keeps it
+            // (real POS refs are dynamic pos-image-<hash>).
+            let (set, _link, upload, _key) = seed(
+                &mut connection,
+                "posprod",
+                "product",
+                "product-1",
+                "product_image",
+                "record",
+                10_000,
+            )
+            .await;
+            let authority = StubAuthority::default();
+            let writer = StubWriter::default();
+            let mut spec = Spec::new(set.clone(), true);
+            spec.owner_type = "product";
+            spec.purpose = "product_image";
+            spec.purpose_key = "product_image";
+
+            // Bare-route plan still refuses the POS class (409 legacy
+            // gate) and writes nothing.
+            let refused = {
+                let spec = spec.clone();
+                let (a, w, s) = (authority.clone(), writer.clone(), scanner.clone());
+                let upload = upload.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call(c, &a, &w, &s, spec.clone(), &upload, "actor", BYTES, Some("text/csv"), Some("8")).await
+                    })
+                })
+                .await
+            };
+            assert_eq!(
+                error_code(&refused),
+                "ATTACHMENT_COMPATIBILITY_CONTEXT_CHANGED"
+            );
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM upload_intents WHERE id=$1")
+                    .bind(&upload)
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(status, "pending");
+            assert!(authority.calls.lock().unwrap().is_empty());
+
+            // Direct complete: quarantined, scan_pending, no scan call.
+            let outcome = {
+                let spec = spec.clone();
+                let (a, w, s) = (authority.clone(), writer.clone(), scanner.clone());
+                let upload = upload.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call_direct(c, &a, &w, &s, spec.clone(), &upload, "actor", BYTES, Some("text/csv"), Some("8")).await
+                    })
+                })
+                .await
+            }
+            .unwrap();
+            assert_eq!(
+                outcome,
+                CompleteGenericUploadOutcome::Direct(serde_json::json!({
+                    "uploadIntentId": upload,
+                    "attachmentLinkId": "link-posprod",
+                    "sourceId": format!("attachment-{upload}"),
+                    "state": "quarantined",
+                    "status": "scan_pending",
+                }))
+            );
+            assert_eq!(authority.calls.lock().unwrap().as_slice(), ["write"]);
+            assert!(scanner.calls.lock().unwrap().is_empty());
+
+            // Replay of the same bytes returns Direct again (read arm).
+            let replay = {
+                let spec = spec.clone();
+                let (a, w, s) = (authority.clone(), writer.clone(), scanner.clone());
+                let upload = upload.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call_direct(c, &a, &w, &s, spec.clone(), &upload, "actor", BYTES, Some("text/csv"), Some("8")).await
+                    })
+                })
+                .await
+            }
+            .unwrap();
+            assert!(matches!(replay, CompleteGenericUploadOutcome::Direct(_)));
+            assert_eq!(
+                authority.calls.lock().unwrap().as_slice(),
+                ["write", "read"]
+            );
+            assert!(scanner.calls.lock().unwrap().is_empty());
         })
         .await;
     }

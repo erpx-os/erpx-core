@@ -27,11 +27,31 @@ use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
 type Fut<'a, T> = PosFuture<'a, T, Error>;
 
+/// Composition draft-bind for `catalog.image` (TS bind mode,
+/// pos-image-source.ts:72-78). The POS adapter owns no files policy
+/// or SR SQL (the pos crate has no files-server dependency), so
+/// composition injects the single bind implementation
+/// (`PosCatalogImageBinder`); an absent port keeps the fail-closed
+/// draft arm below. Receipt fencing stays with `execute_pos_command`
+/// (pre-check + insert around the whole command).
+pub trait PosCatalogImageBindPort: Send + Sync {
+    fn bind_draft_catalog_image<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a PosActor,
+        product_id: &'a str,
+        image_id: &'a str,
+        command_key: &'a str,
+        now: TimestampMillis,
+    ) -> Fut<'a, ()>;
+}
+
 pub struct PgPosCommandRepository<'c> {
     connection: &'c mut PgConnection,
     sale_documents: Vec<crate::domain::commands::PosSaleDocumentRequest>,
     stripe_realm: Option<crate::domain::stripe::StripeRealm>,
     stripe_binding: Option<String>,
+    catalog_image_bind: Option<std::sync::Arc<dyn PosCatalogImageBindPort>>,
 }
 
 impl<'c> PgPosCommandRepository<'c> {
@@ -41,10 +61,18 @@ impl<'c> PgPosCommandRepository<'c> {
             sale_documents: Vec::new(),
             stripe_realm: None,
             stripe_binding: None,
+            catalog_image_bind: None,
         }
     }
     pub fn with_stripe_binding(mut self, binding: String) -> Self {
         self.stripe_binding = Some(binding);
+        self
+    }
+    pub fn with_catalog_image_bind(
+        mut self,
+        bind: std::sync::Arc<dyn PosCatalogImageBindPort>,
+    ) -> Self {
+        self.catalog_image_bind = Some(bind);
         self
     }
     pub fn with_stripe_realm(mut self, realm: Option<crate::domain::stripe::StripeRealm>) -> Self {
@@ -1311,15 +1339,19 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
         actor: &'a PosActor,
         product_id: &'a str,
         image_id: &'a str,
-        _command_key: &'a str,
+        command_key: &'a str,
+        now: TimestampMillis,
     ) -> Fut<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
             // PG form of PRODUCT_IMAGE_SOURCE_LOCK
             // (read_tail_r34_reads.rs, kind pos_lock_product_image_source).
-            // The files draft-bind step (pos-image-source.ts:72-78) has no
-            // Rust port in this crate yet, so draft sets fail closed with
-            // the TS bound-state error until composition binds it.
+            // Bound sets answer Ok; draft sets delegate to the injected
+            // composition bind port (TS bind mode, pos-image-source.ts:
+            // 72-78) when bound, else fail closed with the TS bound-state
+            // error. The port runs guard evals + SR_058/SR_020/SR_021 with
+            // rows_affected fences on this same unit; execute_pos_command
+            // receipt-fences replay around it.
             let row: Option<(String, String)> = sqlx::query_as(
                 "SELECT set_row.state,link.state FROM pos_product_images image \
                  JOIN attachments source ON source.id=image.attachment_source_id AND source.company_id=image.company_id \
@@ -1340,6 +1372,25 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             match row {
                 Some((set_state, link_state)) if set_state == "bound" && link_state == "bound" => {
                     Ok(())
+                }
+                Some((set_state, link_state)) if set_state == "draft" && link_state == "draft" => {
+                    match &self.catalog_image_bind {
+                        Some(bind) => {
+                            bind.bind_draft_catalog_image(
+                                &mut *self.connection,
+                                actor,
+                                product_id,
+                                image_id,
+                                command_key,
+                                now,
+                            )
+                            .await
+                        }
+                        None => Err(image_unavailable(
+                            "Product image has no current bound File Source.",
+                        )
+                        .into()),
+                    }
                 }
                 Some(_) => Err(image_unavailable(
                     "Product image has no current bound File Source.",

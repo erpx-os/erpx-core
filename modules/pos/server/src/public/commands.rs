@@ -1,5 +1,5 @@
 //! Native POS register-session, bill, void and refund command.
-pub use crate::adapters::commands::PgPosCommandRepository;
+pub use crate::adapters::commands::{PgPosCommandRepository, PosCatalogImageBindPort};
 pub use crate::application::commands::{
     PosCommandRepository, PosFinancePort, PosFuture, PosHospitalityPort, PosInventoryPort,
     PosOrganizationPort, execute_pos_command,

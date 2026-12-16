@@ -292,6 +292,28 @@ fn storage_failure() -> BusinessError {
     )
 }
 
+/// Deployment MinIO config for `MinioOriginalStore::for_holding`, parsed
+/// from the same `ERPX_MINIO_*` environment as `HoldingOriginalStore`
+/// (unset endpoint = local-only deployment, no MinIO config).
+pub(crate) fn minio_config_for_holding(
+    _holding_id: &HoldingId,
+) -> Result<Option<MinioOriginalConfig>, BusinessError> {
+    let configured = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let Some(endpoint) = configured("ERPX_MINIO_ENDPOINT") else {
+        if configured("ERPX_MINIO_BUCKET").is_some() {
+            return Err(storage_failure());
+        }
+        return Ok(None);
+    };
+    Ok(Some(MinioOriginalConfig {
+        endpoint: Url::parse(&endpoint).map_err(|_| storage_failure())?,
+        bucket: configured("ERPX_MINIO_BUCKET").ok_or_else(storage_failure)?,
+        access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
+        secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
+        region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

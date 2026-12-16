@@ -19671,6 +19671,133 @@ if !daily_plan_parts.is_empty() {
         );
     }
 }
+// POS product images (register [141]): late loop mirroring the uploads
+// wiring above (writer + scan worker + generic-attachment gate per
+// holding, reserve intake per company). Holdings/companies without a
+// local writer, worker, generic target or intake stay unmounted and
+// keep serving from TS — never mount UnavailablePosImageStore.
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+{
+    use std::sync::Arc as StdArc;
+    use erpx_files_server::public::native_r3_uploads as uploads;
+    let uploads_clock = StdArc::new(SharedClock(clock.clone()));
+    let mut pos_images_targets: Vec<
+        erpx_pos_server::public::images_http::PosImagesHttpTarget,
+    > = Vec::new();
+    let workers = files_workers.lock().await;
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let holding_id = holding.registration.holding_id.clone();
+        let Some(writer) = field_file_writers.get(&holding_id) else {
+            continue;
+        };
+        if !generic_attachment_targets
+            .contains(&(holding.host.clone(), holding.registration.slug.clone()))
+        {
+            continue;
+        }
+        let Some(worker) = workers
+            .iter()
+            .find(|worker| worker.cleanup_scope().holding_id == holding_id)
+        else {
+            continue;
+        };
+        let probe = worker
+            .probe()
+            .await
+            .map_err(|_| "PRIVATE_API_POS_IMAGES_CONFIGURATION_INVALID")?;
+        let _ = probe; // intake below carries the readiness verdict
+        let Some(companies) = config.pos_companies.get(&holding_id) else {
+            continue;
+        };
+        let authorizer = StdArc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[i + 1].clone(),
+                holding_id.clone(),
+                (*config.policy).clone(),
+                clock.clone(),
+                config.holdings_registry.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_POS_IMAGES_CONFIGURATION_INVALID")?,
+        );
+        let dispatcher_ports = StdArc::new(
+            crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
+        );
+        let actor_resolver = StdArc::new(crate::uploads_impls::UploadsActorResolverImpl::new(
+            pools[i + 1].raw().clone(),
+            holding_id.clone(),
+        ));
+        let generic_authority: StdArc<
+            dyn erpx_files_server::public::attachment_upload::GenericUploadAuthority,
+        > = StdArc::new(uploads::DispatcherGenericUploadAuthority::new(
+            dispatcher_ports.clone(),
+            actor_resolver.clone(),
+        ));
+        let quarantine: StdArc<uploads::LocalGenericUploadQuarantineWriter> = StdArc::new(
+            uploads::LocalGenericUploadQuarantineWriter::new((*writer).clone()),
+        );
+        let scanner: StdArc<
+            dyn erpx_files_server::public::attachment_upload::GenericUploadScanner,
+        > = StdArc::new(uploads::GenericUploadScannerImpl::new(
+            holding_id.clone(),
+            worker.sanitizer(),
+            uploads_clock.clone(),
+            crate::uploads_impls::UploadIdentifiers,
+        ));
+        for company in companies {
+            let Some(intake) = reserve_intake_for(
+                &field_files_provider_targets,
+                &holding_id,
+                company,
+                StdArc::new(SharedClock(clock.clone())),
+            ) else {
+                continue;
+            };
+            let local_root = field_files_provider_targets
+                .iter()
+                .find(|t| t.holding_id == holding_id && &t.company_id == company)
+                .map(|t| t.files_root.clone());
+            let byte_reader = crate::pos_images::pos_image_byte_reader(
+                &config,
+                &holding_id,
+                local_root,
+            )
+            .map_err(|_| "PRIVATE_API_POS_IMAGES_CONFIGURATION_INVALID")?;
+            let files = StdArc::new(crate::pos_images::PosImageFiles {
+                intake,
+                generic_authority: generic_authority.clone(),
+                writer: quarantine.clone(),
+                scanner: scanner.clone(),
+                bytes: byte_reader,
+            });
+            let service = StdArc::new(crate::pos_images::PosImagesService::new(
+                authorizer.clone(),
+                crate::pos::PosConfiguration::new(holding_id.clone(), company.clone()),
+                StdArc::new(SharedClock(clock.clone())),
+                files,
+            ));
+            pos_images_targets.push(
+                erpx_pos_server::public::images_http::PosImagesHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: StdArc::new(crate::pos_images::PosImagesBackend::new(
+                        config.policy.clone(),
+                        StdArc::new(FinanceJournalReadScopeHeaders),
+                        service,
+                    )),
+                },
+            );
+        }
+    }
+    drop(workers);
+    if !pos_images_targets.is_empty() {
+        router = router.merge(
+            erpx_pos_server::public::images_http::pos_images_router(pos_images_targets)
+                .map_err(|_| "PRIVATE_API_POS_IMAGES_CONFIGURATION_INVALID")?,
+        );
+    }
+}
     #[cfg(feature = "files-scan-worker")]
     {
         let catalogue = Arc::new(

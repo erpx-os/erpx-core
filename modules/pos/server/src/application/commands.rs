@@ -393,6 +393,8 @@ pub trait PosCommandRepository: Send {
     /// TS `requirePosImageSource(actor, imageId, productId, commandKey)`
     /// (pos-image-source.ts:67-84): authorize the product image target and
     /// bind a draft set/link, or require an already bound File Source.
+    /// `now` threads the command timestamp to the composition bind port
+    /// (SR bound_at / set.bound event created_at stay on the command clock).
     /// Fail-closed until the composition files binding port is bound.
     fn require_catalog_image_source<'a>(
         &'a mut self,
@@ -400,8 +402,9 @@ pub trait PosCommandRepository: Send {
         product_id: &'a str,
         image_id: &'a str,
         command_key: &'a str,
+        now: TimestampMillis,
     ) -> PosFuture<'a, (), Self::Error> {
-        let _ = (actor, product_id, image_id, command_key);
+        let _ = (actor, product_id, image_id, command_key, now);
         Box::pin(async {
             Err(image_unavailable("Product image has no current bound File Source.").into())
         })
@@ -2032,7 +2035,7 @@ where
             catalog_save(actor, input, repository, inventory).await?
         }
         PosCommandInput::CatalogImage(input) => {
-            catalog_image(actor, input, repository, command.key.as_str()).await?
+            catalog_image(actor, input, repository, command.key.as_str(), now).await?
         }
         PosCommandInput::RegisterSave(input) => {
             register_save(actor, input, repository, inventory).await?
@@ -3041,6 +3044,7 @@ async fn catalog_image<R: PosCommandRepository>(
     input: &CatalogImageInput,
     repository: &mut R,
     command_key: &str,
+    now: TimestampMillis,
 ) -> Result<PosResult, R::Error> {
     let current = repository
         .catalog_image_version(&actor.company_id, &input.product_id)
@@ -3068,7 +3072,7 @@ async fn catalog_image<R: PosCommandRepository>(
         .into());
     }
     repository
-        .require_catalog_image_source(actor, &input.product_id, &input.image_id, command_key)
+        .require_catalog_image_source(actor, &input.product_id, &input.image_id, command_key, now)
         .await?;
     if !repository
         .set_catalog_image(

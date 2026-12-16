@@ -594,6 +594,9 @@ impl PosConfiguration {
     pub fn company(&self) -> &CompanyId {
         &self.company
     }
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
 }
 
 fn pos_actor(current: &AuthorizedWorkContext) -> Result<CashMovementActor, BusinessError> {
@@ -1391,7 +1394,9 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                                 Some(PosProviderAccountSource{company:company.clone(),accounts_json:sale.accounts_json,currency:sale.currency,valid})
                             }else{None}
                         }else{None};
-                        let mut repository = PgPosCommandRepository::new(connection).with_stripe_realm(stripe_realm).with_stripe_binding(erpx_identity_access_server::public::effective_authority::QueuedWorkBinding::from_current(current).to_json()?);
+                        let mut repository = PgPosCommandRepository::new(connection).with_stripe_realm(stripe_realm).with_stripe_binding(erpx_identity_access_server::public::effective_authority::QueuedWorkBinding::from_current(current).to_json()?).with_catalog_image_bind(Arc::new(crate::pos_images::PosCatalogImageBinder::new(
+                            assignment.role.clone(),
+                        )));
                         let mut finance = PosFinanceQueue {
                             prepared_company:company.clone(),
                             provider_account,
@@ -1483,7 +1488,7 @@ impl HoldingWorkSourcePreparation for PosWorkspaceSources {
 }
 
 /// Mirrors the retained `ERPX_POS_PACKAGE_ENFORCEMENT` rollout switch.
-fn pos_purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
+pub(crate) fn pos_purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
     let raw =
         std::env::var("ERPX_POS_PACKAGE_ENFORCEMENT").unwrap_or_else(|_| "disabled".to_owned());
     let mode = match raw.as_str() {
