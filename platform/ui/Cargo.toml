@@ -29,6 +29,7 @@ erpx-supply-product-ui = { path = "../../products/supply/ui-dioxus" }
 erpx-learn-product-ui = { path = "../../products/learn/ui-dioxus" }
 erpx-recruit-product-ui = { path = "../../products/recruit/ui-dioxus" }
 erpx-service-product-ui = { path = "../../products/service/ui-dioxus" }
+erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "=0.3.104", features = ["Location", "Window"] }

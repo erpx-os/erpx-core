@@ -341,6 +341,16 @@ fn service_active(
             || tiles.iter().any(|tile| area_term(tile) == "field_service"))
 }
 
+fn apps_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("collaboration")
+        && (sections.iter().any(|section| section.id() == "collaboration")
+            || tiles.iter().any(|tile| area_term(tile) == "collaboration"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2515,6 +2525,58 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct AppsPort(Arc<dyn erpx_apps_product_ui::AppsPort>);
+
+impl PartialEq for AppsPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_apps_port() -> AppsPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_apps_product_ui::HttpAppsPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    AppsPort(Arc::new(http))
+}
+
+#[component]
+fn AppsPanel(port: AppsPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Apps",
+            { erpx_apps_product_ui::AppsHome(port.clone(), slug.clone()) }
+            { erpx_apps_product_ui::PostList(port.clone(), slug.clone()) }
+            { erpx_apps_product_ui::NoticeList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2565,6 +2627,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let learn_port = use_signal(live_learn_port);
     let recruit_port = use_signal(live_recruit_port);
     let service_port = use_signal(live_service_port);
+    let apps_port = use_signal(live_apps_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2713,6 +2776,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let recruit = recruit_port.read().clone();
     let service_on = service_active(area_now.as_deref(), &sections, &tiles);
     let service = service_port.read().clone();
+    let apps_on = apps_active(area_now.as_deref(), &sections, &tiles);
+    let apps = apps_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2984,7 +3049,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if service_on {
                     ServicePanel { port: service.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on {
+                if apps_on {
+                    AppsPanel { port: apps.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -3180,7 +3248,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -3251,7 +3319,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -4110,6 +4178,42 @@ mod tests {
             &records_tiles
         ));
         assert!(!service_active(Some("field_service"), &[], &[]));
+    }
+
+    #[test]
+    fn apps_active_requires_the_collaboration_area_and_an_entitlement() {
+        let work = work_context(true, &["module.collaboration.read", "records.read"])
+            .with_sections(vec![erpx_client::Section::new(
+                "collaboration",
+                "Collaboration",
+                Some("module.collaboration.read".to_owned()),
+            )]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(apps_active(Some("collaboration"), &sections, &tiles));
+        assert!(!apps_active(Some("finance"), &sections, &tiles));
+        assert!(!apps_active(Some("apps"), &sections, &tiles));
+        assert!(!apps_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn apps_active_ignores_the_module_and_records_tiles_without_a_server_section() {
+        let module_work = work_context(true, &["module.collaboration.read"]);
+        let module_tiles = area_tiles(Some(&module_work));
+        assert!(!apps_active(
+            Some("collaboration"),
+            &[],
+            &module_tiles
+        ));
+        let records_work = work_context(true, &["records.read"]);
+        let records_tiles = area_tiles(Some(&records_work));
+        assert!(!apps_active(
+            Some("collaboration"),
+            &[],
+            &records_tiles
+        ));
+        assert!(!apps_active(Some("collaboration"), &[], &[]));
     }
 
     #[test]
