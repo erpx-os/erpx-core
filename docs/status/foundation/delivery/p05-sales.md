@@ -159,3 +159,103 @@ ls modules/sales/ui/src/routes/api/v1/holdings/\[holdingSlug\]/crm/   # empty at
 ```
 
 Expected results at discovery HEAD `032d25f17f`: queue shows `P04-READY` and all five `P05-SALES-*` tasks `planned` on branch `codex/erpx-dioxus-foundation`; intent file 273 lines (272 rows + header), 87 sales-owner rows; route counts 89/2/85/0/7; server counts 50/98; importer grep counts 53 files; `ls products/` has no `sales` entry. Any mismatch falsifies the corresponding claim in this document and must be reconciled before `-02`.
+
+## 7. Release review submission (P05-SALES-05)
+
+Submission for release review of the Dioxus pattern slice in `products/sales/ui` (`erpx-sales-product-ui`, swept state commit `617dcbb7b7`, checkout HEAD `80ccc6dfbf`). This section packages evidence only; it does not certify the Sales family, retire any retained TypeScript (§4), or authorize release. Per GOAL.md P05, each §2 journey is traced to legacy intent, allowed/denied roles are tested, and data round trips are verified. Anything not proven below is labelled unproven.
+
+The slice is read-only. `SalesPort` (`products/sales/ui/src/port.rs`) exposes exactly four methods — `list_quotes`, `get_quote`, `list_orders`, `get_order` — over `HttpSalesPort`, which reads `GET /api/v1/holdings/{slug}/sales/documents?kind=quote|sales[&cursor=…]` for lists and `GET /api/v1/holdings/{slug}/commerce/orders/{id}` for detail. Screens (`products/sales/ui/src/screens.rs`) are `SalesHome`, `QuoteList`, `QuoteRecord`, `OrderList`, `OrderRecord`. There is no write/command method, no search (`q`) or status-filter parameter, and no pagination control: every screen passes `cursor: None` and renders the first page only (tiles report "more available" but offer no next-page fetch).
+
+### 7.1 Journey-to-evidence
+
+| Journey (§2) | Pattern-slice coverage | Remainder (absent) |
+| --- | --- | --- |
+| J01 Entry (sign-in, launch, work-role picker, shells, index) | None. No port kind or screen implements the entry chain. `SalesHome` is a document-count summary, not the J01 destination index; only its denied state reuses sign-in wording (`error_line` → `SIGN_IN_TEXT`). | Entire journey absent: sign-in form, account-continue, launch redirect, role picker, root/holding shells, return-destination handling. Unproven. |
+| J02 Today (tasks, CRM items, documents; owner/status filters) | None as a journey. No Today port/screen; `SalesHome` tiles count quotations/orders only. | Entire journey absent: `salesToday` read, owner/status filters, follow-up/document task mix. Unproven. |
+| J03 Quotations (list, record full/drawer, section; create/edit drawer) | List + record reads for `kind=quote`: `list_quotes`/`get_quote` via `QuoteList`/`QuoteRecord`/`list_screen`. Found: `mock_quote_list_then_record_selection`, `http_list_orders_parse_page` (sales twin), `http_get_quote_parse_detail`. Not-found: `http_not_found_detail_is_none` (`404 ORDER_NOT_FOUND` → `None`), `http_kind_mismatch_detail_is_none` (sales id under quote view → `None`). Malformed: `http_list_malformed_bodies_are_unavailable`, `http_detail_malformed_bodies_are_unavailable`. Denied: `http_unauthorized_maps_to_error`, `http_detail_denied_and_transport_are_errors`. Transport: `http_unavailable_on_transport_and_server_errors`, `http_validation_errors_stay_local`. | Requested section (`[recordSection]`), `@record` drawer variant, create/edit draft drawer (`OrderEditor`), and the server's `q` search / `status` filter params (accepted by `sales_documents_http.rs`, not exposed by the port; screens always fetch unfiltered first page). Trait coverage is J03/J04-only by construction. Unproven live. |
+| J04 Sales orders (list, record full/drawer, section; create/edit drawer) | List + record reads for `kind=sales`: `list_orders`/`get_order` via `OrderList`/`OrderRecord`. Found: `mock_order_list_then_record_selection`, `http_list_orders_parse_page`, `http_get_order_parse_detail`. Not-found/malformed/denied/transport: same test set as J03 plus `http_detail_generic_404_is_error_not_none` (generic/codeless 404 stays an error, never `None`). | Same remainders as J03: section (legacy allows only `overview`), drawer, create/edit draft, `q`/`status` params, pagination beyond first page. Unproven live. |
+| J05 Document notes | None. No notes port method or screen. | Entire journey absent. Unproven. |
+| J06 Follow-ups (list/record; create from Today, order-linked) | None. No follow-up port/screen/write. | Entire journey absent, including the fail-closed linked-source notice. Unproven. |
+| J07 Pricing (workspace list; record/section; draft edit) | None. No price-list port/screen/write; stale-version refusal untested in this crate. | Entire journey absent, including the no-branch/no-department pricing gate. Unproven. |
+| J08 Reports | None. No report port/screen. | Entire journey absent. Unproven. |
+| J09 Posting settings (prepare/approve; readiness gate) | None. No posting port/screen/write. | Entire journey absent, including document-create unblocking. Unproven. |
+| J10 Services settings (catalogue configuration) | None. No service-products port/screen/write. | Entire journey absent. Unproven. |
+| J11 Initial-stock settings (Inventory-owned boundary) | None in this crate (correctly not absorbed). | Entire journey absent from the slice; assignment still owed per §5. Unproven. |
+| B01 Pipeline (CRM boundary) | None. | Absent by boundary; ownership still unassigned (§2 Gaps). Unproven. |
+| B02 Customers / B03 Reviews (Customer boundary) | None. No directory/contacts/prospects/reviews port/screen. | Absent by boundary; assignment still owed. Unproven. |
+| B04 Ecommerce / B05 Marketing (boundary) | None. | Absent by boundary; assignment still owed. Unproven. |
+
+Shared screen behaviour proven at unit level for the J03/J04 slice: empty list (`empty_pages_have_no_rows`), minor-unit money formatting (`money_formats_minor_units`), error lines and retry flags (`error_lines_and_retry_flags`), mock failure surfacing (`mock_failure_surfaces_error`), and request shape including context-header replacement and cursor escaping (`http_list_quotes_request_shape`).
+
+### 7.2 Allowed and denied roles
+
+Server gate (list read): `SalesDocumentReadActor::require_documents` in `modules/sales/server/src/domain/sales_documents.rs` requires `commerce.read` plus the `sales` module, scoped to the actor's company/branch/department; failure returns `403 SALES_PERMISSION_REQUIRED` or `SALES_MODULE_FORBIDDEN`, and an expired work context returns `409 WORK_CONTEXT_CHANGED`. Legacy navigation (`modules/sales/server/src/domain/navigation.ts`, `salesCustomerAccess`) refines reads the same way and additionally requires `commerce.sales` for document creation and no branch/department scope for pricing — neither write nor pricing surface exists in the slice, so those refinements are unproven here.
+
+Client mapping proven by recording-transport tests: `401`/`403` → `SalesError::Unauthorized` → sign-in-required alert with retry (`http_unauthorized_maps_to_error`: 401 list, 403 detail; `http_detail_denied_and_transport_are_errors`: 403 quote detail, 401 order detail, 403 `SALES_PERMISSION_REQUIRED` list). Allowed reads are proven by the 200-parse tests in §7.1. Not proven: any live denial against a real actor, wrong-holding denial (server target lookup returns `404 NOT_FOUND` for an unregistered host/slug; the client never exercises it live), expired-context `409` handling (client maps non-401/403/404/400/422 to `Unavailable`; no test covers 409), and absence of data/write side effects on denial (denial tests assert the error return only; the slice has no writes to suppress).
+
+### 7.3 Data round trips
+
+Proven (recording transport only): the `Rec` stub in `products/sales/ui/tests/screen_tests.rs` captures method, URL and headers and replays canned bodies. Tests prove `kind`+cursor URL construction, context-header substitution (stale `x-erpx-context-company` replaced from `Context`), list/detail JSON parsing (total derived as `subtotal_minor + tax_minor`, declared total must match when present, `party_id` required, `kind` and detail `id` must match, detail `lines` must be a non-empty object array — mirroring the Commerce server's `valid_document` rule), and fail-closed rejection of every malformed variant as `Unavailable` with no partial rows.
+
+Still owed (unproven): the §3 round trip — Dioxus read → Rust owner port (`erpx-sales-server` list, `erpx-commerce-server` detail) → PostgreSQL → independent re-read showing the same holding's data. No live database, gateway, or server process was exercised by this crate's tests; list-vs-detail consistency for the same document, holding isolation, and money equality against stored rows remain unproven. There is no write round trip to verify: create/edit, transitions, price-list saves and posting approvals do not exist in the slice.
+
+### 7.4 Known server gaps affecting journeys
+
+- **Commerce detail wire lacks `party_name`.** `SalesOrderRow` (`modules/commerce/server/src/domain/order.rs`) carries `party_id` but no party name, while the Sales list wire (`SalesDocumentRow`) and Commerce overview SQL include `party_name`. The port defaults a missing name to `""`, so J03/J04 detail screens render a blank Counterparty field even on success (`http_get_quote_parse_detail` and `http_get_order_parse_detail` assert `counterparty == ""`). List rows are unaffected. Fix belongs to the Commerce detail contract, not this crate.
+- **Unexposed list parameters.** The Sales documents route accepts `kind`, `q`, `status`, `cursor` with strict duplicate/unknown-key rejection (`sales_documents_http.rs`); the port exposes only `kind`+`cursor`, so J02/J03/J04 search and status filtering cannot be expressed until the port grows those params.
+- **Code-aware 404 dependency.** Detail not-found mapping depends on the Commerce `ORDER_NOT_FOUND` code; any other 404 (generic `NOT_FOUND`, codeless) correctly surfaces as an error screen rather than a not-found screen (`http_detail_generic_404_is_error_not_none`). Server-side code stability is therefore load-bearing for J03/J04.
+
+### 7.5 Test evidence (verbatim)
+
+Command (Foundation container, `DOCKER_CONTEXT=colima-erpx-foundation`, `ERPX_FOUNDATION_KEY=erpx-3595247530-arm64`):
+
+```bash
+docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace sh -c 'export PATH=/usr/local/cargo/bin:$PATH RUSTC_WRAPPER=""; cargo test --locked -p erpx-sales-product-ui'
+```
+
+Result:
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 0.27s
+     Running unittests src/lib.rs (target/debug/deps/erpx_sales_product_ui-4d4ce814c3d5aff3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-7e2dd6c691fd9eca)
+
+running 19 tests
+test empty_pages_have_no_rows ... ok
+test error_lines_and_retry_flags ... ok
+test http_detail_denied_and_transport_are_errors ... ok
+test http_detail_generic_404_is_error_not_none ... ok
+test http_detail_malformed_bodies_are_unavailable ... ok
+test http_get_order_parse_detail ... ok
+test http_kind_mismatch_detail_is_none ... ok
+test http_get_quote_parse_detail ... ok
+test http_list_orders_parse_page ... ok
+test http_list_malformed_bodies_are_unavailable ... ok
+test http_list_quotes_request_shape ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_not_found_detail_is_none ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test mock_failure_surfaces_error ... ok
+test http_validation_errors_stay_local ... ok
+test mock_order_list_then_record_selection ... ok
+test money_formats_minor_units ... ok
+test mock_quote_list_then_record_selection ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+   Doc-tests erpx_sales_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### 7.6 Recommendation
+
+**GO to submit this evidence package for review; NO-GO to certify or release the pattern slice as the Sales product.** Blockers to any stronger claim: (1) J01, J02, J05–J11 and B01–B05 have no port, screen, or write in the slice; (2) J03/J04 cover first-page list and detail reads only — no sections, drawer, create/edit, transitions, `q`/`status` filters, or pagination — as a read-only trait; (3) no live round trip against PostgreSQL or the running gateway (recording-transport proof only); (4) detail Counterparty is blank until the Commerce detail wire carries `party_name`; (5) live allowed/denied, wrong-holding, and expired-context cases are unproven. Reviewers should re-run the §7.5 command and one allowed plus one denied case per covered journey (J03/J04) on a live holding before recording any readiness verdict. Submission is not certification, and no legacy route retires under §4 on this evidence.
