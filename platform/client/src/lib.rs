@@ -11,6 +11,9 @@ pub struct Item {
     pub title: String,
     pub context: String,
     pub done: bool,
+    pub href: Option<String>,
+    pub source_id: Option<String>,
+    pub created_at: Option<i64>,
 }
 
 pub trait InboxPort {
@@ -34,24 +37,36 @@ impl MemoryInbox {
                 title: "Approve the March payroll run for the Bangkok office".to_string(),
                 context: "People & Payroll · 148 employees · net pay THB 4,280,500".to_string(),
                 done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
             },
             Item {
                 id: 2,
                 title: "Release purchase order PO-10482 to the paper supplier".to_string(),
                 context: "Procurement · Acme Stationery Co. · delivery due Friday".to_string(),
                 done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
             },
             Item {
                 id: 3,
                 title: "Issue invoice INV-2026-0317 to Northstar Retail Group".to_string(),
                 context: "Finance · THB 186,400 · payment terms Net 30".to_string(),
                 done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
             },
             Item {
                 id: 4,
                 title: "Confirm the warehouse transfer for SKU-4410 to Chiang Mai".to_string(),
                 context: "Inventory · 240 units · goods arrive Monday morning".to_string(),
                 done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
             },
             Item {
                 id: 5,
@@ -59,6 +74,9 @@ impl MemoryInbox {
                     .to_string(),
                 context: "Maintenance · Plant 2 · technician Hex available Thursday".to_string(),
                 done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
             },
         ])
     }
@@ -123,6 +141,18 @@ mod tests {
         assert!(inbox.items().iter().all(|item| !item.done));
         assert!(inbox.items().iter().all(|item| !item.title.is_empty()));
         assert!(inbox.items().iter().all(|item| !item.context.is_empty()));
+    }
+
+    #[test]
+    fn sample_items_carry_no_link_source_or_created_at() {
+        let inbox = Inbox::sample();
+
+        assert!(inbox
+            .items()
+            .iter()
+            .all(|item| item.href.is_none()
+                && item.source_id.is_none()
+                && item.created_at.is_none()));
     }
 
     #[test]

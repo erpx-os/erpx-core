@@ -197,3 +197,12 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | P04-LOCAL audit | Six gaps (G1–G6) recorded in [p04-local.md](p04-local.md). Lead decision: Local mode owns a per-install data home; developer profiles keep the shared cluster. Task in review. |
 | EXIT owners | Proposed assignments for all 253 unassigned cases recorded in [p05-exit-owners.md](p05-exit-owners.md): direct 4, proposed 71, needs-review 178. MAP task in review pending lead accept/reject per group. |
 | Wave-one/three queues | P04-LOGIN in review (pure paths proven; PG-level fixtures open). |
+
+### Batch G addendum — 2026-12-16 (v2.2 lead session, wave four integration)
+
+| Gate | Result |
+| --- | --- |
+| P04-SHELL G3 deep links | Pass: `href`/`sourceId`/`createdAt` retained from real wire names (`platform/contracts/src/inbox.ts`); UI renders sibling anchors through a `safe_link` sanitiser (rejects scheme/`//`/backslash/control forms); opening never completes an item. Client 17 tests, UI 65 tests, clippy clean, wasm check passes. |
+| P04-LOCAL G1 skeleton | Pass: fail-closed `LocalApiConfiguration` (owned per-install data home, exact `erpx_local_*` database shape, loopback-only validated listen that is never bound) + `local-api` CLI arm; 8 config tests pass; binary compiles with `private-field-api`; smoke `local-api --local-config /nonexistent/local.json` refuses typed `PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED` (exit 1). Developer profiles byte-unchanged. G2–G6 remain open. |
+| P03-QUALITY comments | 66 comment lines added by `f037456033` removed across 20 owner files (diff verified comment-only); 18 lines in five `platform/composition` files remain for a composition lane; GitHub Projects write access still blocked externally. |
+| P06/P07/P08 audits | Discovery recorded with lead decisions (same-company pairing only; Local AI loopback-only; funding lands atomically). Tasks in review. |

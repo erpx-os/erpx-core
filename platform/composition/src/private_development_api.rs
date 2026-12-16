@@ -3013,6 +3013,181 @@ impl DevelopmentApiConfiguration {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalConfigurationDocument {
+    version: u8,
+    mode: String,
+    transport: String,
+    listen: String,
+    data_home: String,
+    database: LocalDatabaseDocument,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalDatabaseDocument {
+    url: String,
+}
+pub struct LocalApiConfiguration {
+    listen: SocketAddr,
+    data_home: std::path::PathBuf,
+    database: RuntimeDatabase,
+}
+impl fmt::Debug for LocalApiConfiguration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LocalApiConfiguration([REDACTED])")
+    }
+}
+fn local_data_home(raw: &str) -> Result<std::path::PathBuf, &'static str> {
+    let path = Path::new(raw);
+    let mut components = 0;
+    for component in path.components() {
+        match component {
+            std::path::Component::RootDir => components += 1,
+            std::path::Component::Normal(part) => {
+                components += 1;
+                if part.to_str().is_some_and(|part| {
+                    part.starts_with("erpx_dev")
+                        || part.starts_with("erpx_stage")
+                        || part.starts_with("erpx_test")
+                }) {
+                    return Err("LOCAL_DATA_HOME_INVALID");
+                }
+            }
+            _ => return Err("LOCAL_DATA_HOME_INVALID"),
+        }
+    }
+    if !path.is_absolute() || components < 3 {
+        return Err("LOCAL_DATA_HOME_INVALID");
+    }
+    Ok(path.to_path_buf())
+}
+fn local_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
+    let endpoint = url::Url::parse(url).map_err(|_| "EXACT_LOCAL_DATABASE_REQUIRED")?;
+    let database = endpoint.path().trim_matches('/');
+    let exact = database.strip_prefix("erpx_local_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    });
+    if !matches!(endpoint.scheme(), "postgres" | "postgresql")
+        || endpoint.host_str() != Some("127.0.0.1")
+        || endpoint.port() != Some(5432)
+        || endpoint.username() != format!("{database}_app")
+        || endpoint.password().is_none_or(str::is_empty)
+        || !exact
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("EXACT_LOCAL_DATABASE_REQUIRED");
+    }
+    let configuration =
+        DatabaseConfig::from_url(url).map_err(|_| "EXACT_LOCAL_DATABASE_REQUIRED")?;
+    Ok(RuntimeDatabase::Durable {
+        configuration,
+        identity: (database.to_owned(), endpoint.username().to_owned()),
+    })
+}
+impl LocalApiConfiguration {
+    pub fn parse(json: &str) -> Result<Self, &'static str> {
+        if json.len() > 32 * 1024 {
+            return Err("PRIVATE_LOCAL_API_CONFIGURATION_INVALID");
+        }
+        let doc: LocalConfigurationDocument = serde_json::from_str(json)
+            .map_err(|_| "PRIVATE_LOCAL_API_CONFIGURATION_INVALID")?;
+        if doc.version != 1 || doc.mode != "local" || doc.transport != "direct-loopback" {
+            return Err("EXPLICIT_LOCAL_API_REQUIRED");
+        }
+        let listen = validate_foundation_address(&doc.listen)
+            .map_err(|_| "LOCAL_LOOPBACK_PORT_REQUIRED")?;
+        let data_home = local_data_home(&doc.data_home)?;
+        let database = local_database(&doc.database.url)?;
+        Ok(Self {
+            listen,
+            data_home,
+            database,
+        })
+    }
+    pub fn listen_address(&self) -> SocketAddr {
+        self.listen
+    }
+    pub fn from_file(path: &Path) -> Result<Self, &'static str> {
+        if !path.is_absolute() {
+            return Err("PRIVATE_ABSOLUTE_LOCAL_API_CONFIGURATION_REQUIRED");
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+        }
+        let file = options
+            .open(path)
+            .map_err(|_| "PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED")?;
+        let meta = file
+            .metadata()
+            .map_err(|_| "PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED")?;
+        if !meta.is_file() || meta.len() > 32 * 1024 {
+            return Err("PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                return Err("PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED");
+            }
+        }
+        let mut json = String::new();
+        file.take(32 * 1024 + 1)
+            .read_to_string(&mut json)
+            .map_err(|_| "PRIVATE_LOCAL_API_CONFIGURATION_INVALID")?;
+        Self::parse(&json)
+    }
+}
+fn check_local_data_home(path: &Path) -> Result<(), &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "LOCAL_DATA_HOME_UNAVAILABLE")?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err("LOCAL_DATA_HOME_UNAVAILABLE");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err("LOCAL_DATA_HOME_UNAVAILABLE");
+        }
+    }
+    Ok(())
+}
+pub async fn run_local_api_file(path: &Path) -> Result<(), &'static str> {
+    let configuration = LocalApiConfiguration::from_file(path)?;
+    check_local_data_home(&configuration.data_home)?;
+    let limits = PoolLimits {
+        max_connections: 1,
+        acquire_timeout: Duration::from_secs(2),
+    };
+    let pool = configuration
+        .database
+        .connect(limits)
+        .await
+        .map_err(|_| "LOCAL_DATABASE_UNAVAILABLE")?;
+    let probe = tokio::time::timeout(Duration::from_secs(2), pool.raw().acquire()).await;
+    let available = match probe {
+        Ok(Ok(connection)) => {
+            drop(connection);
+            true
+        }
+        _ => false,
+    };
+    pool.close().await;
+    if available {
+        Err("LOCAL_API_NOT_READY")
+    } else {
+        Err("LOCAL_DATABASE_UNAVAILABLE")
+    }
+}
+
 struct CheckedAssembly {
     router: Router,
     #[cfg(feature = "files-scan-worker")]
@@ -27494,6 +27669,185 @@ mod directory_configuration_tests {
                 "{document}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod local_configuration_tests {
+    use super::*;
+
+    fn document() -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "mode": "local",
+            "transport": "direct-loopback",
+            "listen": "127.0.0.1:3320",
+            "dataHome": "/Users/tester/Library/Application Support/ERPX Local",
+            "database": {"url": "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main"}
+        })
+    }
+
+    #[test]
+    fn valid_local_document_parses() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        assert_eq!(
+            parsed.listen_address(),
+            "127.0.0.1:3320".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            parsed.data_home,
+            Path::new("/Users/tester/Library/Application Support/ERPX Local")
+        );
+    }
+
+    #[test]
+    fn missing_and_unknown_fields_are_rejected() {
+        for field in ["version", "mode", "transport", "listen", "dataHome", "database"] {
+            let mut document = document();
+            document
+                .as_object_mut()
+                .expect("document object")
+                .remove(field);
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("PRIVATE_LOCAL_API_CONFIGURATION_INVALID"),
+                "{field}"
+            );
+        }
+        let mut document = document();
+        document["lanSharing"] = true.into();
+        assert_eq!(
+            LocalApiConfiguration::parse(&document.to_string()).err(),
+            Some("PRIVATE_LOCAL_API_CONFIGURATION_INVALID")
+        );
+    }
+
+    #[test]
+    fn wrong_mode_transport_and_version_are_rejected() {
+        for (field, value) in [
+            ("version", serde_json::json!(2)),
+            ("mode", serde_json::json!("development")),
+            ("mode", serde_json::json!("production")),
+            ("transport", serde_json::json!("lan")),
+        ] {
+            let mut document = document();
+            document[field] = value;
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("EXPLICIT_LOCAL_API_REQUIRED"),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_shallow_and_shared_data_homes_are_rejected() {
+        for home in [
+            "relative/home",
+            "~/ERPX Local",
+            "",
+            "/",
+            "/tmp",
+            "/Users/tester/../ERPX Local",
+            "/Users/tester/erpx_dev_cluster",
+            "/Users/tester/erpx_stage_home",
+            "/Users/tester/erpx_test_home",
+        ] {
+            let mut document = document();
+            document["dataHome"] = home.into();
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("LOCAL_DATA_HOME_INVALID"),
+                "{home}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_local_database_urls_are_rejected() {
+        for url in [
+            "postgres://erpx_app:synthetic@127.0.0.1:5432/erpx_main",
+            "postgres://erpx_main_app:synthetic@127.0.0.1:5432/erpx_main",
+            "postgres://erpx_dev_h001_write_app:synthetic@127.0.0.1:5432/erpx_dev_h001_write",
+            "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_control_db",
+            "postgres://erpx_local_main_app:synthetic@db.example.com:5432/erpx_local_main",
+            "postgres://erpx_local_main_app:synthetic@localhost:5432/erpx_local_main",
+            "postgres://erpx_local_main_app:synthetic@127.0.0.1:5433/erpx_local_main",
+            "postgres://erpx_local_main_app:synthetic@127.0.0.1:3100/erpx_local_main",
+            "postgres://erpx_local_main_app@127.0.0.1:5432/erpx_local_main",
+            "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main?sslmode=require",
+            "postgres://other_role:synthetic@127.0.0.1:5432/erpx_local_main",
+            "postgres://erpx_local__app:synthetic@127.0.0.1:5432/erpx_local_",
+            "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main/extra",
+        ] {
+            let mut document = document();
+            document["database"]["url"] = url.into();
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("EXACT_LOCAL_DATABASE_REQUIRED"),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_loopback_and_reserved_listeners_are_rejected() {
+        for listen in [
+            "0.0.0.0:3320",
+            "192.168.1.5:3320",
+            "[::]:3320",
+            "localhost:3320",
+            "127.0.0.1:0",
+            "127.0.0.1:3100",
+            "127.0.0.1:3101",
+            "127.0.0.1:5432",
+            "127.0.0.1:3201",
+        ] {
+            let mut document = document();
+            document["listen"] = listen.into();
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("LOCAL_LOOPBACK_PORT_REQUIRED"),
+                "{listen}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_and_absent_configuration_paths_are_rejected() {
+        assert_eq!(
+            LocalApiConfiguration::from_file(Path::new("relative/local.json")).err(),
+            Some("PRIVATE_ABSOLUTE_LOCAL_API_CONFIGURATION_REQUIRED")
+        );
+        let absent = std::env::temp_dir().join(format!(
+            "erpx-local-absent-{}.json",
+            std::process::id()
+        ));
+        assert_eq!(
+            LocalApiConfiguration::from_file(&absent).err(),
+            Some("PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loose_configuration_permissions_are_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let path =
+            std::env::temp_dir().join(format!("erpx-local-config-{}.json", std::process::id()));
+        let _ = fs::remove_file(&path);
+        fs::write(&path, document().to_string()).expect("write local configuration");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+            .expect("loose permissions");
+        assert_eq!(
+            LocalApiConfiguration::from_file(&path).err(),
+            Some("PRIVATE_LOCAL_API_CONFIGURATION_REQUIRED")
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .expect("owner permissions");
+        assert!(LocalApiConfiguration::from_file(&path).is_ok());
+        let _ = fs::remove_file(&path);
     }
 }
 

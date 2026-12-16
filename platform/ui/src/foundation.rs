@@ -21,6 +21,36 @@ struct Row {
     title: String,
     context: String,
     done: bool,
+    href: Option<String>,
+}
+
+fn safe_link(href: &str) -> Option<&str> {
+    let href = href.trim();
+    if href.is_empty()
+        || href.starts_with("//")
+        || href.contains('\\')
+        || href
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    if href.starts_with('/') || href.starts_with('?') || href.starts_with('#') {
+        return Some(href);
+    }
+    let lower = href.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        let host = rest
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        return (!host.is_empty()).then_some(href);
+    }
+    let first = href.split(['/', '?', '#']).next().unwrap_or(href);
+    (!first.contains(':')).then_some(href)
 }
 
 fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
@@ -31,6 +61,11 @@ fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
             title: item.title.clone(),
             context: item.context.clone(),
             done: item.done,
+            href: item
+                .href
+                .as_deref()
+                .and_then(safe_link)
+                .map(str::to_owned),
         })
         .collect()
 }
@@ -347,6 +382,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let active_id = active.map(|row| row.id);
     let active_title = active.map(|row| row.title.clone()).unwrap_or_default();
     let active_context = active.map(|row| row.context.clone()).unwrap_or_default();
+    let active_href = active.and_then(|row| row.href.clone());
     let active_done = active.is_none_or(|row| row.done);
     let shown_ids: Vec<u64> = shown.iter().map(|row| row.id).collect();
     let query_text = query.read().clone();
@@ -524,6 +560,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                         if row.done { "Done" } else { "Open" }
                                     }
                                 }
+                                if let Some(url) = row.href.clone() {
+                                    a {
+                                        class: "fx-btn fx-btn-ghost",
+                                        href: "{url}",
+                                        aria_label: "Open task: {row.title}",
+                                        "Open task"
+                                    }
+                                }
                             }
                         }
                     }
@@ -548,6 +592,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             p { class: "fx-error", role: "alert", "{message}" }
                         }
                         div { class: "fx-actions",
+                            if let Some(url) = active_href.clone() {
+                                a {
+                                    class: "fx-btn fx-btn-primary",
+                                    href: "{url}",
+                                    aria_label: "Open task: {active_title}",
+                                    "Open task"
+                                }
+                            }
                             button {
                                 class: "fx-btn fx-btn-primary",
                                 disabled: active_done,
@@ -1203,6 +1255,78 @@ mod tests {
         assert_eq!(counts(&rows), (2, 0, 2));
         assert!(rows[0].done);
         assert_eq!(ids(&visible(&rows, Filter::Open, "")), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn safe_link_accepts_http_https_and_same_origin_relative_links() {
+        assert_eq!(safe_link("/feed"), Some("/feed"));
+        assert_eq!(safe_link("/x?y=1#z"), Some("/x?y=1#z"));
+        assert_eq!(
+            safe_link("https://example.test/tasks/1"),
+            Some("https://example.test/tasks/1")
+        );
+        assert_eq!(
+            safe_link("http://example.test/tasks/1"),
+            Some("http://example.test/tasks/1")
+        );
+        assert_eq!(
+            safe_link("HTTPS://EXAMPLE.TEST/TASKS/1"),
+            Some("HTTPS://EXAMPLE.TEST/TASKS/1")
+        );
+        assert_eq!(safe_link("tasks/1"), Some("tasks/1"));
+        assert_eq!(safe_link("?view=all"), Some("?view=all"));
+        assert_eq!(safe_link("#top"), Some("#top"));
+        assert_eq!(safe_link("  /feed  "), Some("/feed"));
+    }
+
+    #[test]
+    fn safe_link_rejects_unsafe_schemes_protocol_relative_and_blank_links() {
+        for href in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "data:text/html,<b>1</b>",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "//evil.example/x",
+            "/\\evil.example/x",
+            "\\evil.example\\x",
+            "https:evil.example",
+            "http:///path",
+            "http://?view=all",
+            "java\tscript:alert(1)",
+            "http://exa mple.test/x",
+            "a:b",
+        ] {
+            assert_eq!(safe_link(href), None, "{href:?}");
+        }
+    }
+
+    #[test]
+    fn snapshot_carries_the_wire_href_when_present_and_none_when_null() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = snapshot(inbox.items());
+
+        assert_eq!(rows[0].href, None);
+        assert_eq!(rows[1].href.as_deref(), Some("/x"));
+    }
+
+    #[test]
+    fn snapshot_drops_an_unsafe_href_and_a_safe_href_does_not_complete_the_row() {
+        let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Bad link","href":"javascript:alert(1)","createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9"},{"id":"n-2","category":"work","message":"Good link","href":"https://example.test/tasks/2","createdAt":1710000001,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-10"}],"nextCursor":null,"hasMore":false}}"#;
+        let inbox = http_inbox(vec![ok(page)], vec![]);
+        let rows = snapshot(inbox.items());
+
+        assert_eq!(rows[0].href, None);
+        assert!(!rows[0].done);
+        assert_eq!(rows[1].href.as_deref(), Some("https://example.test/tasks/2"));
+        assert!(!rows[1].done);
+    }
+
+    #[test]
+    fn snapshot_of_sample_rows_has_no_href() {
+        assert!(sample_rows().iter().all(|row| row.href.is_none()));
     }
 
     #[test]

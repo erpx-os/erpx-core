@@ -193,6 +193,9 @@ impl<T: Transport> HttpInbox<T> {
                 title: wire.message.clone(),
                 context: format!("{} · {}", wire.category, wire.source_type),
                 done: wire.read_at.is_some() || wire.archived_at.is_some(),
+                href: wire.href.clone(),
+                source_id: wire.source_id.clone(),
+                created_at: wire.created_at,
             })
             .collect();
         self.wire_ids = page.items.iter().map(|wire| wire.id.clone()).collect();
@@ -303,6 +306,9 @@ struct WireItem {
     source_type: String,
     read_at: Option<i64>,
     archived_at: Option<i64>,
+    href: Option<String>,
+    source_id: Option<String>,
+    created_at: Option<i64>,
 }
 
 struct WirePage {
@@ -347,6 +353,12 @@ fn parse_page(body: &str) -> Result<WirePage, HttpError> {
                 .to_owned(),
             read_at: raw.get("readAt").and_then(Json::as_i64),
             archived_at: raw.get("archivedAt").and_then(Json::as_i64),
+            href: raw.get("href").and_then(Json::as_str).map(str::to_owned),
+            source_id: raw
+                .get("sourceId")
+                .and_then(Json::as_str)
+                .map(str::to_owned),
+            created_at: raw.get("createdAt").and_then(Json::as_i64),
         });
     }
     Ok(WirePage {

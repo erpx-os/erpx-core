@@ -93,9 +93,15 @@ fn refresh_maps_wire_items_and_derives_counts() {
     assert_eq!(items[0].title, "Approve the March payroll run");
     assert_eq!(items[0].context, "work · payroll_run");
     assert!(!items[0].done);
+    assert_eq!(items[0].href, None);
+    assert_eq!(items[0].source_id.as_deref(), Some("pr-9"));
+    assert_eq!(items[0].created_at, Some(1710000000));
     assert_eq!(items[1].title, "Issue invoice INV-1");
     assert_eq!(items[1].context, "finance · invoice");
     assert!(items[1].done);
+    assert_eq!(items[1].href.as_deref(), Some("/x"));
+    assert_eq!(items[1].source_id.as_deref(), Some("inv-1"));
+    assert_eq!(items[1].created_at, Some(1710000001));
     assert_eq!(inbox.counts(), (2, 1, 1));
     assert_eq!(inbox.wire_id(1), Some("n-1"));
     assert_eq!(inbox.wire_id(2), Some("n-2"));
@@ -113,6 +119,33 @@ fn refresh_maps_wire_items_and_derives_counts() {
         calls[0].headers,
         vec![("cookie".to_owned(), "session=test".to_owned())]
     );
+}
+
+#[test]
+fn refresh_missing_optional_wire_fields_stay_none() {
+    let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Approve the March payroll run","readAt":null,"archivedAt":null,"sourceType":"payroll_run"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(page)], vec![]));
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.items()[0].href, None);
+    assert_eq!(inbox.items()[0].source_id, None);
+    assert_eq!(inbox.items()[0].created_at, None);
+    assert!(!inbox.items()[0].done);
+}
+
+#[test]
+fn refresh_retains_a_present_href_without_completing_the_item() {
+    let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Approve the March payroll run","href":"https://example.test/tasks/1","createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9"}],"nextCursor":null,"hasMore":false}}"#;
+    let mut inbox = inbox(Mock::new(vec![ok(page)], vec![]));
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.items()[0].href.as_deref(),
+        Some("https://example.test/tasks/1")
+    );
+    assert!(!inbox.items()[0].done);
 }
 
 #[test]
