@@ -152,25 +152,42 @@ impl<T: Transport> HttpLearnPort<T> {
         )
     }
 
-    fn get(&self, suffix: &str) -> Result<TransportResponse, LearnError> {
+    fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
-            return Err(LearnError::Invalid("holding slug is required".into()));
+            return Err(FetchError::Invalid("holding slug is required".into()));
         }
         let reply = self
             .transport
             .get(&self.url(suffix), &self.send_headers())
-            .map_err(LearnError::Unavailable)?;
+            .map_err(FetchError::Transport)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
-        Err(map_status(reply.status, &reply.body))
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
     }
 
-    fn get_opt(&self, suffix: &str) -> Result<Option<TransportResponse>, LearnError> {
-        match self.get(suffix) {
+    fn get(&self, suffix: &str) -> Result<TransportResponse, LearnError> {
+        self.send(suffix).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, LearnError> {
+        match self.send(suffix) {
             Ok(reply) => Ok(Some(reply)),
-            Err(LearnError::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
         }
     }
 
@@ -185,13 +202,30 @@ impl<T: Transport> HttpLearnPort<T> {
     }
 }
 
-fn map_status(status: u16, body: &str) -> LearnError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 | 403 => LearnError::Unauthorized,
-        404 => LearnError::NotFound,
-        400 | 422 => LearnError::Invalid(message),
-        _ => LearnError::Unavailable(message),
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> LearnError {
+        match self {
+            FetchError::Transport(message) => LearnError::Unavailable(message),
+            FetchError::Invalid(message) => LearnError::Invalid(message),
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => LearnError::Unauthorized,
+                404 => LearnError::NotFound,
+                400 | 422 => LearnError::Invalid(message),
+                _ => LearnError::Unavailable(message),
+            },
+        }
     }
 }
 
@@ -201,6 +235,11 @@ fn error_message(body: &str) -> Option<String> {
         .get("message")?
         .as_str()
         .map(str::to_owned)
+}
+
+fn error_code(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("error")?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn escape(value: &str) -> String {
@@ -216,61 +255,57 @@ fn escape(value: &str) -> String {
     out
 }
 
-fn text_of(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_str))
-        .map(str::to_owned)
-        .unwrap_or_default()
+fn req_text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn int_of(row: &Value, keys: &[&str]) -> i64 {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
-        .unwrap_or(0)
+fn req_nullable_text(row: &Value, key: &str) -> Option<String> {
+    match row.get(key) {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Null) => Some(String::new()),
+        _ => None,
+    }
 }
 
-fn opt_of(row: &Value, keys: &[&str]) -> Option<i64> {
-    keys.iter()
-        .find_map(|key| row.get(*key).and_then(Value::as_i64))
+fn req_nullable_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(value) => value.as_i64().map(Some),
+        None => None,
+    }
 }
 
 fn course_of(row: &Value) -> Option<Course> {
-    let id = text_of(row, &["id", "course_id"]);
-    if id.is_empty() {
+    let id = req_text(row, "id")?;
+    let title = req_text(row, "title")?;
+    if id.is_empty() || title.is_empty() {
         return None;
     }
     Some(Course {
         id,
-        title: text_of(row, &["title"]),
-        description: text_of(row, &["description"]),
-        provider: text_of(row, &["provider"]),
-        duration_min: int_of(row, &["duration_minutes", "durationMinutes"]),
-        required_for: text_of(row, &["required_for", "requiredFor"]),
-        state: text_of(row, &["status", "state"]),
+        title,
+        description: req_text(row, "description")?,
+        provider: req_text(row, "provider")?,
+        duration_min: row.get("duration_minutes").and_then(Value::as_i64)?,
+        required_for: req_nullable_text(row, "required_for")?,
+        state: req_text(row, "status")?,
     })
 }
 
 fn assignment_of(row: &Value) -> Option<Assignment> {
-    let id = text_of(row, &["id", "assignment_id"]);
-    if id.is_empty() {
+    let id = req_text(row, "id")?;
+    let course_title = req_text(row, "course_title")?;
+    if id.is_empty() || course_title.is_empty() {
         return None;
     }
-    let learner_name = {
-        let found = text_of(row, &["learner_name", "learnerName"]);
-        if found.is_empty() {
-            text_of(row, &["learner_id", "learnerId"])
-        } else {
-            found
-        }
-    };
     Some(Assignment {
         id,
-        course_id: text_of(row, &["course_id", "courseId"]),
-        course_title: text_of(row, &["course_title", "courseTitle"]),
-        learner_name,
-        due_date: text_of(row, &["due_date", "dueDate"]),
-        state: text_of(row, &["status", "state"]),
-        score_bps: opt_of(row, &["score_bps", "scoreBps"]),
+        course_id: req_text(row, "course_id")?,
+        course_title,
+        learner_name: req_nullable_text(row, "learner_name")?,
+        due_date: req_text(row, "due_date")?,
+        state: req_text(row, "status")?,
+        score_bps: req_nullable_int(row, "score_bps")?,
     })
 }
 
@@ -282,20 +317,28 @@ fn data_of(body: &str) -> Result<Value, LearnError> {
         .ok_or_else(|| LearnError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
+fn course_rows(data: &Value) -> Result<Vec<Course>, LearnError> {
+    let rows = data.get("courses").and_then(Value::as_array).ok_or_else(|| {
+        LearnError::Unavailable("missing courses in Learning response".into())
+    })?;
+    rows.iter()
+        .map(|row| {
+            course_of(row).ok_or_else(|| LearnError::Unavailable("malformed course row".into()))
+        })
+        .collect::<Result<Vec<Course>, LearnError>>()
 }
 
-fn rows_of<'a>(data: &'a Value, keys: &[&str]) -> Vec<&'a Value> {
-    if let Some(rows) = data.as_array() {
-        return rows.iter().collect();
-    }
-    for key in keys {
-        if let Some(rows) = data.get(*key).and_then(Value::as_array) {
-            return rows.iter().collect();
-        }
-    }
-    Vec::new()
+fn assignment_rows(data: &Value) -> Result<Vec<Assignment>, LearnError> {
+    let rows = data
+        .get("assignments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| LearnError::Unavailable("missing assignments in Learning response".into()))?;
+    rows.iter()
+        .map(|row| {
+            assignment_of(row)
+                .ok_or_else(|| LearnError::Unavailable("malformed assignment row".into()))
+        })
+        .collect::<Result<Vec<Assignment>, LearnError>>()
 }
 
 impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
@@ -303,26 +346,19 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         Box::pin(async move {
             let reply = self.get("/workspace")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, &["courses", "items"])
-                .iter()
-                .filter_map(|row| course_of(row))
-                .collect();
-            Ok(CoursePage { items })
+            Ok(CoursePage {
+                items: course_rows(&data)?,
+            })
         })
     }
 
     fn get_course<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Course>> {
         Box::pin(async move {
             self.check_record(id, "course id is required")?;
-            let Some(reply) = self.get_opt("/workspace")? else {
-                return Ok(None);
-            };
+            let reply = self.get("/workspace")?;
             let data = data_of(&reply.body)?;
-            let found = rows_of(&data, &["courses", "items"])
-                .iter()
-                .find(|row| text_of(row, &["id", "course_id"]) == id)
-                .and_then(|row| course_of(row));
-            Ok(found)
+            let items = course_rows(&data)?;
+            Ok(items.into_iter().find(|course| course.id == id))
         })
     }
 
@@ -330,11 +366,9 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         Box::pin(async move {
             let reply = self.get("/workspace")?;
             let data = data_of(&reply.body)?;
-            let items = rows_of(&data, &["assignments", "items"])
-                .iter()
-                .filter_map(|row| assignment_of(row))
-                .collect();
-            Ok(AssignmentPage { items })
+            Ok(AssignmentPage {
+                items: assignment_rows(&data)?,
+            })
         })
     }
 
@@ -342,11 +376,20 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         Box::pin(async move {
             self.check_record(id, "assignment id is required")?;
             let suffix = format!("/assignments/{}", escape(id));
-            let Some(reply) = self.get_opt(&suffix)? else {
+            let Some(reply) = self.get_opt(&suffix, &["LEARNING_ASSIGNMENT_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(assignment_of(nested(&data, "assignment")))
+            let raw = data
+                .get("assignment")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| LearnError::Unavailable("missing assignment".into()))?;
+            let assignment = assignment_of(raw)
+                .ok_or_else(|| LearnError::Unavailable("malformed assignment row".into()))?;
+            if assignment.id != id {
+                return Err(LearnError::Unavailable("assignment id mismatch".into()));
+            }
+            Ok(Some(assignment))
         })
     }
 }

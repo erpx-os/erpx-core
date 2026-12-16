@@ -432,7 +432,7 @@ fn http_unauthorized_maps_to_error() {
 fn http_not_found_detail_is_none() {
     let port = http(Rec::new(
         404,
-        r#"{"error":{"code":"NOT_FOUND","message":"Assignment not found"}}"#,
+        r#"{"error":{"code":"LEARNING_ASSIGNMENT_NOT_FOUND","message":"Learning assignment not found in this scope."}}"#,
     ));
     assert_eq!(run(port.get_assignment("a9")).expect("read"), None);
     let port = http(Rec::new(
@@ -482,5 +482,151 @@ fn http_validation_errors_stay_local() {
     assert_eq!(
         err,
         LearnError::Invalid("assignment id is required".to_owned())
+    );
+}
+
+#[test]
+fn http_list_courses_missing_key_is_unavailable_not_empty() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"assignments":[],"people":[]},"context":{}}"#,
+    ));
+    let err = run(port.list_courses()).expect_err("missing courses must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing courses in Learning response".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"courses":[],"people":[]},"context":{}}"#,
+    ));
+    let err = run(port.list_assignments()).expect_err("missing assignments must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing assignments in Learning response".to_owned())
+    );
+}
+
+#[test]
+fn http_list_courses_malformed_row_is_unavailable_not_partial() {
+    let alias_body = r#"{"data":{"courses":[{"id":"c1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","durationMinutes":45,"required_for":"All staff","status":"published"}],"assignments":[]},"context":{}}"#;
+    let port = http(Rec::new(200, alias_body));
+    let err = run(port.list_courses()).expect_err("camelCase alias row must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed course row".to_owned())
+    );
+    let mixed_body = r#"{"data":{"courses":[{"id":"c1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","duration_minutes":45,"required_for":"All staff","status":"published"},{"id":"c2","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft"}],"assignments":[]},"context":{}}"#;
+    let port = http(Rec::new(200, mixed_body));
+    let err = run(port.list_courses()).expect_err("titleless row must fail the whole list");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed course row".to_owned())
+    );
+}
+
+#[test]
+fn http_get_course_workspace_404_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_course("c1")).expect_err("workspace 404 must fail");
+    assert_eq!(err, LearnError::NotFound);
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"assignments":[],"people":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_course("c1")).expect_err("malformed workspace must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing courses in Learning response".to_owned())
+    );
+}
+
+#[test]
+fn http_assignment_null_learner_name_is_empty_not_id() {
+    let body = r#"{"data":{"courses":[],"assignments":[{"id":"a1","course_id":"c1","course_title":"Safety basics","learner_id":"p1","learner_name":null,"due_date":"2026-01-15","status":"assigned","score_bps":null}]},"context":{}}"#;
+    let port = http(Rec::new(200, body));
+    let page = run(port.list_assignments()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].learner_name, "");
+    assert_eq!(page.items[0].score_bps, None);
+}
+
+#[test]
+fn http_assignment_missing_or_aliased_fields_are_unavailable() {
+    let missing_name = r#"{"data":{"courses":[],"assignments":[{"id":"a1","course_id":"c1","course_title":"Safety basics","learner_id":"p1","due_date":"2026-01-15","status":"assigned","score_bps":9000}]},"context":{}}"#;
+    let port = http(Rec::new(200, missing_name));
+    let err = run(port.list_assignments()).expect_err("missing learner_name must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed assignment row".to_owned())
+    );
+    let aliased = r#"{"data":{"courses":[],"assignments":[{"id":"a1","courseId":"c1","courseTitle":"Safety basics","learnerName":"Niran","dueDate":"2026-01-15","state":"assigned","scoreBps":9000}]},"context":{}}"#;
+    let port = http(Rec::new(200, aliased));
+    let err = run(port.list_assignments()).expect_err("camelCase aliases must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed assignment row".to_owned())
+    );
+}
+
+#[test]
+fn http_get_assignment_generic_404_is_error_not_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_assignment("a1")).expect_err("generic 404 must fail");
+    assert_eq!(err, LearnError::NotFound);
+}
+
+#[test]
+fn http_get_assignment_missing_assignment_is_unavailable_not_none() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"courses":[],"assignments":[],"people":[]},"context":{}}"#,
+    ));
+    let err = run(port.get_assignment("a1")).expect_err("missing assignment must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing assignment".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"assignment":null},"context":{}}"#,
+    ));
+    let err = run(port.get_assignment("a1")).expect_err("null assignment must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("missing assignment".to_owned())
+    );
+}
+
+#[test]
+fn http_get_assignment_id_mismatch_is_unavailable() {
+    let body = r#"{"data":{"assignment":{"id":"a2","course_id":"c1","course_title":"Safety basics","learner_name":"Niran","due_date":"2026-01-15","status":"completed","score_bps":9050}},"context":{}}"#;
+    let port = http(Rec::new(200, body));
+    let err = run(port.get_assignment("a1")).expect_err("mismatched id must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("assignment id mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_denied_list_is_unauthorized_not_empty() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This Learning work requires its purchased capability or retained history."}}"#,
+    ));
+    let err = run(port.list_courses()).expect_err("denied list must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_assignment("a1")).expect_err("transport failure must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("connection refused".to_owned())
     );
 }

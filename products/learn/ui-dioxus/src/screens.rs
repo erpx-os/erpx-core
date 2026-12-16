@@ -74,11 +74,7 @@ pub fn retryable(error: &LearnError) -> bool {
 pub fn course_row(course: &Course) -> Row {
     Row {
         id: course.id.clone(),
-        title: if course.title.is_empty() {
-            course.id.clone()
-        } else {
-            course.title.clone()
-        },
+        title: course.title.clone(),
         sub: join_bits(&[&course.provider, &course.state]),
         amount: dur_text(course.duration_min),
     }
@@ -87,11 +83,7 @@ pub fn course_row(course: &Course) -> Row {
 pub fn assignment_row(assignment: &Assignment) -> Row {
     Row {
         id: assignment.id.clone(),
-        title: if assignment.course_title.is_empty() {
-            assignment.id.clone()
-        } else {
-            assignment.course_title.clone()
-        },
+        title: assignment.course_title.clone(),
         sub: join_bits(&[&assignment.learner_name, &assignment.state]),
         amount: score_text(assignment.score_bps),
     }
@@ -359,13 +351,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_course(&want).await
-            }
-        }
+        async move { p.get_course(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -484,13 +470,7 @@ pub fn AssignmentRecord(
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_assignment(&want).await
-            }
-        }
+        async move { p.get_assignment(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
