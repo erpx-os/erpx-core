@@ -1,89 +1,89 @@
-# P02-APP · ผลิตภัณฑ์ติดตั้งได้และความเข้ากันได้ของ API
+# P02-APP · Installable Products and API Compatibility
 
-สถานะ: แบบร่างออกแบบสำหรับ Foundation ยังไม่มี runtime การติดตั้งจากเอกสารนี้
-ข้อมูลตัวอย่างทั้งหมดเป็นเรื่องแต่ง ใช้ทดสอบการอ่านสัญญาเท่านั้น ไม่ใช่ผลทดสอบจริง
+Status: design draft for Foundation; no runtime installation from this document yet.
+All sample data is fictional, for testing contract reading only; not actual test results.
 
-## เจ้าของและขอบเขต
+## Owner and Scope
 
-- เจ้าของสัญญานี้: App Catalog และ `platform/contracts/` ดูแลรูปแบบ manifest และกติกาติดตั้ง
-- เจ้าของผลิตภัณฑ์: โมดูลและ `products/<id>/ui/` ระบุรหัสผลิตภัณฑ์ สิทธิ์ และเส้นทางเปิดของตน
-- `platform/contracts/` เก็บชนิดร่วมของบริบท หน้าต่าง รหัสคำสั่ง เวอร์ชัน API และ manifest
-- สัญญานี้ไม่กำหนด SQL, Axum, Dioxus, ตารางข้อมูล หรือรายละเอียดการจัดเก็บภายใน
+- This contract's owner: App Catalog and `platform/contracts/` own the manifest format and installation rules.
+- Product owner: modules and `products/<id>/ui/` declare their own product ID, permissions, and opening routes.
+- `platform/contracts/` holds shared types for context, window, command ID, API version, and manifest.
+- This contract does not define SQL, Axum, Dioxus, data tables, or internal storage details.
 
-## Manifest ที่ต้องระบุทุกผลิตภัณฑ์
+## Manifest Required for Every Product
 
-| ฟิลด์ | ความหมายที่ต้องตรวจ |
+| Field | Meaning to verify |
 | --- | --- |
-| รหัสผลิตภัณฑ์ | ค่าคงที่ ห้ามเปลี่ยนหลังเผยแพร่ ใช้เปิดและอ้างอิงข้ามรุ่น |
-| เจ้าของและผู้เผยแพร่ | โมดูลเจ้าของ ผู้ลงนาม และช่องทางติดต่อเมื่อตรวจพบปัญหา |
-| รุ่นเผยแพร่และ digest | ตัวเลขรุ่นของผลิตภัณฑ์กับค่าตรวจความสมบูรณ์ของแพ็กเกจ |
-| พื้นผิวการเปิด | เปิดเดี่ยว ใน Shell และแยกหน้าต่าง รองรับพื้นผิวใดบ้างให้ระบุชัด |
-| API ที่ให้บริการและต้องการ | major ของสัญญาที่ผลิตภัณฑ์ให้บริการ และ major ขั้นต่ำที่ต้องใช้จากเจ้าของอื่น |
-| สิทธิ์และเส้นทาง | permission ที่ต้องมี เส้นทางหลัก และ deep link ที่เปิดกลับมาที่เดิมได้ |
-| โมดูลพึ่งพา | โมดูลที่ต้องติดตั้งก่อน และรุ่นต่ำสุดของแต่ละโมดูล |
-| การย้ายข้อมูล | migration ที่ต้องรัน ย้อนกลับได้หรือไม่ และข้อมูลเก่าที่ต้องคงไว้ |
+| Product ID | Immutable constant; must not change after publication. Used to open and reference across versions. |
+| Owner and publisher | Owning module, signer, and contact channel when problems are found. |
+| Release version and digest | Product version number and package integrity value. |
+| Opening surfaces | State explicitly which surfaces are supported: standalone, in Shell, and in a separate window. |
+| APIs provided and required | The contract major version the product provides, and the minimum major version it requires from other owners. |
+| Permissions and routes | Required permissions, primary routes, and deep links that reopen at the same place. |
+| Dependent modules | Modules that must be installed first, and the minimum version of each. |
+| Data migration | Migrations to run, whether they are reversible, and legacy data that must be preserved. |
 
-## กติกาความเข้ากันได้ N และ N−1
+## Compatibility Rules for N and N−1
 
-สมมติรุ่นปัจจุบันของ API คือ N เท่ากับ 3 ผลิตภัณฑ์ต้องระบุช่วงที่รองรับใน manifest เสมอ
+Assume the current API version is N, equal to 3. Products must always state the supported range in the manifest.
 
-- ตัวอย่างอนุญาต: ผู้ให้บริการคง API major 3 ให้ผู้บริโภค major 2 ใช้ความหมายเดิมของ major 2 ได้
-- ตัวอย่างอนุญาต: ผู้บริโภค major 3 เรียกผู้ให้บริการ major 3 ด้วยคำสั่งและผลลัพธ์ตามสัญญาปัจจุบัน
-- ตัวอย่างปฏิเสธ: ผู้บริโภค major 3 ต้องการฟิลด์ใหม่ที่ผู้ให้บริการ major 2 ไม่มี ต้องปฏิเสธก่อนเปิดใช้งาน
-- ตัวอย่างปฏิเสธ: ผู้บริโภค major 1 เท่ากับ N−2 ไม่อยู่ในช่วงรองรับ ต้องปฏิเสธแม้แพ็กเกจลงนามถูกต้อง
-- ตัวอย่างปฏิเสธ: ผู้ให้บริการ major 4 เท่ากับ N+1 ยังไม่รองรับ ต้องปฏิเสธและคงรุ่นเดิมที่ทำงานอยู่
+- Allowed example: the provider keeps API major 3 while letting a major 2 consumer use the original major 2 semantics.
+- Allowed example: a major 3 consumer calls a major 3 provider with commands and results per the current contract.
+- Denied example: a major 3 consumer requires a new field that a major 2 provider lacks; reject before enabling.
+- Denied example: a major 1 consumer, equal to N−2, is outside the supported range; reject even if the package is correctly signed.
+- Denied example: a major 4 provider, equal to N+1, is not yet supported; reject and keep the working existing version.
 
-เมื่อสัญญาเปลี่ยน ต้องทดสอบผู้เรียกทั้ง N และ N−1 และระบุตัวแปลงให้ชัด ห้ามคัดลอก DTO เป็นสองชุด
+When a contract changes, test callers of both N and N−1 and state the adapter explicitly. Never duplicate DTOs into two sets.
 
-## กรณีที่อนุญาต
+## Allowed Cases
 
-1. สร้าง Core ก่อนผลิตภัณฑ์ทดสอบมีอยู่ แล้วติดตั้งและเปิดใช้ผลิตภัณฑ์เพิ่มโดยไม่ rebuild Core
-2. แพ็กเกจลงนามถูกต้อง รหัสไม่ซ้ำ โมดูลพึ่งพาครบ และช่วง API อยู่ภายใน N และ N−1
-3. ผู้ติดตั้งมีสิทธิ์ติดตั้ง ผู้ใช้ปลายทางมีสิทธิ์ใช้ และบริษัทตรงกับบริบทที่เปิดผลิตภัณฑ์
-4. เปิดจาก deep link เดิมได้ผลเป็นหน้าและสถานะเดียวกันทั้งเปิดเดี่ยว ใน Shell และแยกหน้าต่าง
-5. อัปเกรดสำเร็จหลังตรวจสิทธิ์ ตรวจ digest และรัน migration ครบ จึงสลับรุ่นที่ใช้งานให้รุ่นใหม่
+1. Build Core before the test product exists, then install and open an added product without rebuilding Core.
+2. Package correctly signed, ID unique, dependent modules complete, and API range within N and N−1.
+3. Installer holds install permission, end user holds use permission, and company matches the context that opened the product.
+4. Opening from the same deep link yields the same page and state standalone, in Shell, and in a separate window.
+5. Upgrade succeeds only after permission checks, digest checks, and complete migration runs; then switch the active version to the new one.
 
-## กรณีที่ต้องปฏิเสธ
+## Cases That Must Be Rejected
 
-1. รหัสผลิตภัณฑ์ซ้ำกับผลิตภัณฑ์เดิมแต่ digest หรือเจ้าของไม่ตรงกับที่ลงทะเบียนไว้
-2. ลายเซ็นไม่รู้จัก หมดอายุ เพิกถอน หรือแพ็กเกจตัวอย่างไม่มีลายเซ็นสำหรับงาน production
-3. API major เป็น N−2 หรือ N+1 หรือขาดฟิลด์บังคับที่ผู้บริโภครุ่นปัจจุบันต้องการ
-4. โมดูลพึ่งพาขาด รุ่นต่ำกว่าที่ manifest ต้องการ หรือ migration ล้มเหลวก่อนสลับรุ่น
-5. ผู้ใช้ไม่มีสิทธิ์ใช้ผลิตภัณฑ์ หรือสิทธิ์มีเฉพาะบางบริษัทแต่เปิดผ่านบริบทบริษัทอื่น
-6. ติดตั้งถูกขัดจังหวะกลางคันและตรวจยืนยันผลไม่ได้ ต้องคงรุ่นเดิมและห้ามแสดงเมนูของรุ่นใหม่
+1. Product ID duplicates an existing product but digest or owner does not match the registered record.
+2. Signature unknown, expired, revoked, or sample package has no signature for production work.
+3. API major is N−2 or N+1, or a mandatory field required by the current consumer version is missing.
+4. A dependent module is missing, below the version the manifest requires, or migration fails before the version switch.
+5. The user lacks permission to use the product, or permission covers only some companies but opening occurs via another company's context.
+6. Installation is interrupted midway and the outcome cannot be verified; keep the existing version and do not show the new version's menus.
 
-ทุกกรณีปฏิเสธต้องไม่เปิดหน้าหรือเมนูของรุ่นที่ถูกปฏิเสธ และต้องแจ้งเหตุที่ตรวจได้โดยไม่เปิดเผยความลับ
+Every rejected case must not open the rejected version's pages or menus, and must report a verifiable reason without disclosing secrets.
 
-## การติดตั้ง เปิดใช้งาน และถอนติดตั้ง
+## Installation, Enabling, and Uninstalling
 
-การติดตั้ง การเปิดใช้งาน การมองเห็นในเมนู และสิทธิ์ของผู้ใช้เป็นสี่สถานะแยกกัน ห้ามรวมเป็นขั้นเดียว
+Installation, enabling, menu visibility, and user permission are four separate states; never merge them into one step.
 
-- ติดตั้งสำเร็จแปลว่าแพ็กเกจอยู่บนเครื่องแล้ว ยังไม่แปลว่าผู้ใช้เปิดหรือใช้งานได้
-- เปิดใช้งานต้องผ่านการตรวจลายเซ็น digest โมดูลพึ่งพา API และ migration ก่อนสลับรุ่น
-- ปิดใช้งานต้อง chặnทั้งเมนูและ deep link ทันที แม้ผู้ใช้บันทึกเส้นทางเดิมไว้
-- ถอนติดตั้งต้องถามแยกต่างหากว่าจะเก็บข้อมูลหรือลบข้อมูล ห้ามลบข้อมูลโดยปริยายจากการถอนแพ็กเกจ
-- อัปเกรดล้มเหลวให้คงรุ่นเดิมที่เปิดใช้งานอยู่และข้อมูลเดิมไว้ พร้อมทางทำต่อหรือย้อนกลับที่ระบุไว้
+- Successful installation means the package is on the machine; it does not yet mean users can open or use it.
+- Enabling must pass signature, digest, dependent-module, API, and migration checks before switching versions.
+- Disabling must block both menus and deep links immediately, even if users bookmarked the old route.
+- Uninstalling must ask separately whether to keep or delete data; never delete data implicitly as part of package removal.
+- Failed upgrade: keep the currently enabled existing version and its data, with a stated path to continue or roll back.
 
-## เปิดเดี่ยว ใน Shell และหน้าต่างแยก
+## Standalone, in Shell, and in Separate Windows
 
-- เปิดเดี่ยว ใน Shell และแยกหน้าต่างต้องใช้หน้าชุดเดียวกันจาก `products/<id>/ui/` และจุดเปิด `apps/<id>/`
-- Shell เป็นเพียงพื้นผิวเปิด ไม่เปลี่ยนคำสั่ง สิทธิ์ หรือกฎธุรกิจของผลิตภัณฑ์
-- หน้าต่างแยกถือบริบท ฉบับร่าง และสถานะภายในหน้าต่างของตนเอง การปิดหน้าต่างหนึ่งไม่ลบอีกหน้าต่าง
-- ทุกพื้นผิวเรียกเจ้าของผ่านสัญญาและ client ห้ามลิงก์ server หรือฐานข้อมูลเข้า WASM โดยตรง
-- หากพื้นผิวใดไม่มีความสามารถเฉพาะเครื่อง ให้บันทึกข้อจำกัดหรือวิธีจบงานที่เทียบเท่าก่อนเปิดรุ่น
+- Standalone, in Shell, and separate-window opening must use the same page set from `products/<id>/ui/` and opening point `apps/<id>/`.
+- Shell is only an opening surface; it does not change the product's commands, permissions, or business rules.
+- A separate window holds its own context, draft, and internal window state; closing one window does not delete another.
+- Every surface calls owners through contracts and clients; never link server or database directly into WASM.
+- If a surface lacks a machine-specific capability, record the limitation or an equivalent way to finish the task before releasing that version.
 
-## หลักฐานที่คาดหวังในขั้นถัดไป
+## Expected Evidence at the Next Stage
 
-- P03-CAT: ติดตั้งผลิตภัณฑ์ที่ไม่รู้จักบน Core ที่สร้างไว้ก่อน ตรวจ hash ของโฮสต์ก่อนและหลังไม่เปลี่ยน
-- เปิดครบสามพื้นผิว เขียนผ่าน API ที่ได้รับอนุญาต และเปิดซ้ำจาก deep link ได้งานเดิม
-- P08-UPGRADE: ทดสอบ N และ N−1 อัปเกรดถูกขัดจังหวะ การคงรุ่นเดิม และย้อนกลับบนเว็บและ macOS
-- ตรวจกรณีปฏิเสธทั้งหกข้อข้างต้น และตรวจว่าแพ็กเกจไม่มีลายเซ็นผ่านการตรวจ trust ระดับ production ไม่ได้
-- บันทึกคำสั่งจริง SHA รุ่นเครื่องมือ และผลลัพธ์แยกตามพื้นผิว ห้ามใช้ผล build เก่าแทนหลักฐานรุ่นใหม่
+- P03-CAT: install an unknown product onto a previously built Core; verify the host hash is unchanged before and after.
+- Open all three surfaces, write through an authorised API, and reopen from the deep link to reach the same work.
+- P08-UPGRADE: test N and N−1, interrupted upgrade, retention of the existing version, and rollback on web and macOS.
+- Verify all six rejection cases above, and verify that an unsigned sample package cannot pass production-level trust checks.
+- Record actual commands, SHA, tool versions, and results per surface; never substitute stale build results for evidence of the new version.
 
-## ข้อจำกัด
+## Limitations
 
-- เอกสารนี้ออกแบบเท่านั้น ห้ามอ้างว่ารองรับ runtime แล้วจนกว่าจะมีหลักฐานจาก P03 และ P08
-- รองรับเพียง N และ N−1 การขยายไป N−2 ต้องมีเหตุผล ต้นทุนดูแล และหลักฐานการทดสอบแยกต่างหาก
-- ตัวเลขขนาดแพ็กเกจ เวลา build และอัตราเร็ว ยังไม่กำหนดจนกว่าจะวัดจริงตามเกณฑ์ใน architecture
-- เอกสารนี้ไม่ตัดสินนโยบายเก็บข้อมูลหลังถอนติดตั้ง การย้ายข้อมูลข้ามบริษัท หรือสิทธิ์ Enterprise
-- ส่วนขยาย Enterprise อยู่ใน repo ส่วนตัวและไม่ดึงเข้า public CI โดยปริยายจากการติดตั้งผลิตภัณฑ์นี้
+- This document is design only; do not claim runtime support until evidence from P03 and P08 exists.
+- Support covers only N and N−1. Extending to N−2 requires separate justification, maintenance cost, and test evidence.
+- Package size figures, build times, and speed rates remain undetermined until measured against the criteria in the architecture.
+- This document does not decide data-retention policy after uninstall, cross-company data migration, or Enterprise permissions.
+- Enterprise extensions live in a private repo and, by installing this product, are not implicitly pulled into public CI.

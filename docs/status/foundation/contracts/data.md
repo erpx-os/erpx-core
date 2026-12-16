@@ -1,68 +1,68 @@
-# P02-DATA · การแชร์ข้อมูล การเก็บราย Field การเพิกถอน และการแยกถาวร
+# P02-DATA · Data sharing, per-field retention, revocation, and permanent detachment
 
-**สถานะ** แบบร่างเชิงออกแบบ (design only) ยังไม่ใช่ข้อกำหนด runtime, schema, API หรือหลักฐานการใช้งานจริง
-**เจ้าของ** เจ้าของข้อมูลต้นทาง (originating data owner) ร่วมกับผู้ปฏิบัติการสาขา (branch operator) ผู้อนุมัติฝ่ายสำนักงานใหญ่ต้องเป็นผู้มีอำนาจตามข้อตกลง
-**อ้างอิง** `docs/status/foundation/architecture.md`, `docs/status/foundation/queue.json` งาน `P02-DATA` ตัวอย่างทั้งหมดเป็นข้อมูลสมมติ
+**Status** Design draft only; not yet a runtime, schema, or API specification, nor evidence of actual use
+**Owner** Originating data owner jointly with branch operator; the head-office approver must be the person authorized under the agreement
+**References** `docs/status/foundation/architecture.md`, `docs/status/foundation/queue.json` Task `P02-DATA`. All examples use fictitious data.
 
-## 1. ขอบเขตและนิยาม
+## 1. Scope and definitions
 
-สัญญานี้กำหนดต่อหนึ่งแอปพลิเคชัน หนึ่งประเภทบันทึก และหนึ่ง Field ID ที่เสถียร ว่าจะแชร์ไปสำนักงานใหญ่ได้หรือไม่ เก็บฉบับกลางไว้นานเท่าใด เพิกถอนฉบับกลางเมื่อใด และสาขาที่แยกตัวนำอะไรไปใช้ต่อได้บ้าง
-กุญแจร่วม (shared keys) อย่างเดียวไม่สร้างความเป็นเจ้าของร่วม ต้องระบุผู้รับผิดชอบในข้อตกลงที่ลงนามพร้อมขอบเขตผู้มีส่วนร่วมและวันที่มีผล
-ศัพท์เฉพาะในสัญญานี้ ได้แก่ การแชร์ (sharing), การเก็บรักษา (retention), การเพิกถอน (revocation / withdrawal of the central copy), การแยกถาวร (permanent detach) และการนำไปใช้ต่อ (portability)
+This contract defines, for one application, one record type, and one stable Field ID, whether it may be shared with head office, how long the central copy is retained, when the central copy is revoked, and what a detached branch may take with it for continued use.
+Shared keys alone do not create joint ownership; the responsible party must be named in the signed agreement, together with contributor scope and effective date.
+Terms specific to this contract: sharing, retention, revocation / withdrawal of the central copy, permanent detach, and portability.
 
-## 2. ทะเบียนราย Field ที่ต้องตัดสินใจก่อนแชร์
+## 2. Per-field register to decide before sharing
 
-ทุก Field ที่จะส่งไปสำนักงานใหญ่ต้องมีรายการต่อไปนี้ในทะเบียนข้อตกลง ขาดรายการใดให้ถือว่ายังไม่มีการตัดสินใจและหยุดตามข้อ 4
+Every field sent to head office must have the following entries in the agreement register. Missing any entry means undecided; stop per Section 4.
 
-| รายการ | สิ่งที่ต้องระบุ |
+| Item | Required specification |
 | --- | --- |
-| แอปและประเภทบันทึก | เช่น `customer` ในแอป CRM |
-| Field ID เสถียร | เช่น `customer.phone`, `customer.date_of_birth` ห้ามเปลี่ยนความหมายโดยไม่แก้ทะเบียน |
-| การแชร์ | แชร์ได้ แชร์แบบปกปิดค่า หรือห้ามแชร์ พร้อมวัตถุประสงค์ |
-| การเก็บฉบับกลาง | เก็บต่อ ใช้กฎลบหรือทำให้นิรนามเดิม หรือมีระยะเวลาเฉพาะราย Field |
-| เมื่อแยกสาขา | คงไว้ที่กลาง เพิกถอนฉบับกลาง หรือนำออกไปใช้ต่อที่สาขา |
-| ผู้อนุมัติและวันที่มีผล | บุคคลหรือบทบาทที่อนุมัติ วันเริ่ม และเงื่อนไขการเปลี่ยนแปลง |
+| Application and record type | e.g. `customer` in the CRM application |
+| Stable Field ID | e.g. `customer.phone`, `customer.date_of_birth`; do not change meaning without amending the register |
+| Sharing | Shareable, shareable masked, or not shareable, with purpose |
+| Central-copy retention | Retain, apply existing deletion/anonymization rule, or per-field period |
+| On branch detachment | Keep at centre, revoke central copy, or take to branch for continued use |
+| Approver and effective date | Approving person or role, start date, and change conditions |
 
-## 3. กรณีที่อนุญาต
+## 3. Allowed cases
 
-- สาขาที่ลงนามแล้วส่ง `customer.phone` ไปสำนักงานใหญ่เพื่อติดต่อตามวัตถุประสงค์ในข้อตกลง เจ้าของข้อมูลต้นทางยังเป็นผู้ตัดสินการแก้ไขและเพิกถอน
-- เมื่อครบเงื่อนไขการเก็บ ฉบับกลางถูกทำให้นิรนามหรือลบตามกฎเดิมของ Field นั้น โดยไม่ต้องสร้างกฎใหม่เฉพาะกรณี
-- เมื่อแยกสาขา ใช้การเพิกถอนแบบปกติเป็นค่าเริ่มต้น และใช้ข้อยกเว้นราย Field ได้ เช่น ลบสำเนา `customer.phone` ที่ฉบับกลาง ขณะที่กฎเดิมของ `customer.date_of_birth` ยังทำให้นิรนามต่อไปโดยไม่แก้กฎนั้น
-- สาขาที่แยกตัวนำข้อมูลที่ทะเบียนอนุญาตให้นำไปใช้ต่อออกไปด้วยรายการแนบท้ายที่อนุมัติล่วงหน้า พร้อมผู้ใช้ทดแทนที่เข้าสู่ระบบได้ก่อนตัดผ่าน (cutover)
-- งานที่ยังค้างถูกปิด กระทบยอด หรืออนุมัติให้ยกไปเป็นรายรายการก่อนตัดผ่านตามข้อ 6
+- A signed branch sends `customer.phone` to head office for contact under the agreed purpose; the originating data owner still decides amendment and revocation.
+- When retention conditions expire, the central copy is anonymized or deleted under that field's existing rule, without creating a case-specific rule.
+- On detachment, use standard revocation by default, with per-field exceptions allowed — e.g. delete the central `customer.phone` copy while the existing `customer.date_of_birth` rule continues anonymizing without amendment.
+- A detached branch takes only register-permitted portable data, per a pre-approved appendix, with replacement users able to sign in before cutover.
+- Open work is closed, reconciled, or approved for carry-over item by item before cutover per Section 6.
 
-## 4. กรณีที่ปฏิเสธหรือต้องหยุด
+## 4. Denied or stop cases
 
-- ปฏิเสธ Field ที่ไม่รู้จักหรือไม่มีในทะเบียนเป็นค่าเริ่มต้น (default deny) ห้ามส่งเพื่อรอดูผลภายหลัง
-- หยุดการแชร์หรือการแยกทันทีหากข้อมูลที่จำเป็นยังไม่มีการตัดสินใจในทะเบียน ต้องบันทึกงานค้างไว้โดยไม่คัดลอกค่าที่ถูกลบหรือค่าที่ไม่ได้รับอนุญาต
-- ห้ามฟื้นคืนค่าที่เพิกถอนแล้วผ่าน cache, event ที่มาถึงช้า, index, สำเนาสำรอง หรือการกู้คืน (restore) การพบค่าดังกล่าวให้ถือเป็นข้อผิดพลาดของสัญญาและต้องกำจัดพร้อมบันทึกสาเหตุ
-- ห้ามลบหรือแก้หลักฐานร่วมที่อยู่ภายใต้คำสั่งระงับ (hold) ให้คงหลักฐานเดิมและบันทึกการดำเนินการที่รออยู่แทน
-- ห้ามให้ผู้ใช้ปลายทางอนุมัติข้อยกเว้นราย Field ด้วยตนเอง ต้องใช้ผู้อนุมัติตามข้อตกลงทั้งสองฝ่าย
+- Default deny unknown or unregistered fields; never send to see what happens.
+- Stop sharing or detachment immediately if required data is undecided in the register; record the open work without copying deleted or unauthorized values.
+- Never resurrect revoked values via cache, late events, index, backups, or restore; finding such values is a contract violation — remove them and record the cause.
+- Never delete or alter shared evidence under hold; keep the original evidence and record the pending action instead.
+- End users must not self-approve per-field exceptions; use the agreement approvers from both sides.
 
-## 5. การแยกถาวร
+## 5. Permanent detachment
 
-การแยกถาวรครอบคลุมทั้งการสกัดข้อมูลออกจากที่เก็บร่วมและการถอดเซิร์ฟเวอร์ของสาขา ต้องเตรียมรายการซ้อม (rehearsal manifest) ผู้อนุมัติที่ตกลงไว้ และสิทธิ์เข้าถึงทดแทนที่อนุมัติล่วงหน้า
-ก่อนตัดผ่านต้องยืนยันการแยกสองฝ่ายไม่ปะปนกัน ยอดรวมกระทบกัน หลักฐานที่ต้องคงอยู่ยังอ่านได้ ผู้เขียนข้อมูลมีอำนาจเดียวต่อจุดเขียน และแผนย้อนกลับก่อนตัดผ่าน
-หลังแยกถาวร สาขาเดิมและสำนักงานใหญ่ต้องไม่เขียนทับข้อมูลของอีกฝ่าย การเชื่อมกลับต้องทำเป็นข้อตกลงใหม่ ไม่ใช่การยกเลิกการเพิกถอนโดยปริยาย
+Permanent detachment covers both extracting data from the shared store and decommissioning the branch server. Prepare a rehearsal manifest, the agreed approvers, and pre-approved replacement access.
+Before cutover, confirm the two sides are separated, totals reconcile, retained evidence remains readable, there is a single writer authority per write point, and a rollback plan exists.
+After permanent detachment, neither the former branch nor head office may overwrite the other's data. Reconnection requires a new agreement, not implicit cancellation of revocation.
 
-## 6. นโยบายงานที่ยังไม่เสร็จ (open work)
+## 6. Open work policy
 
-งานสต็อกและการเงินที่ยังค้างต้องแก้ไขให้เสร็จก่อนตัดผ่าน ได้แก่ สินค้าคงเหลือที่ยังไม่กระทบยอด คำสั่งซื้อหรือคำสั่งขายที่ยังเปิด ใบแจ้งหนี้ที่ยังไม่ชำระ และธุรกรรมที่ผลยังไม่ยืนยัน
-รายการที่ยกไปต่อต้องระบุเจ้าของรายการ ยอดที่ยกไป ผู้อนุมัติทั้งสองฝ่าย และวันที่ต้องปิด รายการที่ไม่กระทบยอดและไม่มีผู้รับผิดชอบห้ามยกไปโดยปริยาย
-ระหว่างซ้อมการแยก ห้ามเริ่มงานค้างรายการใหม่ในขอบเขตที่จะแยก เว้นแต่บันทึกไว้ในรายการซ้อมพร้อมเจ้าของผลและรหัสคำสั่งเดิม
+Outstanding stock and finance work must be resolved before cutover: unreconciled inventory, open purchase or sales orders, unpaid invoices, and transactions with unconfirmed outcomes.
+Each carried-over item must name its owner, carried amount, approvers from both sides, and closure date. Never carry over unreconciled items implicitly or items without an owner.
+During detachment rehearsal, do not start new outstanding items within the detachment scope unless recorded in the rehearsal manifest with outcome owner and original order ID.
 
-## 7. หลักฐานที่คาดหวัง
+## 7. Expected evidence
 
-งานตรวจรับที่เกี่ยวข้องคือ `P06-REVOKE` สำหรับการเพิกถอน และ `P06-EXIT` สำหรับการแยกถาวร หลักฐานขั้นต่ำที่คาดหวังมีดังนี้
+Relevant acceptance tasks: `P06-REVOKE` for revocation and `P06-EXIT` for permanent detachment. Minimum expected evidence:
 
-- ข้อตกลงที่ลงนามพร้อมทะเบียนราย Field ผู้อนุมัติ ขอบเขตผู้มีส่วนร่วม และวันที่มีผล
-- รายการซ้อมการแยกและผลการกระทบยอดก่อนตัดผ่าน รวมถึงแผนย้อนกลับก่อนตัดผ่าน
-- ผลตรวจการแยกสองฝ่าย ยอดรวมที่กระทบกัน หลักฐานร่วมที่คงอยู่ และคำสั่งระงับที่ยังต้องเคารพ
-- หลักฐานการเข้าสู่ระบบทดแทน การมีผู้เขียนอำนาจเดียว และการไม่ฟื้นคืนค่าที่เพิกถอนผ่าน cache, event ช้า, index หรือการกู้คืน
-- บันทึกงานค้างที่ปิดแล้วหรือยกไปเป็นรายรายการพร้อมผู้อนุมัติทั้งสองฝ่าย
+- Signed agreement with per-field register, approvers, contributor scope, and effective date
+- Detachment rehearsal manifest and pre-cutover reconciliation results, including the pre-cutover rollback plan
+- Two-sided separation check, reconciled totals, retained shared evidence, and holds still respected
+- Evidence of replacement sign-in, single writer authority, and no resurrection of revoked values via cache, late events, index, or restore
+- Record of open work closed or carried over item by item with both sides' approvers
 
-## 8. ข้อจำกัดและงานเปิด
+## 8. Limits and open work
 
-สัญญานี้เป็นแบบออกแบบเท่านั้น ไม่รับรองว่ามี runtime, การลบจริง, การทำให้นิรนาม หรือกลไกแยกถาวรพร้อมใช้งาน และไม่กำหนด schema, API, ระยะเวลาเก็บเฉพาะราย Field หรือวิธีสำรองและกู้คืน
-ระยะเวลาเก็บ ค่าวิกฤตที่ต้องตัดสินใจ และขอบเขตคำสั่งระงับต้องกำหนดในทะเบียนราย Field และข้อตกลงของแต่ละกรณีใช้งานก่อนนำไปปฏิบัติ
-งานเปิดที่ยังต้องตัดสิน ได้แก่ เกณฑ์ใดถือเป็นข้อมูลจำเป็นต่อบริการ รายการยกเว้นราย Field นอกตัวอย่างในข้อ 3 และวิธีพิสูจน์ว่า cache, index และสำเนาสำรองไม่ฟื้นคืนค่าที่เพิกถอน
+Design only. This contract does not certify that runtime, actual deletion, anonymization, or detachment mechanisms exist, and does not define schema, API, per-field retention periods, or backup/restore methods.
+Retention periods, critical decision values, and hold scope must be defined in the per-field register and agreement for each use case before implementation.
+Open decisions remain: what counts as service-essential data, per-field exceptions beyond Section 3 examples, and how to prove caches, indexes, and backups do not resurrect revoked values.

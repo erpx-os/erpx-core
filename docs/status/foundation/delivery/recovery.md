@@ -1,48 +1,48 @@
-# P00-RECOVERY · คู่มือกู้คืนและซ้อมย้อนกลับฐาน `d1f9fee6ee`
+# P00-RECOVERY · Recovery Guide and Rollback Rehearsal for Base `d1f9fee6ee`
 
-**สถานะ** เอกสารนี้เป็นแผนงานที่อนุมัติให้จัดทำ ไม่ใช่หลักฐานว่ากู้คืนหรือย้อนกลับสำเร็จแล้ว และไม่ครอบคลุมการติดตั้งใช้งานจริง งานนี้ตรงกับ `P00-RECOVERY` สถานะ `planned` ใน [queue.json](../queue.json) อ้างอิง [README.md](../README.md) และ [architecture.md](../architecture.md) ฐานนี้เป็นฐานพัฒนาที่เจ้าของอนุมัติให้รวมโค้ดโดยบันทึกข้อจำกัดเดิมไว้ ไม่ใช่การรับรองคุณภาพระดับใช้งานจริง
+**Status** This document is an approved plan to prepare, not evidence that recovery or rollback has succeeded, and it does not cover a live installation. This work corresponds to `P00-RECOVERY`, status `planned`, in [queue.json](../queue.json). See [README.md](../README.md) and [architecture.md](../architecture.md). This base is a development base the owner approved for merging code, with existing limitations recorded; it is not a certification of production quality.
 
-## 1. ตัวตนของฐานที่ต้องยึด
+## 1. Identity of the Base to Pin
 
-| รายการ | ค่าที่บันทึก |
+| Item | Recorded value |
 | --- | --- |
 | Merge | `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` |
-| พ่อแม่ที่หนึ่ง (ฐานพัฒนาก่อนหน้า) | `fce92bf47917402423add1dfbc269c7f47158548` |
-| พ่อแม่ที่สอง (ต้นทางที่รวมเข้ามา) | `c97eefea8b7dec6421db00f0f8a102ebe9ab3ee3` |
-| ต้นไม้ผลลัพธ์ | `a5aaebbcd70558a106405a68fad730eae76f95fb` |
-| ฐานพัฒนาท้องถิ่นก่อนหน้า | `84d3a4ae99` เป็นบรรพบุรุษของต้นทาง บันทึกไว้เพื่อไล่ประวัติเท่านั้น |
+| First parent (previous development base) | `fce92bf47917402423add1dfbc269c7f47158548` |
+| Second parent (source merged in) | `c97eefea8b7dec6421db00f0f8a102ebe9ab3ee3` |
+| Resulting tree | `a5aaebbcd70558a106405a68fad730eae76f95fb` |
+| Previous local development base | `84d3a4ae99` is an ancestor of the source; recorded for history tracing only |
 
-ก่อนเริ่มทุกครั้งให้บันทึกเลข SHA จริงของงานปัจจุบันแยกจากตารางข้างต้น ห้ามถือว่าเลขใดเลขหนึ่งแทนกันได้ และห้ามใช้คำสั่งที่เขียนทับประวัติสาขาร่วม
+Before starting each time, record the real SHA of the current work separately from the table above. Never treat any one number as interchangeable with another, and never use a command that rewrites shared branch history.
 
-## 2. สิ่งที่ต้องบันทึกก่อนกู้คืนหรือซ้อม
+## 2. What to Record Before Recovery or Rehearsal
 
-1. บันทึกผลการรวมสาขา ฐานต้นทางที่ลงนามรับรอง digest ของรุ่นก่อนหน้า เวอร์ชันหลักของ API ที่รองรับ และเลขรุ่น schema ฐานข้อมูลคู่กับอ้างอิงสำเนาไฟล์ส่วนตัว บันทึกเฉพาะตัวระบุเหล่านี้ในหลักฐานที่ป้องกันไว้ ห้ามบันทึกข้อมูลรับรองหรือแถวข้อมูลลูกค้า
-2. ระบุเจ้าของข้อมูลแต่ละขอบเขตตามโครงสร้างใน architecture.md งานกู้คืนที่ไม่มีเจ้าของชัดเจนให้หยุดและส่งหัวหน้างานจัดสรรผู้รับผิดชอบก่อน
-3. ตรวจว่าชุดสำเนาฐานข้อมูลและไฟล์มาจากจุดเวลาเดียวกัน หากคนละจุดให้ถือว่าใช้กู้คืนไม่ได้จนกว่าจะจับคู่ใหม่
+1. Record the branch-merge result, the source base with its signed digest of the previous release, the supported major API versions, and the database schema version number, together with a reference to the private file copy. Record only these identifiers in protected evidence. Never record credentials or customer data rows.
+2. Identify the data owner for each scope per the structure in architecture.md. Stop recovery work with no clear owner and send the lead to assign responsibility first.
+3. Verify that the database and file copies come from the same point in time. If they differ, treat them as unusable for recovery until they are re-paired.
 
-## 3. ข้อมูล ไฟล์ และ schema
+## 3. Data, Files, and Schema
 
-1. กู้คืนฐานข้อมูลและไฟล์ส่วนตัวพร้อมกันเป็นชุดเดียวจากเครื่องมือแบบใช้แล้วทิ้ง ห้ามคืนเพียงฝั่งเดียวแล้วเปิดใช้งาน เพราะความสัมพันธ์ระหว่างแถวข้อมูลกับไฟล์แนบจะผิดเพี้ยน
-2. schema อ้างอิงประวัติใน `migrations/postgres/` เป็นแหล่งความจริง การลดรุ่น schema แบบทำลายข้อมูลหรือแทนที่ข้อมูลปัจจุบันทั้งชุดไม่ใช่ค่าเริ่มต้นของแผนนี้
-3. หลังคืนข้อมูล ให้เทียบความสัมพันธ์ตัวแทน ย่อยไฟล์หรือข้อความค้นหา ยอดเงินสด ยอดบัญชี จำนวนคงเหลือเคลื่อนไหว ใบเสร็จค้างรับ และยอดรวมสำคัญกับค่าก่อนซ้อม
-4. ตรวจว่าลิงก์และเส้นทางเดิมที่รองรับไว้ยังเปิดถึงบันทึกที่ผู้ใช้มีสิทธิ์เห็น และตรวจรุ่นไคลเอนต์ N และ N−1 ที่สัญญารับรอง
-5. ก่อนเปิดข้อมูลที่คืนให้ระบบ ให้ใช้กฎซ่อนช่องข้อมูลและกฎออกจากระบบถาวรกับข้อมูลที่คืนก่อนเสมอ ห้ามฟื้นค่าที่ถอนออกผ่านแคช เหตุการณ์ล่าหรือการคืนข้อมูล
+1. Restore the database and private files together as a single set from a disposable tool. Never restore only one side and go live, because row-to-attachment relationships would be corrupted.
+2. The schema history in `migrations/postgres/` is the source of truth. A destructive schema downgrade or wholesale replacement of current data is not the default in this plan.
+3. After restoring data, compare representative relationships, file or search-text digests, cash totals, account totals, moving balance counts, outstanding receipts, and key totals against the pre-rehearsal values.
+4. Verify that supported existing links and paths still open records the user is authorized to see, and check client versions N and N−1 under the contract guarantees.
+5. Before opening restored data to the system, always apply the field-hiding rules and permanent sign-out rules to the restored data first. Never resurrect removed values through cache, late events, or restoration.
 
-## 4. ขั้นซ้อมย้อนกลับ
+## 4. Rollback Rehearsal Steps
 
-1. เมื่อการรวมสาขาทำให้เกิดข้อบกพร่อง ให้หยุดงานที่พึ่งพาส่วนนั้นทันที เทียบเส้นทางที่กระทบกับพ่อแม่ทั้งสองฝั่งและเลือกแก้เฉพาะจุดเป็นทางแรก
-2. หากหัวหน้างานอนุมัติการย้อนกลับทั้งชุด ให้ทำ revert ของการรวมเทียบพ่อแม่ที่หนึ่งในคำขอแยกต่างหาก แล้วทดสอบการเปลี่ยนแปลงที่ตามมาทั้งหมดซ้ำในสภาพแวดล้อมใช้แล้วทิ้ง
-3. ระหว่างซ้อม ให้ส่งเฉพาะการจราจรทดสอบกลับไปยังโปรแกรมคู่ที่เข้ากันได้และผ่านการตรวจล่าสุด ระบบที่ทำงานอยู่จริงต้องไม่ถูกแตะต้อง
-4. หยุดการซ้อมและห้ามเลื่อนขั้นเมื่อคืนข้อมูลไม่สำเร็จ เจ้าของข้อมูลขาดหาย ไคลเอนต์ N−1 ไม่รองรับ สถานะนโยบายล้าสมัย หรือผลทางการเงินยังไม่แน่นอน
+1. When a branch merge causes a defect, stop work depending on that part immediately. Compare affected paths against both parents and choose a targeted fix as the first option.
+2. If the lead approves a full rollback, revert the merge against the first parent in a separate request, then retest all subsequent changes in a disposable environment.
+3. During rehearsal, route only test traffic back to the compatible counterpart program that most recently passed checks. The live running system must not be touched.
+4. Stop the rehearsal and do not promote when restoration fails, a data owner is missing, client N−1 is unsupported, policy state is stale, or financial results remain uncertain.
 
-## 5. เมื่อเริ่มเขียนข้อมูลจริงแล้ว
+## 5. Once Real Writes Have Begun
 
-1. ก่อนกู้คืนให้บล็อกคำสั่งที่อาจขัดแย้ง กระทบยอดที่ลงบัญชีแล้ว แล้วยืนยันใบเสร็จคงทนของผู้ใช้ การส่งคำสั่งเดิมซ้ำต้องไม่ลงผลธุรกิจซ้ำ
-2. เก็บข้อมูลใหม่ที่ลงบัญชีแล้วไว้ การแก้ไขให้เป็นไปข้างหน้าพร้อมบันทึกกระทบยอดที่ผู้ดูแลอนุมัติเท่านั้น ห้ามย้อนข้อมูลโดยปริยาย
-3. บันทึกความต่างที่เหลือหลังกระทบยอดและงานค้างที่ต้องทำต่อไว้ในหลักฐาน ห้ามสรุปว่ากู้คืนเสร็จสมบูรณ์หากยังมีความต่างทางการเงินหรือสิทธิ์ที่ยังไม่ตัดสิน
+1. Before recovery, block commands that could conflict, reconcile posted entries, then confirm the user's durable receipt. Replaying the same command must not post the business result twice.
+2. Keep newly posted data. Corrections must be forward-only, with reconciliation records approved by an administrator. Never roll back data implicitly.
+3. Record remaining differences after reconciliation and outstanding follow-up work in the evidence. Never conclude that recovery is complete while financial or permission differences remain undecided.
 
-## 6. หลักฐานที่ต้องส่งปิดงาน P00-RECOVERY
+## 6. Evidence Required to Close P00-RECOVERY
 
-บันทึกผู้ปฏิบัติ สภาพแวดล้อม เวอร์ชันที่พยายามและเวอร์ชันที่กู้ได้ ผลทดสอบจริง ความต่างที่เหลือ และการกระทำขั้นต่อไป พร้อมเลข SHA ในข้อ 1 และผลตรวจในข้อ 3–4 เอกสารนี้กำหนดวิธีทำเท่านั้น ยังไม่มีผลซ้อมจริงจนกว่าจะรันและบันทึกตามแบบนี้
+Record the operator, environment, versions attempted and version recovered, actual test results, remaining differences, and next actions, together with the SHAs in section 1 and the checks in sections 3–4. This document defines the method only; there are no rehearsal results until the work is run and recorded in this form.
 
-ดู [ข้อกำหนดการจัดการข้อมูล](../contracts/data.md) ก่อนคืนสำเนา
+See [data management requirements](../contracts/data.md) before restoring a copy.

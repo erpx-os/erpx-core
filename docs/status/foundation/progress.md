@@ -17,166 +17,166 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## M00
 
-- [x] M00-HANDOFF · [done](README.md) · รับมอบจากผู้ประสานงาน migration ตรวจหลักฐานจบงาน ผู้ที่ยังเขียนไฟล์ การจองงาน และงานค้าง
-- [x] M00-REFS · [done](README.md) · เทียบ branch ในเครื่องกับ remote ระบุ SHA ต้นทางและปลายทางที่ตกลงใช้ ตรวจสิทธิ์และกฎการรวม
-- [x] M00-CANDIDATE · [done](README.md) · จำลองผลรวมจาก SHA ที่ตรึงไว้ แจกงานแก้ข้อขัดแย้งตามเจ้าของ และบันทึกผลรวมที่จะตรวจ
-- [ ] M00-CHECK · [waived](README.md) · ตรวจผลรวมทั้ง Rust และผู้ใช้ API เดิม ทำซ้ำกรณีเสี่ยง พร้อมเตรียมวิธีย้อนกลับ
-- [x] M00-MERGE · [done](README.md) · Codex ทวนฐานอีกครั้ง ตรวจผล CI และการอนุมัติที่ repo กำหนด แล้วจึงรวมเข้า `development` ตามสิทธิ์
-- [x] M00-VERIFY · [done](README.md) · เทียบผลที่ remote กับผลที่ตรวจ ทดสอบซ้ำ บันทึก SHA และหลักฐานให้ P00-BASE
+- [x] M00-HANDOFF · [done](README.md) · Take handoff from the migration coordinator; inspect completion evidence, active writers, task reservations, and pending work
+- [x] M00-REFS · [done](README.md) · Compare local and remote branches; record the agreed source and target SHAs; check permissions and merge rules
+- [x] M00-CANDIDATE · [done](README.md) · Simulate the merge from the pinned SHA; assign conflict resolution by owner; record the merge result for verification
+- [ ] M00-CHECK · [waived](README.md) · Verify the merged Rust code and existing API consumers; repeat high-risk cases; prepare rollback
+- [x] M00-MERGE · [done](README.md) · Codex re-reviews the base, checks CI results and repo-required approvals, then merges into `development` within its permissions
+- [x] M00-VERIFY · [done](README.md) · Compare the remote result with the verified result; retest; record the SHA and evidence for P00-BASE
 
 ## P00
 
-- [x] P00-BASE · [done](README.md) · บันทึก SHA ผลรวม R จาก M00-VERIFY และตรวจย้อนกลับถึงหลักฐานการย้าย Rust
-- [x] P00-MAP · [done](trace/README.md) · สำรวจหน้า เส้นทาง API และงานเบื้องหลังจากฐานหลัง merge จับคู่กับเป้าหมายผู้ใช้ของทุกฟีเจอร์และเจ้าของบริการ
-- [x] P00-WIP · [done](delivery/handoff.md) · ระบุงานค้าง ทรัพยากรที่มีผู้ใช้ และสัญญาที่ห้ามเปลี่ยนเอง
-- [x] P00-RECOVERY · [done](delivery/recovery.md) · กำหนดฐานย้อนกลับและขอบเขตที่ต้องรักษา
+- [x] P00-BASE · [done](README.md) · Record merged SHA R from M00-VERIFY and trace it back to the Rust migration evidence
+- [x] P00-MAP · [done](trace/README.md) · Survey pages, API routes, and background jobs from the post-merge base; map each feature to its user goal and service owner
+- [x] P00-WIP · [done](delivery/handoff.md) · Identify pending work, occupied resources, and contracts that must not be changed unilaterally
+- [x] P00-RECOVERY · [done](delivery/recovery.md) · Define the rollback base and the scope that must be preserved
 
 ## P01
 
-- [x] P01-INDEX · [done](README.md) · จัด README, คู่มือผู้ร่วมพัฒนา และ docs/TOC.md ให้พาไปถึงงานจริง
-- [x] P01-OWN · [done](delivery/boundaries.md) · ออกแบบ Cargo workspace เดียวสำหรับ Rust และ Dioxus จัด apps, products, modules และ platform ตาม DDD ระบุผู้เขียนข้อมูล พอร์ตและตัวเชื่อมของแต่ละบริบท พร้อมแผนย้ายและรวม crate
-- [x] P01-WORDS · [done](delivery/words.md) · จัดศัพท์ธุรกิจ ขอบเขตเจ้าของข้อมูล และบันทึกเหตุผลการตัดสินใจ
-- [x] P01-BRANCH · [done](delivery/branches.md) · กำหนดฐาน Foundation และวิธีรวมงานรายแอป
-- [x] P01-OPEN · [done](delivery/community.md) · แยกขอบเขต Community และ Enterprise วาง Roadmap สาธารณะของ Community ทุกระยะ และกำหนดสิ่งที่ต้องตรวจสิทธิ์ก่อนเผยแพร่
-- [x] P01-QUEUE · [done](delivery/handoff.md) · วางทะเบียน JSON ใน Git และกำหนดใน `AGENTS.md` ให้ Muse CLI ใช้โค้ดเดิม ลดส่วนซ้ำ งดคอมเมนต์ในซอร์สและเทสต์ และส่งผลย่อให้ Codex จัดการคิวพร้อมซิงก์ Markdown กับ GitHub Projects
+- [x] P01-INDEX · [done](README.md) · Organize README, the contributor guide, and docs/TOC.md to lead readers to the actual work
+- [x] P01-OWN · [done](delivery/boundaries.md) · Design a single Cargo workspace for Rust and Dioxus; organize apps, products, modules, and platform by DDD; specify each context's data writer, ports, and adapters, with a crate migration and consolidation plan
+- [x] P01-WORDS · [done](delivery/words.md) · Organize business vocabulary, data ownership boundaries, and decision rationale records
+- [x] P01-BRANCH · [done](delivery/branches.md) · Define the Foundation base and how per-app work is integrated
+- [x] P01-OPEN · [done](delivery/community.md) · Separate Community and Enterprise scope; lay out the public Community roadmap for every phase; define what must be permission-checked before publication
+- [x] P01-QUEUE · [done](delivery/handoff.md) · Place the JSON register in Git and specify in `AGENTS.md` that Muse CLI reuses existing code, reduces duplication, adds no comments in source or tests, and returns concise results for Codex to manage the queue and sync Markdown with GitHub Projects
 
 ## P02
 
-- [x] P02-APP · [done](contracts/app.md) · กำหนด manifest ของแอป วิธีติดตั้ง การเปิดใน Shell และการถอดออก
-- [x] P02-AUTH · [done](contracts/access.md) · ทำตารางสิทธิ์บุคคล บริษัท สาขา บทบาท และหน้าต่าง แยกอำนาจรายแอป โมดูล และ Field
-- [x] P02-DATA · [done](contracts/data.md) · แยกสิทธิ์ส่ง เก็บ เลิกแชร์ และนำข้อมูลไปใช้ต่อ พร้อมข้อยกเว้นราย Field เมื่อแยกสาขา
-- [x] P02-TX · [done](contracts/transactions.md) · ระบุเจ้าของผลธุรกรรมและสัญญาตรวจอัตโนมัติด้วยรหัสเดิม รวมเงื่อนไขส่งเข้า Inbox แยก Command และ Query ตาม CQRS ทดสอบการอ่านสถานะซ้ำโดยไม่ก่อธุรกรรมใหม่
-- [x] P02-UI · [done](contracts/ui.md) · จัดตัวอย่างมาตรฐาน Horizon + Pulse ระดับ Stunning สำหรับ Core และทุกบริการ ออกแบบ Dioxus จากงานของผู้ใช้ เลือกวิธีจัดหน้าตามพื้นที่และอุปกรณ์
-- [x] P02-AI · [done](contracts/extensions.md) · กำหนดขอบเขตเมนูเพิ่ม สิทธิ์และการคิดค่าใช้จ่าย
-- [x] P02-OPS · [done](contracts/operations.md) · ออกแบบฐาน Dev Container ร่วมขนาดเล็ก แยกเครื่องมือเสริม ระบุวิธีวัดขนาดและแคช พร้อมแผน macOS, LAN และการอัปเกรด
-- [x] P02-TEST · [done](contracts/testing.md) · เชื่อมจุดประสงค์ สิทธิ์ และผลทางธุรกิจของทุกฟีเจอร์กับกรณีทดสอบ วัดความง่ายของขั้นตอนใหม่และตรวจคุณภาพภาพกับการเคลื่อนไหว
+- [x] P02-APP · [done](contracts/app.md) · Define the app manifest, installation, opening in the Shell, and removal
+- [x] P02-AUTH · [done](contracts/access.md) · Build a permission matrix for persons, companies, branches, roles, and windows, separating authority by app, module, and field
+- [x] P02-DATA · [done](contracts/data.md) · Separate permissions to send, retain, stop sharing, and reuse data, with per-field exceptions when a branch separates
+- [x] P02-TX · [done](contracts/transactions.md) · Specify the transaction-result owner and automated verification contracts using existing codes; include Inbox delivery conditions; separate Command and Query per CQRS; test repeated state reads without creating new transactions
+- [x] P02-UI · [done](contracts/ui.md) · Provide stunning-grade Horizon + Pulse standard examples for Core and every service; design Dioxus around user tasks; choose layout by available space and device
+- [x] P02-AI · [done](contracts/extensions.md) · Define the scope of additional menus, permissions, and charging
+- [x] P02-OPS · [done](contracts/operations.md) · Design a small shared Dev Container base; separate optional tools; specify how to measure size and cache, with plans for macOS, LAN, and upgrades
+- [x] P02-TEST · [done](contracts/testing.md) · Link every feature's purpose, permissions, and business outcome to test cases; measure ease of new flows and check visual and motion quality
 
 ## P03
 
-- [ ] P03-CUT · planned · ตั้งฐาน Rust และ Dioxus จาก commit ที่ยืนยันไว้ ย้ายทางเข้า HTTP และ SSO
-- [ ] P03-DEV · planned · ทดสอบ Dev Container จาก fork บน macOS, Linux และ WSL 2 พร้อมวัดการใช้แคชซ้ำ เทียบขนาดอิมเมจ ยอดดาวน์โหลด และพื้นที่ใช้งานจริงของแต่ละชุดบน ARM64 และ AMD64
-- [ ] P03-RENDER · planned · ทดสอบหน้าตัวอย่างที่อ่านและบันทึกข้อมูลจำลองผ่าน Rust
-- [ ] P03-CAT · planned · พิสูจน์การเพิ่มผลิตภัณฑ์ที่ไม่อยู่ในชุด build ของ Core
-- [ ] P03-QUALITY · planned · ตรวจคุณภาพโค้ด การใช้ Rust ร่วมกัน การไม่เพิ่มคอมเมนต์ ผลทดสอบผู้เรียก สัญญา เอกสาร และการซิงก์ Markdown กับ GitHub Projects ตรวจทิศทาง dependency การสลับ adapter และผลต่างของจำนวนจุดที่ต้องดูแล
+- [ ] P03-CUT · planned · Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO
+- [ ] P03-DEV · planned · Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64
+- [ ] P03-RENDER · planned · Test an example page that reads and writes mock data through Rust
+- [ ] P03-CAT · planned · Prove that a product outside the Core build set can be added
+- [ ] P03-QUALITY · planned · Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points
 
 ## P04
 
-- [ ] P04-LOGIN · planned · ตั้งผู้ดูแลเครื่องแรกและทดสอบบัญชีสาขากับบัญชีองค์กร
-- [ ] P04-SHELL · planned · เปิด Tiles + Inbox หน้าเริ่มตามบทบาทและลิงก์ตรง
-- [ ] P04-LOCAL · planned · ทดสอบ macOS แบบ Local, Server และการแชร์ LAN ฟรี
-- [ ] P04-READY · planned · รับรองฐานร่วมให้ทีมรายแอป
+- [ ] P04-LOGIN · planned · Set up the first machine administrator and test branch and organization accounts
+- [ ] P04-SHELL · planned · Open Tiles + Inbox as the role-based start page with direct links
+- [ ] P04-LOCAL · planned · Test macOS Local, Server, and free LAN sharing modes
+- [ ] P04-READY · planned · Certify the shared base for per-app teams
 
 ## P05
 
-- [ ] P05-APPS-01 · planned · กำหนดขอบเขต
-- [ ] P05-APPS-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-APPS-03 · planned · เปิดใน ERPX
-- [ ] P05-APPS-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-APPS-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-POS-01 · planned · กำหนดขอบเขต
-- [ ] P05-POS-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-POS-03 · planned · เปิดใน ERPX
-- [ ] P05-POS-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-POS-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-PMS-01 · planned · กำหนดขอบเขต
-- [ ] P05-PMS-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-PMS-03 · planned · เปิดใน ERPX
-- [ ] P05-PMS-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-PMS-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-FINANCE-01 · planned · กำหนดขอบเขต
-- [ ] P05-FINANCE-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-FINANCE-03 · planned · เปิดใน ERPX
-- [ ] P05-FINANCE-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-FINANCE-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-PEOPLE-01 · planned · กำหนดขอบเขต
-- [ ] P05-PEOPLE-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-PEOPLE-03 · planned · เปิดใน ERPX
-- [ ] P05-PEOPLE-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-PEOPLE-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-SALES-01 · planned · กำหนดขอบเขต
-- [ ] P05-SALES-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-SALES-03 · planned · เปิดใน ERPX
-- [ ] P05-SALES-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-SALES-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-SUPPLY-01 · planned · กำหนดขอบเขต
-- [ ] P05-SUPPLY-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-SUPPLY-03 · planned · เปิดใน ERPX
-- [ ] P05-SUPPLY-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-SUPPLY-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-ASSETS-01 · planned · กำหนดขอบเขต
-- [ ] P05-ASSETS-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-ASSETS-03 · planned · เปิดใน ERPX
-- [ ] P05-ASSETS-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-ASSETS-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-PROJECTS-01 · planned · กำหนดขอบเขต
-- [ ] P05-PROJECTS-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-PROJECTS-03 · planned · เปิดใน ERPX
-- [ ] P05-PROJECTS-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-PROJECTS-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-RECRUIT-01 · planned · กำหนดขอบเขต
-- [ ] P05-RECRUIT-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-RECRUIT-03 · planned · เปิดใน ERPX
-- [ ] P05-RECRUIT-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-RECRUIT-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-LEARN-01 · planned · กำหนดขอบเขต
-- [ ] P05-LEARN-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-LEARN-03 · planned · เปิดใน ERPX
-- [ ] P05-LEARN-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-LEARN-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-SUPPORT-01 · planned · กำหนดขอบเขต
-- [ ] P05-SUPPORT-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-SUPPORT-03 · planned · เปิดใน ERPX
-- [ ] P05-SUPPORT-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-SUPPORT-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-SERVICE-01 · planned · กำหนดขอบเขต
-- [ ] P05-SERVICE-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-SERVICE-03 · planned · เปิดใน ERPX
-- [ ] P05-SERVICE-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-SERVICE-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-LEGAL-01 · planned · กำหนดขอบเขต
-- [ ] P05-LEGAL-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-LEGAL-03 · planned · เปิดใน ERPX
-- [ ] P05-LEGAL-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-LEGAL-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-MANUFACTURING-01 · planned · กำหนดขอบเขต
-- [ ] P05-MANUFACTURING-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-MANUFACTURING-03 · planned · เปิดใน ERPX
-- [ ] P05-MANUFACTURING-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-MANUFACTURING-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-IT-01 · planned · กำหนดขอบเขต
-- [ ] P05-IT-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-IT-03 · planned · เปิดใน ERPX
-- [ ] P05-IT-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-IT-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-CRM-01 · planned · กำหนดขอบเขต
-- [ ] P05-CRM-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-CRM-03 · planned · เปิดใน ERPX
-- [ ] P05-CRM-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-CRM-05 · planned · ส่งตรวจรุ่น
-- [ ] P05-CUSTOMER-01 · planned · กำหนดขอบเขต
-- [ ] P05-CUSTOMER-02 · planned · ใช้งานแบบเดี่ยว
-- [ ] P05-CUSTOMER-03 · planned · เปิดใน ERPX
-- [ ] P05-CUSTOMER-04 · planned · ตรวจความถูกต้อง
-- [ ] P05-CUSTOMER-05 · planned · ส่งตรวจรุ่น
+- [ ] P05-APPS-01 · planned · Define scope
+- [ ] P05-APPS-02 · planned · Standalone use
+- [ ] P05-APPS-03 · planned · Open in ERPX
+- [ ] P05-APPS-04 · planned · Verify correctness
+- [ ] P05-APPS-05 · planned · Submit for release review
+- [ ] P05-POS-01 · planned · Define scope
+- [ ] P05-POS-02 · planned · Standalone use
+- [ ] P05-POS-03 · planned · Open in ERPX
+- [ ] P05-POS-04 · planned · Verify correctness
+- [ ] P05-POS-05 · planned · Submit for release review
+- [ ] P05-PMS-01 · planned · Define scope
+- [ ] P05-PMS-02 · planned · Standalone use
+- [ ] P05-PMS-03 · planned · Open in ERPX
+- [ ] P05-PMS-04 · planned · Verify correctness
+- [ ] P05-PMS-05 · planned · Submit for release review
+- [ ] P05-FINANCE-01 · planned · Define scope
+- [ ] P05-FINANCE-02 · planned · Standalone use
+- [ ] P05-FINANCE-03 · planned · Open in ERPX
+- [ ] P05-FINANCE-04 · planned · Verify correctness
+- [ ] P05-FINANCE-05 · planned · Submit for release review
+- [ ] P05-PEOPLE-01 · planned · Define scope
+- [ ] P05-PEOPLE-02 · planned · Standalone use
+- [ ] P05-PEOPLE-03 · planned · Open in ERPX
+- [ ] P05-PEOPLE-04 · planned · Verify correctness
+- [ ] P05-PEOPLE-05 · planned · Submit for release review
+- [ ] P05-SALES-01 · planned · Define scope
+- [ ] P05-SALES-02 · planned · Standalone use
+- [ ] P05-SALES-03 · planned · Open in ERPX
+- [ ] P05-SALES-04 · planned · Verify correctness
+- [ ] P05-SALES-05 · planned · Submit for release review
+- [ ] P05-SUPPLY-01 · planned · Define scope
+- [ ] P05-SUPPLY-02 · planned · Standalone use
+- [ ] P05-SUPPLY-03 · planned · Open in ERPX
+- [ ] P05-SUPPLY-04 · planned · Verify correctness
+- [ ] P05-SUPPLY-05 · planned · Submit for release review
+- [ ] P05-ASSETS-01 · planned · Define scope
+- [ ] P05-ASSETS-02 · planned · Standalone use
+- [ ] P05-ASSETS-03 · planned · Open in ERPX
+- [ ] P05-ASSETS-04 · planned · Verify correctness
+- [ ] P05-ASSETS-05 · planned · Submit for release review
+- [ ] P05-PROJECTS-01 · planned · Define scope
+- [ ] P05-PROJECTS-02 · planned · Standalone use
+- [ ] P05-PROJECTS-03 · planned · Open in ERPX
+- [ ] P05-PROJECTS-04 · planned · Verify correctness
+- [ ] P05-PROJECTS-05 · planned · Submit for release review
+- [ ] P05-RECRUIT-01 · planned · Define scope
+- [ ] P05-RECRUIT-02 · planned · Standalone use
+- [ ] P05-RECRUIT-03 · planned · Open in ERPX
+- [ ] P05-RECRUIT-04 · planned · Verify correctness
+- [ ] P05-RECRUIT-05 · planned · Submit for release review
+- [ ] P05-LEARN-01 · planned · Define scope
+- [ ] P05-LEARN-02 · planned · Standalone use
+- [ ] P05-LEARN-03 · planned · Open in ERPX
+- [ ] P05-LEARN-04 · planned · Verify correctness
+- [ ] P05-LEARN-05 · planned · Submit for release review
+- [ ] P05-SUPPORT-01 · planned · Define scope
+- [ ] P05-SUPPORT-02 · planned · Standalone use
+- [ ] P05-SUPPORT-03 · planned · Open in ERPX
+- [ ] P05-SUPPORT-04 · planned · Verify correctness
+- [ ] P05-SUPPORT-05 · planned · Submit for release review
+- [ ] P05-SERVICE-01 · planned · Define scope
+- [ ] P05-SERVICE-02 · planned · Standalone use
+- [ ] P05-SERVICE-03 · planned · Open in ERPX
+- [ ] P05-SERVICE-04 · planned · Verify correctness
+- [ ] P05-SERVICE-05 · planned · Submit for release review
+- [ ] P05-LEGAL-01 · planned · Define scope
+- [ ] P05-LEGAL-02 · planned · Standalone use
+- [ ] P05-LEGAL-03 · planned · Open in ERPX
+- [ ] P05-LEGAL-04 · planned · Verify correctness
+- [ ] P05-LEGAL-05 · planned · Submit for release review
+- [ ] P05-MANUFACTURING-01 · planned · Define scope
+- [ ] P05-MANUFACTURING-02 · planned · Standalone use
+- [ ] P05-MANUFACTURING-03 · planned · Open in ERPX
+- [ ] P05-MANUFACTURING-04 · planned · Verify correctness
+- [ ] P05-MANUFACTURING-05 · planned · Submit for release review
+- [ ] P05-IT-01 · planned · Define scope
+- [ ] P05-IT-02 · planned · Standalone use
+- [ ] P05-IT-03 · planned · Open in ERPX
+- [ ] P05-IT-04 · planned · Verify correctness
+- [ ] P05-IT-05 · planned · Submit for release review
+- [ ] P05-CRM-01 · planned · Define scope
+- [ ] P05-CRM-02 · planned · Standalone use
+- [ ] P05-CRM-03 · planned · Open in ERPX
+- [ ] P05-CRM-04 · planned · Verify correctness
+- [ ] P05-CRM-05 · planned · Submit for release review
+- [ ] P05-CUSTOMER-01 · planned · Define scope
+- [ ] P05-CUSTOMER-02 · planned · Standalone use
+- [ ] P05-CUSTOMER-03 · planned · Open in ERPX
+- [ ] P05-CUSTOMER-04 · planned · Verify correctness
+- [ ] P05-CUSTOMER-05 · planned · Submit for release review
 
 ## P06
 
-- [ ] P06-LINK · planned · จับคู่บริษัทและกำหนดสิทธิ์รายแอป ประเภทข้อมูล และ Field
-- [ ] P06-OFF · planned · จำลองสาขาขาดการติดต่อกับสำนักงานใหญ่ขณะนโยบายราย Field เปลี่ยน
-- [ ] P06-RETRY · planned · ทดสอบการย้อนรายการในฐานเดียวและการตรวจผลอัตโนมัติข้ามเซิร์ฟเวอร์
-- [ ] P06-REVOKE · planned · ตรวจว่าข้อมูลที่เลิกแชร์ไม่กลับมาจากคิวเก่าหรือการกู้สำรอง
-- [ ] P06-EXIT · planned · ซ้อมถอดเซิร์ฟเวอร์อิสระและย้ายสาขาจากฐานร่วม พร้อมข้อยกเว้นราย Field
+- [ ] P06-LINK · planned · Pair companies and define per-app permissions, data types, and fields
+- [ ] P06-OFF · planned · Simulate a branch losing contact with head office while per-field policies change
+- [ ] P06-RETRY · planned · Test single-database transaction rollback and automated cross-server result verification
+- [ ] P06-REVOKE · planned · Verify that revoked shared data does not return via stale queues or backup recovery
+- [ ] P06-EXIT · planned · Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions
 
 ## P07
 
-- [ ] P07-MENU · planned · สร้างเมนูและฟอร์มด้วยข้อมูลจำลองผ่าน BYOK, Local AI และ ERPX AI
-- [ ] P07-REVIEW · planned · ตรวจผลกระทบการแก้เมนูและสิทธิ์เมนู รายการ และ Field
-- [ ] P07-BILL · planned · ทดสอบยอด ERPX AI ตามต้นทุนที่ตรวจสอบได้บวกค่าบริการในระบบจำลอง
-- [ ] P07-ENT · planned · ตรวจคำสั่งจากส่วนกลางรายแอป โมดูล และ Field พร้อมแยกสิทธิ์ Enterprise กับ Community
+- [ ] P07-MENU · planned · Build menus and forms with mock data via BYOK, Local AI, and ERPX AI
+- [ ] P07-REVIEW · planned · Check the impact of editing menus and menu, item, and field permissions
+- [ ] P07-BILL · planned · Test ERPX AI charges as auditable cost plus service fee in the mock system
+- [ ] P07-ENT · planned · Check central commands by app, module, and field, separating Enterprise and Community permissions
 
 ## P08
 
-- [ ] P08-MATRIX · planned · จัดตารางความพร้อมต่อแอป รุ่น ระบบปฏิบัติการ และรูปแบบติดตั้ง
-- [ ] P08-UPGRADE · planned · ซ้อมติดตั้ง อัปเกรด N และ N−1 คืนค่า และตรวจข้อมูล
-- [ ] P08-NOTES · planned · เตรียมบันทึกรุ่น คู่มือติดตั้ง ปัญหาที่ทราบ และทางแจ้งปัญหา
-- [ ] P08-RELEASE · planned · แยกการอนุมัติปล่อยรุ่นออกจากผลพัฒนาเสร็จ
+- [ ] P08-MATRIX · planned · Build a readiness matrix by app, version, operating system, and install mode
+- [ ] P08-UPGRADE · planned · Rehearse install, upgrade to N and N−1, restore, and data verification
+- [ ] P08-NOTES · planned · Prepare release notes, install guide, known issues, and issue reporting
+- [ ] P08-RELEASE · planned · Separate release approval from development completion

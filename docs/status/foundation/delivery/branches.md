@@ -1,47 +1,47 @@
-# P01-BRANCH: โครงสร้างสาขา Git หลังการรวมฐาน
+# P01-BRANCH: Git Branch Structure after Foundation Integration
 
-สถานะทะเบียน: `P01-BRANCH` = `done` ใน [queue.json](../queue.json) หมายถึงส่งมอบเอกสารออกแบบนี้แล้ว ไม่ยืนยันว่า runtime ใหม่หรือสาขาแยกเริ่มทำงานจริง
-ฐานอ้างอิงเอกสาร: `codex/erpx-dioxus-foundation` baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` ใน [queue.json](../queue.json) และ [README](../README.md) · หลักสถาปัตยกรรมใน [architecture.md](../architecture.md) · `b0b7373957` ใน [boundaries.md](boundaries.md) คือ HEAD ณ เวลาร่าง ไม่ใช่ baseline ของทะเบียนและไม่ใช่ค่าเริ่มต้นของ grant ใหม่
+Register status: `P01-BRANCH` = `done` in [queue.json](../queue.json) means this design document was delivered; it does not confirm that the new runtime or a separate branch has started work.
+Document reference baseline: `codex/erpx-dioxus-foundation` baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` in [queue.json](../queue.json) and [README](../README.md) · Architecture principles in [architecture.md](../architecture.md) · `b0b7373957` in [boundaries.md](boundaries.md) was HEAD at drafting time, not the register baseline and not the default for a new grant.
 
-อำนาจตัดสินงานบนสาขานี้มีแหล่งเดียว: [queue.json](../queue.json), [AGENTS.md](../../../../AGENTS.md) หัวข้อ Foundation และ grant เป็นลายลักษณ์อักษรจาก Codex lead · รวมเข้า `codex/erpx-dioxus-foundation` ได้เฉพาะ lead แบบ fast-forward เท่านั้น · ทะเบียนย้ายถิ่น Rust เดิมใช้เป็นหลักฐานประวัติศาสตร์เท่านั้น ห้ามจองงาน แก้ทะเบียน หรืออ้างสิทธิ์งานสาขานี้จากทะเบียนนั้น · ขั้นตอนส่งต่อในเอกสารอื่นที่ขัดกับ grant หรือ queue.json ให้ยึด grant และ queue.json
+Decision authority for work on this branch has a single source: [queue.json](../queue.json), the Foundation section of [AGENTS.md](../../../../AGENTS.md), and a written grant from the Codex lead. · Integration into `codex/erpx-dioxus-foundation` is by lead fast-forward only. · The legacy Rust migration register is historical evidence only; never claim work, edit that register, or assert rights over this branch from it. · Where handoff steps in other documents conflict with a grant or queue.json, the grant and queue.json prevail.
 
-## 1. โครงสร้างสาขาที่วางไว้
+## 1. Planned branch structure
 
-| สาขา | เริ่มจาก | ผู้ดูแล | งานที่อนุญาต |
+| Branch | Starts from | Owner | Permitted work |
 | --- | --- | --- | --- |
-| `codex/erpx-dioxus-foundation` | SHA เต็มใน grant (HEAD ปัจจุบันที่ lead ยืนยัน ไม่ใช่ baseline เก่าโดยอัตโนมัติ) | Codex lead เท่านั้น | รวมงานแบบ fast-forward โดย lead เท่านั้น, สัญญาร่วม, composition, Cargo ราก, CI |
-| `codex/dioxus-<app>` | SHA เต็มเดียวกับที่ grant ของ foundation กำหนดให้แอปนั้น | ทีมแอปที่ได้ grant | งานใน `modules/<owner>/`, `products/<id>/ui/`, `apps/<id>/` ตามขอบเขตที่จอง |
+| `codex/erpx-dioxus-foundation` | Full SHA in the grant (current HEAD confirmed by the lead, not automatically the old baseline) | Codex lead only | Lead fast-forward integration only, shared contracts, composition, root Cargo, CI |
+| `codex/dioxus-<app>` | The single full SHA the foundation grant assigns to that app | App team holding a grant | Work in `modules/<owner>/`, `products/<id>/ui/`, `apps/<id>/` within the reserved scope |
 
-- ห้ามสร้างสาขาเองโดยเดา SHA ห้าม merge, push, force-push หรือแก้ทะเบียนกลางโดยไม่มี grant จาก lead
-- ผู้เขียนแต่ละรายมีหนึ่งเส้นทางและทรัพยากรต่อหนึ่งงาน เส้นทางต้องไม่ซ้อนกับงานอื่นที่กำลังทำอยู่
-- แยก PR ย้ายโครงสร้างออกจาก PR เปลี่ยนพฤติกรรม เพื่อตรวจและย้อนกลับได้ง่าย
-- ทรัพยากรร่วมต่อไปนี้มีผู้เขียนคนเดียวและต้องจองแยก: `Cargo.toml`/lockfile ราก, `platform/composition/`, สัญญากลาง, gateway, migration track, CI และทะเบียน Foundation
+- Never create a branch by guessing a SHA; never merge, push, force-push, or edit the central register without a lead grant.
+- Each writer has one path and resource set per task; paths must not overlap work in progress elsewhere.
+- Separate structural-migration PRs from behavior-change PRs, for reviewability and clean rollback.
+- These shared resources each have a single writer and must be reserved separately: root `Cargo.toml`/lockfile, `platform/composition/`, shared contracts, gateway, migration track, CI, and the Foundation register.
 
-## 2. กฎผู้เขียนขนาน
+## 2. Parallel-writer rules
 
-1. Lead ออก grant เป็นลายลักษณ์อักษร: รหัสงานใน [queue.json](../queue.json), สาขาเป้าหมาย, SHA เต็มที่เริ่มงาน, ไฟล์และทรัพยากรที่แก้ได้, ไฟล์ห้ามแตะ, คำสั่งตรวจ, เงื่อนไขส่งคืน และวิธีรวมคือ lead fast-forward เท่านั้น
-2. งานขนานต้องมีไฟล์และทรัพยากรไม่ทับกัน ถ้าต้องแก้หลายขอบเขตให้ lead จัดงานร่วมและจองผู้เขียนคนเดียว
-3. สิทธิ์หมดอายุไม่โอนอัตโนมัติ ห้ามเดาเจ้าของและห้ามเริ่มงานที่ไม่มี grant
-4. WIP ของผู้อื่นที่บันทึกไว้ภายนอกงานต้องคงเดิม ห้ามลบหรือเขียนทับเพื่อทำงานของตน
-5. ส่งคืนด้วยผลจริง: SHA ฐาน, ไฟล์เปลี่ยน, คำสั่งตรวจและผล, กรณีที่ยังไม่ได้ตรวจ และขั้นต่อไปที่ทำได้ทันที
+1. The lead issues a written grant: task ID in [queue.json](../queue.json), target branch, full starting SHA, files and resources that may be edited, files that must not be touched, check commands, return conditions, and integration method — lead fast-forward only.
+2. Parallel work must have non-overlapping files and resources; if several scopes must change together, the lead coordinates the joint work and reserves a single writer.
+3. Expiring rights never transfer automatically; never guess an owner and never start work without a grant.
+4. Recorded external WIP belonging to others must be preserved; never delete or overwrite it to do your own work.
+5. Return actual results: base SHA, files changed, check commands and results, cases not yet checked, and the next step that can be taken immediately.
 
-## 3. ความขัดแย้งและการแก้
+## 3. Conflicts and resolution
 
-| กรณี | วิธีปฏิบัติ |
+| Case | Practice |
 | --- | --- |
-| สองรายขอไฟล์เดียวกัน | ออก grant ได้เพียงรายเดียว อีกรายอ่าน revision ใหม่แล้วเลือกขอบเขตที่ไม่ทับ |
-| คนละไฟล์แต่ใช้ migration track/Cargo ร่วมเดียวกัน | ระงับขอบเขตที่ชนกันไว้ก่อน รอ lead จัดสรรผู้เขียนทรัพยากรร่วม |
-| ข้อมูลทะเบียนเปลี่ยนระหว่างทำงาน | หยุดแก้ไฟล์ที่ขัดแย้ง อ่าน revision authoritative ใหม่ ทำ scope ใหม่แล้วค่อยเริ่มต่อ |
-| ผู้เขียนหายหลังบันทึกฉบับร่าง | เก็บฉบับร่างและ WIP ไว้ ตรวจกิจกรรมเดิมก่อนมอบหมายผู้ทำต่อ ห้ามโอนสิทธิ์ด้วยตัวจับเวลา |
+| Two writers request the same file | Grant only one writer; the other reads the new revision and chooses a non-overlapping scope |
+| Different files but the same migration track/root Cargo | Suspend the colliding scope first; wait for the lead to assign the shared-resource writer |
+| Register data changes during work | Stop editing conflicting files; read the new authoritative revision, re-scope, then resume |
+| A writer disappears after recording a draft | Keep the draft and WIP; check prior activity before assigning a successor; never transfer rights by timer |
 
-## 4. การย้อนกลับ
+## 4. Rollback
 
-1. หากการรวมฐานทำให้เกิด regression ให้หยุดงานที่พึ่งพากันทันที เปรียบเทียบเฉพาะเส้นทางที่กระทบกับ parent ทั้งสองของ merge
-2. ใช้การแก้แบบโฟกัสก่อน เก็บหลักฐานเดิมและผลตรวจเดิมไว้แยกจากผลรอบใหม่
-3. หากได้รับอนุญาตให้ rollback เต็มรูปแบบ ให้ทำ revert ของ merge เทียบ parent หนึ่งเป็น PR แยกและทดสอบงานที่ตามมาอีกครั้ง
-4. ห้าม `reset` สาขาที่ใช้ร่วมและห้าม rollback ข้อมูลโดยปริยาย การย้อนข้อมูลต้องมีงานและสิทธิ์แยกต่างหาก
+1. If foundation integration introduces a regression, stop dependent work immediately and compare only affected paths against both merge parents.
+2. Use a focused fix first; keep prior evidence and check results separate from the new round's results.
+3. If a full rollback is authorized, revert the merge against one parent as a separate PR and retest the following work.
+4. Never `reset` a shared branch and never roll back data implicitly; data rollback requires separate work and rights.
 
-## 5. ตัวอย่างทดสอบ (ตัวอย่างเชิงแผน ใช้ตรวจก่อนเริ่มงานจริง)
+## 5. Test examples (planning examples; use to check before starting real work)
 
 ```bash
 git rev-parse HEAD
@@ -49,22 +49,22 @@ git diff --name-only <base-sha>...HEAD
 git merge-base HEAD codex/erpx-dioxus-foundation
 ```
 
-ผลต้องตรง SHA เต็มใน grant ไฟล์เปลี่ยนต้องอยู่ในขอบเขตที่จอง และจุดร่วมต้องเท่ากับ SHA ใน grant
+Results must match the full SHA in the grant; changed files must lie within the reserved scope; and the merge base must equal the SHA in the grant.
 
-| ตัวอย่าง | ผลที่คาดหวัง |
+| Example | Expected result |
 | --- | --- |
-| ผู้เขียนสองรายขอ `modules/pos/ui/` พร้อมกัน | อนุมัติรายเดียว อีกรายเปลี่ยนไปขอบเขตที่ไม่ทับ |
-| แก้ POS UI และ Finance คนละไฟล์แต่ชน lockfile | ระงับส่วน lockfile ให้ lead เป็นผู้เขียนคนเดียว |
-| งานรายแอปเริ่มจาก SHA คนละฐาน | ตรวจ `merge-base` ไม่เท่า SHA ใน grant ให้หยุดและขอฐานใหม่ |
-| HEAD เคลื่อนจาก baseline `d1f9fee6` แล้ว | ใช้ SHA เต็มใน grant เป็นฐานตัดสิน ไม่ถือว่า baseline เก่าเป็น HEAD ปัจจุบัน |
+| Two writers request `modules/pos/ui/` at once | Approve one; the other moves to a non-overlapping scope |
+| POS UI and Finance edited in different files but collide on the lockfile | Suspend the lockfile portion; the lead is its sole writer |
+| Per-app work starts from a different base SHA | `merge-base` check does not equal the grant SHA: stop and request a new base |
+| HEAD has moved beyond baseline `d1f9fee6` | Use the full SHA in the grant as the deciding base; do not treat the old baseline as current HEAD |
 
-## 6. บันทึกส่งมอบขั้นต่ำ
+## 6. Minimum handoff record
 
 ```text
-รหัสงานใน queue.json / SHA เต็มใน grant / สาขาเป้าหมาย / ผู้เขียน / ผู้ตรวจ
-ไฟล์ที่แก้ได้ / ไฟล์ห้ามแตะ / ทรัพยากรร่วมที่จอง
-คำสั่งตรวจ / ผลจริง / กรณีที่ยังไม่ได้ตรวจ
-วิธีรวม: lead fast-forward เท่านั้น / ตัวขัดขวาง / วิธีคืนงาน / ขั้นต่อไปหนึ่งรายการ
+Task ID in queue.json / full SHA in grant / target branch / writer / reviewer
+Files that may be edited / files that must not be touched / reserved shared resources
+Check commands / actual results / cases not yet checked
+Integration method: lead fast-forward only / blocker / return method / one next step
 ```
 
-อ้างอิงแผน: [README](../README.md) · [architecture.md](../architecture.md) · [queue.json](../queue.json) งาน `P01-BRANCH` · [AGENTS.md](../../../../AGENTS.md) · [production-plan.md](../../../production-plan.md)
+Plan references: [README](../README.md) · [architecture.md](../architecture.md) · [queue.json](../queue.json) task `P01-BRANCH` · [AGENTS.md](../../../../AGENTS.md) · [production-plan.md](../../../production-plan.md)

@@ -1,196 +1,196 @@
-# P02-TEST · การออกแบบทดสอบ: ผูกงานผู้ใช้ สิทธิ์ และผลธุรกิจกับหลักฐาน
+# P02-TEST · Test Design: Binding User Tasks, Permissions, and Business Outcomes to Evidence
 
-**เจ้าของ** Quality ร่วมกับเจ้าของโมดูลและผู้ประสานงาน Foundation · สถานะ: สัญญาออกแบบเท่านั้น ยังไม่มีรันไทม์ ผลวัด หรือการรับรองใด ๆ จากเอกสารนี้
-**ฐานงาน** `codex/erpx-dioxus-foundation` งาน `P02-TEST` (ดู [queue.json](../queue.json)) ตัวอย่างทั้งหมดเป็นข้อมูลสมมติ ใช้ตรวจวิธีอ่านและวิธีออกแบบกรณี ไม่ใช่ผลทดสอบจริง
+**Owner** Quality jointly with module owners and the Foundation coordinator · Status: design contract only; this document provides no runtime, measurements, or certification
+**Base** `codex/erpx-dioxus-foundation`, task `P02-TEST` (see [queue.json](../queue.json)). All examples use fictitious data to review reading and case-design method; they are not real test results
 
-## 1. แหล่งความจริงสามชุดที่กรณีทดสอบต้องผูกกัน
+## 1. The Three Sources of Truth Every Test Case Must Bind
 
-เอกสารนี้ไม่สร้างรายการงานเอง รายการงาน สิทธิ์ และผลที่คาดหวังมาจากทะเบียนและสัญญาด้านล่าง กรณีทดสอบหนึ่งรายต้องอ้างทั้งสามแกน ห้ามออกแบบทดสอบลอยจากชื่อหน้า:
+This document creates no work items of its own. Work items, permissions, and expected outcomes come from the registers and contracts below. Each test case must reference all three axes. Never design a test from a page name alone:
 
-| แกน | แหล่ง | สิ่งที่ดึงมาใช้ |
+| Axis | Source | What is taken |
 | --- | --- | --- |
-| งานและสิทธิ์ | [`../trace/`](../trace/) | รหัสแถว trace, งานผู้ใช้, บทบาท, บริษัท/สาขา, สิทธิ์สามชนิด, ผลธุรกิจที่คาดหวัง |
-| จุดติดตั้งและเส้นทาง | [`../mounts/`](../mounts/) | รหัสจุดลงทะเบียนใน Rust และตำแหน่งไฟล์ จากนั้นตรวจพื้นผิวเปิด deep link และรุ่น API กับสัญญาแอป |
-| สัญญาพี่น้อง | [`access.md`](access.md) [`app.md`](app.md) [`data.md`](data.md) [`transactions.md`](transactions.md) [`ui.md`](ui.md) [`extensions.md`](extensions.md) [`operations.md`](operations.md) | กฎสิทธิ์รายช่อง, manifest, แชร์/เพิกถอน, ธุรกรรมและผลไม่ทราบ, ภาพและการเคลื่อนไหว, เมนูเสริม, ฐานพัฒนาและปล่อยรุ่น |
+| Work and permissions | [`../trace/`](../trace/) | Trace row ID, user task, role, Company/Branch, the three permission types, expected business outcome |
+| Mounts and routes | [`../mounts/`](../mounts/) | Rust registration IDs and file locations; then verify against the app contract the opening surface, deep link, and API version |
+| Sibling contracts | [`access.md`](access.md) [`app.md`](app.md) [`data.md`](data.md) [`transactions.md`](transactions.md) [`ui.md`](ui.md) [`extensions.md`](extensions.md) [`operations.md`](operations.md) | Per-field permission rules, manifest, share/revoke, transactions and unknown outcomes, visuals and motion, extension menus, development baseline and release |
 
-กฎผูกที่บังคับทุกกรณี:
+Binding rules applicable to every case:
 
-- รหัสตัวอย่างในเอกสารเป็น `T-<รหัสผลิตภัณฑ์>-<เลขสองหลัก>` เช่น `T-POS-04` เป็นแม่แบบการเขียนเท่านั้น รหัสจริงใช้ case_id จาก [intents/](../intents/) และ [trace/cases.csv](../trace/cases.csv) กรณีจะนับว่าครบได้ต้องผูก mount จาก [mounts/inventory.json](../mounts/inventory.json) พร้อมสถานะยืนยันแล้ว หรือบันทึกเหตุผลเมื่อไม่มี endpoint เช่น layout ฝั่งอุปกรณ์ รายการ mount ที่ยังไม่ยืนยันไม่นับว่า mount ครบ
-- หนึ่งแถว trace มีกรณีบวก (positive) กรณีปฏิเสธ (denial) และกรณีล้มเหลว/กู้คืน (failure) อย่างน้อยหนึ่งรายต่อชนิดที่เกี่ยวข้อง งานอ่านอย่างเดียวไม่ต้องมีกรณีล้มเหลวของคำสั่งเขียน แต่ต้องมีกรณีไม่มีสิทธิ์อ่านและกรณีข้อมูลล้าหลัง
-- ผลที่คาดหวังเขียนจากผลของเจ้าของข้อมูล ไม่ใช่จากหน้าจอ หน้าจอแสดงผลนั้นถูกต้องต่างหาก ห้ามผ่านเพียงเพราะเปิดหน้าได้หรือตรวจแบบ smoke ผ่าน
-- กรณีที่ยังไม่ได้รันต้องบันทึกว่า unrun พร้อมเหตุและขั้นต่อไป ห้ามรายงานเป็นผ่านหรือข้ามเงียบ ๆ
-- ตัวอย่างในข้อ 5 เป็นแม่แบบการเขียนกรณีเท่านั้น trace, mounts และ intents มีไฟล์จริงแล้วใน [trace/](../trace/) [mounts/](../mounts/) และ [intents/](../intents/) แต่ตัวอย่างยังไม่ผูก case_id จริง ก่อนรันให้แทนที่รหัส ตัวอย่าง และค่าสมมติด้วยค่าจากไฟล์เหล่านั้นโดยไม่เปลี่ยนโครงข้อผูก
+- Example IDs in this document follow `T-<product code>-<two digits>`, e.g. `T-POS-04`, and are a writing template only. Real IDs use the `case_id` from [intents/](../intents/) and [trace/cases.csv](../trace/cases.csv). A case counts as complete only when it binds a mount from [mounts/inventory.json](../mounts/inventory.json) with confirmed status, or records the reason when no endpoint exists, e.g. a device-side layout. Unconfirmed mounts do not count as complete.
+- Each trace row has at least one positive case, one denial case, and one failure/recovery case for each applicable type. Read-only work needs no write-command failure case, but must include no-read-permission and stale-data cases.
+- Write expected outcomes from the data owner's result, not from the screen. Correct display of that result is separate. Never pass a case merely because the page opened or a smoke check passed.
+- Record every unrun case as `unrun` with reason and next step. Never report it as passed or omit it silently.
+- The examples in §5 are a case-writing template only. Real files now exist in [trace/](../trace/), [mounts/](../mounts/), and [intents/](../intents/), but the examples do not yet bind real `case_id` values. Before running, replace IDs, examples, and fictitious values with values from those files without changing the binding structure.
 
-## 2. ฟิลด์บังคับของบันทึกกรณีทดสอบหนึ่งราย
+## 2. Mandatory Fields for One Test-Case Record
 
-| ฟิลด์ | ต้องระบุ |
+| Field | Must specify |
 | --- | --- |
-| รหัสกรณีและแหล่ง | `T-...` คู่กับรหัสแถวใน `../trace/` และรหัสใน `../mounts/` |
-| งานผู้ใช้และผลสำเร็จ | เป้าหมายเป็นภาษาผู้ใช้ และผลธุรกิจที่สังเกตได้ (ยอด สถานะ เอกสาร) |
-| บริบทและสิทธิ์ | Holding, Company, Branch/Department, บทบาท และสิทธิ์ใช้ร่วม/ตั้งค่า/ลงมือทำที่เกี่ยวข้อง พร้อมรุ่นสิทธิ์ |
-| ชนิดคำสั่ง | Command หรือ Query แยกชัด Query ต้องไม่เปลี่ยนสถานะธุรกิจและไม่ส่งคำสั่งแฝง |
-| ขั้นตอนและข้อมูลตั้งต้น | ข้อมูลสมมติที่สร้างใหม่ได้ ผลก่อนทำ และลำดับขั้นที่กดหรือส่งจริง |
-| ผลคาดหวัง บวก/ปฏิเสธ/ล้มเหลว | ผลสำเร็จที่ตรวจได้ เหตุปฏิเสธและชนิดข้อผิดพลาด หรือเส้นทางกู้คืนและสถานะคงเหลือ |
-| พื้นผิวและแพลตฟอร์ม | เดี่ยว/Shell/แยกหน้าต่าง, Blitz Web, Web DOM สำรอง หรือ macOS Native, ขนาดหน้าต่าง |
-| หลักฐาน | SHA ที่ยืนยัน, คำสั่งจริง, รุ่นเครื่องมือ, ผลที่เห็นจริง, ผู้ตรวจ และช่องว่างคงเหลือ |
+| Case ID and source | `T-...` paired with the row ID in `../trace/` and the ID in `../mounts/` |
+| User task and success outcome | Goal in user language, and observable business outcome (amounts, status, documents) |
+| Context and permissions | Holding, Company, Branch/Department, role, and applicable shared/configure/act permissions, with permission version |
+| Command type | Command or Query, stated explicitly; a Query must not change business state or send a hidden command |
+| Steps and initial data | Reproducible fictitious data, preconditions/outcomes before action, and the actual sequence clicked or sent |
+| Expected result: positive/denial/failure | Verifiable success result, denial reason and error type, or recovery path and residual state |
+| Surface and platform | Standalone/Shell/separate window; Blitz Web, fallback Web DOM, or macOS Native; window size |
+| Evidence | Confirmed SHA, actual command, tool versions, observed result, reviewer, and residual gaps |
 
-## 3. ชนิดผลสามแบบที่ต้องออกแบบให้ครบ
+## 3. The Three Outcome Types That Must All Be Designed
 
-| ชนิด | ความหมาย | ต้องเห็นในหลักฐาน |
+| Type | Meaning | Must be visible in evidence |
 | --- | --- | --- |
-| Positive (บวก) | ผู้มีสิทธิ์ทำครบและได้ผลตามเจ้าของข้อมูลกำหนด | ผลก่อน/หลังครบทุกเจ้าของที่กระทบ นับครั้งของรายการต้องตรงหนึ่งต่อหนึ่งคำสั่ง |
-| Denial (ปฏิเสธ) | ไม่มีสิทธิ์ คนละบริษัท/สาขา ช่องล็อกหรือนอกช่วง อนุมัติตนเอง สิทธิ์หมดอายุ หรืออยู่นอกช่วง N/N−1 | คำปฏิเสธฝั่งเซิร์ฟเวอร์ ชนิดข้อผิดพลาด และสถานะข้อมูลไม่เปลี่ยน ห้ามพึ่งการซ่อนปุ่ม |
-| Failure (ล้มเหลว/กู้คืน) | เครือข่ายขาด ผลไม่ทราบ ส่งซ้ำ ปลายทางไม่ตอบ migration ล้มเหลว หรือสลับพื้นผิวกลางงาน | รหัสคำสั่งเดิมคงอยู่ สถานะรอผลพร้อมเวลาที่ตรวจล่าสุด และเส้นทางการยืนยันหรือเปิดเคสตรวจ |
+| Positive | Authorized actor completes the action and obtains the data owner's defined result | Before/after results for every affected owner; entry counts exactly one-to-one with commands |
+| Denial | No permission; different Company/Branch; locked or out-of-range field; self-approval; expired permission; or outside the N/N−1 range | Server-side denial, error type, and unchanged data state; never rely on hiding a button |
+| Failure (failure/recovery) | Network loss; unknown outcome; duplicate submission; destination timeout; migration failure; or surface switch mid-task | Original command ID retained; awaiting-result state with last-checked time; and confirmation path or investigation-case opening |
 
-## 4. เมทริกซ์ผลิตภัณฑ์อ้างอิง
+## 4. Reference Product Matrix
 
-ตัวอย่างละเอียดในข้อ 5 ครอบคลุม Core และแปดผลิตภัณฑ์แรกตามลำดับกลุ่มงานใน [queue.json](../queue.json) กลุ่ม P05 ที่เหลือใน queue.json (Apps, Recruit, Learn, Support, Service, Legal, Manufacturing, IT, CRM และ Customer) ใช้โครงผูกและชนิดผลเดียวกันทุกประการ ให้ผูกกรณีใหม่กับแถวจริงใน trace และ intents ของผลิตภัณฑ์นั้น ห้ามหยิบกรณีของผลิตภัณฑ์อื่นมาแทน ส่วน Booking, Forms และ Portal ยังไม่มีงาน P05 ใน queue.json ให้ถือเป็นช่องว่างที่ยังไม่มีเจ้าของและงานรองรับ ห้ามสร้างแถวเมทริกซ์แทน ส่วน Account และ Admin อยู่ใน Core งาน P04 ตามแถว CORE ด้านล่าง ไม่ใช่กลุ่ม P05
+The detailed examples in §5 cover Core and the first eight products in the [queue.json](../queue.json) work-group order. The remaining P05 groups in queue.json (Apps, Recruit, Learn, Support, Service, Legal, Manufacturing, IT, CRM, and Customer) use exactly the same binding structure and outcome types: bind new cases to real trace and intents rows for that product and never borrow another product's cases. Booking, Forms, and Portal have no P05 work in queue.json yet; treat them as ownerless, unsupported gaps and do not invent matrix rows for them. Account and Admin belong to Core P04 work per the CORE row below, not to P05.
 
-| รหัส | ผลิตภัณฑ์/ขอบเขต | กลุ่มงานในทะเบียน | เจ้าของกฎที่ตัดสินผล |
+| Code | Product/scope | Register work group | Rule owner deciding the outcome |
 | --- | --- | --- | --- |
-| CORE | Core, Shell, บัญชี และ Tiles + Inbox | P03, P04-LOGIN, P04-SHELL | Identity and Access, Organization |
-| POS | จุดขายเงินสดและบิล | P05-POS, P02-TX | POS (ยังไม่มีแถวใน [words.md](../delivery/words.md) ให้ผูกเจ้าของตาม trace) |
-| PMS | การจอง เข้าพัก และบัญชีผู้เข้าพัก | P05-PMS, P02-TX | PMS (ยังไม่มีแถวใน words.md ให้ผูกเจ้าของตาม trace) |
-| FIN | บัญชี ภาษี และงวด | P05-FINANCE | Finance |
-| PPL | บุคคล เงินเดือน และสวัสดิการ | P05-PEOPLE | People/HR และ Identity and Access |
-| SAL | การขายและลูกค้า | P05-SALES, P05-CRM, P05-CUSTOMER | Sales (Customer ยังไม่มีแถวใน words.md ให้ผูกตาม trace) |
-| SUP | ซื้อ สต๊อก และห่วงโซ่อุปทาน | P05-SUPPLY | Inventory และ Quality |
-| AST | ทรัพย์สินและการซ่อมบำรุง | P05-ASSETS | รอผูกเจ้าของใน words.md และ trace |
-| PRJ | โครงการและงาน | P05-PROJECTS | รอผูกเจ้าของใน words.md และ trace |
+| CORE | Core, Shell, account, and Tiles + Inbox | P03, P04-LOGIN, P04-SHELL | Identity and Access, Organization |
+| POS | Cash point of sale and receipts | P05-POS, P02-TX | POS (no row yet in [words.md](../delivery/words.md); bind the owner per trace) |
+| PMS | Reservations, stays, and guest folios | P05-PMS, P02-TX | PMS (no row yet in words.md; bind the owner per trace) |
+| FIN | Accounts, tax, and periods | P05-FINANCE | Finance |
+| PPL | People, payroll, and benefits | P05-PEOPLE | People/HR and Identity and Access |
+| SAL | Sales and customers | P05-SALES, P05-CRM, P05-CUSTOMER | Sales (Customer has no row yet in words.md; bind per trace) |
+| SUP | Purchasing, stock, and supply chain | P05-SUPPLY | Inventory and Quality |
+| AST | Assets and maintenance | P05-ASSETS | Owner binding in words.md and trace pending |
+| PRJ | Projects and tasks | P05-PROJECTS | Owner binding in words.md and trace pending |
 
-รหัสย่อ FIN, PPL, SAL, SUP, AST และ PRJ ในตารางและตัวอย่างข้อ 5 เป็นรหัสแม่แบบเฉพาะเอกสารนี้เท่านั้น ไม่ใช่รหัสผลิตภัณฑ์ทางการ ให้ยึดรหัสกลุ่มงานใน queue.json และเจ้าของใน trace/intents เป็นหลักก่อนรัน
+The abbreviations FIN, PPL, SAL, SUP, AST, and PRJ in the table and §5 examples are document-local template codes only, not official product codes. Before running, rely on the work-group codes in queue.json and the owners in trace/intents.
 
-## 5. ตัวอย่างกรณีรายผลิตภัณฑ์ (ข้อมูลสมมติทั้งหมด ยังไม่มีผลรันจริง)
+## 5. Per-Product Case Examples (All Fictitious; No Real Runs Yet)
 
-ทุกตัวอย่างด้านล่างเขียนตามฟิลด์บังคับในข้อ 2 โดยย่อ และยังไม่ผูก case_id หรือ mount จริง ไฟล์ต้นทางมีจริงแล้วใน [`../trace/`](../trace/) [`../mounts/`](../mounts/) และ [`../intents/`](../intents/) ให้ผูกก่อนรันทุกกรณี ห้ามถือว่าตัวอย่างนี้แทนการรันหรือนับรวมความครอบคลุม
+Every example below follows the §2 mandatory fields in abbreviated form and does not yet bind a real `case_id` or mount. Source files exist in [`../trace/`](../trace/), [`../mounts/`](../mounts/), and [`../intents/`](../intents/); bind them before running every case. Never treat these examples as runs or count them toward coverage.
 
-### 5.1 CORE — เข้าสู่ระบบ เลือกบริษัท และหน้าเริ่มตามบทบาท (`T-CORE-*`)
+### 5.1 CORE — Sign-in, Company selection, and role-based start page (`T-CORE-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-CORE-01 | Positive | บุคคลที่มี Assignment ใน Company ที่เลือก เปิด Shell ผ่าน deep link ที่ถูกต้อง | เห็น Tiles ตามบทบาทและ Inbox งานเร่งด่วน ตัวเลขและเวลาที่ทราบล่าสุดตรงเจ้าของ ฉบับร่างหน้าต่างแรกไม่เปลี่ยน |
-| T-CORE-02 | Denial | ผู้ใช้เปิดผลิตภัณฑ์หรือบริษัทที่ไม่มีสิทธิ์ หรือใช้บริบทหลังสลับบริษัท | ปฏิเสธฝั่งเซิร์ฟเวอร์ ไม่เห็นข้อมูลบริษัทอื่น และ callback เก่าหลังเปลี่ยนบริบทถูกปฏิเสธ |
-| T-CORE-03 | Failure | เปิดงานเดียวกันเดี่ยว ใน Shell และแยกหน้าต่าง ขาดการเชื่อมต่อกลางงาน | ฉบับร่างแยกตามหน้าต่างไม่ปนกัน เห็นสถานะรอผลและทำต่อได้เมื่อยืนยันจากเจ้าของ ห้ามยืนยันยอดด้วยข้อมูลค้างเก่า |
+| T-CORE-01 | Positive | Person with an Assignment in the selected Company opens Shell via a valid deep link | Sees role-based Tiles and the urgent-work Inbox; numbers and last-known times match the owner; the first window's draft is unchanged |
+| T-CORE-02 | Denial | User opens a product or Company without permission, or uses context after switching Company | Server-side denial; no other Company's data visible; stale callbacks after a context switch are denied |
+| T-CORE-03 | Failure | Same task opened standalone, in Shell, and in a separate window; connection lost mid-task | Drafts stay separate per window; awaiting-result state visible and work can resume once the owner confirms; never confirm amounts from stale data |
 
-### 5.2 POS — ขาย รับชำระ ลงค่าอาหารเข้าห้อง และคืนเงิน (`T-POS-*`)
+### 5.2 POS — Sale, payment, room-charge posting, and refund (`T-POS-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-POS-01 | Positive | พนักงานขายที่มีสิทธิ์ลงบิล ส่งคำสั่งลงค่าอาหารเข้าห้องพัก 1,500 บาทพร้อมรหัสคำสั่ง | POS บันทึกหนึ่งคำสั่ง PMS ลงรายการห้องครั้งเดียว ใบเสร็จปิดเฉพาะบิลนั้น ยอดรวมก่อน/หลังกระทบกัน |
-| T-POS-02 | Denial | ขอคืนเงินโดยผู้ไม่มีอำนาจอนุมัติ หรือใช้รหัสคำสั่งเดิมกับยอด 1,400 บาท/ห้องอื่น | เซิร์ฟเวอร์ปฏิเสธการอนุมัติที่เข้าถึงโดยตรง เปิดเคสตรวจสำหรับรหัสซ้ำผิดเพย์โหลด ไม่ลงรายการเพิ่ม |
-| T-POS-03 | Failure | ใบเสร็จจาก PMS หายหรือหมดเวลารอ เปิด POS เดี่ยวที่ไม่มี PMS | คงสถานะรอผล สอบถามด้วยรหัสเดิมจนยืนยันได้ ส่วน POS เดี่ยวปิดปุ่มลงห้องและขายหน้าร้านตามปกติ อ่านรายงานซ้ำไม่เรียกเก็บซ้ำ |
+| T-POS-01 | Positive | Authorized cashier submits a THB 1,500 room-charge command with a command ID | POS records one command; PMS posts the room entry once; the receipt closes only that bill; before/after totals reconcile |
+| T-POS-02 | Denial | Refund requested without approval authority, or the same command ID reused with THB 1,400 / a different room | Server denies direct-access approval; opens an investigation case for ID reuse with a different payload; no additional posting |
+| T-POS-03 | Failure | PMS receipt missing or wait timed out; POS opened standalone without PMS | Retains awaiting-result state; poll with the same ID until confirmed; standalone POS disables room-posting and sells normally at the counter; re-reading the report does not re-charge |
 
-### 5.3 PMS — จอง เข้าพัก และบัญชีผู้เข้าพัก (`T-PMS-*`)
+### 5.3 PMS — Reservation, stay, and guest folio (`T-PMS-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-PMS-01 | Positive | Front Desk ที่มีสิทธิ์ เปิดการเข้าพักและรับรายการเพิ่มจาก POS ด้วยรหัสเดิมหลังลองซ้ำ | โฟลิโอเพิ่มครั้งเดียว สถานะเข้าพักและยอดคงเหลือตรงใบเสร็จ ส่งซ้ำด้วยเพย์โหลดเดิมให้ผลเดิม |
-| T-PMS-02 | Denial | ลงรายการให้ผู้ไม่มีการเข้าพัก ห้องที่ปิด หรือข้าม Company/Branch | PMS ปฏิเสธชัดเจนว่าไม่มีสิทธิ์เข้าพักในขอบเขตนั้น ไม่สร้างรายการและไม่ลองลงซ้ำอัตโนมัติ |
-| T-PMS-03 | Failure | ผลบางส่วน: PMS commit แล้วแต่ POS ยังไม่ยืนยัน ปิดรอบวันขณะค้าง | คงสถานะบางส่วน ระงับขั้นที่พึ่งผลนั้น บันทึกเหตุในเคส Inbox เดียว ไม่คิดรายได้ซ้ำและไม่ปิดรอบวันแทนผล |
+| T-PMS-01 | Positive | Authorized Front Desk opens a stay and receives an additional POS entry with the same ID after a retry | Folio increases once; stay status and balance match the receipt; resubmission with the same payload yields the same result |
+| T-PMS-02 | Denial | Posts to a guest with no stay, a closed room, or across Company/Branch | PMS clearly denies: no stay permission in that scope; creates no entry and does not retry posting automatically |
+| T-PMS-03 | Failure | Partial result: PMS committed but POS has not confirmed; day-end close attempted while pending | Retains partial state; suspends dependent steps; records the reason in a single Inbox case; does not double-count revenue or close the day on behalf of the result |
 
-### 5.4 FIN — ลงบัญชี ภาษี และปิดงวด (`T-FIN-*`)
+### 5.4 FIN — Posting, tax, and period close (`T-FIN-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-FIN-01 | Positive | นักบัญชีโพสต์รายการจากเอกสารต้นทางที่ยืนยันแล้วในงวดเปิด | Journal และยอดคงเหลือเปลี่ยนพร้อมกันตามกฎ Finance ระบุเอกสารต้นทางได้ อ่านซ้ำไม่โพสต์ซ้ำ |
-| T-FIN-02 | Denial | แก้หรือลบรายการที่โพสต์แล้วโดยตรง แก้สต๊อก/บิลต้นทาง หรือโพสต์ข้ามงวดปิด | ปฏิเสธและชี้ไปทางคำสั่งแก้รายการหรือยกเลิกตามกฎของเจ้าของ ไม่เปลี่ยนยอดย้อนหลังเงียบ ๆ |
-| T-FIN-03 | Failure | งวดมีธุรกรรมผลไม่ทราบค้าง หรือคำสั่งข้ามระบบได้ผลเพียงบางส่วน | ระงับการปิดงวดในส่วนที่พึ่งผลนั้น แสดงรายการค้างพร้อมเวลาตรวจล่าสุด ไม่ถือว่าปิดงวดสำเร็จ |
+| T-FIN-01 | Positive | Accountant posts from a confirmed source document in an open period | Journal and balances change together per Finance rules; source document identifiable; re-reading does not re-post |
+| T-FIN-02 | Denial | Directly edits/deletes a posted entry, edits source stock/bills, or posts across a closed period | Denied and directed to the owner's correction/void command per owner rules; never silently changes balances retroactively |
+| T-FIN-03 | Failure | Period has pending unknown-outcome transactions, or a cross-system command yielded only a partial result | Suspends period close for the dependent portion; shows pending items with last-checked time; does not count the period as closed |
 
-### 5.5 PPL — บุคคล ตำแหน่ง สิทธิ์ใช้งาน และเงินเดือน (`T-PPL-*`)
+### 5.5 PPL — People, positions, access rights, and payroll (`T-PPL-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-PPL-01 | Positive | HR สร้าง Position และมอบ Assignment ที่มีช่วงเวลาหมดอายุให้บุคคล | Position ไม่ให้สิทธิ์แอปเอง Assignment ให้สิทธิ์ตามขอบเขตและหมดอายุตามกำหนด เห็นรุ่นสิทธิ์ที่ใช้ |
-| T-PPL-02 | Denial | ใช้ Assignment หมดอายุหรือถูกเพิกถอน หรืออนุมัติรายการตนเองด้วยบัญชีที่สอง | เซิร์ฟเวอร์ปฏิเสธทันที ต้องมีผู้อนุมัติคนที่สองคนละบุคคล และไม่มีสิทธิ์ทดแทนอัตโนมัติขณะออฟไลน์ |
-| T-PPL-03 | Failure | Query เงินเดือนหรือวันลาเรียกซ้ำขณะข้อมูลอ่านล้าหลัง | อ่านอย่างเดียว ไม่เปลี่ยนสถานะ ไม่ส่งคำสั่งแฝง แสดงเวลาที่ทราบล่าสุดและไม่ใช้ยอดเก่าตัดสินสิทธิ์จ่าย |
+| T-PPL-01 | Positive | HR creates a Position and grants a person an Assignment with an expiry window | Position grants no app rights itself; Assignment grants scoped rights expiring as scheduled; applied permission version visible |
+| T-PPL-02 | Denial | Uses an expired/revoked Assignment, or self-approves via a second account | Server denies immediately; a second, distinct approver is required; no automatic substitute permission while offline |
+| T-PPL-03 | Failure | Payroll or leave Query retried while read data is stale | Read-only; changes no state and sends no hidden command; shows last-known time and never uses stale amounts to decide pay eligibility |
 
-### 5.6 SAL — ขาย ลูกค้า และการส่งมอบ (`T-SAL-*`)
+### 5.6 SAL — Sales, customers, and delivery (`T-SAL-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-SAL-01 | Positive | ผู้ขายที่มีสิทธิ์สร้างคำสั่งขายและอ่านภาพลูกค้าจากเจ้าของ Customer | คำสั่งขายหนึ่งฉบับเชื่อม Commerce และเอกสาร Finance ผ่านสัญญาที่เผยแพร่ ไม่เขียนตารางเจ้าของอื่นตรง |
-| T-SAL-02 | Denial | อ่านหรือแก้ลูกค้า/คำสั่งข้าม Holding หรือ Company และเรียกผู้ให้บริการรุ่น N+1 | ปฏิเสธฝั่งเซิร์ฟเวอร์และคงรุ่นเดิมที่ทำงานอยู่ ไม่เปิดเมนูของรุ่นที่ถูกปฏิเสธ |
-| T-SAL-03 | Failure | ผู้บริโภค N−1 ใช้ฟิลด์เดิมหลังผู้ให้บริการเป็น N และข้อมูลสรุปอ่านล้าหลัง | ความหมาย N−1 คงเดิมตาม manifest แสดงเวลาที่ทราบล่าสุด ห้ามคัดลอก DTO เป็นสองชุด |
+| T-SAL-01 | Positive | Authorized seller creates a sales order and reads the customer view from the Customer owner | One sales order links Commerce and Finance documents via published contracts; never writes another owner's tables directly |
+| T-SAL-02 | Denial | Reads/edits customers/orders across Holding or Company, and calls an N+1 provider version | Server-side denial; retains the working version; does not open menus of the denied version |
+| T-SAL-03 | Failure | N−1 consumer uses original fields after the provider moves to N, with stale summary data | N−1 semantics retained per manifest; shows last-known time; never copies DTOs into two sets |
 
-### 5.7 SUP — ซื้อ รับเข้า สต๊อก และระงับคุณภาพ (`T-SUP-*`)
+### 5.7 SUP — Purchasing, receiving, stock, and quality hold (`T-SUP-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-SUP-01 | Positive | ผู้รับเข้าที่มีสิทธิ์ รับสินค้าตามคำสั่งซื้อและบันทึกการเคลื่อนไหวสต็อก | ปริมาณคงเหลือและล็อตตรงใบรับเข้า ส่งซ้ำด้วยรหัสเดิมไม่เพิ่มสต็อกซ้ำ |
-| T-SUP-02 | Denial | รับเข้าทั้งที่ Quality ระงับล็อตไว้ หรือไม่มีสิทธิ์อ่านช่องต้นทุน | ตัวเชื่อมรับเข้าปฏิเสธตามคำตัดสินระงับ และช่องที่ไม่มีสิทธิ์อ่าน/เขียน/ส่งออกถูกปฏิเสธแยกตามช่อง |
-| T-SUP-03 | Failure | ปลายทางสต็อกไม่ตอบหลังรับเข้า หรือแยกสาขาขณะยังมี Field ที่ยังไม่มีการตัดสินใจแชร์ | คงผลไม่ทราบและหยุดแชร์ Field ที่ขาดทะเบียนเป็นค่าเริ่มต้น ไม่ส่งเพื่อรอดูผลภายหลัง |
+| T-SUP-01 | Positive | Authorized receiver receives goods against a purchase order and records the stock movement | On-hand quantities and lots match the goods receipt; resubmission with the same ID does not duplicate stock |
+| T-SUP-02 | Denial | Receives despite a Quality lot hold, or lacks cost-field read permission | Receiving connector denies per the hold decision; fields without read/write/export permission are denied per field |
+| T-SUP-03 | Failure | Stock destination unresponsive after receiving, or branch split while a Field still lacks a share decision | Retains unknown outcome and stops sharing unregistered Fields by default; never sends to await a later result |
 
-### 5.8 AST — ทรัพย์สิน การซ่อม และงานแจ้งเสีย (`T-AST-*`)
+### 5.8 AST — Assets, repairs, and fault reports (`T-AST-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-AST-01 | Positive | ผู้ดูแลลงทะเบียนทรัพย์สินและเปิดงานซ่อมตามสิทธิ์ใน Branch ของตน | ทะเบียนทรัพย์สินและประวัติงานสร้างครั้งเดียว เชื่อมงานที่เกี่ยวข้องโดยไม่เขียนตาราง Maintenance ข้ามเจ้าของ |
-| T-AST-02 | Denial | แก้ทรัพย์สินหรือปิดงานข้าม Branch/Company โดยไม่มีสิทธิ์ลงมือทำ | ปฏิเสธฝั่งเซิร์ฟเวอร์ ประวัติเดิมคงอยู่ และสิทธิ์อ่านอย่างเดียวของ Auditor แก้ข้อมูลธุรกิจไม่ได้ |
-| T-AST-03 | Failure | งานค้างข้ามการแยกสาขาหรือผลปลายทางหายระหว่างปิดงาน | งานที่ยกไปต้องมีเจ้าของและผู้อนุมัติทั้งสองฝ่าย ใบเสร็จล่าหลังปรับเคสเดิม ไม่เปิดงานซ้ำ |
+| T-AST-01 | Positive | Custodian registers an asset and opens a repair task per permissions in own Branch | Asset register and task history created once; related tasks linked without writing Maintenance tables across owners |
+| T-AST-02 | Denial | Edits assets or closes tasks across Branch/Company without act permission | Server-side denial; original history retained; Auditor read-only permission cannot change business data |
+| T-AST-03 | Failure | Task pending across a branch split, or destination result lost during closure | Transferred task needs owner and approvers on both sides; late receipt adjusts the original case; no duplicate task opened |
 
-### 5.9 PRJ — โครงการ งาน และต้นทุนโครงการ (`T-PRJ-*`)
+### 5.9 PRJ — Projects, tasks, and project costs (`T-PRJ-*`)
 
-| กรณี | ชนิด | สิทธิ์และขั้นตอนโดยย่อ | ผลที่คาดหวัง |
+| Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-PRJ-01 | Positive | หัวหน้าโครงการที่มีสิทธิ์ เปิดโครงการ ลงงาน และบันทึกต้นทุนตามงบที่อนุมัติ | งานและต้นทุนผูกโครงการเดียว รายงานต้นทุนอ่านจากเจ้าของโดยไม่อ่านตาราง Finance ตรง |
-| T-PRJ-02 | Denial | ลงต้นทุนเกินงบที่ล็อก เปลี่ยนเวอร์ชันงานที่เก่าแล้ว หรือข้าม Branch | ปฏิเสธด้วยเหตุช่องล็อก/ช่วงและรุ่นไม่ตรง ต้องขอสิทธิ์หรือเวอร์ชันใหม่ตามบริบทปัจจุบัน |
-| T-PRJ-03 | Failure | สองหน้าต่างแก้ต้นทุนเดียวกันพร้อมกัน หรือ Query รายงานซ้ำระหว่างเขียน | เวอร์ชันล่าสุดชนะตามกฎเจ้าของ อีกหน้าต่างเห็นข้อขัดแย้งชัด Query ซ้ำไม่เปลี่ยนยอด |
+| T-PRJ-01 | Positive | Authorized project lead opens a project, logs tasks, and records costs against the approved budget | Tasks and costs bind to a single project; cost reports read from the owner without reading Finance tables directly |
+| T-PRJ-02 | Denial | Posts costs beyond a locked budget, changes a superseded task version, or crosses Branch | Denied for locked/out-of-range field or version mismatch; must request permission or a new version in the current context |
+| T-PRJ-03 | Failure | Two windows edit the same cost concurrently, or a report Query repeats during writing | Latest version wins per owner rules; the other window sees a clear conflict; repeated Query changes no amounts |
 
-## 6. การตรวจข้ามแพลตฟอร์ม: ภาพและการเคลื่อนไหว
+## 6. Cross-Platform Checks: Visuals and Motion
 
-การตรวจกลุ่มนี้ใช้เกณฑ์ใน [`ui.md`](ui.md) และยังไม่ใช่ผลผ่านจนกว่าจะรันบนต้นแบบที่ทำงานจริงตั้งแต่ P03-RENDER เป็นต้นไป ทุกผลิตภัณฑ์ต้องส่งหลักฐานชุดเดียวกันแยกตามพื้นผิว
+This group uses the criteria in [`ui.md`](ui.md) and is not a pass until run on a working prototype from P03-RENDER onward. Every product must submit the same evidence set, split by surface.
 
-| มิติ | สิ่งที่ต้องทดลอง | เกณฑ์ผ่าน | เกณฑ์ตกที่ห้ามผ่าน |
+| Dimension | What to exercise | Pass criteria | Fail criteria that must not pass |
 | --- | --- | --- | --- |
-| แพลตฟอร์ม | Dioxus Blitz Web, Web DOM สำรอง และ macOS Native ในงานหลักเดียวกัน ใช้สถานการณ์และเกณฑ์ผ่านเดียวกันทุกพื้นผิว รวมข้อห้ามเขียนซ้ำและเกณฑ์ภาพ/การเคลื่อนไหวในตารางนี้ | งาน สิทธิ์ และผลตรงกันทุกพื้นผิว ห้ามเลือก renderer เว็บก่อนตรวจ Web DOM สำรองเสร็จตาม [architecture.md](../architecture.md) และ ADR-059 | พื้นผิวหนึ่งเขียนซ้ำ ตัดสิทธิ์ ได้ผลต่างจากเจ้าของ หรือตกเกณฑ์ภาพ/การเคลื่อนไหวข้อเดียวกันกับพื้นผิวอื่น |
-| ขนาดหน้าต่าง | 360, 768 และ 1,440 CSS px ปรับสดระหว่างทำงาน | จอแคบวาง Inbox ใต้ Tiles คำสั่งหลักและแถวที่เลือกไม่หาย โฟกัสไม่กระโดด | ข้อความถูกตัด ยอดรวม/คำสั่งหลักหาย หรือเลย์เอาต์พังเมื่อขยายตัวอักษร |
-| ภาพ Horizon + Pulse | เทียบต้นแบบที่เลือกไว้ในหน้าสำคัญ: หน้าเริ่ม POS/ตารางหนาแน่น ฟอร์มและอนุมัติ Core/Account/Shell | อ่านเร็ว ตัวเลขจัดแนว เห็นแถวเลือกและยอดรวมเด่น ภาพไม่บังตัวเลขหรือคำสั่งหลัก | ใช้ส่วนประกอบชั่วคราว ภาพประดับบังข้อผิดพลาด หรือยังลอกโครง Next หนึ่งต่อหนึ่ง |
-| การเคลื่อนไหว | โหมดลดการเคลื่อนไหว เปิดจากรายการที่เลือก กลับตำแหน่งเดิม ปรับขนาดขณะเคลื่อนไหว | กดแล้วตอบทันที สถานะและโฟกัสครบโดยไม่พึ่งโฮเวอร์หรือการลาก | ต้องโฮเวอร์/ลาก/เคลื่อนไหวจึงจบงานหลักได้ หรือโฟกัสหายหลังเปิด/ปิดรายละเอียด |
-| ป้อนข้อมูล | คีย์บอร์ดล้วน ค้นหาด้วยคีย์บอร์ด วางข้อมูล IME ไทย ข้อความยาว | ฉบับร่างไม่หาย โฟกัสกลับช่องเดิมหรือช่องผิดพลาด งานหลักจบได้ทุกวิธีป้อน | ฉบับร่างปนข้ามหน้าต่าง/บริษัท หรือ IME ทำให้ข้อความเพี้ยนโดยไม่มีทางแก้ |
-| สถานะหน้าจอ | กำลังโหลด ว่าง ผิดพลาด ออฟไลน์ ทำต่อ และรอผล | ไม่พึ่งสีอย่างเดียว แสดงเวลาที่ทราบล่าสุดของข้อมูลล้าหลัง | ใช้ผลค้างเก่ายืนยันยอด/สิทธิ์ หรือรวมรอผลกับปฏิเสธเป็นสถานะเดียว |
+| Platform | Dioxus Blitz Web, fallback Web DOM, and macOS Native on the same primary task; same scenarios and pass criteria on every surface, including the duplicate-write ban and the visual/motion criteria in this table | Task, permissions, and results match on every surface; never select the web renderer before fallback Web DOM checks finish, per [architecture.md](../architecture.md) and ADR-059 | One surface duplicates writes, truncates permissions, returns a different owner result, or fails the same visual/motion criterion as another surface |
+| Window size | 360, 768, and 1,440 CSS px, resized live during work | Narrow screen places Inbox below Tiles; primary commands and selected rows remain; focus does not jump | Text truncated, totals/primary commands lost, or layout breaks when font size increases |
+| Horizon + Pulse visuals | Compare against the chosen prototype on key pages: POS start page/dense tables; Core/Account/Shell forms and approvals | Fast to read; aligned numerals; selected row and totals prominent; imagery never obscures numerals or primary commands | Temporary components used, decorative imagery obscures errors, or still copies the Next structure one-to-one |
+| Motion | Reduced-motion mode; open from selected item; return to original position; resize during motion | Immediate response on activation; state and focus complete without relying on hover or drag | Primary task requires hover/drag/motion to complete, or focus is lost after opening/closing details |
+| Input | Keyboard-only; keyboard search; paste IME Thai text; long text | Draft never lost; focus returns to the original or error field; primary task completable by every input method | Draft leaks across windows/Companies, or IME corrupts text with no recovery |
+| Screen states | Loading, empty, error, offline, resumable, and awaiting-result | Never relies on color alone; shows last-known time for stale data | Uses stale results to confirm amounts/permissions, or merges awaiting-result with denial into one state |
 
-หลักฐานภาพและการเคลื่อนไหวที่ต้องส่ง: ภาพจากแอปจริงและคลิปสั้นของงานหลักบน Blitz Web, Web DOM สำรอง และ macOS เทียบจอแคบและกว้าง พร้อมผลสำเร็จ ปฏิเสธ ผิดพลาด และทำต่อ แยกตามขนาดหน้าต่างและวิธีป้อนข้อมูล และเทียบข้อมูล บทบาท ขนาดหน้าต่าง และสถานะธุรกิจเดียวกันบนมุมมองเดี่ยว hosted และแยกหน้าต่าง
+Required visual/motion evidence: screenshots from the real app and short clips of the primary task on Blitz Web, fallback Web DOM, and macOS, comparing narrow and wide screens, with success, denial, error, and resume outcomes split by window size and input method; and comparison of identical data, role, window size, and business state across standalone, hosted, and separate-window views
 
-## 7. ตัวชี้วัดและการอ่านผล
+## 7. Metrics and Reading Results
 
-ตัวเลขเป้าหมายเชิงปริมาณ (ขนาดไฟล์ เวลาโหลด คะแนนความสวย) ยังไม่กำหนดจนกว่าจะวัดจากต้นแบบที่ทำงานจริงตาม [`../architecture.md`](../architecture.md) และ [`operations.md`](operations.md) ตัวชี้วัดของสัญญานี้จึงวัดความครบของข้อผูกและพฤติกรรมเป็นหลัก:
+Quantitative targets (file size, load time, beauty score) are not yet set until measured on a working prototype per [`../architecture.md`](../architecture.md) and [`operations.md`](operations.md). This contract's metrics therefore primarily measure binding completeness and behavior:
 
-| ตัวชี้วัด | วิธีนับ | การอ่าน |
+| Metric | How counted | Reading |
 | --- | --- | --- |
-| ความครอบคลุมของข้อผูก | แถวใน [`../trace/cases.csv`](../trace/cases.csv) ที่มี case_id จริงจาก intents/trace และรหัสใน [`../mounts/inventory.json`](../mounts/inventory.json) ที่ยืนยันแล้วครบ เทียบแถวทั้งหมดของผลิตภัณฑ์นั้น | แถวใดขาดแกนใดแกนหนึ่ง รวมถึงแม่แบบ `T-<ผลิตภัณฑ์>-*` ในข้อ 5 ที่ยังไม่ผูกของจริง นับว่าเปิดอยู่ ไม่ใช่ครอบคลุมและไม่เข้าเศษส่วนครอบคลุม |
-| สมดุลชนิดผล | จำนวนกรณี Positive, Denial, Failure ต่อแถว trace และต่อผลิตภัณฑ์ | ผลิตภัณฑ์ใดมีแต่บวกโดยไม่มีปฏิเสธหรือล้มเหลวถือว่าออกแบบไม่ครบ |
-| ผลรันจริงแยกชนิด | ผ่าน/ไม่ผ่าน/unrun แยก Positive, Denial, Failure และแยกแพลตฟอร์ม | unrun ต้องมีเหตุ ผู้ตรวจ และขั้นต่อไป ห้ามรวมเป็นผ่าน |
-| การกระทบยอดข้ามเจ้าของ | ผลก่อน/หลังของทุกเจ้าของที่คำสั่งเดียวกระทบ นับรายการต่อรหัสคำสั่ง | ต้องเป็นหนึ่งต่อหนึ่ง ส่งซ้ำหรือเปิดรายงานซ้ำห้ามเพิ่มรายการ |
-| คุณภาพภาพและการเคลื่อนไหว | เช็คลิสต์ข้อ 6 รายมิติต่อผลิตภัณฑ์และขนาดหน้าต่าง | ตกมิติใดมิติหนึ่งตามเกณฑ์ตกคือไม่ผ่านของมิตินั้น ห้ามเฉลี่ยกลบ |
-| ความง่ายของขั้นตอนใหม่ | จำนวนขั้นและช่องกรอกซ้ำเทียบทางเข้าเดิมในแถว trace บันทึกเหตุผลของการเปลี่ยน | ลดขั้นได้ต้องไม่ลดสิทธิ์หรือผลยืนยัน ใช้ตรวจการออกแบบ ไม่ใช่คะแนนปล่อยรุ่น |
-| ความเข้ากันได้ N และ N−1 | กรณีผู้เรียกทั้งสองรุ่นต่อสัญญาที่เปลี่ยนตาม [`app.md`](app.md) | N−2 และ N+1 ต้องปฏิเสธก่อนเปิดใช้งานและคงรุ่นเดิม |
+| Binding coverage | Rows in [`../trace/cases.csv`](../trace/cases.csv) with a real `case_id` from intents/trace and a confirmed ID in [`../mounts/inventory.json`](../mounts/inventory.json), versus all rows for that product | Any row missing an axis — including unbound `T-<product>-*` templates in §5 — counts as open, not covered, and stays out of the coverage fraction |
+| Outcome-type balance | Count of Positive, Denial, and Failure cases per trace row and per product | A product with positives only and no denial or failure is incompletely designed |
+| Real-run results by type | Pass/fail/unrun split by Positive, Denial, and Failure, and by platform | Each `unrun` needs reason, reviewer, and next step; never fold into pass |
+| Cross-owner reconciliation | Before/after results for every owner a single command affects; entries counted per command ID | Must be one-to-one; resubmission or re-opening a report must not add entries |
+| Visual/motion quality | §6 checklist per dimension, per product and window size | Failing any dimension's fail criteria fails that dimension; never average it away |
+| New-flow ease | Steps and repeated fields versus the original entry in the trace row; record the reason for change | Fewer steps must not reduce permissions or confirmation results; this checks design, not release readiness |
+| N and N−1 compatibility | Caller cases for both versions against changed contracts per [`app.md`](app.md) | N−2 and N+1 must be denied before activation, retaining the current version |
 
-การลองซ้ำระยะไกลเพื่อสอบถามสถานะที่เสนอไว้ 5, 15 และ 60 วินาทีใน [`transactions.md`](transactions.md) เป็นเพียงข้อเสนอ ต้องมีลายลักษณ์อนุมัติจากเจ้าของทั้งสองฝ่ายก่อนใช้เป็นเกณฑ์ผ่าน ห้ามรายงานว่าผ่านตามจังหวะนี้ทั้งที่ยังไม่มีการอนุมัติ
+The remote status-polling retry proposal of 5, 15, and 60 seconds in [`transactions.md`](transactions.md) is only a proposal. Written approval from both owners is required before it can serve as a pass criterion; never report a pass on this cadence without approval.
 
-## 8. การลงนามเลิกงานเดิม (Retirement Signoff)
+## 8. Retirement Signoff for Legacy Work
 
-การเซ็นเลิกงานเดิมยืนยันว่า capability เดิมเลิกได้อย่างปลอดภัย แยกต่างหากจากการอนุมัติปล่อยรุ่นใน P08-RELEASE และจากการพัฒนาเสร็จ งานใดเซ็นไม่ครบให้คงงานเดิมและบันทึกช่องว่างไว้ ห้ามลบทิ้งเพื่อทำตัวเลข
+Retirement signoff confirms a legacy capability can be retired safely, separately from P08-RELEASE approval and from development completion. If signoff is incomplete, retain the legacy work and record the gap; never delete it to improve numbers.
 
-| เงื่อนไข | หลักฐานขั้นต่ำ | ผู้ลงนามที่คาดหวัง |
+| Condition | Minimum evidence | Expected signatory |
 | --- | --- | --- |
-| ทุกแถว trace ของ capability มีกรณี Positive, Denial, Failure ที่รันจริงแล้วบน SHA ที่ยืนยัน | บันทึกข้อ 2 พร้อมผลเห็นจริงและผู้ตรวจ แยกแพลตฟอร์มและพื้นผิว | เจ้าของข้อมูล ร่วม Quality |
-| ข้อผูกกับ mounts ครบและ deep link เดิมเปิดได้ผลเดิม | รหัส trace และ mount ในบันทึกทุกกรณี ไม่เหลือ unrun ที่ไม่มีเหตุ | เจ้าของผลิตภัณฑ์ ร่วมผู้ประสานงาน Foundation |
-| ไม่มีสิทธิ์ข้ามบริษัท/สาขา รายช่อง และรุ่น N/N−1 หลุดผ่าน | เคส Denial ฝั่งเซิร์ฟเวอร์ทุกช่องทางรวมทางเข้า API ตรง | Identity and Access หรือเจ้าของสิทธิ์นั้น |
-| ผลไม่ทราบ ส่งซ้ำ และบางส่วนไม่ลงรายการซ้ำ | ก่อน/หลังทุกเจ้าของกระทบกัน หนึ่งเคส Inbox ต่อขอบเขต | เจ้าของคำสั่งและเจ้าของปลายทาง |
-| ค่าที่เพิกถอนไม่ฟื้นผ่าน cache, event ช้า, index หรือสำรอง | ผล P06-REVOKE และ P06-EXIT ตาม [`data.md`](data.md) เมื่อเกี่ยวข้อง | เจ้าของข้อมูลต้นทาง |
-| ช่องว่างคงเหลือประกาศชัด | รายการ unrun ข้อจำกัด และงานทดแทนพร้อมเจ้าของและเงื่อนไขลบงานเดิม | ผู้ตรวจรับและเจ้าของงานถัดไป |
+| Every trace row for the capability has Positive, Denial, and Failure cases actually run on the confirmed SHA | §2 records with observed results and reviewer, split by platform and surface | Data owner jointly with Quality |
+| Mount bindings complete and legacy deep links open with the same result | Trace and mount IDs in every case record; no `unrun` without a reason remains | Product owner jointly with the Foundation coordinator |
+| No cross-Company/Branch, per-field, or N/N−1 permission escape passes | Server-side Denial cases on every path, including direct API entry | Identity and Access, or that permission's owner |
+| Unknown outcomes, resubmissions, and partials create no duplicate entries | Reconciled before/after for every affected owner; one Inbox case per scope | Command owner and destination owner |
+| Revoked values do not revive via cache, late events, index, or backup | P06-REVOKE and P06-EXIT results per [`data.md`](data.md) where applicable | Source data owner |
+| Residual gaps declared explicitly | `unrun` list, limitations, and replacement work with owner and legacy-deletion conditions | Accepting reviewer and next-work owner |
 
-ลำดับเลิกงาน: บันทึกเหตุผลและผู้อนุมัติการเลิกก่อนลบ ห้ามเลิก capability เพราะมีไฟล์หน้าใหม่หรือผล smoke ผ่าน งานใหม่หนึ่งหน้าอาจแทนหลายทางเข้าเดิมและงานเดียวอาจรับหลายทางเข้า ให้บันทึกการจับคู่แบบหลายต่อหนึ่งหรือหนึ่งต่อหลายใน trace ชัดเจนก่อนเซ็น
+Retirement sequence: record the reason and approver before deletion. Never retire a capability because a new page file exists or a smoke check passed. One new page may replace several legacy entries and one task may accept several entries; record many-to-one or one-to-many mappings explicitly in trace before signing.
 
-## 9. หลักฐานที่คาดหวังและข้อจำกัด
+## 9. Expected Evidence and Limitations
 
-หลักฐานขั้นต่ำของแต่ละผลิตภัณฑ์เมื่อขอตรวจ: บันทึกกรณีครบฟิลด์ข้อ 2 บน SHA ยืนยัน รายการผ่าน/ไม่ผ่าน/unrun แยกชนิดผลและแพลตฟอร์ม ภาพและคลิปข้อ 6 ผลกระทบยอดข้ามเจ้าของ และช่องว่างคงเหลือ งานรันไทม์ที่เกี่ยวข้องอยู่ใน P03-RENDER, P03-CAT, P04-LOGIN, P04-SHELL, P05-<ผลิตภัณฑ์>-04, P06-OFF, P06-RETRY, P06-REVOKE, P06-EXIT, P07-MENU, P07-REVIEW, P07-BILL และ P08-MATRIX ตามขอบเขตของแต่ละงาน ห้ามอ้างเอกสาร P02 นี้แทนผลเหล่านั้น
+Minimum evidence per product at review: complete §2 case records on a confirmed SHA; pass/fail/unrun list split by outcome type and platform; §6 screenshots and clips; cross-owner amount impacts; and residual gaps. Related runtime work sits in P03-RENDER, P03-CAT, P04-LOGIN, P04-SHELL, P05-<product>-04, P06-OFF, P06-RETRY, P06-REVOKE, P06-EXIT, P07-MENU, P07-REVIEW, P07-BILL, and P08-MATRIX per each task's scope. Never cite this P02 document in place of those results.
 
-ข้อจำกัดของฉบับนี้:
+Limitations of this version:
 
-- เป็นสัญญาออกแบบเท่านั้น สถานะ `done` ของ P02-TEST ใน queue.json หมายถึงออกแบบเสร็จ ไม่ได้รับรองว่า renderer พื้นผิว หรือพฤติกรรมข้ามแพลตฟอร์มทำงานจริง และไม่มีผลวัด ตัวเลขขนาดหรือเวลาใด ๆ ผลรันจริงเริ่มที่ P03 เป็นต้นไป
-- ตัวอย่างในข้อ 5 ใช้ข้อมูลสมมติและจงใจย่อขั้นตอน และยังไม่ผูกแถวจริง ต้องแทนด้วยแถวจริงจาก [`../trace/`](../trace/) [`../intents/`](../intents/) และจุดที่ยืนยันแล้วจาก [`../mounts/`](../mounts/) ก่อนรัน และไม่ใช้แทนการทดสอบสิทธิ์กับข้อมูลลูกค้าจริง
-- เว็บ DOM สำรองต้องผ่านสถานการณ์และเกณฑ์เดียวกับ Blitz ทุกมิติในข้อ 6 รวมข้อห้ามเขียนซ้ำ ห้ามยกเว้นให้ผ่านเฉพาะข้อห้ามเขียนซ้ำหรือลดเกณฑ์ภาพ/การเคลื่อนไหว ส่วน Enterprise ใน repo ส่วนตัวอยู่นอกขอบเขตและเรียกผ่านสัญญาสาธารณะเท่านั้น
-- หาก trace หรือ mounts เปลี่ยนรหัสผลิตภัณฑ์ เจ้าของ หรือความหมายผล ให้แก้กรณีที่ผูกไว้ในงานเดียวกัน ห้ามแก้เอกสารนี้แยกจากแหล่งทั้งสอง
+- Design contract only. `done` status for P02-TEST in queue.json means design complete; it certifies no working renderer, surface, or cross-platform behavior, and contains no measurements or size/time figures. Real runs start at P03 onward.
+- §5 examples use fictitious data with deliberately abbreviated steps and no real-row binding yet. Replace them with real rows from [`../trace/`](../trace/), [`../intents/`](../intents/), and confirmed points from [`../mounts/`](../mounts/) before running; never substitute them for permission tests against real customer data.
+- Fallback Web DOM must pass the same scenarios and criteria as Blitz on every §6 dimension, including the duplicate-write ban. Grant no exception for the duplicate-write ban alone and lower no visual/motion criteria. Enterprise in the private repo is out of scope and reachable only via public contracts.
+- If trace or mounts change product codes, owners, or outcome meanings, update the bound cases in the same task; never edit this document separately from both sources.
 
-อ้างอิง: [สถาปัตยกรรม Foundation](../architecture.md) · [ทะเบียนงาน](../queue.json) · สัญญา [`access.md`](access.md) [`app.md`](app.md) [`data.md`](data.md) [`transactions.md`](transactions.md) [`ui.md`](ui.md) [`extensions.md`](extensions.md) [`operations.md`](operations.md) · ไฟล์ที่ worker อื่นสร้าง [`../trace/`](../trace/) [`../mounts/`](../mounts/)
+References: [Foundation architecture](../architecture.md) · [work register](../queue.json) · contracts [`access.md`](access.md) [`app.md`](app.md) [`data.md`](data.md) [`transactions.md`](transactions.md) [`ui.md`](ui.md) [`extensions.md`](extensions.md) [`operations.md`](operations.md) · files created by other workers [`../trace/`](../trace/) [`../mounts/`](../mounts/)

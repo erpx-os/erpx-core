@@ -1,95 +1,95 @@
-# P02-TX · สัญญาธุรกรรม การลองซ้ำ และผลลัพธ์ที่ไม่ทราบ
+# P02-TX · Transaction, retry, and unknown-outcome contract
 
-สถานะ: เอกสารออกแบบเท่านั้น — ข้อที่ §9 ระบุว่ายังไม่ตัดสินยังไม่ใช่ข้อสรุป runtime ยังไม่สร้างและไม่รับรองว่าเปิดใช้งานจริง
+Status: design document only — items §9 lists as undecided are not conclusions. Runtime is not built and not certified as live.
 
-## 1. เจ้าของและขอบเขต
+## 1. Owners and scope
 
-- เจ้าของคำสั่งต้นทาง: POS เจ้าของรหัสคำสั่ง ขอบเขตบริษัทและสาขา และเจตนาลงรายการ
-- เจ้าของบันทึกปลายทาง: PMS เจ้าของการเข้าพัก รายการในห้องพัก และผล commit ปลายทาง
-- ผู้ประสานงานธุรกรรมเป็นเจ้าของสถานะคำสั่งและการสร้างเคส Inbox เมื่อผลไม่ยืนยันได้
-- ขอบเขตนี้ครอบคลุมคำสั่งข้ามระบบเท่านั้น ไม่เปลี่ยนสิทธิ์อ่าน รายการบัญชี หรือกฎการปิดรอบวัน
-- ขั้น Finance ลงบัญชีและสินค้าคงคลัง/รายได้อยู่นอกสัญญานี้ (ดู [ขอบเขตผู้เป็นเจ้าของ](../delivery/boundaries.md)) สัญญานี้ไม่กำหนดขั้นที่สามใน §3 และไม่รับประกันผลของเจ้าของเหล่านั้น
-- POS เดี่ยวที่ไม่มี PMS ต้องปิดความสามารถลงค่าอาหารเข้าห้องและขายตามปกติต่อไปได้
+- Source-command owner: POS owns the command ID, company/branch scope, and posting intent.
+- Destination-record owner: PMS owns the stay, room charges, and destination commit outcome.
+- The transaction coordinator owns command status and creating an Inbox case when the outcome cannot be confirmed.
+- This scope covers cross-system commands only; it does not change read permissions, ledger entries, or day-close rules.
+- The Finance ledger-posting step and inventory/revenue are outside this contract (see [owner boundaries](../delivery/boundaries.md)). This contract does not define the third step in §3 and does not guarantee those owners' outcomes.
+- Standalone POS without PMS must disable room food-charge posting and continue selling normally.
 
-## 2. กฎรหัสคำสั่งและเอกลักษณ์เพย์โหลด
+## 2. Command ID and payload identity rules
 
-- กำหนดรหัสคำสั่งที่เสถียร ขอบเขตต้นทาง และตัวระบุเพย์โหลดก่อนส่งครั้งแรก ห้ามสร้างใหม่ระหว่างลองซ้ำ
-- เก็บคู่รหัสคำสั่งกับเพย์โหลดในธุรกรรมผู้เรียกก่อนส่งทุกครั้ง แม้ฐานข้อมูลใช้ร่วมกันก็ตาม
-- ฐานข้อมูลร่วมให้รักษาธุรกรรมผู้เรียกชุดเดียวที่มีอยู่ และทำผลปลายทางให้ commit พร้อมผลต้นทาง
-- เซิร์ฟเวอร์แยกกันให้สอบถามใบเสร็จเดิมด้วยรหัสเดิมโดยอัตโนมัติ แม้รีสตาร์ทโปรแกรมไปแล้ว
-- การค้นหาสถานะด้วยรหัสเดิมห้ามสร้างคำสั่งธุรกิจใหม่หรือเพิ่มรายการซ้ำเด็ดขาด
+- Define a stable command ID, source scope, and payload identifier before the first send. Never recreate them between retries.
+- Store the command-ID/payload pair in the caller's transaction before every send, even with a shared database.
+- With a shared database, keep the single existing caller transaction and commit the destination outcome together with the source outcome.
+- With separate servers, automatically query the original receipt by the same ID, even after a program restart.
+- A status lookup by the same ID must never create a new business command or duplicate an entry.
 
-## 3. เวิร์กโฟลว์ตัวอย่าง POS ลงค่าอาหารเข้าห้องพัก (ยอด 1,500 บาทเป็นค่าตัวอย่างสมมติ ไม่ใช่เกณฑ์)
+## 3. Example workflow: POS posts a food charge to a room (1,500 baht is a hypothetical example amount, not a threshold)
 
-1. POS ตรวจสิทธิ์บริษัทและสาขา บันทึกคำสั่ง 1,500 บาท พร้อมรหัสและเพย์โหลด แล้วส่งผ่านพอร์ต
-2. PMS ตรวจการเข้าพักและลงรายการครั้งเดียวให้ห้องพักที่ระบุภายใต้รหัสคำสั่งเดียวกัน
-3. PMS ส่งใบเสร็จกลับ POS ให้ปิดคำสั่งเฉพาะบิลนั้นและทำขั้นถัดไปภายในสัญญานี้เพียงครั้งเดียว (ขั้น Finance ลงบัญชีอยู่นอกสัญญานี้ตาม §1)
-4. หากใบเสร็จหาย POS แสดงสถานะรอผลและคงยอดรอไว้ ห้ามถือว่าสำเร็จหรือล้มเหลวโดยไม่มีหลักฐาน
-5. งานตรวจสอบเบื้องหลังถาม PMS ด้วยรหัสเดิมและปรับสถานะ POS เมื่อยืนยันผลได้แล้วเท่านั้น
+1. POS checks company/branch authorization, records the 1,500-baht command with its ID and payload, then sends it through the port.
+2. PMS checks the stay and posts once to the specified room under the same command ID.
+3. PMS returns the receipt to POS to close that bill's command and perform the next in-contract step exactly once (the Finance ledger step is outside this contract per §1).
+4. If the receipt is lost, POS shows awaiting-outcome status and keeps the amount pending. Do not treat as succeeded or failed without evidence.
+5. Background reconciliation queries PMS by the same ID and updates POS status only once the outcome is confirmed.
 
-## 4. การลองซ้ำในเครื่องและระยะไกล
+## 4. Local and remote retry
 
-**ลองซ้ำในเครื่อง** หมายถึงส่งคำสั่งเดิมซ้ำภายในขอบเขต POS โดยไม่ข้ามไปสร้างรายการ PMS ใหม่
+**Local retry** means resending the same command within POS scope without creating a new PMS entry.
 
-- ส่งซ้ำได้เฉพาะเมื่อรหัสคำสั่งและเพย์โหลดเหมือนเดิมทุกประการและยังไม่มีผลยืนยันจากปลายทาง
-- รหัสเดิมแต่จำนวน ห้องพัก บริษัท หรือสาขาต่างกันให้ปฏิเสธทันทีและเปิดเคสตรวจ ไม่ส่งต่อ
-- ข้อผิดพลาดชัดเจนก่อนส่ง เช่น สิทธิ์ไม่ผ่านหรือข้อมูลไม่ครบ ให้จบเป็นปฏิเสธ ไม่ลองซ้ำอัตโนมัติ
+- Resend only when command ID and payload are exactly identical and no destination confirmation exists yet.
+- Same ID but different amount, room, company, or branch: deny immediately and open a review case; do not forward.
+- Clear pre-send errors, such as failed authorization or incomplete data, end as denied; do not retry automatically.
 
-**ลองซ้ำระยะไกล** หมายถึงเรียก PMS ซ้ำด้วยรหัสเดิมเมื่อเครือข่ายหรือปลายทางไม่ตอบตามเวลา
+**Remote retry** means calling PMS again with the same ID when the network or destination times out.
 
-- ห้ามเดบิตหรือลงรายการซ้ำเพียงเพราะหมดเวลารอคำตอบ ให้ถือเป็นผลไม่ทราบก่อนเสมอ
-- ตัวอย่างเวลาลองซ้ำที่เสนอสำหรับการอ่านสถานะเท่านั้นคือ 5, 15 และ 60 วินาทีหลังผลไม่ทราบ เป็นค่าตัวอย่างที่เสนอ ไม่ใช่ค่าเริ่มต้นที่รับรองและยังไม่ใช้บังคับ
-- จำนวนรอบสอบถามสูงสุดและเงื่อนไขหยุดลองยังไม่ตัดสิน (§9) จึงห้ามอ้างว่าหยุดอัตโนมัติหลังครบรอบใดเป็นข้อสรุปแล้ว
-- ห้ามระบบตัดสินผลไม่ทราบเป็นสำเร็จหรือล้มเหลวโดยอัตโนมัติ ต้องคงสถานะรอผล/ขัดแย้งและเปิดเคส Inbox ให้คนตรวจตาม §6
-- เจ้าของทั้งสองฝ่ายต้องอนุมัติจังหวะเวลาและจำนวนรอบเป็นลายลักษณ์อักษรก่อนเปิดใช้งานจริง ห้ามใช้ค่าตัวอย่างโดยอ้างว่ารับรองแล้ว
+- Never debit or post again merely because the response timed out; treat it as an unknown outcome first.
+- Proposed example retry times for status reads only are 5, 15, and 60 seconds after an unknown outcome. These are proposed examples, not certified defaults, and are not yet mandatory.
+- Maximum query attempts and stop conditions are undecided (§9); do not claim automatic stop after any number of attempts is settled.
+- The system must never automatically decide an unknown outcome as succeeded or failed. Keep awaiting-outcome/conflicted status and open an Inbox case for human review per §6.
+- Both owners must approve timing and attempt counts in writing before live use. Do not use example values claiming they are certified.
 
-## 5. ผลลัพธ์ที่ไม่ทราบตาม CQRS
+## 5. Unknown outcomes under CQRS
 
-- แยกสถานะให้ชัดหกสถานะ: ยังไม่ส่ง รอผล ปฏิเสธ บางส่วน ยืนยันแล้ว และขัดแย้ง ห้ามรวมรอผลกับปฏิเสธ และห้ามรวมขัดแย้งกับรอผล
-- คำสั่งเขียนตัดสินจากเจ้าของคำสั่งเท่านั้น ข้อมูลสรุปสำหรับอ่านที่ล้าหลังใช้ยืนยันยอดแทนไม่ได้
-- การอ่านสถานะต้องคืนสถานะที่ทราบล่าสุดพร้อมเวลาที่ตรวจ และอยู่ภายใต้สิทธิ์บริษัทและสาขาเดิม
-- อ่านซ้ำเปิดหน้ารายงานซ้ำหรือรีเฟรชหน้าจอซ้ำต้องไม่เรียกเก็บเงินหรือลงรายการเพิ่มอีก
-- หากระบบทั้งสองฝ่ายเห็นผลไม่ตรงกัน ให้คงสถานะขัดแย้งไว้รอการยืนยัน ห้ามเลือกข้างเอง
+- Keep six distinct statuses: not yet sent, awaiting outcome, denied, partial, confirmed, and conflicted. Never merge awaiting-outcome with denied, or conflicted with awaiting-outcome.
+- Write commands are decided only by the command owner. Lagging read summaries cannot confirm amounts.
+- Status reads must return the latest known status with its check time, under the original company/branch authorization.
+- Re-reading, reopening a report, or refreshing a screen must not charge or post again.
+- If the two systems disagree on the outcome, keep conflicted status pending confirmation. Never pick a side automatically.
 
-## 6. การชดเชยและกล่อง Inbox
+## 6. Compensation and Inbox
 
-- ชดเชยทำได้เฉพาะกรณีปลายทางลงรายการสำเร็จแต่ขั้นต้นทางค้างหรือผิดพลาดเท่านั้น และต้องยืนยันผลปลายทางแล้วก่อนชดเชย
-- การชดเชยต้องเป็นคำสั่งใหม่ที่มีรหัสใหม่และอ้างรหัสเดิม ห้ามลบหรือแก้ใบเสร็จปลายทางย้อนหลัง
-- กรณีเพย์โหลดผิด เช่น ลงผิดห้อง ยังไม่มีเส้นทางชดเชยในสัญญานี้ (§9) ห้ามใช้เส้นทางข้างต้นแทน ต้องเปิดเคส Inbox ให้คนตัดสิน
-- เปิดเคส Inbox หนึ่งเคสต่อรหัสคำสั่งที่ผลไม่ทราบหนึ่งรายการ เมื่อหาผลยืนยันไม่ได้หรือระบบขัดแย้งกัน บริษัท/สาขาเป็นเพียงข้อมูลประกอบในเคส ไม่ใช่ตัวรวมเคส
-- คำสั่งที่สองในบริษัท/สาขาเดียวกันที่ผลไม่ทราบต้องเปิดเคสแยกของตนเอง ห้ามรวมทับหรือทิ้งเพย์โหลดของอีกคำสั่ง การรวมหลายคำสั่งไว้เคสเดียว (ถ้าจะทำ) ยังไม่ตัดสิน (§9)
-- ห้ามปิดเคสหรือตัดสินผลโดยอัตโนมัติ ต้องให้คนตรวจตามผู้รับผิดชอบในเคส
-- เคส Inbox เก็บรหัสคำสั่ง เพย์โหลด ขอบเขตบริษัท/สาขา เวลาส่ง เวลาสอบถามล่าสุด และผู้รับผิดชอบตรวจ
-- ใบเสร็จมาล่าหลังให้ปรับปรุงเคสเดียวกัน ไม่เปิดเคสซ้ำ และการอ่านเคสห้ามปิดการกระทบยอดเอง
-- ปิดรอบวันขณะมีคำสั่งค้างไม่ทราบผลให้ระงับขั้นที่ต้องพึ่งผลนั้นและบันทึกเหตุไว้ในเคส
+- Compensation is allowed only when the destination posted successfully but the source step is stuck or failed, and only after the destination outcome is confirmed.
+- Compensation must be a new command with a new ID referencing the original ID. Never delete or retroactively edit the destination receipt.
+- For a wrong payload, such as posting to the wrong room, this contract provides no compensation path (§9). Do not substitute the path above; open an Inbox case for human decision.
+- Open one Inbox case per unknown-outcome command ID when the outcome cannot be confirmed or systems conflict. Company/branch is supporting case data only, not a case-merging key.
+- A second unknown-outcome command in the same company/branch must open its own separate case. Never merge over or discard the other command's payload. Merging multiple commands into one case (if done) is undecided (§9).
+- Never close a case or decide an outcome automatically; a person must review it per the case assignee.
+- An Inbox case stores command ID, payload, company/branch scope, send time, latest query time, and review assignee.
+- A late-arriving receipt updates the same case; do not open a duplicate. Reading a case must not close reconciliation by itself.
+- Day-close with pending unknown-outcome commands must suspend steps dependent on that outcome and record the reason in the case.
 
-## 7. กรณีที่อนุญาตและไม่อนุญาต (ยอดเงินและห้องในตารางเป็นตัวอย่างสมมติ ไม่ใช่เกณฑ์)
+## 7. Allowed and disallowed cases (amounts and rooms in the table are hypothetical examples, not thresholds)
 
-| กรณี | ผลที่ออกแบบกำหนด |
+| Case | Designed outcome |
 |---|---|
-| POS ส่ง 1,500 บาท PMS commit แล้วใบเสร็จหาย | คงรอผล สอบถามรหัสเดิม ยอดห้องเพิ่มครั้งเดียว |
-| ส่งซ้ำรหัสและเพย์โหลดเดิมหลังหมดเวลา | อนุญาต สอบถามหรือส่งซ้ำแบบ idempotent เท่านั้น |
-| ใช้รหัสเดิมกับยอด 1,400 บาทหรือห้องอื่น | ไม่อนุญาต ปฏิเสธและเปิดเคสตรวจ |
-| PMS ปฏิเสธชัดว่าไม่มีการเข้าพัก | จบเป็นปฏิเสธ ไม่ลองลงรายการอัตโนมัติซ้ำ |
-| เครือข่ายขาดก่อนส่งถึง PMS พิสูจน์ได้ว่าไม่ส่ง | ส่งครั้งแรกใหม่ภายใต้รหัสเดิมได้หนึ่งครั้ง |
-| ผลบางส่วนสำเร็จเฉพาะ PMS ยังไม่ยืนยัน POS | คงสถานะบางส่วน ห้ามปิดรอบวันหรือคิดรายได้ซ้ำ |
-| อ่านรายงานซ้ำด้วยรหัสเดิมหลายครั้ง | อนุญาต อ่านอย่างเดียว ยอดคงเดิมทุกครั้ง |
-| เปิด POS เดี่ยวไม่มี PMS | ปิดปุ่มลงห้องพัก ขายหน้าร้านตามปกติ |
+| POS sends 1,500 baht; PMS commits, receipt lost | Keep awaiting outcome, query same ID; room amount increases once. |
+| Resend same ID and payload after timeout | Allowed. Query only, or idempotent resend only. |
+| Reuse same ID with 1,400 baht or another room | Disallowed. Deny and open a review case. |
+| PMS clearly denies: no such stay | Ends as denied. Do not retry posting automatically. |
+| Network drops before reaching PMS, provably unsent | May send first time once under the same ID. |
+| Partial success: PMS only, POS unconfirmed | Keep partial status. Do not day-close or double-count revenue. |
+| Re-read report many times with same ID | Allowed. Read-only; amount unchanged every time. |
+| Open standalone POS without PMS | Disable room-posting button; sell at counter normally. |
 
-## 8. หลักฐานที่คาดหวังในอนาคต (ยังไม่มีผลวัดหรือผลทดสอบ)
+## 8. Future expected evidence (no measurements or test results yet)
 
-- ผลทดสอบ P06-RETRY ในอนาคต: หลังรีสตาร์ท ใบเสร็จซ้ำ ปลายทางเข้าไม่ได้ และผลบางส่วน
-- บันทึกที่สัญญานี้รับประกันได้จำกัดเฉพาะยอดห้องพักของ PMS เพิ่มครั้งเดียวต่อหนึ่งรหัสคำสั่ง ส่วนสินค้าคงคลัง รายได้ PMS และการลงบัญชี Finance เป็นหลักฐานของเจ้าของนั้น ไม่ใช่ข้อรับประกันของสัญญานี้
-- บันทึกเคส Inbox หนึ่งเคสต่อรหัสคำสั่งที่ผลไม่ทราบหนึ่งรายการ พร้อมเวลาสอบถามและการปรับปรุงเมื่อใบเสร็จมาล่า รวมถึงเคสแยกสำหรับคำสั่งที่สองในขอบเขตเดียวกัน
-- ทดสอบแยกคำสั่งและคำขออ่าน กรณีไม่มีสิทธิ์ คนละบริษัท และการส่งซ้ำทั้งสำเร็จและปฏิเสธ
-- เวลา 5, 15 และ 60 วินาทีเป็นค่าตัวอย่างที่เสนอเท่านั้น ต้องมีลายลักษณ์อนุมัติจำนวนรอบและจังหวะเวลาจากเจ้าของทั้งสองฝ่ายก่อนใช้จริง
+- Future P06-RETRY test results: after restart, duplicate receipt, destination unreachable, and partial outcome.
+- The guarantee this contract can make is limited to the PMS room amount increasing exactly once per command ID. Inventory, PMS revenue, and Finance ledger posting are evidence owned by those owners, not guarantees of this contract.
+- Records of one Inbox case per unknown-outcome command ID, with query times and updates when receipts arrive late, including a separate case for a second command in the same scope.
+- Tests separating commands from reads; unauthorized cases; different-company cases; and resends that both succeed and are denied.
+- 5, 15, and 60 seconds are proposed example values only. Written approval of attempt counts and timing from both owners is required before live use.
 
-## 9. ขีดจำกัดที่ยังไม่ตัดสิน
+## 9. Undecided limits
 
-- ยังไม่กำหนดจำนวนรอบสอบถามสูงสุด เงื่อนไขหยุดลอง ระยะเก็บใบเสร็จ และผู้มีสิทธิ์ปิดเคส Inbox ในระบบจริง ระหว่างที่ยังไม่ตัดสิน ห้ามตัดสินผลไม่ทราบโดยอัตโนมัติ ต้องคงสถานะและเปิดเคส Inbox ให้คนตรวจ
-- ยังไม่ตัดสินการรวมหลายรหัสคำสั่งไว้ในเคส Inbox เดียวตามขอบเขต (ปัจจุบันแยกเคสต่อรหัสคำสั่งตาม §6)
-- ยังไม่ตัดสินช่องทางแจ้งเตือน การชดเชยหรือย้อนรายการที่ลงผิดห้อง/เพย์โหลดผิด และการกระทบยอดข้ามรอบวัน กรณีเหล่านี้ต้องผ่านเคส Inbox ก่อนจนกว่าจะมีข้อตัดสินแยกต่างหาก
-- ตัวอย่างทั้งหมดเป็นข้อมูลสมมติเพื่อการออกแบบ ยังไม่มีผลวัดหรือการรับรอง runtime ใด ๆ
-- หากเปลี่ยนสัญญานี้ ต้องทดสอบผู้เรียกทุกเวอร์ชัน N และ N-1 ที่ยังรองรับตามข้อกำหนดหลัก
+- Maximum query attempts, retry stop conditions, receipt retention period, and who may close an Inbox case in the live system are not yet set. While undecided, never decide an unknown outcome automatically; keep the status and open an Inbox case for human review.
+- Merging multiple command IDs into one Inbox case by scope is undecided (currently one case per command ID per §6).
+- Notification channels, compensation/reversal for wrong-room/wrong-payload postings, and cross-day-close reconciliation are undecided. These cases must go through an Inbox case until a separate decision exists.
+- All examples are hypothetical design data. No measurements or runtime certification exist yet.
+- If this contract changes, test every supported caller version N and N-1 per the main specification.
 
-อ้างอิง: [สถาปัตยกรรม Foundation](../architecture.md) · [ขอบเขตผู้เป็นเจ้าของ](../delivery/boundaries.md) · [คิวงาน Foundation](../queue.json)
+References: [Foundation architecture](../architecture.md) · [owner boundaries](../delivery/boundaries.md) · [Foundation work queue](../queue.json)

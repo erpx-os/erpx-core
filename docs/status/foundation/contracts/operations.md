@@ -1,57 +1,57 @@
-# P02-OPS · การพัฒนา การติดตั้งในเครื่อง และการปล่อยรุ่น
+# P02-OPS · Development, local installation, and release
 
-**เจ้าของงาน** · Development tooling และ operations (P02-OPS) สำหรับ branch `codex/erpx-dioxus-foundation` สถานะ: เอกสารออกแบบเท่านั้น — runtime, Dev Container และบริการยังไม่สร้างและไม่รับรองว่าทำงานแล้ว ค่าตัวเลขและวิธีวัดที่เป็นตัวอย่างหรือข้อเสนอต้องอ่านตามที่ระบุไว้เฉพาะจุด ไม่ใช่เกณฑ์ที่ผ่านการอนุมัติ ตัวอย่างทั้งหมดเป็นข้อมูลสมมติ
+**Owner** · Development tooling and operations (P02-OPS) for branch `codex/erpx-dioxus-foundation`. Status: design document only — runtime, Dev Container, and services are not yet built and not certified as working. Numeric values and measurement methods given as examples or proposals must be read as specified at each point; they are not approved thresholds. All examples are hypothetical data.
 
-## ขอบเขตของสัญญา
+## Contract scope
 
-สัญญานี้กำหนดฐานพัฒนาร่วมขนาดเล็กที่สุด เมทริกซ์เครื่องทดสอบ โหมด Local บน LAN และ Server และวิธีฟื้นตัวเมื่ออัปเกรดล้มเหลว พร้อมวิธีวัดแคช งานส่งต่อในอนาคตคือ P03-DEV, P04-LOCAL และ P08-UPGRADE (ยังเป็นงานในอนาคต ไม่ใช่สถานะที่เสร็จแล้ว) ห้ามใช้สัญญานี้อ้างผล staging, production หรือ full acceptance
+This contract defines the smallest shared development base, the test-machine matrix, Local mode on LAN and Server, upgrade-failure recovery, and cache measurement. Follow-on work is P03-DEV, P04-LOCAL, and P08-UPGRADE (future work, not completed status). Do not cite this contract as staging, production, or full acceptance evidence.
 
-## Dev Container ร่วมขนาดเล็กที่สุด
+## Smallest shared Dev Container
 
-ใช้ Dockerfile และไฟล์ตั้งค่ากลางที่ราก repo ผลิตภัณฑ์แต่ละตัวระบุเฉพาะ package และความสามารถที่จำเป็น ฐาน Rust ประกอบด้วย Linux ขนาดเล็กที่ทดสอบแล้ว Rust ที่ตรึงรุ่น Cargo, rustc, Git และใบรับรองเท่านั้น ชั้นเว็บเพิ่ม target WASM, Dioxus CLI และเครื่องมือเว็บตามรุ่นที่ทดสอบ ชั้นฐานข้อมูลเป็นบริการ PostgreSQL แยกต่างหาก ชุดทดสอบและงานเฉพาะด้าน เช่น เบราว์เซอร์ OCR PDF รูปภาพ ให้แยกตามงานและเปิดเฉพาะเมื่อใช้จริง
+Use a Dockerfile and central configuration files at the repository root. Each product specifies only the packages and capabilities it needs. The Rust base consists of a small tested Linux, pinned Rust, Cargo, rustc, Git, and certificates only. The web layer adds the WASM target, Dioxus CLI, and web tools at tested versions. The database layer is a separate PostgreSQL service. Test suites and specialized work — such as browser, OCR, PDF, and images — are separated by task and enabled only when actually used.
 
-ห้ามบรรจุซอร์สโปรเจกต์ แคช หรือ `target/` ของเครื่องผู้พัฒนาไว้ในชั้นอิมเมจ ใช้หลายขั้นตอนระหว่างสร้างเพื่อตัดไฟล์ติดตั้งชั่วคราว และตัดไฟล์ที่ไม่เกี่ยวข้องออกจาก build context เครื่องมือส่วนตัวของ Enterprise อยู่ใน repo ส่วนตัวเท่านั้น ห้ามดึงเข้าฐาน Community หรือ public CI
+Do not include project source, cache, or a developer machine's `target/` in image layers. Use multi-stage builds to discard temporary installation files, and exclude unrelated files from the build context. Enterprise private tools live only in the private repository; do not pull them into the Community base or public CI.
 
-เกณฑ์เลือกชุดที่เสนอสำหรับ P03-DEV ในอนาคต (ยังไม่กำหนดตัวเลขเกณฑ์ผ่าน) ให้เทียบฐานเดิมกับทางเลือกบน checkout สะอาดทั้ง ARM64 และ AMD64 วัดขนาดที่ดึงจาก registry ขนาดบนดิสก์รวมชั้นที่ใช้ร่วม ยอดดาวน์โหลดเพิ่มเติม เวลาและพื้นที่หลัง build ครั้งแรกและซ้ำ แยก volume ออกจากแคชและรวมบริการที่งานนั้นต้องใช้ และเสนอชุดที่ใช้พื้นที่รวมน้อยที่สุดในกลุ่มที่ผ่านการทดสอบเท่ากันให้ผู้ตัดสิน แยก backend อย่างเดียว เว็บ และชุดที่มีบริการร่วม
+Proposed selection criteria for future P03-DEV (pass thresholds not yet set): compare the current base against alternatives on a clean checkout on both ARM64 and AMD64. Measure registry pull size, on-disk size including shared layers, additional download, and time and space after first and repeated builds. Separate volumes from cache and include the services the task requires, then propose to the decision-maker the set with the smallest total footprint among equally tested candidates. Report backend-only, web, and service-inclusive sets separately.
 
-## เมทริกซ์เครื่อง
+## Machine matrix
 
-ทดสอบ Linux container บน macOS, Linux และ Windows ผ่าน WSL 2 ครอบคลุม AMD64 และ ARM64 แยกแคชตามสถาปัตยกรรม คอมไพเลอร์ และ physical checkout เสมอ macOS Native ทดสอบบนเครื่อง Mac ด้วย toolchain และ SDK ของ Mac แยกจาก Linux container ห้ามใช้ volume ของ Linux กับ Mac และห้ามพอร์ต 3000, 3001, 8080 สำหรับ ERPX ต้องตรวจว่าพอร์ตพัฒนาว่างและได้รับอนุญาตก่อนเปิดบริการจริงทุกครั้ง
+Test Linux containers on macOS, Linux, and Windows via WSL 2, covering AMD64 and ARM64. Always separate cache by architecture, compiler, and physical checkout. Test macOS Native on a Mac machine with the Mac toolchain and SDK, separate from Linux containers. Do not use Linux volumes on Mac, and do not use ports 3000, 3001, or 8080 for ERPX. Check that the development port is free and authorized before starting any real service.
 
-## Local, LAN และการเชื่อม Server
+## Local, LAN, and Server connection
 
-สร้างสำเนา PostgreSQL ตัวอย่างและที่เก็บไฟล์ส่วนตัวได้ สร้างพื้นผิวเว็บหลักและสำรอง บันทึกข้อมูลสมมติหนึ่งรายการแล้วเปิดกลับได้ โหมด Local บน Mac ใช้เซิร์ฟเวอร์ Rust ใต้การดูแล PostgreSQL และไฟล์ที่ตรงชุดกัน เริ่มในโหมด local-only ก่อนเสมอ
+You may create a sample PostgreSQL copy and private file store, build the primary and secondary web surfaces, save one hypothetical record, and reopen it. Local mode on Mac uses a supervised Rust server, PostgreSQL, and matching files. Always start in local-only mode first.
 
-เมื่อเปิดแชร์ LAN อุปกรณ์ที่สองต้องยืนยันตัวตนแยกอิสระโดยไม่เสียค่าใช้จ่ายและเข้าถึงได้เฉพาะงานและข้อมูลที่ได้รับอนุญาต ห้ามเปิดฐานข้อมูลให้ client โดยตรงและห้ามส่ง private key ไปกับชุดติดตั้ง โหมด Server เชื่อมเข้าการติดตั้งที่มีอยู่แล้ว ห้ามสร้างฐานข้อมูลใหม่ทับของเดิมโดยไม่ได้รับอนุญาต
+When LAN sharing is enabled, a second device must authenticate independently at no cost and may access only authorized tasks and data. Do not expose the database directly to clients or ship private keys with the install package. Server mode connects to an existing installation; do not create a new database over an existing one without authorization.
 
-## การฟื้นตัวเมื่ออัปเกรดล้มเหลว
+## Recovery from a failed upgrade
 
-ก่อนอัปเกรดให้สำรอง schema และไฟล์ให้ตรงชุดกันและตรวจว่ากู้กลับได้ หากอัปเกรดหยุดกลางคันหรือ schema ไม่ตรง ให้หยุดงานเขียนทันที กู้ schema และไฟล์จากสำรองชุดเดียวกัน แล้วเปิดอ่านเพื่อยืนยันก่อนเริ่มใหม่ ห้ามข้ามรุ่น schema ที่ไม่มีเส้นทางย้ายที่ทดสอบแล้ว และห้ามแก้ข้อมูลด้วยมือเพื่อข้ามข้อผิดพลาด การทดสอบนี้ไม่ใช้ผู้ให้บริการภายนอกและไม่ปล่อย production
+Before upgrading, back up schema and files as a matching set and verify restore works. If an upgrade stops midway or the schema does not match, stop writes immediately. Restore schema and files from the same backup set, then open read-only to verify before restarting. Do not skip a schema version that has no tested migration path, and do not hand-edit data to bypass errors. This test uses no external provider and does not release to production.
 
-## การวัดแคชและการ build
+## Cache and build measurement
 
-ใช้ `cargo metadata` และบันทึกของ `dx` ยืนยันราก workspace และตำแหน่งผลลัพธ์ บันทึก SHA รุ่นเครื่องมือ และคำสั่งจริง ใช้ `cargo build --timings` ร่วมกับรายการ Fresh และ Compiling และผล `sccache --show-stats` ก่อนและหลัง เปรียบเทียบ build ครั้งแรกบนแคชว่างกับค่ากลางของ build ซ้ำบน SHA เดิม โดยจำนวนรอบสามรอบเป็นตัวอย่างวิธีวัดที่เสนอ ไม่ใช่เกณฑ์ที่ผ่านการอนุมัติ ห้ามล้าง `target/` ของทีมเพื่อการทดสอบ แยกผลตามเครื่อง สถาปัตยกรรม และ renderer ได้แก่เว็บ Blitz เว็บ DOM และ macOS Native — ในสัญญานี้การแยกเว็บ DOM มีไว้เพื่อวัด build/cache เท่านั้น ไม่รับประกันความเท่าเทียมหน้าจอหรือ runtime ของเว็บสำรอง
+Use `cargo metadata` and `dx` logs to confirm the workspace root and output locations. Record SHA, tool versions, and exact commands. Use `cargo build --timings` together with the Fresh and Compiling lists and `sccache --show-stats` output before and after. Compare the first build on an empty cache with the median of repeated builds on the same SHA; three runs is a proposed example measurement method, not an approved threshold. Do not clear the team's `target/` for testing. Separate results by machine, architecture, and renderer — web Blitz, web DOM, and macOS Native. In this contract the web DOM split is for build/cache measurement only and does not guarantee screen parity or secondary-web runtime equivalence.
 
-## กรณีที่อนุญาตและปฏิเสธ
+## Allowed and denied cases
 
-| กรณี | ผลที่คาดหวัง |
+| Case | Expected outcome |
 | --- | --- |
-| เปิดโหมด Local ครั้งแรกโดยยังไม่แชร์ LAN | อนุญาต เปิดได้เฉพาะเครื่องเจ้าของและอ่านข้อมูลล่าสุดของตน |
-| อุปกรณ์ที่สองบน LAN ยืนยันตัวตนและได้รับสิทธิ์งานนั้น | อนุญาต เข้าถึงเฉพาะขอบเขตที่อนุมัติ |
-| อุปกรณ์ที่สองถูกเพิกถอน สิทธิ์หมด หรือ LAN ถูกปิด | ปฏิเสธทันทีและไม่ให้เซสชันเดิมเข้าถึงต่อ |
-| Client พยายามเชื่อมฐานข้อมูลโดยตรงหรือไม่มีสิทธิ์งาน | ปฏิเสธ บันทึกเหตุผลโดยไม่เปิดเผยข้อมูลลับ |
-| Server ปลายทางไม่พร้อมหรือ schema ไม่ตรงรุ่นที่รองรับ | ปฏิเสธอย่างปลอดภัย แสดงสถานะล่าสุดและไม่เขียนข้อมูลใหม่ |
-| อัปเกรดล้มเหลวและมีสำรอง schema กับไฟล์ชุดเดียวกัน | อนุญาตให้กู้กลับและตรวจอ่านก่อนทำต่อ |
-| อัปเกรดข้ามรุ่นที่ไม่มีเส้นทางย้าย หรือสำรองคนละชุดกัน | ปฏิเสธ ห้ามเริ่มเขียนบนชุดที่เข้ากันไม่ได้ |
-| แก้ UI ของ POS จุดเดียวแล้วดึง server ของ POS, Finance หรือ PMS มาคอมไพล์ | ปฏิเสธขอบเขตงาน ส่งให้เจ้าของตรวจว่าแยกชั้นผิด |
-| ใช้แคชข้ามสถาปัตยกรรม ระบบปฏิบัติการ หรือ toolchain โดยไม่ตรวจความเข้ากันได้ | ปฏิเสธ ล้างส่วนที่ไม่เข้ากันแล้วสร้างใหม่จาก source และ lockfile |
+| First Local open without LAN sharing | Allowed. Opens only on the owner's machine and reads its latest data. |
+| Second device on LAN authenticates and is authorized for the task | Allowed. Access limited to the approved scope. |
+| Second device revoked, authorization expired, or LAN closed | Denied immediately; existing session loses access. |
+| Client attempts direct database connection or lacks task authorization | Denied. Log the reason without revealing secrets. |
+| Target Server unavailable or schema does not match a supported version | Denied safely. Show latest status and write no new data. |
+| Upgrade failed and a matching schema-plus-files backup exists | Restore and verify by reading before continuing is allowed. |
+| Upgrade skips a version with no migration path, or backup sets do not match | Denied. Do not start writes on an incompatible set. |
+| Edit a single POS UI point but pull in POS, Finance, or PMS servers to compile | Denied as out of scope. Send to owner to check for a layering error. |
+| Reuse cache across architecture, operating system, or toolchain without compatibility check | Denied. Clear incompatible parts and rebuild from source and lockfile. |
 
-## หลักฐานที่คาดหวังในอนาคต (ยังไม่มีผลวัด)
+## Future expected evidence (no measurements yet)
 
-ส่งผลวัดในอนาคต: ขนาดอิมเมจแยกตามชุดและสถาปัตยกรรม พร้อมรายการ dependency ที่ทำให้ขนาดเพิ่มและเหตุผล รายชื่อหน่วยที่สร้างใหม่และใช้ซ้ำได้ในแต่ละการทดลองแคช ผลสลับ renderer และการวัด build/cache ของเว็บสำรอง (ไม่ใช่หลักฐาน runtime ที่รับรองแล้ว) และหลักฐาน Local/LAN/Server ได้แก่ การบันทึกและเปิดข้อมูลสมมติ การเพิกถอนอุปกรณ์ที่สอง การปิด LAN Server ไม่พร้อม อัปเกรดล้มเหลว และการกู้กลับ บันทึกคำสั่งจริง SHA และรุ่นเครื่องมือทุกครั้ง
+Future measurements to submit: image size by set and architecture, with the dependencies that increase size and the reasons; units rebuilt and reused in each cache trial; renderer-switch results and secondary-web build/cache measurement (not certified runtime evidence); and Local/LAN/Server evidence — saving and reopening hypothetical data, second-device revocation, LAN closure, Server unavailable, upgrade failure, and restore. Record exact commands, SHA, and tool versions every time.
 
-## ขีดจำกัด
+## Limits
 
-สัญญานี้ไม่กำหนดตัวเลข MB เวลา เปอร์เซ็นต์ความเร็ว หรือเกณฑ์ผ่านอื่นใด จนกว่าจะวัดจริงใน P03, P04 และ P08 ในอนาคต ตัวเลขหรือจำนวนรอบที่ยกเป็นตัวอย่างในเอกสารนี้เป็นเพียงข้อเสนอ ไม่ใช่ค่าเริ่มต้นที่อนุมัติแล้ว ไม่รับรองการเก็บผลขั้น link ทุกแบบใน sccache และ `dx` อาจคอมไพล์แยกจาก `cargo build`, `check` หรือ Clippy แม้ใช้โฟลเดอร์เดียวกัน ต้องตรวจผลจริงก่อนสรุปความเร็ว แยกงานพัฒนาออกจาก staging, production และ full acceptance เสมอ
+This contract sets no MB figure, time, speed percentage, or other pass threshold until measured in future P03, P04, and P08. Figures or run counts given as examples here are proposals only, not approved defaults. sccache caching of every link step is not guaranteed, and `dx` may compile separately from `cargo build`, `check`, or Clippy even in the same folder; verify actual results before concluding on speed. Always keep development work separate from staging, production, and full acceptance.
 
-อ้างอิง: [สถาปัตยกรรม Foundation](../architecture.md) · [คิวงาน Foundation](../queue.json)
+References: [Foundation architecture](../architecture.md) · [Foundation work queue](../queue.json)

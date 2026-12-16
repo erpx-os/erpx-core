@@ -1,63 +1,63 @@
-# คู่มือขอบเขต P01 — Bounded Context และย้ายแพ็กเกจ Rust
+# P01 Bounds Guide — Bounded Contexts and Rust Package Migration
 
-**สถานะ:** `P01-OWN` = `done` ใน [queue.json](../queue.json) หมายถึงส่งมอบแผนนี้แล้ว ไม่ยืนยันว่า crate ใหม่มีอยู่จริงหรือ runtime ทำงานแล้ว · baseline เอกสารคือ `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` ใน queue.json; `b0b7373957` คือ HEAD ณ เวลาร่าง ไม่ใช่ baseline ของทะเบียน · อ้างอิง [architecture.md](../architecture.md) [README.md](../README.md) [words.md](words.md) [ADR-052](../../../adr/ADR-052-rust-backend-and-domain-aligned-frontend.md) [ADR-058](../../../adr/ADR-058-module-first-workspaces.md)
+**Status:** `P01-OWN` = `done` in [queue.json](../queue.json) means this plan was delivered; it does not confirm that new crates exist or that the runtime works. · The document baseline is `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` in queue.json; `b0b7373957` was HEAD at drafting time, not the register baseline. · References: [architecture.md](../architecture.md) [README.md](../README.md) [words.md](words.md) [ADR-052](../../../adr/ADR-052-rust-backend-and-domain-aligned-frontend.md) [ADR-058](../../../adr/ADR-058-module-first-workspaces.md)
 
-## 1. Bounded Context (DDD) — เจ้าของหนึ่งขอบเขตหนึ่งสิทธิ์เขียน
+## 1. Bounded Context (DDD) — one owner, one write authority
 
-| บริบท | เจ้าของตัดสิน | ข้อมูลที่เปลี่ยนพร้อมกัน | ห้ามทำ |
+| Context | Deciding owner | Data changed atomically | Prohibited |
 |---|---|---|---|
-| POS | ขายเงินสด โต๊ะ/ลิ้นชัก บิล รับชำระ | บิล POS + สถานะชำระ + command id กันซ้ำ | ลงบัญชี Finance เอง หรือตัดสินห้องว่าง PMS |
-| Finance | สมุดบัญชี ภาษี งวด การลงรายการ | journal + ยอดคงเหลือ + สถานะโพสต์ | แก้สต๊อก/บิลต้นทาง หรืออนุมัติคืนเงิน |
-| PMS | การจอง เข้าพัก บัญชีผู้เข้าพัก ค่าห้อง/ค่าบริการ | โฟลิโอ + รายการค่าพัก + สถานะเข้าพัก | รับเงินสดแทน POS หรือโพสต์บัญชีเอง |
-| ข้ามขอบเขต | Inventory / Identity·Access | สต๊อกตามเจ้าของ / Holding·Company·Branch·สิทธิ์ | เขียนตารางของเพื่อน เรียกตารางตรง |
+| POS | Cash sales, tables/drawers, bills, payment collection | POS bill + payment status + idempotency command id | Posting to Finance itself, or deciding PMS room availability |
+| Finance | Ledger, tax, periods, posting | journal + balances + posting status | Editing source stock/bills, or approving refunds |
+| PMS | Reservations, stays, guest accounts, room/service charges | folio + stay charges + stay status | Taking cash for POS, or posting accounts itself |
+| Cross-context | Inventory / Identity·Access | Owner stock / Holding·Company·Branch·permissions | Writing another owner's tables; calling tables directly |
 
-- แยกสิทธิ์ออกจากกฎราคา: Identity·Access และผู้กำหนดนโยบาย Holding/Branch ตัดสิน grant และเพดานราคาที่อนุญาต; PMS ตัดสินเฉพาะรายการค่าพักภายใต้เพดานนั้น ห้ามใช้ข้อมูลเก่าตัดสินสิทธิ์แทนเจ้าของสิทธิ์
-- ตารางนี้คือเจ้าของงาน P01-OWN สำหรับ POS/Finance/PMS ในขอบเขตแผนนี้เท่านั้น · ชื่อกลางยึด [words.md](words.md) และ [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md); ส่วนที่ words.md ยังไม่มีแถวให้ถือตารางนี้ในขอบเขต P01-OWN และแก้คำศัพท์หลักในงานเดียวกันเมื่อเปลี่ยนชื่อหรือเจ้าของ · People/HR เป็นเจ้าของ Position ตาม words.md ไม่ใช่ Business Role
-- คำศัพท์ยึด [CONTEXT.md](../../../../CONTEXT.md)/[CONTEXT-MAP.md](../../../../CONTEXT-MAP.md): Holding > Company > Branch, Product ≠ Module, หนึ่งแอปประกอบหลายบริบทได้
-- CQRS: `commands/` เปลี่ยนสถานะ+ตรวจสิทธิ์+กันส่งซ้ำ, `queries/` อ่านอย่างเดียว ไม่ส่งคำสั่งแฝง, อ่านล้าหลังต้องโชว์เวลาเฝ้าสังเกต
-- Hexagonal: `domain/` กฎล้วน, `application/{commands,queries,ports}`, `adapters/` HTTP·คิว·SQLx, `public/` ประตูเดียวให้ผู้เรียก
+- Separate permissions from pricing rules: Identity·Access and the Holding/Branch policy setters decide grants and permitted price ceilings; PMS decides only stay charges within that ceiling. Never use stale data to decide permissions in place of the permission owner.
+- This table is the P01-OWN owner table for POS/Finance/PMS within this plan's scope only. · Central names follow [words.md](words.md) and [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md); where words.md has no row yet, treat this table as authoritative within P01-OWN scope and update the core vocabulary in the same work when names or owners change. · People/HR owns Position per words.md, not Business Role.
+- Vocabulary follows [CONTEXT.md](../../../../CONTEXT.md)/[CONTEXT-MAP.md](../../../../CONTEXT-MAP.md): Holding > Company > Branch, Product ≠ Module, one app may compose multiple contexts.
+- CQRS: `commands/` changes state, checks permissions, and prevents duplicate submission; `queries/` is read-only with no hidden commands; lagging reads must show their observation time.
+- Hexagonal: `domain/` holds pure rules, `application/{commands,queries,ports}`, `adapters/` for HTTP·queues·SQLx, `public/` as the single entry point for callers.
 
-## 2. ย้ายแพ็กเกจที่เสนอ (P01-OWN) — แยก PR โครงสร้างออกจาก PR พฤติกรรม
+## 2. Proposed package migration (P01-OWN) — separate structural PRs from behavior PRs
 
-| จาก→ไป | ชื่อ crate | เหตุผล/เงื่อนไข |
+| From→To | Crate name | Rationale/conditions |
 |---|---|---|
-| ราก `Cargo.toml` (virtual) | — | `resolver=3`, `workspace.dependencies` รวมรุ่น, lint/profile กลาง, Lead ดูแลไฟล์ร่วม |
-| `platform/contracts/` | `erpx-platform-contracts` | ชนิดกลาง manifest/เวอร์ชัน API ไม่มี SQLx·Axum·Dioxus |
-| `modules/pos/contracts/` (ใหม่เมื่อมีผู้ใช้ร่วม) | `erpx-pos-contracts` | คำสั่ง/ผลลัพธ์ POS ใช้ร่วม UI+server รักษา N/N-1 |
-| `modules/pos/server/` คงชื่อเดิม | `erpx-pos-server` | domain/application/adapters/public อยู่เจ้าของ ไม่เปลี่ยนชื่อถ้าไม่จำเป็น |
-| `modules/pos/ui/` | `erpx-pos-ui` | Dioxus หน้าธุรกิจ เรียกผ่าน contracts/public ของเจ้าของ ห้ามลิงก์ server/DB เข้า WASM |
-| `modules/finance/{contracts,server,ui}` | `erpx-finance-contracts/-server/-ui` | แยกตามเงื่อนไขเดียวกับ POS สมุดบัญชีอยู่ Finance เท่านั้น |
-| `modules/pms/{contracts,server,ui}` | `erpx-pms-contracts/-server/-ui` | เช่น `charge_room` PMS ตัดสินซ้ำครั้งเดียว POS เก็บอ้างอิงใบเสร็จ |
-| `platform/{ui,client,runtime/ui}` | `erpx-platform-ui/-client`, runtime adapters | เลือก renderer ที่ขอบแอป ไม่ปน Blitz/DOM/Native · เฉพาะ `platform/ui` มีอยู่จริง; `platform/client` ยังไม่มีโฟลเดอร์หรือ crate ต้องสร้างใน PR โครงสร้างและตรวจก่อนจึงใช้ได้ |
-| `platform/composition/` + `runtime/server/` | เดิม (ประสานงาน) | ประกอบพอร์ตเจ้าของเท่านั้น ห้ามกฎธุรกิจใหม่ ห้ามดึง renderer เข้า backend |
-| `products/<id>/ui/` + `apps/<id>/src/{main,launch}.rs` | `erpx-<product>-product-ui`, `erpx-<app>-app` | จุดเปิดบาง หน้าชุดเดียวกัน standalone+Shell |
+| Root `Cargo.toml` (virtual) | — | `resolver=3`, `workspace.dependencies` centralizes versions, central lint/profile, Lead owns the shared file |
+| `platform/contracts/` | `erpx-platform-contracts` | Shared manifest/API-version types; no SQLx·Axum·Dioxus |
+| `modules/pos/contracts/` (new when a shared consumer exists) | `erpx-pos-contracts` | POS commands/results shared by UI+server; preserve N/N-1 |
+| `modules/pos/server/` keeps its existing name | `erpx-pos-server` | domain/application/adapters/public stay with the owner; rename only if necessary |
+| `modules/pos/ui/` | `erpx-pos-ui` | Dioxus business UI; call through the owner's contracts/public; never link server/DB into WASM |
+| `modules/finance/{contracts,server,ui}` | `erpx-finance-contracts/-server/-ui` | Split under the same conditions as POS; the ledger belongs only to Finance |
+| `modules/pms/{contracts,server,ui}` | `erpx-pms-contracts/-server/-ui` | e.g. `charge_room`: PMS decides and records once; POS stores the receipt reference |
+| `platform/{ui,client,runtime/ui}` | `erpx-platform-ui/-client`, runtime adapters | Choose the renderer at the app edge; do not mix Blitz/DOM/Native. · Only `platform/ui` exists today; `platform/client` has no folder or crate yet and must be created in a structural PR and verified before use |
+| `platform/composition/` + `runtime/server/` | Existing (coordination) | Compose owner ports only; no new business rules; do not pull a renderer into the backend |
+| `products/<id>/ui/` + `apps/<id>/src/{main,launch}.rs` | `erpx-<product>-product-ui`, `erpx-<app>-app` | Thin entry point; the same product UI for standalone+Shell |
 
-- ทะเบียน P01-OWN ต่อการย้าย: path/crate เดิม→ใหม่, เหตุผล, ผู้บริโภคใน/นอก workspace, สิทธิ์, ผลก่อน/หลัง, วิธีย้อน รักษา product/event/permission ที่เผยแพร่
-- ตัวอย่าง POS→PMS: POS ส่ง `charge_room(1,500)` → PMS ตรวจเข้าพัก+ลงครั้งเดียว → Finance โพสต์เมื่อ POS ยืนยันรับเงิน ไม่มี PMS ให้ปิดฟีเจอร์ลงห้อง คงการขายปกติ
+- P01-OWN register entry per migration: old→new path/crate, rationale, consumers inside and outside the workspace, permissions, before/after results, and rollback method; preserve published product/event/permission.
+- POS→PMS example: POS sends `charge_room(1,500)` → PMS validates the stay and records it once → Finance posts when POS confirms payment received. Without PMS, disable the room-charge feature; keep normal sales.
 
-## 3. ทิศทางการพึ่งพา (อนุญาต → ห้าม)
+## 3. Dependency direction (allowed → prohibited)
 
-| ผู้เรียก | พึ่งได้ | ห้าม |
+| Caller | May depend on | Must not |
 |---|---|---|
-| ui (POS/Finance/PMS) | contracts/public ของตน, `platform/ui` (มีอยู่จริง) | SQLx, server, ตารางเพื่อน, filesystem, `platform/client` (ยังไม่มีอยู่จริง) |
-| server domain | ค่าธรรมชาติ+กฎของตน | UI·HTTP·DB·เวลา/เครือข่าย side-effect |
-| application | domain + ports ประกาศไว้ | transport จริง, สถานะส่วนตัวเจ้าอื่น |
-| adapters/composition | ports + runtime ร่วม | ข้ามสิทธิ์เขียนตารางเพื่อน, กฎธุรกิจใหม่ |
-| enterprise (แยก repo) | API สาธารณะ Community | DB ส่วนตัว Community, พึ่งพาย้อนกลับ |
+| ui (POS/Finance/PMS) | Its own contracts/public, `platform/ui` (exists) | SQLx, server, peer tables, filesystem, `platform/client` (does not exist yet) |
+| server domain | Its own values+rules | UI·HTTP·DB·time/network side effects |
+| application | domain + declared ports | Real transport, another owner's private state |
+| adapters/composition | ports + shared runtime | Bypassing write authority for peer tables, new business rules |
+| enterprise (separate repo) | Community public API | Community private DB, reverse dependencies |
 
-- โครงสร้าง: `apps→products/ui→modules/ui→(contracts/public)→modules/server→composition` ห้ามแอปนำโค้ดภายในแอปอื่นมาตรง · ชื่อ `platform/client` ในแผนนี้ยังไม่มีอยู่จริง ห้ามอ่านตารางข้างต้นว่า UI พึ่งได้นี้ได้ในปัจจุบัน
-- ใช้ของเดิมก่อน รวมซ้ำในโมดูลเจ้าของก่อนสร้าง crate/trait ย้ายกลางเฉพาะเมื่อผู้เรียกหลายรายเปลี่ยนด้วยเหตุผลเดียวกัน (เงิน: หน่วย/ทศนิยมรวมได้ ภาษี/ปัดสดแยกตามกฎ)
+- Structure: `apps→products/ui→modules/ui→(contracts/public)→modules/server→composition`; no app imports another app's internal code directly. · The `platform/client` name in this plan does not exist yet; do not read the table above as permitting UI to depend on it today.
+- Reuse existing code first; consolidate duplicates in the owner module before creating a central crate/trait; move centrally only when multiple callers change for the same reason (money: units/decimals may be shared; tax/cash rounding remains per rule).
 
-## 4. ย้อนกลับ (rollback)
+## 4. Rollback
 
-- ย้ายกลไก: revert เฉพาะ PR โครงสร้าง (path+ชื่อ crate+manifest) โดยไม่แตะพฤติกรรม/migration; ข้อมูล: ไม่ rollback schema เงียบ ๆ ใช้ migration ใหม่เท่านั้น
-- ถ้าย้ายกระทบพฤติกรรม: หยุดงานที่พึ่งพา เทียบ path กับพ่อแม่ทั้งสอง (ตาม README M00) แก้เฉพาะจุดก่อน ไม่ reset branch ร่วม
-- ตรวจผู้เรียกครบก่อนลบสำเนาเก่า วัดสำเนา/dependency/จุดแก้ก่อน-หลัง ถ้าต้องใส่เงื่อนไขรายแอปจนเดี่ยวเสีย ให้แยกกลับ
+- Structural migration: revert only the structural PR (paths+crate names+manifests) without touching behavior/migrations; data: never roll back schema silently — use a new migration only.
+- If a migration affects behavior: stop dependent work; compare affected paths against both parents (per README M00); fix narrowly first; do not reset a shared branch.
+- Verify all callers before deleting the old copy; measure copies/dependencies/edit points before and after; if per-app conditions must be added until single ownership is lost, split it back out.
 
-## 5. ตรวจ CI (เฉพาะงาน P01 ไม่รัน workspace ทั้งหมด)
+## 5. CI checks (P01 only; do not run the whole workspace)
 
-- โครงสร้าง: `cargo metadata` ตรงแผน, `structure:check` + inventory diff ตาม README, ไม่มี WASM ดึง server (แก้ UI จุดเดียวต้องไม่คอมไพล์ Finance/PMS server)
-- สัญญา: ทดสอบ N/N-1, ไม่มีสิทธิ์/คนละบริษัท/ส่งซ้ำ idempotent, ผลสำเร็จ+ชนิดข้อผิดพลาด, queries ไม่เปลี่ยนสถานะ
-- แคช/build: `cargo build --timings` แยก Fresh/Compiling, บันทึก SHA+คำสั่งจริง, ผลเก่าไม่ใช่หลักฐานติดตั้งใหม่, แยก target ตาม checkout/OS/CPU/toolchain
+- Structure: `cargo metadata` matches the plan, `structure:check` + inventory diff per README, no WASM pulling in the server (editing one UI point must not compile the Finance/PMS server).
+- Contracts: test N/N-1, unauthorized/cross-company/duplicate submission idempotency, success results+error types, queries do not change state.
+- Cache/build: `cargo build --timings` separating Fresh/Compiling, record SHA+actual commands, stale results are not evidence of a fresh install, separate targets by checkout/OS/CPU/toolchain.
 
-**ข้อจำกัด:** `done` ใน [queue.json](../queue.json) หมายถึงส่งมอบเอกสารแผน P01-OWN แล้ว ไม่ยืนยันว่า crate ที่เสนอ (รวม `platform/client`) มีอยู่จริง แอปทำงาน หรือ runtime ใหม่พร้อมใช้; การเริ่มเปลี่ยน runtime อยู่ P03 ตาม [README.md](../README.md) · ต้องมีหลักฐานจาก PR โครงสร้างแยกต่างหากจึงนับว่าการย้ายเสร็จ
+**Limitations:** `done` in [queue.json](../queue.json) means the P01-OWN plan document was delivered; it does not confirm that the proposed crates (including `platform/client`) exist, that an app works, or that the new runtime is ready; runtime changes begin in P03 per [README.md](../README.md). · Separate evidence from a structural PR is required before the migration counts as complete.

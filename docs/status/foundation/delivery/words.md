@@ -1,58 +1,58 @@
-# คู่มือคำศัพท์ร่วม P01 — ERPX Foundation 1.5
+# Shared Vocabulary Guide P01 — ERPX Foundation 1.5
 
-สถานะ: เอกสารแบบเสร็จแล้วสำหรับ P01-WORDS บน `codex/erpx-dioxus-foundation` (สถานะ done ใน [queue.json](../queue.json) หมายถึงเอกสารแบบ ไม่ใช่ runtime ที่ทำงานแล้ว) เอกสารนี้รวมศัพท์จาก [CONTEXT.md](../../../../CONTEXT.md) และแผนที่บริบทใน [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md) ตามสถาปัตยกรรม DDD ใน [architecture.md](../architecture.md) และขอบเขตเจ้าของใน [boundaries.md](boundaries.md) ห้ามอ้างว่า runtime ใหม่ทำงานแล้วจากเอกสารนี้ ให้ถือ [CONTEXT.md](../../../../CONTEXT.md) เป็นแหล่งนิยามหลักเมื่อขัดกัน
+Status: Completed design document for P01-WORDS on `codex/erpx-dioxus-foundation` (`done` status in [queue.json](../queue.json) means design document, not a working runtime). This document consolidates vocabulary from [CONTEXT.md](../../../../CONTEXT.md) and the context map in [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md), following the DDD architecture in [architecture.md](../architecture.md) and ownership boundaries in [boundaries.md](boundaries.md). Never claim from this document that the new runtime works; treat [CONTEXT.md](../../../../CONTEXT.md) as the primary definition source on any conflict.
 
-## วิธีใช้คู่มือนี้
+## How to Use This Guide
 
-ใช้คำอังกฤษตามตัวสะกดใน [CONTEXT.md](../../../../CONTEXT.md) ทุกครั้งในสัญญา โค้ด และเอกสาร หนึ่งคำมีความหมายเดียวภายในขอบเขตที่ระบุไว้เท่านั้น หากงานใหม่ต้องการความหมายอื่น ให้เสนอแก้ [CONTEXT.md](../../../../CONTEXT.md) และ [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md) ในงานเดียวกัน ห้ามสร้างชื่อพ้องใหม่ในโค้ดโดยไม่บันทึก
-รหัสกลุ่มงานหรือผลิตภัณฑ์ในเอกสารทดสอบที่ไม่อยู่ในแผนที่นี้ถือเป็นป้ายอ้างอิงการทดสอบเท่านั้น ไม่ใช่ bounded context หรือเจ้าของข้อมูล จนกว่าจะบันทึกไว้ที่นี่
+Use English terms with the exact spelling in [CONTEXT.md](../../../../CONTEXT.md) in every contract, code, and document. Each term has one meaning within its stated scope only. If new work needs another meaning, propose amending [CONTEXT.md](../../../../CONTEXT.md) and [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md) in the same change. Never create a new synonym in code without recording it.
+Work-group or product IDs in test documents that are absent from this map are test-reference labels only, not bounded contexts or data owners, until recorded here.
 
-## ศัพท์หลักเรื่ององค์กรและสิทธิ์
+## Core Organization and Permission Terms
 
-| คำ | ความหมายตามแผนที่อนุมัติ | เจ้าของคำและผู้เขียนข้อมูล |
+| Term | Meaning per the approved map | Term owner and data writer |
 | --- | --- | --- |
-| Holding | ขอบเขตองค์กรสูงสุดและขอบเขตแยกข้อมูลธุรกิจ อาจเป็นลูกค้าหรือ ERPX เอง กำหนดที่อยู่สาธารณะด้วย slug ไม่เปลี่ยนรูป | Identity and Access (ขอบเขตองค์กร) ดูแลการเข้าใช้งานและ WorkspaceScope |
-| Company | นิติบุคคลและขอบเขต policy ข้อมูลภายใน Holding เลือกภายใน Holding Workspace สืบทอดจากสายบรรทัดใน Local Workspace ไม่ใช่ URL และไม่ใช่ระดับ role ที่มอบหมายได้ | Identity and Access ร่วมกับ Organization ดูแลสายบรรทัด ผู้ใช้จริงใช้ตาม Company ที่เลือกหรือสืบทอด |
-| Branch | โหนดองค์กรท้องถิ่นแทนสถานที่จริงหรือเชิงตรรกะ เป็นระดับ Local คู่กับ Department | Organization ดูแลโหนดและสายบรรทัด Identity and Access ดูแลการมอบสิทธิ์ |
-| Department | โหนดองค์กรท้องถิ่น อยู่ใต้ Holding โดยตรงหรือใต้ Branch เป็นระดับ Local คู่กับ Branch | Organization ดูแลเช่น Branch |
-| WorkspaceScope | บริบทที่แก้แล้วเป็น Platform, Holding, Branch หรือ Department พร้อม slug สาธารณะ ID ทึบแสง สายบรรทัด Company ที่มีผล และ Assignment ที่เลือก | Identity and Access เป็นผู้แก้บริบท โมดูลอื่นอ่านอย่างเดียว |
-| AuthorityScope | ระดับสิทธิ์ 3 ระดับเท่านั้น คือ Platform, Holding, Local Branch กับ Department เป็นคู่ระดับเดียวกัน | Identity and Access |
-| Business Role | ชุดความรับผิดชอบในแอปพลิเคชันที่มอบผ่าน Assignment แยกจาก Position, Staff Level และสายบังคับบัญชา | Identity and Access ดูแล Business Role และ Role Revision |
-| Assignment | การมอบ Business Role ให้ Principal แบบมีช่วงเวลาต้องหมดอายุ Holding สืบทอดไปลูกหลาน Branch สืบทอดไปยัง Department ที่ซ้อนใต้ ส่วน Department จำกัดเฉพาะต้นไม้ย่อยของตน | Identity and Access เป็นผู้เขียนเพียงรายเดียว |
-| Role Revision | รุ่นของ Business Role ที่อนุมัติแล้วและเปลี่ยนกลับไม่ได้ ระบุสิทธิ์และเพดานการมอบหมาย | Identity and Access |
-| Position | งานที่ Company กำหนดในหน่วยองค์กร มีตำแหน่ง ระดับเริ่มต้นและความสัมพันธ์รายงานที่คาดไว้ อยู่โดยไม่ต้องมีผู้ครอง | People / HR เป็นเจ้าของ Position ไม่ใช่เจ้าของ Business Role |
+| Holding | Top-level organization and business-data isolation boundary; may be a customer or ERPX itself; public address uses an immutable slug | Identity and Access (organization scope) owns access and WorkspaceScope |
+| Company | Legal entity and data-policy boundary within a Holding; selected within the Holding Workspace and inherited from the lineage in a Local Workspace; not a URL and not an assignable role level | Identity and Access together with Organization owns lineage; real users act under the selected or inherited Company |
+| Branch | Local organization node representing a physical or logical place; a Local level paired with Department | Organization owns nodes and lineage; Identity and Access owns permission grants |
+| Department | Local organization node directly under Holding or under Branch; a Local level paired with Branch | Organization owns it as with Branch |
+| WorkspaceScope | Resolved context as Platform, Holding, Branch, or Department, with public slug, opaque ID, effective Company lineage, and selected Assignment | Identity and Access resolves the context; other modules read only |
+| AuthorityScope | Exactly three permission levels: Platform, Holding, and Local, with Branch and Department as an equal pair | Identity and Access |
+| Business Role | Application responsibility set granted through Assignment, separate from Position, Staff Level, and reporting line | Identity and Access owns Business Role and Role Revision |
+| Assignment | Granting a Business Role to a Principal for a must-expire period; Holding inherits to descendants, Branch inherits to nested Departments, Department is limited to its own subtree | Identity and Access is the sole writer |
+| Role Revision | Approved, immutable version of a Business Role specifying permissions and delegation ceiling | Identity and Access |
+| Position | A Company-defined job in an organization unit with a title, starting level, and expected reporting relation; exists without an occupant | People / HR owns Position, not Business Role |
 
-## แผนที่บริบทและเจ้าของข้อมูล
+## Context Map and Data Ownership
 
-DDD กำหนดให้แต่ละ Bounded Context มีเจ้าของข้อมูล ชุดข้อมูลที่ต้องเปลี่ยนพร้อมกัน และกฎที่ต้องจริงเสมอ หนึ่งแอปประกอบได้หลายบริบทแต่ไม่รับสิทธิ์เขียนของเจ้าของเดิม ตาม [architecture.md](../architecture.md) และ [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md)
+DDD requires each Bounded Context to have a data owner, the datasets that must change together, and rules that must always hold. One app may compose several contexts but does not take over the original owner's write rights, per [architecture.md](../architecture.md) and [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md).
 
-| บริบท | เป็นเจ้าของ | สัญญาที่ใช้ข้ามบริบท |
+| Context | Owns | Cross-context contract used |
 | --- | --- | --- |
-| Identity & scope | Holding, Company, Branch, Department, WorkspaceScope, Business Role, Assignment | สัญญาสาธารณะของเจ้าของ ตรวจสิทธิ์ทุกคำสั่งเซิร์ฟเวอร์ กำหนดเฉพาะขอบเขตสิทธิ์ ไม่กำหนดราคา |
-| People | Person, Engagement, Position, Internal People Directory | People เป็นเจ้าของบุคคลและการจ้างงาน Business Role และ Assignment เป็นของ Identity ไม่ใช่ People |
-| Sales | กิจกรรมการขายและกระบวนการขายที่ลูกค้าเห็น | บริโภคผลจาก Commerce และเอกสารจาก Finance ผ่านส่วนติดต่อที่เผยแพร่ |
-| Commerce | การส่งมอบคำสั่งซื้อ คำสั่งขาย เวอร์ชันคำสั่ง และลิงก์ระหว่างการส่งมอบกับการประเมินมูลค่าสินค้า | `receipt` และ `sales_delivery` |
-| Inventory | การเคลื่อนไหวสต็อก ปริมาณ ล็อต และผลการจอง | ผลรับเข้าและจ่ายสต็อกให้ Commerce |
-| Finance | กฎบัญชี การประเมินมูลค่าเพื่อลงบัญชี และรายการบัญชีที่ลงแล้ว | ส่วนติดต่อบัญชีสินค้าให้ Commerce |
-| POS | POS Sale, Register, Cash Session, บิลและสถานะชำระเงิน | POS เป็นเจ้าของบิลและการชำระ ลงค่าห้องให้ PMS ตัดสินและลงบัญชีให้ Finance ไม่ลงเอง |
-| PMS | Property, Hotel Reservation, Stay, Guest Account, ค่าห้อง ค่าบริการ และกฎราคา | PMS เป็นเจ้าของการจอง การเข้าพัก บัญชีผู้เข้าพัก และราคา POS ส่งคำสั่งให้ PMS ตัดสินเพียงครั้งเดียว |
-| Quality | คำตัดสินระงับการรับเข้า | คำตัดสินระงับให้ตัวเชื่อมรับเข้าของ Inventory |
-| Products / Extensions | Product นำเสนองานจากหลาย Module การติดตั้ง Plugin เปิดใช้ใน Holding ภายใน Company ที่อนุญาตเท่านั้น | Module ยังเป็นเจ้าของบันทึกและการตัดสินเสมอ |
+| Identity & scope | Holding, Company, Branch, Department, WorkspaceScope, Business Role, Assignment | Owner's public contract; checks permissions on every server command; defines permission scope only, not pricing |
+| People | Person, Engagement, Position, Internal People Directory | People owns persons and employment; Business Role and Assignment belong to Identity, not People |
+| Sales | Customer-visible selling activities and sales process | Consumes results from Commerce and documents from Finance through published interfaces |
+| Commerce | Purchase-order delivery, sales-order delivery, order versions, and links between delivery and inventory valuation | `receipt` and `sales_delivery` |
+| Inventory | Stock movements, quantities, lots, and reservation results | Stock receipt and issue results to Commerce |
+| Finance | Accounting rules, valuation for posting, and posted accounting entries | Inventory-accounting interface to Commerce |
+| POS | POS Sale, Register, Cash Session, bill and payment status | POS owns the bill and payment; room charges are decided by PMS and posted by Finance, never by POS itself |
+| PMS | Property, Hotel Reservation, Stay, Guest Account, room charges, service charges, and pricing rules | PMS owns reservations, stays, guest accounts, and pricing; POS submits a command for PMS to decide exactly once |
+| Quality | Receipt-hold decisions | Hold decisions to Inventory's receiving connector |
+| Products / Extensions | Products present work from several Modules; Plugin installation is enabled per Holding within allowed Companies only | The Module always remains owner of records and decisions |
 
-## เหตุผลการตัดสินใจ
+## Decision Rationale
 
-แยก Holding ออกจาก Company เพราะ Holding คือขอบเขตที่อยู่และการแยกข้อมูลสูงสุด ส่วน Company คือขอบเขตนิติบุคคลและpolicyข้อมูล การรวมสองคำเป็นคำเดียวจะทำให้บริษัทในเครือเดียวกันใช้กฎกฎหมายปะปนและย้ายสาขาข้ามบริษัทไม่ได้
+Holding is separated from Company because Holding is the top-level address and data-isolation boundary, while Company is the legal-entity and data-policy boundary. Merging the two would mix legal rules across affiliated companies and prevent moving a branch across companies.
 
-กำหนด Branch กับ Department เป็นระดับ Local เท่ากันและ AuthorityScope มีเพียง 3 ระดับ เพราะการจัดชั้นสิทธิ์เป็น 4 ระดับทำให้เกิดสิทธิ์สืบทอดซ้ำและตรวจยาก สายบรรทัดยังบันทึกตำแหน่งได้ครบโดยไม่ต้องเพิ่มระดับสิทธิ์
+Branch and Department are equal Local levels and AuthorityScope has only three levels because a four-level permission hierarchy duplicates inheritance and complicates auditing. Lineage still records full placement without adding a permission level.
 
-แยก Business Role ออกจาก Position และ Staff Level เพราะ Position และระดับอาวุโสเป็นเรื่องบุคคล HR ส่วน Business Role เป็นสิทธิ์ใช้งานแอปที่มอบผ่าน Assignment และหมดอายุได้ การใช้คำเดียวกันทำให้เลื่อนตำแหน่งกลายเป็นได้สิทธิ์โดยอัตโนมัติ ซึ่งเป็นพฤติกรรมที่แผนปฏิเสธ
+Business Role is separated from Position and Staff Level because Position and seniority level are HR people matters, while Business Role is application permission granted through Assignment and able to expire. Using one term would make promotion automatically grant permission, behavior the plan rejects.
 
-ยึดเจ้าของข้อมูลรายบริบทรายเดียวตาม DDD เพราะธุรกรรมข้ามโมดูลต้องรู้ว่าใครตัดสินขั้นสุดท้าย เช่น POS รับคำสั่งขาย ส่วน PMS ตัดสินว่ารายการพักเพิ่มได้หรือไม่ ผลิตภัณฑ์นำเสนอหน้าได้แต่ไม่รับสิทธิ์เขียนแทนเจ้าของ
+Keep a single data owner per context per DDD because cross-module transactions must know who decides finally: for example POS receives the sales command while PMS decides whether stay charges may be added. A product may present pages but never takes over the owner's write rights.
 
-## ข้อห้ามและคำที่แทนกันไม่ได้
+## Prohibitions and Non-Interchangeable Terms
 
-ห้ามใช้ Company แทน Holding เมื่อพูดถึงที่อยู่หรือการแยกข้อมูลระดับลูกค้า และห้ามใช้ Holding แทน Company เมื่อพูดถึงนิติบุคคลผู้ออกเอกสาร ห้ามถือว่า Branch เป็น Company ใหม่ ห้ามถือว่า Position ให้สิทธิ์แอป และห้ามให้ Platform Role สืบทอดไปอนุญาตข้อมูลธุรกิจใน Holding
+Never use Company for Holding when referring to addresses or customer-level data isolation, and never use Holding for Company when referring to the legal entity issuing documents. Never treat Branch as a new Company, never treat Position as granting application permission, and never let Platform Role inherit into authorizing business data in a Holding.
 
-## แหล่งอ้างอิง
+## References
 
-[CONTEXT.md](../../../../CONTEXT.md) · [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md) · [architecture.md](../architecture.md) · [queue.json](../queue.json) รหัส P01-WORDS และ P02-AUTH
+[CONTEXT.md](../../../../CONTEXT.md) · [CONTEXT-MAP.md](../../../../CONTEXT-MAP.md) · [architecture.md](../architecture.md) · [queue.json](../queue.json) IDs P01-WORDS and P02-AUTH

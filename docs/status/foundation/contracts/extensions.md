@@ -1,74 +1,73 @@
-# P02-AI · เมนูเสริมด้วย AI การอนุมัติตามผลกระทบ และสิทธิ์รายช่อง/รายรายการ
+# P02-AI · AI supplementary menus, approval by impact, and per-field/per-item permissions
 
-**เจ้าของ** Agent ร่วม Policy และ Billing · สถานะเอกสาร: ออกแบบเสร็จแล้ว (`P02-AI` ใน `queue.json` = `done` เฉพาะเอกสารสัญญา) · รันไทม์: ยังไม่สร้างและไม่รับรอง (`P07-MENU`/`P07-REVIEW`/`P07-BILL` ยัง `planned`)
+**Owner** Agent jointly with Policy and Billing · Document status: design complete (`P02-AI` in `queue.json` = `done` for the contract document only) · Runtime: not built and not certified (`P07-MENU`/`P07-REVIEW`/`P07-BILL` still `planned`)
 
-## ขอบเขต
+## Scope
 
-อนุญาตเฉพาะหน้าจอ ฟอร์ม และข้อมูลที่เก็บแยกต่างหากในรูปแบบประกาศใช้ (declarative)
-ที่เพิ่มขึ้นจากเมนูหลัก ห้ามแทนที่หน้าจอหลักหรือเปลี่ยนคำสั่งหลักของระบบ
-เอกสารนี้ครอบคลุมเฉพาะ schema และข้อมูลจำลอง (mock) สำหรับออกแบบและตรวจสัญญา
-ส่งให้ผู้ให้บริการ AI ได้เฉพาะส่วน schema ที่ได้รับสิทธิ์รายช่องตามส่วนสิทธิ์ด้านล่าง (default-deny: ช่องล็อก ช่องเงิน และช่องที่ไม่มีสิทธิ์อ่าน ห้ามส่งแม้เห็นชื่อช่องในหน้าจอ) และตัวอย่างข้อมูลสมมติเท่านั้น ห้ามส่งข้อมูลจริง ค่าในช่อง หรือโครงสร้างของช่องที่ไม่มีสิทธิ์ การเห็น schema ในหน้าจอไม่ใช่สิทธิ์รายช่อง
-นิยามเมนูต้องผ่านการตรวจสอบฝั่งเซิร์ฟเวอร์เสมอ ห้ามพึ่งการตรวจฝั่งหน้าจออย่างเดียว
-เมนูที่เผยแพร่แล้วต้องเปิดใช้ได้โดยไม่เรียก AI และไม่ขึ้นกับผู้ให้บริการรายใด
+Only screens, forms, and separately stored data in declarative form added to the main menu are allowed; never replace main screens or change core system commands.
+This document covers only schema and mock data for design and contract review.
+Send an AI provider only the schema portion granted per-field permission under Permissions below (default-deny: locked fields, money fields, and fields without read permission must never be sent, even if the field name is visible on screen) and fictitious sample data only. Never send real data, field values, or structure of unpermitted fields. Seeing schema on screen is not per-field permission.
+Menu definitions must always pass server-side validation; never rely on client-side checks alone.
+Published menus must remain usable without calling AI and without depending on any provider.
 
-## การอนุมัติตามผลกระทบ (Approval by Impact)
+## Approval by Impact
 
-| ระดับผลกระทบ | ตัวอย่าง | ผลการอนุมัติ |
+| Impact level | Example | Approval outcome |
 | --- | --- | --- |
-| ต่ำ (นำเสนอเท่านั้น) | เว้นวรรค จัดวาง หรือป้ายแสดงผล โดยไม่เปลี่ยนค่าช่อง ค่าเริ่มต้น การตรวจสอบ ความจำเป็น การมองเห็น สิทธิ์ การผูกข้อมูล โครงสร้าง schema ช่องเงิน หรือผู้ชม | ผู้แก้ไข (มนุษย์) ในสิทธิ์เผยแพร่ เผยแพร่เองได้; AI ห้ามเผยแพร่เอง |
-| กลาง | ช่องใหม่ กลุ่มผู้ชมกว้างขึ้น สิทธิ์อ่าน/เขียน/ส่งออกเปลี่ยน | รุ่นเดิมใช้ต่อจนกว่าจะอนุมัติใหม่ |
-| สูง/ต้องห้าม | แทนหน้าหลัก เปลี่ยนคำสั่งหลัก โค้ดเรียกใช้ได้ | ปฏิเสธก่อนเผยแพร่ |
-| ไม่ทราบหรือผสม | ผลกระทบปนกันหลายระดับหรือตรวจไม่ได้ชัด | ส่งตรวจโดยมนุษย์ ห้ามเผยแพร่อัตโนมัติ |
+| Low (presentation only) | Spacing, layout, or display labels, without changing field values, defaults, validation, requiredness, visibility, permissions, data binding, schema structure, money fields, or audience | The human editor with publish permission may publish directly; AI must never publish itself |
+| Medium | New field, wider audience, changed read/write/export permission | Previous version remains in use until new approval |
+| High / prohibited | Replaces main screen, changes core command, executable code | Deny before publishing |
+| Unknown or mixed | Mixed impacts across levels, or impact cannot be clearly assessed | Send for human review; never auto-publish |
 
-การเผยแพร่เป็นการกระทำของมนุษย์ตามกติกาองค์กรและบทบาทเสมอ AI เสนอได้แต่ตัดสินแทนไม่ได้ ผู้แก้ไขในระดับต่ำคือมนุษย์ผู้เผยแพร่ตามวรรคนี้ ไม่ใช่ AI
-ขอบเขตต่ำข้างต้นเป็นข้อยกเว้นเฉพาะการนำเสนอเท่านั้น ข้อสงสัยใด ๆ ให้จัดเป็น `ไม่ทราบหรือผสม` ส่งตรวจมนุษย์ ห้ามเผยแพร่อัตโนมัติ
-ข้อเสนอ AI ที่แตะค่าช่อง (Field Suggestion) ต้องให้มนุษย์ยืนยันใช้หรือปฏิเสธชัดเจนเป็นรายรายการตาม [CONTEXT.md](../../../../CONTEXT.md) ห้ามเหมารวมการอนุมัติครั้งเดียวครอบคลุมทุกค่าช่อง
-เมื่อแก้ระดับกลาง ฉบับร่างใหม่รออนุมัติ ส่วนฉบับที่เผยแพร่เดิมยังทำงานต่อไปไม่สะดุด
+Publishing is always a human action under organizational rules and role. AI may propose but cannot decide in place of a human. The low-level editor is the human publisher under this paragraph, not AI.
+The low scope above is a presentation-only exception. Any doubt classifies as `Unknown or mixed`: send for human review; never auto-publish.
+AI proposals touching field values (Field Suggestion) require explicit human confirmation or rejection item by item per [CONTEXT.md](../../../../CONTEXT.md); never blanket-approve all field values in one approval.
+For a medium change, the new draft awaits approval while the published version keeps running uninterrupted.
 
-## สิทธิ์รายเมนู รายรายการ และรายช่อง
+## Per-menu, per-item, and per-field permissions
 
-ตรวจสิทธิ์สามระดับพร้อมกันทั้งการอ่าน การเขียน และการส่งออก (export)
-สิทธิ์ระดับเมนูกำหนดว่าใครเห็นเมนูเสริม รายการกำหนดว่าเห็นและแก้แถวใดได้
-รายช่องกำหนดว่าแต่ละช่องอ่าน เขียน หรือส่งออกได้หรือไม่ ห้ามเหมารวมระดับหนึ่งข้ามอีกระดับ
-ผู้ไม่มีสิทธิ์ช่องเงินห้ามเห็น คัดลอก หรือส่งออกค่านั้น แม้เห็นรายการเดียวกันได้ก็ตาม
+Check all three levels together for read, write, and export.
+Menu-level permission determines who sees a supplementary menu; item-level determines which rows may be viewed and edited.
+Per-field permission determines whether each field may be read, written, or exported. Never infer one level from another.
+Users without money-field permission must not see, copy, or export that value, even if they can see the same item.
 
-## การคิดค่าใช้จ่าย BYOK Local และ ERPX AI
+## Billing: BYOK, Local, and ERPX AI
 
-| ช่องทาง | ใครจ่ายค่าผู้ให้บริการ | ค่าบริการ ERPX |
+| Channel | Who pays the provider | ERPX service fee |
 | --- | --- | --- |
-| BYOK นำกุญแจของลูกค้าเอง | ลูกค้าจ่ายผู้ให้บริการโดยตรง | สัญญานี้ไม่กำหนด (ห้ามตีความว่า 0) ต้องอ้าง Commercial Catalog และข้อตกลงที่อนุมัติแยกต่างหาก |
-| Local AI เครื่องของลูกค้าเอง | ลูกค้าไม่มีค่าเรียกผู้ให้บริการภายนอก | สัญญานี้ไม่กำหนด (ห้ามตีความว่า 0) ต้องอ้าง Commercial Catalog และข้อตกลงที่อนุมัติแยกต่างหาก |
-| ERPX AI ระบบออกเงินแทน | ERPX จ่ายผู้ให้บริการก่อน | ยังไม่กำหนดในสัญญานี้ ยอดเก็บผู้ใช้ (ถ้ามี) เกิดภายหลังตามนิยามด้านล่างเท่านั้น |
+| BYOK (customer's own key) | Customer pays the provider directly | Not defined in this contract (do not interpret as 0); refer to the Commercial Catalog and a separately approved agreement |
+| Local AI on the customer's own machine | Customer incurs no external provider call cost | Not defined in this contract (do not interpret as 0); refer to the Commercial Catalog and a separately approved agreement |
+| ERPX AI (system pays on customer's behalf) | ERPX pays the provider first | Not yet defined in this contract; any user charge (if any) arises later only as defined below |
 
-สัญญานี้ไม่กำหนดการเก็บเงินต่อคำขอ นิยามยอดเงินให้ยึด [CONTEXT.md](../../../../CONTEXT.md) ดังนี้ Measured Usage (ปริมาณการใช้ที่วัดได้) ไม่ใช่ยอดเก็บเงิน เป็นเพียงบันทึกสังเกตที่ผูกแหล่งที่มา
-Verified Provider Cost (ต้นทุนผู้ให้บริการที่ยืนยันแล้ว) ต้องมีหลักฐาน statement และกระทบยอดกับ statement ฉบับสมบูรณ์ครบก่อนจึงนำไปคิดได้ ห้ามคิดจากคำขอสำเร็จรายคำขอแทนการกระทบยอด
-Rated Charge (ยอดคิดที่คำนวณแล้ว) คือผล immutable จากการใช้ price revision ที่มีผลกับ Measured Usage ที่ครบถ้วนและ Verified Provider Cost แล้วเท่านั้น และไม่ใช่ใบแจ้งหนี้ การออกใบแจ้งหนี้และการชำระเงินให้ Stripe เป็นอำนาจตาม CONTEXT
-สัญญานี้ยังไม่กำหนดราคา price revision ค่าบริการ ERPX (รวมกรณี BYOK/Local ว่าเป็น 0 หรือไม่) รอบการกระทบยอด statement และจังหวะออกบิล รอข้อตกลงและหลักฐานแยกต่างหาก ข้อมูลจำลองในขั้นออกแบบไม่สร้าง Measured Usage หรือต้นทุนจริง และห้ามสลับผู้ให้บริการโดยไม่แจ้งผู้ใช้
+This contract does not define per-request charging. Monetary definitions follow [CONTEXT.md](../../../../CONTEXT.md) as follows: Measured Usage is not a charge amount; it is only an observation record bound to its source.
+Verified Provider Cost requires statement evidence and complete reconciliation against the full statement before it may be charged; never charge from successful requests individually in place of reconciliation.
+Rated Charge is the immutable result of applying the effective price revision to complete Measured Usage and Verified Provider Cost only, and is not an invoice. Invoice issuance and payment via Stripe are governed by CONTEXT.
+This contract does not yet define price revision pricing, the ERPX service fee (including whether BYOK/Local is 0), the statement reconciliation cycle, or billing timing; these await a separate agreement and evidence. Mock data at design stage creates no Measured Usage or real cost, and the provider must never be switched without notifying the user.
 
-## กรณีอนุญาต (Allowed)
+## Allowed cases
 
-1. ผู้จัดการร่างฟอร์มบันทึกกะสมมติฝากส่งตรวจ บุคลากรตรวจและเผยแพร่ตามบทบาทได้
-2. แก้ระยะห่างหรือจัดวางตามนิยามระดับต่ำ (นำเสนอเท่านั้น ไม่มีเปลี่ยนค่าช่อง ค่าเริ่มต้น การตรวจสอบ การมองเห็น สิทธิ์ หรือโครงสร้าง schema) โดยผู้แก้ไขซึ่งเป็นมนุษย์ในสิทธิ์เผยแพร่ เผยแพร่ได้ทันที
-3. เมนูเสริมที่เผยแพร่แล้วเปิดอ่านและกรอกได้แม้เรียก AI ไม่สำเร็จหรือไม่อยู่ในช่องทาง ERPX AI
+1. A manager drafts a fictitious shift-record form and submits it for review; personnel review and publish by role.
+2. A human editor with publish permission may immediately publish spacing or layout changes meeting the low definition (presentation only; no change to field values, defaults, validation, visibility, permissions, or schema structure).
+3. A published supplementary menu remains readable and completable even if the AI call fails or the ERPX AI channel is not used.
 
-## กรณีปฏิเสธ (Denied)
+## Denied cases
 
-1. แทนที่หน้าปิดกะหลักหรือเปลี่ยนคำสั่งคืนเงิน/ลงบัญชีหลัก ถูกปฏิเสธก่อนเผยแพร่เสมอ
-2. อัปโหลดโค้ดที่เรียกใช้ได้ ถูกปฏิเสธ รับเฉพาะนิยามแบบประกาศใช้ที่เซิร์ฟเวอร์ตรวจได้
-3. ส่งข้อมูลจริงหรือดึงข้อมูลจริงผ่าน prompt ข้อผิดพลาด ถูกปฏิเสธ ส่งได้เฉพาะส่วน schema ที่ได้รับสิทธิ์รายช่องและข้อมูลสมมติ ห้ามส่งโครงสร้าง ชื่อ หรือคำอธิบายของช่องที่ไม่มีสิทธิ์อ่าน แม้หน้าจอจะแสดงชื่อช่องนั้น
-4. ผลกระทบไม่ทราบหรือปนหลายระดับ ส่งตรวจมนุษย์ ห้ามเผยแพร่อัตโนมัติหรือเงียบหาย
-5. พยายามอ่าน เขียน หรือส่งออกช่องที่ไม่มีสิทธิ์ ถูกปฏิเสธที่เซิร์ฟเวอร์ทุกช่องทาง
-6. นำข้อเสนอ AI ที่เป็นค่าช่อง (Field Suggestion) ไปใช้หรือเผยแพร่โดยไม่มีมนุษย์ยืนยันใช้หรือปฏิเสธเป็นรายรายการ ถูกปฏิเสธ
+1. Replacing the main shift-close screen or changing core refund/posting commands is always denied before publishing.
+2. Uploading executable code is denied; accept only declarative definitions verifiable server-side.
+3. Sending real data or pulling real data via prompt or error is denied; send only per-field-permitted schema portions and fictitious data. Never send structure, names, or descriptions of fields without read permission, even if the screen shows that field name.
+4. Unknown or mixed-level impact: send for human review; never auto-publish or silently drop.
+5. Attempting to read, write, or export an unpermitted field is denied server-side on every channel.
+6. Applying or publishing an AI field-value proposal (Field Suggestion) without explicit human confirmation or rejection item by item is denied.
 
-## หลักฐานที่คาดหวัง
+## Expected evidence
 
-เคส P07-MENU, P07-REVIEW และ P07-BILL ยัง `planned` ใน `queue.json` (ขั้นสร้างและทดลอง) เอกสารนี้ยังไม่มีผลตรวจเหล่านั้น ห้ามอ้างว่าตรวจสอบแล้ว
-เมื่อสร้างรันไทม์แล้ว ต้องเห็นนิยามเมนูแต่ละรุ่น ระดับผลกระทบ คำตัดสินของมนุษย์ และรุ่นที่ยังใช้งานอยู่
-หลักฐานการเงินต้องแสดง Measured Usage ที่ผูกแหล่ง หลักฐาน statement ฉบับสมบูรณ์และการกระทบยอดเป็น Verified Provider Cost, price revision ที่ใช้ และ Rated Charge (ไม่ใช่ใบแจ้งหนี้) ห้ามแสดงการเก็บต่อคำขอสำเร็จแทนการกระทบยอด statement
-หลักฐานต้องแสดงคำปฏิเสธรายช่อง เหตุผล และช่องทาง BYOK Local ERPX AI ที่ใช้ทุกครั้ง
+Cases P07-MENU, P07-REVIEW, and P07-BILL remain `planned` in `queue.json` (build and trial stage); this document has none of those results — never claim verification.
+Once runtime is built, evidence must show each menu-definition version, impact level, human decision, and the version still in use.
+Financial evidence must show source-bound Measured Usage, full-statement evidence and reconciliation to Verified Provider Cost, the price revision used, and Rated Charge (not an invoice); never present per-successful-request charging in place of statement reconciliation.
+Evidence must show every per-field denial, its reason, and the channel used (BYOK, Local, ERPX AI).
 
-## ข้อจำกัด
+## Limits
 
-สัญญานี้ออกแบบเสร็จในระดับเอกสารเท่านั้น รันไทม์ ตัวสร้างเมนู ระบบวัด Measured Usage การกระทบยอด statement และระบบคิด Rated Charge ยังไม่สร้าง ห้ามอ้างว่าทำงานหรือตรวจผ่านแล้ว
-ไม่กำหนดผู้ให้บริการ AI ราคา price revision ค่าบริการ ERPX (รวมกรณี BYOK/Local ว่าเป็น 0 หรือไม่) รอบ statement หรือรุ่นโมเดลในเอกสารนี้ รอข้อตกลงและหลักฐานแยกต่างหาก ห้ามนำกฎเก็บต่อคำขอจากฉบับก่อนมาใช้
-เมนูเสริมแตะได้เฉพาะข้อมูลที่เก็บแยกและช่องที่อนุมัติ ห้ามเข้าถึงตารางหรือคำสั่งหลักโดยตรง
+Design complete at document level only. Runtime, menu builder, Measured Usage measurement, statement reconciliation, and Rated Charge calculation are not yet built; never claim they work or have passed review.
+This document does not define the AI provider, price revision pricing, the ERPX service fee (including whether BYOK/Local is 0), the statement cycle, or model versions; these await a separate agreement and evidence. Never reuse the prior per-request charging rule.
+Supplementary menus may touch only separately stored data and approved fields; never access core tables or commands directly.

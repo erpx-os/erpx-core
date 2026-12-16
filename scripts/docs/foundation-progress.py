@@ -125,4 +125,9 @@ if __name__ == "__main__":
             file.write_text(data)
         elif file.read_text() != data:
             raise SystemExit(f"Stale {file}")
+    for path in sorted(ROOT.rglob("*")):
+        if path.suffix in {".md", ".json", ".csv"}:
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if re.search(r"[\u0e00-\u0e7f]", line):
+                    raise SystemExit(f"Expected English in {path}:{number}")
     print(f"{len(records)} tasks, handoff and collision checks passed")

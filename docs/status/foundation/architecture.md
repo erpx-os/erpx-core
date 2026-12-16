@@ -1,202 +1,202 @@
 # ERPX Foundation 1.5
 
-ข้อกำหนดสำหรับฐานพัฒนาใหม่ ใช้ทะเบียนงานในโฟลเดอร์นี้ตรวจสถานะจริง โครงสร้างเป้าหมายยังอยู่ระหว่างการย้าย
+Requirements for the new development base. Use the work register in this folder to check actual status. The target structure is still being migrated.
 
-## ขอบเขตที่ออกแบบใหม่ได้
+## Redesignable scope
 
-**ปรับได้ทั้ง Rust เดิมและส่วนใหม่** จำนวน 42 เป็นข้อมูลอ้างอิง ณ วันที่รวม branch ไม่มีข้อกำหนดว่าต้องเหลือเท่าเดิม ย้าย แยก รวม หรือเปลี่ยนชื่อ crate ได้เมื่อช่วยลดการพึ่งพาที่ไม่จำเป็นและทำให้เจ้าของชัดเจน อธิบายเหตุผลและผลต่อ ADR-052 และ ADR-058 ก่อนรับรองโครงใหม่
+**Both legacy Rust and new code may be changed.** The count of 42 is reference data as of the branch-merge date; there is no requirement to keep the same number. Crates may be moved, split, merged, or renamed when doing so reduces unnecessary dependencies and clarifies ownership. Explain the rationale and impact on ADR-052 and ADR-058 before approving the new structure.
 
-| พื้นที่ | เป้าหมายของแพ็กเกจ | ขอบเขตที่ต้องตรวจ |
+| Area | Package goal | Scope to verify |
 | --- | --- | --- |
-| ราก `erpx/` | Cargo.toml แบบ virtual workspace, Cargo.lock, rust-toolchain.toml และ .cargo/config.toml | กำหนด resolver 3, เวอร์ชันกลาง, lint และ profile ส่วนกลาง มีผู้ประสานงานดูแลการเปลี่ยนไฟล์ร่วม |
-| `platform/contracts/` | ชนิดร่วมของบริบท หน้าต่าง รหัสคำสั่ง เวอร์ชัน API และ manifest | ไม่มี SQLx, Axum, Dioxus หรือรายละเอียดที่จัดเก็บข้อมูล |
-| `modules/<owner>/contracts/` | เสนอแยกชนิดคำสั่งและผลลัพธ์ที่ข้าม client/server ให้เจ้าของโมดูลดูแล | แยกเมื่อมีผู้ใช้ร่วมจริง รักษาการแปลง N และ N−1 ไม่คัดลอก DTO ไปไว้สองชุด |
-| `modules/<owner>/server/` | กฎธุรกิจ งานประยุกต์และการเข้าถึงข้อมูล | รักษาขอบเขตผู้เขียนข้อมูล จะสกัด domain ที่เป็น Rust ล้วนออกเมื่อมีเหตุผลและหลักฐานเท่านั้น |
-| `modules/<owner>/ui/` | หน้าธุรกิจ Dioxus และสถานะภายในหน้าต่าง | เรียกเจ้าของผ่านสัญญาและ client ไม่ลิงก์ server หรือฐานข้อมูลเข้า WASM |
-| `platform/ui/`, `platform/client/`, `platform/runtime/ui/` | Design System, typed client และตัวเชื่อมแพลตฟอร์ม | Dioxus และตัวแสดงผลอยู่เฉพาะส่วนที่ใช้ เลือก Web Blitz, Web DOM หรือ Native ที่ขอบแอป |
-| `platform/composition/` และ `platform/runtime/server/` | ประกอบบริการ Rust และงานคิวตามโมดูลที่ติดตั้ง | ห้ามให้การ build backend ดึง renderer เข้ามา และไม่เพิ่มปลายทางที่ไม่ผ่านการตรวจสิทธิ์ |
-| `products/<id>/ui/` และ `apps/<id>/` | ประกอบหน้าและจุดเปิดที่เลือก build แยกได้ | เปิด standalone และใน Shell จากหน้าชุดเดียวกัน การเพิ่มแอปหลังติดตั้งยังต้องผ่าน P03-CAT โดยไม่ rebuild Core |
+| Repo root `erpx/` | Cargo.toml as a virtual workspace, Cargo.lock, rust-toolchain.toml, and .cargo/config.toml | Define resolver 3, central versions, lints, and profiles. A coordinator owns changes to shared files. |
+| `platform/contracts/` | Shared types for context, window, command ID, API version, and manifest | No SQLx, Axum, Dioxus, or storage details |
+| `modules/<owner>/contracts/` | Proposed extraction of command and result types crossing client/server, owned by the module owner | Extract only when genuinely shared; preserve N and N−1 conversion; do not duplicate DTOs in two sets |
+| `modules/<owner>/server/` | Business rules, application work, and data access | Preserve data-owner boundaries; extract a pure-Rust domain only with rationale and evidence |
+| `modules/<owner>/ui/` | Dioxus business screens and window-local state | Call the owner via contract and client; never link server or database into WASM |
+| `platform/ui/`, `platform/client/`, `platform/runtime/ui/` | Design System, typed client, and platform adapters | Dioxus and renderers only where used; select Web Blitz, Web DOM, or Native at the app edge |
+| `platform/composition/` and `platform/runtime/server/` | Compose Rust services and queue jobs per installed modules | Backend builds must not pull in renderers; add no endpoint that bypasses authorization |
+| `products/<id>/ui/` and `apps/<id>/` | Compose screens and entry points selected for separate builds | Open standalone and in Shell from the same screen set; apps added after install still go through P03-CAT without rebuilding Core |
 
-**ตัวอย่าง POS** เสนอให้ `erpx-pos-contracts` ระบุคำสั่งและผลลัพธ์ที่ทั้ง `erpx-pos-server` และ `erpx-pos-ui` เรียกใช้ การแก้สีใน UI จึงไม่ต้องแก้ server ถ้าสัญญาเปลี่ยน ให้ทดสอบผู้เรียกทุกรุ่นที่รองรับ ส่วนการอนุมัติคืนเงินยังอยู่ที่เซิร์ฟเวอร์เสมอ
+**POS example.** Propose that `erpx-pos-contracts` define the commands and results used by both `erpx-pos-server` and `erpx-pos-ui`. A UI color change then needs no server change. If the contract changes, test all supported caller versions. Refund approval always remains on the server.
 
-**ทะเบียนการย้ายที่ต้องมีใน P01-OWN** บันทึก path และชื่อ crate เดิม เป้าหมายใหม่ เหตุผล ผู้บริโภคทั้งในและนอก workspace สิทธิ์ที่เกี่ยวข้อง ผลทดสอบก่อนและหลัง และวิธีย้อนกลับ รักษารหัสผลิตภัณฑ์ event และ permission ที่เผยแพร่ไว้ แยก PR ย้ายไฟล์ออกจาก PR เปลี่ยนพฤติกรรมเพื่อให้ตรวจผลได้
+**Migration register required in P01-OWN.** Record the old path and crate name, new target, rationale, consumers inside and outside the workspace, relevant permissions, test results before and after, and rollback method. Preserve published product codes, events, and permissions. Separate file-move PRs from behavior-change PRs so results remain reviewable.
 
-## สถาปัตยกรรมที่ใช้กับทุกผลิตภัณฑ์
+## Architecture for every product
 
-**DDD กำหนดเจ้าของกฎธุรกิจ** ใช้ Domain-Driven Design ระบุขอบเขตที่แต่ละคำและกฎมีความหมายแน่นอน หรือ Bounded Context บันทึกคำศัพท์ใน `CONTEXT.md` และความสัมพันธ์ใน `CONTEXT-MAP.md` แต่ละขอบเขตระบุเจ้าของข้อมูล ชุดข้อมูลที่ต้องเปลี่ยนพร้อมกัน และกฎที่ต้องเป็นจริงเสมอ หนึ่งแอปอาจประกอบหลายขอบเขตได้ เช่น POS รับคำสั่งขาย ส่วน PMS ตัดสินว่าห้องรับรายการเพิ่มได้หรือไม่
+**DDD assigns business-rule ownership.** Use Domain-Driven Design to define Bounded Contexts where each term and rule has a definite meaning. Record vocabulary in `CONTEXT.md` and relationships in `CONTEXT-MAP.md`. Each context names its data owner, the data sets that must change together, and invariants that must always hold. One app may compose several contexts: for example, POS accepts sale orders, while PMS decides whether a room can accept an additional charge.
 
-**Hexagonal Architecture ใช้ Ports and Adapters** ชั้นธุรกิจกำหนดสิ่งที่ระบบทำได้และสิ่งที่ต้องขอจากภายนอก ตัวเชื่อม HTTP, UI, งานคิว และฐานข้อมูลปรับตัวเข้าหาสัญญานี้ ใช้กับ Core, Account, แอปเดี่ยว, Shell, Customer และส่วนขยาย Enterprise ตามหน้าที่ของแต่ละส่วน
+**Hexagonal Architecture: Ports and Adapters.** The business layer defines what the system does and what it must request externally. HTTP, UI, queue, and database adapters conform to this contract. Apply this to Core, Account, standalone apps, Shell, Customer, and Enterprise extensions according to each part's role.
 
-| ขอบเขต | ความรับผิดชอบ | สิ่งที่ตรวจได้ |
+| Boundary | Responsibility | Verifiable by |
 | --- | --- | --- |
-| `domain/` | กฎธุรกิจ ชนิดข้อมูลและการเปลี่ยนสถานะที่ถูกต้อง | ทดสอบด้วย Rust โดยไม่เปิดฐานข้อมูล เครือข่าย หรือ UI |
-| `application/commands/` | รับเจตนาเปลี่ยนสถานะ ตรวจสิทธิ์ ประสานกฎ ธุรกรรม และการส่งซ้ำ | คำสั่งเดิมที่ส่งซ้ำไม่ลงผลธุรกิจซ้ำ |
-| `application/queries/` | ตรวจสิทธิ์การอ่าน เรียกข้อมูลที่ต้องแสดงและกรอง Field | อ่านซ้ำได้โดยไม่เปลี่ยนสถานะธุรกิจหรือส่งคำสั่งแฝง |
-| `public/` และ `application/ports/` | เปิดจุดเรียกใช้งานขาเข้า และระบุความสามารถขาออกที่งานต้องใช้ | ผู้เรียกภายนอกใช้สัญญาที่เผยแพร่และไม่เข้าถึงตารางของเจ้าของอื่นโดยตรง |
-| `adapters/` | แปลง HTTP และข้อความจากคิวเป็นคำสั่งหรือคำขออ่าน เชื่อม SQLx และ API ภายนอก | เปลี่ยนตัวเชื่อมเป็นตัวจำลองแล้วใช้ชุดทดสอบสัญญาเดิมได้ |
-| `platform/composition/` | ประกอบตัวเชื่อมที่ใช้จริงในแต่ละรูปแบบติดตั้ง | การติดตั้งแบบเดี่ยวไม่ดึงแอปอื่นหรือ Enterprise มาโดยปริยาย |
+| `domain/` | Business rules, data types, and valid state transitions | Test in Rust without opening a database, network, or UI |
+| `application/commands/` | Accept state-change intent; check permission; coordinate rules, transaction, and resubmission | A re-submitted duplicate command causes no duplicate business effect |
+| `application/queries/` | Check read permission; fetch display data and filter fields | Re-reading causes no business-state change or hidden command |
+| `public/` and `application/ports/` | Expose inbound call points; name outbound capabilities the work requires | External callers use the published contract and never access another owner's tables directly |
+| `adapters/` | Convert HTTP and queue messages into commands or read requests; connect SQLx and external APIs | Swap the adapter for a fake and reuse the same contract test suite |
+| `platform/composition/` | Compose the adapters actually used in each install form | A standalone install pulls in no other app or Enterprise implicitly |
 
-**CQRS แยกการเขียนกับการอ่านตามหน้าที่** ใช้เป็นหลักในทุกกรณีใช้งาน เริ่มจากโมดูลอ่านและเขียนในบริการเดียวกัน ใช้ PostgreSQL ฐานเดียวกันได้ โมดูลง่ายใช้ฟังก์ชันและชนิดข้อมูลตรงไปตรงมาได้ ไม่บังคับแยกฐานข้อมูล บริการ คิว หรือใช้ Event Sourcing เพิ่มตารางสรุปสำหรับอ่านเมื่อผลวัดหรือความต้องการออฟไลน์ชี้ว่าคุ้มกับภาระดูแล
+**CQRS separates writes from reads by function.** Use it as the default in every use case. Start with read and write modules in the same service; using the same PostgreSQL database is allowed. Simple modules may use straightforward functions and types. Separate databases, services, queues, or Event Sourcing are not mandatory. Add read summary tables only when measurement or offline requirements show the maintenance cost is justified.
 
-### ตัวอย่าง POS ลงค่าอาหารเข้าห้องพัก 1,500 บาท
+### POS example: posting a 1,500 baht food charge to a room
 
 ```text
-Dioxus POS บนเว็บหรือ Mac
-  ├─ ส่งคำสั่งลงค่าอาหารเข้าห้อง → POS ตรวจสิทธิ์และบันทึกรหัสคำสั่ง
-  │                     → พอร์ตของ POS → ตัวเชื่อมในเครื่องหรือข้าม server
-  │                                      → PMS ตรวจการเข้าพักและลงรายการครั้งเดียว
-  └─ อ่านสถานะด้วยรหัสเดิม → POS คืนสถานะที่ทราบและเวลาที่ตรวจล่าสุด
+Dioxus POS on web or Mac
+  ├─ Send room food-charge command → POS checks permission and records command ID
+  │                     → POS port → local or cross-server adapter
+  │                                      → PMS checks the stay and posts the charge once
+  └─ Read status by the same ID → POS returns known status and last-check time
 ```
 
-เมื่อปลายทางบันทึกสำเร็จแต่คำตอบหาย หน้าจอแสดงว่ารอผล งานตรวจสอบเบื้องหลังถามเจ้าของผลด้วยรหัสเดิมและส่งคำสั่งปรับสถานะเมื่อยืนยันได้ การเปิดหน้ารายงานซ้ำต้องไม่เรียกเก็บเงินอีก หากเปิด POS เดี่ยวโดยไม่มี PMS ให้ปิดความสามารถลงห้องและคงการขายตามปกติ
+When the destination save succeeds but the response is lost, the screen shows awaiting result. A background reconciliation job asks the owner for the result by the same ID and issues a status-adjustment command on confirmation. Re-opening the report must never charge again. If standalone POS runs without PMS, disable the room-posting capability and keep normal sales.
 
-**เกณฑ์ตรวจรับร่วม** สลับตัวเชื่อมโดยไม่แก้กฎธุรกิจ ทดสอบการอ่านและเขียนแยกกันในกรณีผู้ใช้ไม่มีสิทธิ์ คนละบริษัท และการส่งซ้ำ ตรวจทั้งผลสำเร็จและชนิดข้อผิดพลาด เมื่อข้อมูลอ่านตามหลังให้แสดงสถานะและเวลาที่ทราบ ห้ามใช้ข้อมูลสรุปเก่าตัดสินสิทธิ์หรือยืนยันยอดแทนเจ้าของคำสั่ง
+**Shared acceptance criteria.** Swap adapters without changing business rules. Test reads and writes separately for: a user without permission, a different company, and resubmission. Check both the success result and error type. When read data lags, show status and known-at time. Never let stale summary data decide permissions or confirm totals in place of the command owner.
 
-## ลดโค้ด Rust ที่ต้องดูแล
+## Reducing Rust code to maintain
 
-**ทำพร้อมงานที่พบโค้ดซ้ำ** ให้ Muse ตรวจผู้เรียกและกฎที่ต้องรักษาก่อนเขียนของใหม่ ถ้ามีส่วนที่ทำหน้าที่เดียวกันอยู่แล้วให้ใช้ของเดิม ถ้ามีหลายสำเนาที่ต้องแก้พร้อมกัน ให้รวมไว้กับเจ้าของที่เหมาะสม ย้ายผู้เรียก ทดสอบ แล้วลบสำเนาที่หมดผู้ใช้ในงานนั้นได้เลย แยกการปรับโครงสร้างออกจากการเปลี่ยนพฤติกรรมเพื่อให้ตรวจและย้อนกลับได้
+**Do this with the work that finds duplication.** Let Muse inspect callers and rules to preserve before writing new code. Reuse existing equivalent code if present. If several copies must change together, consolidate them under the appropriate owner, move callers, test, then delete the copies that lose all users in that same work. Separate refactoring from behavior change so results remain reviewable and reversible.
 
-**ขอบเขตของโค้ดร่วม** เริ่มที่ฟังก์ชันหรือโมดูลของเจ้าของเดิม ขยับไปเป็น crate ร่วมเมื่อมีผู้เรียกต่างโมดูลที่ใช้กฎ สัญญา และวิธีจัดการข้อผิดพลาดเดียวกันจริง หากต้องแก้หลายขอบเขต ให้ Codex จัดงานร่วมทันทีและจองผู้เขียนรายเดียว ให้ Muse งานอื่นเตรียมการย้ายผู้เรียกและทดสอบคู่ขนานได้ รักษา N และ N−1 รวมถึงความสามารถในการ build แต่ละแอปแยกกัน
+**Shared-code boundary.** Start with the original owner's function or module. Promote to a shared crate only when callers in different modules truly share rules, contract, and error handling. If several boundaries must change, Codex immediately creates joint work and reserves a single writer; Muse on other work may prepare caller migration and tests in parallel. Preserve N and N−1, including independent per-app builds.
 
-**ตัวอย่าง** POS และ Finance ใช้ตัวแปลงจำนวนเงินจากรูปแบบเดียวกันร่วมกันได้เมื่อหน่วยและหลักทศนิยมตรงกัน ส่วนการปัดเศษภาษีกับการปัดยอดชำระเงินสดให้แยกตามกฎที่รับผิดชอบ แม้สูตรบางกรณีให้ผลเท่ากัน
+**Example.** POS and Finance may share an amount converter when unit and decimal places match. Tax rounding and cash-payment rounding stay separate per their owning rules, even when formulas sometimes agree.
 
-**ลำดับการใช้ซ้ำและ refactor** ใช้ของเดิมก่อน จากนั้นรวมส่วนซ้ำในโมดูลเจ้าของ ย้ายออกเป็นส่วนกลางเฉพาะเมื่อผู้ใช้หลายรายต้องเปลี่ยนด้วยเหตุผลเดียวกัน เช่น ส่วนประกอบ Dioxus การอ่าน manifest ตัวเรียก API การตรวจคำสั่งซ้ำ และชุดทดสอบสัญญา ส่วนกฎเฉพาะธุรกิจให้เรียกผ่านเจ้าของ ระบุผู้ดูแลและตัวอย่างการใช้งานจริงของส่วนกลางทุกชิ้น
+**Reuse and refactor order.** Reuse first, then consolidate duplication in the owner module. Extract to shared code only when multiple consumers must change for the same reason, such as Dioxus components, manifest reading, API callers, duplicate-command checks, and contract test suites. Business-specific rules call through their owner. Name a maintainer and a real usage example for every shared piece.
 
-**ลดสิ่งที่ต้องดูแลอย่างต่อเนื่อง** ให้ Muse ตรวจทั้งโค้ด การตั้งค่า build, CI, ข้อมูลทดสอบ และเอกสารที่ซ้ำกันในทุกงาน ย้ายผู้เรียกทีละชุดแล้วลบทางเก่าที่ไม่ใช้ วัดจำนวนสำเนา dependency และจุดที่ต้องแก้ก่อนและหลัง ถ้าการรวมบังคับให้เพิ่มเงื่อนไขรายแอปจำนวนมากหรือทำให้การติดตั้งเดี่ยวเสีย ให้แยกกลับได้ ใช้โมดูลภายใน crate ก่อนสร้าง crate หรือ trait เพิ่ม แยกการเปลี่ยนพฤติกรรมออกจากการย้ายโครงสร้าง
+**Continuously reduce maintenance surface.** Let Muse inspect duplicated code, build configuration, CI, test data, and documentation in every job. Move callers batch by batch, then delete unused old paths. Measure copy count, dependencies, and edit points before and after. If consolidation forces many per-app conditionals or breaks standalone installs, split it back. Prefer in-crate modules before creating new crates or traits. Separate behavior change from structural moves.
 
-## Dev Container ขนาดเล็กสำหรับทุกแอป
+## Small Dev Container for every app
 
-**ฐานเดียวสำหรับ Community** ใช้ Dockerfile และไฟล์ตั้งค่ากลางที่ราก repo ทุกผลิตภัณฑ์ระบุเพียง package กับความสามารถที่ต้องใช้ ให้ CI ใช้ขั้นตอนและชั้นอิมเมจร่วมกับเครื่องพัฒนา เครื่องมือส่วนตัวของ Enterprise อยู่ใน repo ส่วนตัว
+**One Community base.** Use the Dockerfile and central configuration files at the repo root. Each product declares only its package and required capabilities. CI shares steps and image layers with development machines. Enterprise private tools live in a private repo.
 
-| ชุดที่เสนอ | สิ่งที่ติดตั้ง | เมื่อใดที่ต้องใช้ |
+| Proposed set | Installed | When required |
 | --- | --- | --- |
-| ฐาน Rust | Linux ขนาดเล็กที่ผ่านการทดสอบ ตรึง Rust และติดตั้งเฉพาะ Cargo, rustc, Git, ใบรับรองและเครื่องมือระบบที่ต้องใช้จริง | ใช้รากเดียวกับทุกงาน ตรวจ rustfmt และ Clippy จากชุดเครื่องมือร่วม |
-| เว็บ | เพิ่ม target WASM, Dioxus CLI และเครื่องมือเว็บตามรุ่นที่ทดสอบ | เปิดเมื่อทำเว็บหรือทดสอบทั้งแอป ใช้ชั้นเดิมร่วมกันทุกแอป |
-| ฐานข้อมูล | PostgreSQL และข้อมูลจำลองเป็นบริการแยก | เปิดเมื่อตรวจ integration หรือรันแอปที่ใช้ฐานข้อมูล |
-| ทดสอบและงานเฉพาะด้าน | เบราว์เซอร์, OCR, PDF, รูปภาพ และเครื่องมือวิเคราะห์ขนาดใหญ่ แยกเป็นชุดตามงาน | เปิดเฉพาะกรณีที่ใช้จริง ไม่ติดตั้งซ้ำในทุกผลิตภัณฑ์ |
-| macOS Native | ใช้ toolchain และ SDK บน Mac | ตรวจแอป Native บนเครื่อง Mac แยกจาก Linux Container |
+| Rust base | Tested small Linux; pinned Rust; only Cargo, rustc, Git, certificates, and actually required system tools | One root for all work; check rustfmt and Clippy from the shared toolset |
+| Web | Add WASM target, Dioxus CLI, and web tools at tested versions | Enable for web work or full-app tests; all apps share the same layers |
+| Database | PostgreSQL and seed data as separate services | Enable for integration checks or database-backed apps |
+| Test and specialist work | Browser, OCR, PDF, images, and large analysis tools, split per job | Enable only when actually used; do not install in every product |
+| macOS Native | Mac toolchain and SDK | Test Native apps on a Mac, separate from the Linux Container |
 
-**จุดลดขนาดจากฐานเดิม** ตรวจผู้เรียก Node และ Bun ก่อนนำออกจากฐาน Rust หลังจบการเปลี่ยน frontend แยกเครื่องมือที่ยังจำเป็นตามงาน ใช้หลายขั้นตอนระหว่างสร้างอิมเมจเพื่อไม่เก็บไฟล์ติดตั้งชั่วคราว ตัดไฟล์ที่ไม่เกี่ยวข้องจากบริบทการ build และไม่บรรจุซอร์สโปรเจกต์ แคช หรือ `target/` ของเครื่องผู้พัฒนาไว้ในชั้นอิมเมจ
+**Size cuts from the legacy base.** Check Node and Bun callers before removing them from the Rust base after the frontend switch. Extract still-needed tools per job. Use multi-stage image builds to avoid keeping temporary install files. Trim unrelated files from the build context, and never bake project source, caches, or a developer machine's `target/` into image layers.
 
-**แคชร่วม** ใช้แคช dependency และผลคอมไพล์ที่เข้ากันได้ตามกติกาด้านล่าง ไม่สร้างอิมเมจหรือสำเนา `target/` ให้ Muse ทุกรอบ แยกเฉพาะทรัพยากรที่ต้องเขียนชนกัน หรือมีสถาปัตยกรรม toolchain และสิทธิ์ต่างกัน
+**Shared cache.** Use compatible dependency and compile caches per the rules below. Do not create an image or `target/` copy for Muse every round. Separate only resources with write conflicts or differing architecture, toolchain, and permissions.
 
-**เกณฑ์เลือกชุดเล็กที่สุดใน P03-DEV** เทียบฐานเดิมกับทางเลือกที่ทำงานเดียวกันจาก checkout สะอาดบน ARM64 และ AMD64 วัดขนาดที่ดึงจาก registry ขนาดบนดิสก์รวมชั้นที่ใช้ร่วม ยอดดาวน์โหลดเพิ่มเติมจนพร้อมใช้งาน เวลาและพื้นที่หลัง build ครั้งแรกและครั้งซ้ำ แยกตัวเลขของ volume และแคชออกมา รวมขนาดบริการที่งานนั้นต้องใช้ด้วย
+**Smallest-set criteria in P03-DEV.** Compare the legacy base against equivalent alternatives from a clean checkout on ARM64 and AMD64. Measure registry pull size, on-disk size including shared layers, additional download until ready, and time and space after first and repeat builds. Report volume and cache figures separately; include the sizes of services the job requires.
 
-เลือกชุดที่ใช้พื้นที่รวมน้อยที่สุดในกลุ่มที่ผ่านการทดสอบเท่ากัน ทั้ง backend อย่างเดียว เว็บ และชุดที่เปิดบริการร่วม บันทึกผลแยกตามชุดและสถาปัตยกรรม ใช้ผลที่ยอมรับเป็นฐานเปรียบเทียบใน CI เมื่อขนาดเพิ่มให้แสดง dependency ที่ทำให้เพิ่มและเหตุผล ยังไม่กำหนดตัวเลข MB หรืออัตราเร่งจนกว่าจะวัดจริง
+Select the set with the smallest total space among equivalently tested groups: backend-only, web, and shared-service sets. Record results per set and architecture. Use the accepted result as the CI baseline; when size grows, show the responsible dependency and rationale. No MB figure or speedup rate is set until measured.
 
-## กติกาแคชและการ build
+## Cache and build rules
 
-[Cargo Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html) ใช้ lockfile และตำแหน่งผล build ร่วมกันโดยปริยาย แพ็กเกจที่เป็นสมาชิกแต่ละตัวมี manifest ของตัวเอง ให้กำหนดรุ่นใน `workspace.dependencies` แล้วให้สมาชิกเลือกใช้เฉพาะที่จำเป็น เลือก package และ renderer อย่างชัดเจน หลีกเลี่ยงการเปิดฟีเจอร์ทุกแพลตฟอร์มพร้อมกัน
+[Cargo Workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html) implicitly share a lockfile and build-output location. Each member package has its own manifest. Pin versions in `workspace.dependencies`, then let members select only what they need. Choose package and renderer explicitly; avoid enabling all-platform features at once.
 
-| สิ่งที่เก็บ | ใช้ร่วมอย่างไร | สิ่งที่แยก |
+| Stored | How shared | What is separated |
 | --- | --- | --- |
-| Cargo registry และ Git sources | เก็บไฟล์ที่ดาวน์โหลดไว้ใช้ซ้ำในสภาพแวดล้อมพัฒนาที่อนุญาต | ไม่รวม token และข้อมูลรับรองในแคช ไม่ดึงของ Enterprise เข้าสู่ public CI |
-| `target/` ที่ราก | Backend กับ Dioxus ใช้รากเดียวกันภายใน checkout ที่เข้ากันได้ ให้ Cargo จัดการว่าหน่วยใดยังใช้ได้ | แยก physical checkout, host OS, CPU และ toolchain ใช้ target triple และ profile ตามระบบจริง ไม่เอา volume ของ Linux ไปใช้กับ Mac |
-| `sccache` | ใช้ค่าเดิมเป็นฐาน ตรวจว่าเครื่องมือพร้อมและรายงาน hit, miss และงานที่แคชไม่ได้ | ไม่คาดว่าจะเก็บผลขั้น link ได้ทุกแบบ ต้องตรวจคู่กับการคอมไพล์แบบ incremental และตัวครอบของ dx |
-| ผลของ `dx` และชุดแจกจ่าย | สร้างจาก package และ renderer ที่เลือก เก็บหลักฐานตามแอปและรุ่น | แยกไฟล์เว็บ WASM, DOM และ macOS Native รวมถึงชุดที่ลงนาม ห้ามใช้ผลเก่าเป็นหลักฐานว่าติดตั้งใหม่ได้ |
+| Cargo registry and Git sources | Reuse downloaded files in permitted development environments | No tokens or credentials in cache; never pull Enterprise into public CI |
+| Root `target/` | Backend and Dioxus share one root within a compatible checkout; Cargo decides unit reusability | Separate physical checkout, host OS, CPU, and toolchain; use the real target triple and profile; never reuse a Linux volume on Mac |
+| `sccache` | Defaults as baseline; verify tool readiness and report hits, misses, and uncached jobs | Link-stage caching is not expected universally; verify together with incremental compilation and the dx wrapper |
+| `dx` output and distribution packages | Build from the selected package and renderer; keep evidence per app and version | Separate web WASM, DOM, and macOS Native files, including signed packages; never use stale output as install evidence |
 
-**ข้อจำกัดจากซอร์สของรุ่นที่เลือก** [dx อ่าน target directory จาก Cargo metadata](https://github.com/DioxusLabs/dioxus/blob/v0.8.0-alpha.4/packages/dx/src/workspace.rs#L65-L83) และ [ตั้ง RUSTC_WORKSPACE_WRAPPER ในขั้น build](https://github.com/DioxusLabs/dioxus/blob/v0.8.0-alpha.4/packages/dx/src/build/request.rs#L1624-L1666) ซึ่งมีผลต่อ hash ของสมาชิก workspace จึงอาจเห็นการคอมไพล์แยกจาก cargo build, check หรือ Clippy แม้ใช้โฟลเดอร์เดียวกัน ให้ตรวจผลจริงก่อนปรับ wrapper อ่านเพิ่มจาก [Cargo build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html) และ [ข้อจำกัดของ sccache](https://github.com/mozilla/sccache/blob/main/docs/Rust.md)
+**Limits from pinned-version source.** [dx reads the target directory from Cargo metadata](https://github.com/DioxusLabs/dioxus/blob/v0.8.0-alpha.4/packages/dx/src/workspace.rs#L65-L83) and [sets RUSTC_WORKSPACE_WRAPPER during the build step](https://github.com/DioxusLabs/dioxus/blob/v0.8.0-alpha.4/packages/dx/src/build/request.rs#L1624-L1666), which affects workspace-member hashes, so separate compilation from cargo build, check, or Clippy may appear even in the same folder. Verify real behavior before changing the wrapper. Further reading: [Cargo build cache](https://doc.rust-lang.org/cargo/reference/build-cache.html) and [sccache limits](https://github.com/mozilla/sccache/blob/main/docs/Rust.md).
 
-**Dev Container และ CI** ใช้ volume เดียวต่อ checkout และชุดเครื่องมือที่เข้ากันได้สำหรับ backend และเว็บ เก็บแคช registry และ Git แยกจาก target บน CI ให้คีย์คำนึงถึงขอบเขตความเชื่อถือ ระบบปฏิบัติการ CPU รุ่น rustc, target triple, profile, features, flags, dx และ lockfile ห้ามให้ fork เขียนแคชที่งาน release เชื่อถือ และต้องสร้างชุดใหม่ได้เมื่อไม่มีแคช
+**Dev Container and CI.** Use one volume per checkout and a compatible toolset for backend and web. Store registry and Git caches separately from target on CI. Keys must account for trust boundary, operating system, CPU, rustc version, target triple, profile, features, flags, dx, and lockfile. Forks must never write caches trusted by release jobs, and builds must succeed with no cache.
 
-**การใช้แคชเมื่อ Muse ทำงานขนาน** ใน checkout เดียวกันให้ Codex รวมคำขอ build ที่ใช้ target และค่าคอมไพล์เดียวกัน จัดคิวงานที่แย่ง lock หรือเขียนผลลัพธ์เดียวกัน ระหว่างนั้นเปิดงานวิเคราะห์ เอกสาร และทดสอบที่ทรัพยากรไม่ชนกัน ใช้ `target/` เดิมตามปกติ แยกเฉพาะงานที่จำเป็นต้องแยกจริง เก็บหลักฐานคนละพาธตามรหัสงานและรอบ เพื่อให้ตรวจผลซ้ำได้โดยไม่เขียนทับกัน
+**Cache use when Muse works in parallel.** In a single checkout, Codex consolidates build requests sharing target and compile settings, and queues jobs contending on a lock or writing the same output. Meanwhile, run analysis, documentation, and test work on non-conflicting resources. Use the normal `target/`; separate only jobs that truly require it. Keep evidence at distinct paths by task ID and round, so results can be re-checked without overwriting each other.
 
-## เกณฑ์ตรวจรับแคชใน P03
+## Cache acceptance criteria in P03
 
-| การทดลอง | สิ่งที่ต้องสังเกต |
+| Experiment | What to observe |
 | --- | --- |
-| Build ครั้งแรกและซ้ำบน SHA เดิม | ใช้ checkout ทดสอบแยกและแคชเริ่มต้นว่าง ห้ามล้าง target ของทีม ตรวจว่า Cargo และ dx เห็น workspace ที่ถูกต้อง เปรียบเทียบผลซ้ำในแต่ละคำสั่ง |
-| แก้ UI ของ POS เพียงจุดเดียว | ตรวจรายชื่อ crate ที่สร้างใหม่ ต้องไม่ดึง server ของ POS, Finance หรือ PMS มาคอมไพล์เพราะการแก้หน้าจอ |
-| แก้สัญญา POS ที่ใช้ร่วมกัน | ตรวจผู้ใช้สัญญาฝั่ง UI และ server ใน target ของตน พร้อมทดสอบ N และ N−1 โดยไม่อาศัยผลเก่า |
-| สลับ renderer และแพลตฟอร์ม | ตรวจเว็บ Blitz, เว็บ DOM และ Mac Native สลับกลับไปค่าเดิมแล้วยังทำงานถูกต้อง ไม่ปนไฟล์ระหว่างเป้าหมาย |
-| เปิด Container ใหม่และปิดแคชเพื่อทดสอบ | เมื่อเปิดใหม่ในสภาพแวดล้อมเดิมให้เห็นการใช้ซ้ำตามที่เข้าเงื่อนไข เมื่อไม่มีแคชให้สร้างจาก source และ lockfile ได้ |
+| First and repeat build on the same SHA | Use a separate test checkout and an initially empty cache; never wipe the team target. Verify Cargo and dx see the correct workspace; compare repeat results per command. |
+| Single-point POS UI edit | List rebuilt crates; a screen change must not pull in POS, Finance, or PMS servers to compile. |
+| Shared POS contract change | Check UI-side and server-side contract consumers in their own targets; test N and N−1 without relying on stale output. |
+| Renderer and platform switch | Check web Blitz, web DOM, and Mac Native; switch back to the original settings and verify correctness; no file mixing across targets. |
+| Fresh container with caches disabled | On reopening in the same environment, reuse appears where conditions allow; with no cache, builds succeed from source and lockfile. |
 
-**หลักฐานที่ต้องส่ง** ตรวจ `cargo metadata` และบันทึกของ `dx` ว่าอ้างอิงรากและตำแหน่งผล build ตามแผน ใช้ `cargo build --timings` ร่วมกับรายการ Fresh และ Compiling เพื่อแยกงานที่สร้างใหม่ บันทึก SHA, รุ่นเครื่องมือและคำสั่งจริง เปรียบเทียบเวลา build ครั้งแรกกับค่ากลางของการ build ซ้ำสามรอบ เก็บรายชื่อหน่วยที่ Cargo ใช้ซ้ำหรือสร้างใหม่ ผล `sccache --show-stats` ก่อนและหลัง และขนาดพื้นที่ที่ใช้ แยกผลตามเครื่องและ renderer การตัดสินดูความถูกต้องและขอบเขตที่สร้างใหม่ก่อนสรุปความเร็ว ยังไม่มีผลวัดและไม่มีการรับรองเปอร์เซ็นต์ที่เร็วขึ้น
+**Evidence required.** Check that `cargo metadata` and `dx` logs reference the planned root and build-output locations. Use `cargo build --timings` together with Fresh and Compiling lists to distinguish rebuilt work. Record SHA, tool versions, and exact commands. Compare first-build time against the median of three repeat builds. Keep reused and rebuilt unit lists, `sccache --show-stats` results before and after, and space used; split results by machine and renderer. Judge correctness and rebuilt scope before drawing speed conclusions. No measurements exist yet, and no speedup percentage is certified.
 
-# ทิศทางของไฟล์
+# File direction
 
-| หากต้องเปลี่ยน | ตำแหน่งเป้าหมาย | หลักตัดสิน |
+| If changing | Target location | Decision rule |
 | --- | --- | --- |
-| การเริ่มโปรแกรม | `apps/<id>/src/main.rs` และ `launch.rs` | เลือกแพลตฟอร์มและเปิดแอป รักษารหัส Apps ที่ launcher |
-| การประกอบหน้าหลายโมดูล | `products/<product>/ui/src/pages/` และ `routes.rs` | ประกอบหน้าชุดเดียวกันสำหรับเปิดเดี่ยวและใน Shell |
-| หน้าธุรกิจเฉพาะโมดูล | `modules/<owner>/ui/src/screens/`, `components/`, `state/` | กล่องกรอกข้อมูล สถานะเฉพาะหน้า และฉบับร่างแยกตามหน้าต่าง |
-| กฎและข้อมูล | `modules/<owner>/server/src/` | domain ดูแลกฎ, application ประสานงาน, adapters เชื่อม I/O และ public เปิดสัญญา |
-| สัญญาและตัวเรียก API | `modules/<owner>/contracts/`, `platform/contracts/` และ `platform/client/` | สัญญาเฉพาะโมดูลอยู่กับเจ้าของ แยกชนิดกลางและตัวเรียก API ออกมา UI ไม่เข้าถึงฐานข้อมูลโดยตรง |
-| ดีไซน์และการนำทาง | `platform/ui/`, `platform/workplace/`, `platform/front/` | แยกส่วนประกอบกลางออกจาก Shell และหน้าร้าน |
-| ระบบปฏิบัติการ | `platform/runtime/ui/src/web/` และ `macos/` | แยกหน้าต่าง ไฟล์ การพิมพ์และการแจ้งเตือนจากหน้าธุรกิจ |
-| การประกอบบริการ | `platform/composition/` และ `platform/runtime/server/` | เชื่อมสัญญาเจ้าของและโครงสร้างพื้นฐานเดิม |
-| การทดสอบและข้อมูลจำลอง | `tests/<lane>/<suite-owner>/` และ `fixtures/<owner>/` | ยึดทะเบียน tests/catalogue และตรวจผลกับเจ้าของ |
-| ความสามารถเชิงพาณิชย์ใหม่ | `erpx-enterprise/` แยก repo | เรียก API สาธารณะของ Community และไม่สร้าง dependency ย้อนกลับ |
+| Program startup | `apps/<id>/src/main.rs` and `launch.rs` | Select platform and open the app; keep the Apps ID at the launcher |
+| Multi-module page assembly | `products/<product>/ui/src/pages/` and `routes.rs` | Compose the same screens for standalone and Shell opening |
+| Module-specific business screens | `modules/<owner>/ui/src/screens/`, `components/`, `state/` | Input boxes, page-local state, and drafts separated per window |
+| Rules and data | `modules/<owner>/server/src/` | domain owns rules, application coordinates, adapters connect I/O, public exposes the contract |
+| Contracts and API callers | `modules/<owner>/contracts/`, `platform/contracts/`, and `platform/client/` | Module contracts stay with their owner; extract shared types and API callers; UI never accesses the database directly |
+| Design and navigation | `platform/ui/`, `platform/workplace/`, `platform/front/` | Separate shared components from Shell and storefront pages |
+| Operating system | `platform/runtime/ui/src/web/` and `macos/` | Separate window, file, printing, and notifications from business screens |
+| Service composition | `platform/composition/` and `platform/runtime/server/` | Wire owner contracts and existing infrastructure |
+| Tests and fixture data | `tests/<lane>/<suite-owner>/` and `fixtures/<owner>/` | Follow the tests/catalogue register; verify results with the owner |
+| New commercial capability | `erpx-enterprise/` as a separate repo | Call the Community public API; create no reverse dependency |
 
-## การออกแบบหน้าจอ Dioxus จากงานที่ผู้ใช้ต้องทำ
+## Designing Dioxus screens from user tasks
 
-**หน่วยย้ายงานคือความสามารถหนึ่งเรื่อง** เช่น ค้นหาใบเสร็จและขอคืนเงิน ให้บันทึกความสัมพันธ์ระหว่างฟีเจอร์กับทางเข้าเดิมทั้งหมดใน [ตารางกรณีทดสอบ](trace/cases.csv) และ [เจตนาของแต่ละงาน](intents/) หลายเส้นทางชี้ไปที่งานเดียวกันได้ และหน้าเดิมหนึ่งหน้าอาจมีหลายงาน จำนวนหน้าเก่าใช้ตรวจว่ามีอะไรตกหล่นบ้าง ห้ามใช้เป็นตัวตั้งในการสร้างจำนวนหน้าใหม่
+**The migration unit is one capability.** For example, finding a receipt and requesting a refund. Record relationships between features and all legacy entry points in the [test-case table](trace/cases.csv) and [per-task intent](intents/). Multiple paths may map to one task, and one legacy page may contain several tasks. Use the legacy page count only to check for omissions; never use it as the target for the new page count.
 
-| สิ่งที่บันทึกในแต่ละฟีเจอร์ | หลักฐานที่ใช้ตัดสิน |
+| Recorded per feature | Evidence for the decision |
 | --- | --- |
-| เป้าหมาย ผู้ใช้ บทบาท และเงื่อนไขเริ่มงาน | ผู้ทดสอบอธิบายงานได้โดยไม่ต้องรู้ชื่อเมนูเก่า |
-| ผลสำเร็จ ข้อห้าม ผลต่อข้อมูลและระบบอื่น | ตรวจยอด สถานะ สิทธิ์ การยืนยันที่จำเป็น ประวัติ และการป้องกันการส่งซ้ำ |
-| ทางเข้าของเดิมและปลายทาง Dioxus | ระบุว่าย้าย รวม แยก หรือใช้ร่วม ลิงก์ภายนอกที่รับรองไว้ยังไปถึงงานและองค์กรที่ถูกต้อง การเลิกความสามารถต้องมีเหตุผลและผู้ตัดสินใจ |
-| จุดที่ตั้งใจปรับปรุง | แสดงขั้นตอนที่ลดลง ช่องที่ไม่ต้องกรอกซ้ำ หรืองานที่ค้นพบง่ายขึ้น พร้อมเหตุผลของการเปลี่ยนแปลง |
-| ผลตรวจตามแพลตฟอร์ม | เว็บ Blitz, DOM สำรอง และ macOS ทดสอบสำเร็จ ปฏิเสธ ผิดพลาด และทำต่อได้เมื่อเหมาะสมกับงาน เก็บผลตามขนาดหน้าต่างและวิธีป้อนข้อมูล |
+| Goal, user, role, and task start conditions | The tester can describe the task without knowing legacy menu names |
+| Success outcome, prohibitions, and effects on data and other systems | Check totals, status, permissions, required confirmations, history, and duplicate-submission prevention |
+| Legacy entry point and Dioxus destination | State move, merge, split, or shared use; certified external links still reach the correct task and organization; retiring a capability requires rationale and a decision-maker |
+| Intended improvements | Show removed steps, fields that need no re-entry, or easier task discovery, with rationale for the change |
+| Per-platform verification | Web Blitz, fallback DOM, and macOS pass success, rejection, error, and resume cases where fitting; record results per window size and input method |
 
-**ลำดับพัฒนา** แยกคำสั่งและคำขออ่านของงานก่อน เลือกส่วนประกอบ Horizon + Pulse ที่ใช้ซ้ำได้ สร้าง Dioxus หน้าธุรกิจเดียวสำหรับ standalone และ Shell ให้ adapter ดูแลความต่างของแพลตฟอร์ม หากเว็บหรือ Mac ไม่มีความสามารถเฉพาะเครื่อง ให้เสนอวิธีจบงานที่เทียบเท่าหรือบันทึกข้อจำกัดไว้ก่อนเปิดรุ่น
+**Development order.** Separate the task's commands and read requests first. Choose reusable Horizon + Pulse components. Build one Dioxus business screen set for standalone and Shell; let adapters handle platform differences. If web or Mac lacks a device capability, propose an equivalent way to complete the task or record the limitation before release.
 
-**ตรวจความง่ายในการใช้งาน** กำหนดสถานการณ์และจุดจบที่สังเกตได้ก่อนออกแบบ วัดการทำสำเร็จโดยไม่ต้องขอความช่วยเหลือ จำนวนขั้นตอน เวลา และข้อผิดพลาดของงานสำคัญในสภาพเทียบเคียงกัน แยกผลทดสอบอัตโนมัติออกจากผลสังเกตผู้ใช้จริง เมื่อไม่มีข้อมูลเดิมให้เก็บค่าตั้งต้นจากต้นแบบแรกและระบุสิ่งที่ยังพิสูจน์ไม่ได้
+**Usability check.** Define observable scenarios and endpoints before designing. Measure unaided completion, step count, time, and errors for key tasks under comparable conditions. Separate automated test results from real-user observation. Without baseline data, capture starting values from the first prototype and state what remains unproven.
 
-## เกณฑ์ตรวจงานออกแบบ Horizon และ Pulse
+## Horizon and Pulse screen-design acceptance criteria
 
-**ความสวยระดับ Stunning เป็นส่วนหนึ่งของการตรวจรับ** ใช้ภาพอ้างอิง Horizon + Pulse ที่เลือกไว้ใน แผน ERPX 1.5 เป็นเกณฑ์ดูทิศทาง สร้างตัวอย่างมาตรฐานของหน้าสำคัญใน P02 และตรวจจาก Dioxus ที่ทำงานจริงบนเว็บและ Mac ตั้งแต่ P03
+**Stunning quality is part of acceptance.** Use the selected Horizon + Pulse references in the ERPX 1.5 plan as the direction. Build standard examples of key screens in P02, and verify them on working Dioxus web and Mac from P03.
 
-| กลุ่มหน้าจอ | สิ่งที่ต้องเห็นในงานจริง |
+| Screen group | Must be visible in real work |
 | --- | --- |
-| หน้าเริ่มและภาพรวม | Horizon สื่อบุคลิกของบริการ แผ่นข้อมูลแบบ Pulse และ Inbox ทำให้เห็นตัวเลขสำคัญ งานเร่งด่วน และทางไปต่อในครั้งแรกที่มอง |
-| POS, ตารางบัญชี และงานข้อมูลหนาแน่น | ใช้ระดับตัวอักษร ช่องไฟ และการจัดแนวตัวเลขให้อ่านเร็ว เห็นแถวที่เลือกและยอดรวมชัดเจน ภาพประดับไม่เบียดพื้นที่ทำงาน |
-| ฟอร์มและการอนุมัติ | สายตาไล่จากข้อมูลที่ต้องตรวจไปสู่คำสั่งหลักได้ทันที ฟอร์มยาวที่เปิดจากหน้าปัจจุบันใช้แผงด้านขวาและขยายเต็มพื้นที่บนจอแคบ |
-| Core, Account, Shell, Customer และเมนูเสริม | ใช้มาตรฐานเดียวกับหน้าธุรกิจ ตั้งแต่ล็อกอินและเลือกบริษัทไปจนถึงโหลดข้อมูล ไม่มีรายการ ผิดพลาด ออฟไลน์ และกลับมาทำงานต่อ |
-| การเคลื่อนไหว | กดแล้วเห็นการตอบสนองทันที รายละเอียดเปิดจากรายการที่เลือก ย้อนกลับมาที่ตำแหน่งเดิมได้ และยังเข้าใจสถานะครบเมื่อเปิดโหมดลดการเคลื่อนไหว |
+| Start page and overview | Horizon conveys service character; Pulse data sheets and Inbox surface key numbers, urgent work, and next actions at first glance |
+| POS, ledgers, and dense-data work | Type scale, spacing, and numeric alignment for fast reading; clearly visible selected row and totals; decorative imagery must not crowd the work area |
+| Forms and approvals | The eye moves immediately from data to review to the primary command; long forms opened from the current page use a right-side panel and expand full-width on narrow screens |
+| Core, Account, Shell, Customer, and add-on menus | One standard from login and company selection through loading, empty, error, offline, and resume states |
+| Motion | Immediate press feedback; detail opens from the selected item; return to the same position; full state comprehension under reduced-motion settings |
 
-**หลักฐานก่อนรับงานหน้าจอ** ใช้ภาพจากแอปจริงกับคลิปสั้นของงานหลัก เทียบจอแคบและกว้าง เว็บ Blitz, เว็บ DOM สำรอง และ Mac ตรวจภาษาไทย การขยายตัวอักษร คีย์บอร์ด โฟกัส ความต่างสี และการย่อขยายระหว่างทำงาน ผู้ตรวจต้องดูคุณภาพภาพรวมเทียบกับต้นแบบที่เลือกและทดลองทำงานจนจบด้วย หากมีหน้าที่ยังใช้ส่วนประกอบชั่วคราว ข้อความถูกตัด คำสั่งหลักหาย หรือการเคลื่อนไหวทำให้เสียจังหวะ ให้บันทึกและส่งแก้ก่อนปิดงาน
+**Screen evidence before acceptance.** Use real-app images with short clips of core tasks. Compare narrow and wide screens, web Blitz, fallback web DOM, and Mac. Check Thai language, font scaling, keyboard use, focus, color contrast, and resizing during work. Reviewers must judge overall quality against the chosen prototype and complete the task end to end. If screens still use temporary components, text is truncated, primary commands are missing, or motion disrupts flow, record and fix these before closing the work.
 
-# โครงสร้างที่เสนอ
+# Proposed structure
 
-ใช้ ADR-058 และ CONTEXT-MAP.md เป็นจุดตั้งต้นในการจับคู่เจ้าของเดิมและใหม่ โค้ดที่ทำให้แอปหนึ่งใช้ได้ทั้งแบบเดี่ยวและใน ERPX ต้องมีแหล่งเดียว ผู้ใช้ไม่ควรต้องเรียนรู้ขั้นตอนใหม่เพียงเพราะเปิดผ่าน Shell
+Use ADR-058 and CONTEXT-MAP.md as the starting point for mapping old and new owners. Code that lets one app run both standalone and inside ERPX must have a single source. Users must not have to learn new steps merely because they open through Shell.
 
 ```text
 erpx/
   Cargo.toml · Cargo.lock · rust-toolchain.toml
   .cargo/config.toml
-  apps/<app>/                  จุดเปิดและการเลือกแพลตฟอร์ม
-  products/<product>/ui/      ประกอบหน้าหลายโมดูล
+  apps/<app>/                  entry point and platform selection
+  products/<product>/ui/       compose multi-module screens
   modules/<owner>/
-    contracts/                คำสั่งและผลลัพธ์ที่ใช้ร่วมเมื่อจำเป็น
-    ui/                       หน้าธุรกิจ Dioxus
+    contracts/                 commands and results shared when necessary
+    ui/                        Dioxus business screens
     server/src/
-      domain/                 กฎธุรกิจและข้อมูลที่ต้องเปลี่ยนพร้อมกัน
+      domain/                 business rules and co-changing data
       application/
-        commands/             เปลี่ยนสถานะและตรวจการส่งซ้ำ
-        queries/              อ่านข้อมูลตามสิทธิ์
-        ports/                สัญญาขาออกที่แอปพลิเคชันต้องใช้
-      adapters/               ตัวเชื่อมขาเข้าและขาออก
-      public/                 จุดเรียกใช้ที่เจ้าของเผยแพร่
+        commands/             state changes and duplicate checks
+        queries/              permission-scoped reads
+        ports/                outbound contracts the application requires
+      adapters/               inbound and outbound adapters
+      public/                 owner-published call points
   platform/
-    contracts/ · client/      สัญญาส่วนกลางและตัวเรียก API
-    ui/ · workplace/ · front/ ระบบออกแบบและ Shell
-    runtime/ui/               ตัวเชื่อมเว็บและระบบปฏิบัติการ
-    runtime/server/           บริการพื้นฐานและงานคิว
-    composition/              ประกอบบริการ Rust
-  migrations/postgres/        ประวัติ schema ที่ต้องรักษา
-  .devcontainer/              ฐานร่วมและชุดเครื่องมือเสริมตามงาน
-  tests/<lane>/<owner>/       ชุดทดสอบตามทะเบียน
-  fixtures/<owner>/           ข้อมูลจำลอง
-  docs/                       สัญญา การตัดสินใจ และหลักฐาน
-  target/                     ผล build ที่ไม่เก็บใน Git
+    contracts/ · client/      shared contracts and API callers
+    ui/ · workplace/ · front/  design system and Shell
+    runtime/ui/               web and OS adapters
+    runtime/server/           base services and queue jobs
+    composition/              compose Rust services
+  migrations/postgres/        schema history to preserve
+  .devcontainer/              shared base and per-job toolsets
+  tests/<lane>/<owner>/       test suites per register
+  fixtures/<owner>/           fixture data
+  docs/                       contracts, decisions, and evidence
+  target/                     build output excluded from Git
 
-erpx-enterprise/              repo และ workspace ส่วนตัว
+erpx-enterprise/              private repo and workspace
 ```
 
-**ทิศทางการเรียกใช้** จุดเข้าแอปเปิดหน้าผลิตภัณฑ์ หน้าผลิตภัณฑ์ประกอบ UI ของโมดูล UI ส่งคำสั่งผ่านสัญญาไปยังบริการที่เป็นเจ้าของข้อมูล ให้ชั้นประกอบระบบเชื่อมบริการที่จำเป็น ห้ามแอปนำโค้ดภายในของอีกแอปมาใช้โดยตรง
+**Call direction.** The app entry point opens product screens. Product screens compose module UIs. UI sends commands via contract to the service that owns the data. The composition layer wires the required services. Apps must never use another app's internal code directly.
 
-**ตัวอย่างการไล่งาน** เมื่อ POS ขายสินค้า ให้เปิดเอกสารหน้าขายเพื่อหาคำสั่งและสิทธิ์ จากนั้นเปิดสัญญา POS, Inventory และ Finance เพื่อตรวจว่าใครลงยอดขาย ใครเปลี่ยนสต๊อก และใครบันทึกบัญชี การแก้หน้าขายต้องไม่เพิ่มจุดลงบัญชีใหม่
+**Work-trace example.** When POS sells an item, open the sales document to find its command and permission, then open the POS, Inventory, and Finance contracts to check who posts the sale, who changes stock, and who records accounting. Editing the sales screen must add no new posting point.
 
-**เมื่อเพิ่มผลิตภัณฑ์ใหม่** ระบุรหัสผลิตภัณฑ์ เจ้าของ ชุดที่ต้องติดตั้ง รุ่นสัญญาที่รองรับ วิธีตรวจสิทธิ์และเส้นทางเปิดแอป ทดสอบการติดตั้งบน Core ที่สร้างก่อนผลิตภัณฑ์นั้น โดยคงข้อมูลและสิทธิ์ของแอปอื่นไว้ ตรวจทั้งเปิดเดี่ยว เปิดใน Shell และแยกหน้าต่าง
+**When adding a new product.** State the product code, owner, required install set, supported contract versions, permission-check method, and app-open path. Test installation on a Core created before that product, preserving other apps' data and permissions. Verify standalone opening, opening in Shell, and detached windows.

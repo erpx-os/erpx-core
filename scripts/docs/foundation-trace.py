@@ -382,13 +382,13 @@ def build():
 
 
 def readme(summary):
-    return f"""# แผนที่กรณีทดสอบ
+    return f"""# Test Case Map
 
-[ตารางหลัก](cases.csv) มี {summary["routes"]} ทางเข้าและ {summary["background_candidates"]} ไฟล์ที่ต้องตรวจว่าเป็นงานเบื้องหลังจริงหรือไม่ สร้างด้วย `python3 scripts/docs/foundation-trace.py` ตรวจซ้ำด้วย `--check`
+The [main table](cases.csv) contains {summary["routes"]} routes and {summary["background_candidates"]} files requiring review to determine whether they are genuine background jobs. Generate with `python3 scripts/docs/foundation-trace.py`; verify with `--check`.
 
-นำ case_id ของทางเข้าไปค้นในไฟล์ [intents](../intents/) ตาม semantic_basis รหัสที่ลงท้าย .allow, .deny และ .failure ตรงกับคอลัมน์ผลลัพธ์ในแถวนั้น ช่อง intent และ permission ระบุงานกับเงื่อนไขที่ออกแบบไว้ ผู้ดูแลต้องเทียบกับพฤติกรรมจริงและนโยบายก่อนตัดระบบเดิม ชื่อ crate เป็นเพียงข้อมูลช่วยค้นหา
+Look up each route's `case_id` in the [intents](../intents/) files via `semantic_basis`. The `.allow`, `.deny`, and `.failure` suffixes correspond to the expected-outcome columns in that row. The `intent` and `permission` fields state the designed task and conditions. The owner must compare them against actual behavior and policy before decommissioning the legacy system. Crate names are search aids only.
 
-[กลุ่มเส้นทาง](aliases.csv) รวมหน้าขนานและ URL ที่ตรงกัน ต้องตรวจ host และแอปก่อนถือว่าแทนกันได้ ชื่อไฟล์ job อาจเป็นเพียงหน้าพนักงานหรือเครื่องมือ UI ให้ตรวจจุดลงทะเบียนใน [Rust](../mounts/) และผู้เรียกจริงก่อนทำงานต่อ ยังไม่มีการรับรองหรือยกเลิกฟีเจอร์จากการสร้างตารางนี้
+[Route groups](aliases.csv) collect parallel views and matching URLs; review host and app before treating them as interchangeable. A job-named file may be only an employee page or UI tool, so check its registration in [Rust](../mounts/) and its actual callers before proceeding. Generating this table certifies and retires no feature.
 """
 
 

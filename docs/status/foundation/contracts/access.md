@@ -1,72 +1,56 @@
-# P02-AUTH · ตัวตนสาขาออฟไลน์ บทบาท และสิทธิ์รายช่อง
+# P02-AUTH · Offline Branch Identity, Roles, and Per-Field Permissions
 
-**เจ้าของ** Identity and Access ร่วม Organization · สถานะ: เอกสารแบบเสร็จแล้ว ยังไม่มีรันไทม์รองรับ ห้ามตีความว่า runtime ทำงานแล้ว · อ้างอิงขอบเขตเจ้าของที่ [boundaries.md](../delivery/boundaries.md)
+**Owner** Identity and Access jointly with Organization · Status: design document completed; no supporting runtime yet. Do not interpret this as a working runtime · Owner-scope reference at [boundaries.md](../delivery/boundaries.md)
 
-## ขอบเขต
+## Scope
 
-ผูกบุคคล บัญชี Holding บริษัท สาขา แผนกเมื่อเกี่ยวข้อง บทบาท รุ่นสิทธิ์ (grant revision)
-และบริบทเฉพาะหน้าต่างเข้าด้วยกัน ตรวจขอบเขตในทุกคำสั่งฝั่งเซิร์ฟเวอร์และในสาขาเมื่อออฟไลน์
-แยกสิทธิ์สามชนิดออกจากกันเสมอ: สิทธิ์ใช้ร่วม สิทธิ์ตั้งค่า และสิทธิ์ลงมือทำ
-รหัสหน้าต่าง (window ID) เป็นเพียงกุญแจนำทาง ห้ามใช้แทนสิทธิ์เด็ดขาด
-สัญญานี้กำหนดเฉพาะขอบเขตสิทธิ์ (ใครทำอะไรได้ที่ไหนและยังสดหรือไม่) เท่านั้น ราคาห้องและค่าบริการเป็นของ PMS ตาม [boundaries.md](../delivery/boundaries.md) Identity ไม่กำหนดราคา
+Bind together the individual, Holding account, company, branch, department where relevant, role, grant revision, and window-specific context. Enforce boundaries on every server-side command and, when offline, at the branch. Always keep the three permission kinds separate: shared permission, configuration permission, and action permission. A window ID is only a navigation key; never use it in place of permission. This contract defines only the permission scope — who may do what, where, and whether it is still fresh. Room prices and service charges belong to PMS per [boundaries.md](../delivery/boundaries.md); Identity does not set prices.
 
-## ตัวตนและบทบาทสาขาออฟไลน์ (HQ Branch Offline)
+## Offline Branch Identity (HQ Branch Offline)
 
-สาขาที่ขาดการเชื่อมต่อใช้ตัวตนสาขาที่ได้รับอนุมัติแยกต่างหาก ให้ทำงานบน LAN ต่อไปได้
-โดยไม่รอ HQ เงื่อนไขต่อผู้ใช้แต่ละราย: ผู้ใช้รายนั้นต้องมีสิทธิ์ฉบับเต็ม (full grant) ที่ได้รับอนุมัติและยังไม่หมดอายุ ความสดของหลักฐานองค์กรเป็นไปตาม ADR-025
-และขอบเขตบังคับใช้กับสาขาเดิมเท่านั้น ห้ามขยายไปสาขาอื่นหรือบริษัทอื่น
-ค่าที่ทราบแล้วว่าอยู่นอกช่วงสิทธิ์สดล่าสุดต้องปฏิเสธทันทีแม้ออฟไลน์ ห้ามอนุมัติไว้ก่อนแล้วรอตรวจทาน
+A disconnected branch uses a separately approved branch identity to keep working on its LAN without waiting for HQ. Condition per individual user: that user must hold an approved, unexpired full grant. Freshness of organisational evidence follows ADR-025, and the scope applies only to that same branch; never extend it to another branch or company. Values known to be outside the most recent fresh permission range must be rejected immediately, even offline; never approve provisionally and review later.
 
-| บทบาท | ตั้งค่าได้ | ลงมือได้ | หมายเหตุ |
+| Role | Configurable | Actionable | Notes |
 | --- | --- | --- | --- |
-| HQ Admin | ล็อกช่อง กำหนดช่วงสิทธิ์ มอบอำนาจให้สาขา | อนุมัติสิทธิ์ทดแทน | เจ้าของขอบเขตสิทธิ์รายช่อง ไม่ใช่เจ้าของราคาห้องของ PMS |
-| Branch Manager | ตั้งค่าในช่องที่รับมอบอำนาจและอยู่ในช่วง | บันทึกการจองตามราคาและกฎของ PMS ภายในสิทธิ์ที่มอบ | ใช้ได้ออฟไลน์เมื่อสิทธิ์ฉบับเต็มยังสดและไม่หมดอายุ |
-| Branch Staff | ไม่ได้ | กรอกข้อมูลตามช่องปลดล็อก | ห้ามตั้งนโยบายเอง |
-| Auditor | ไม่ได้ | อ่านและตรวจประวัติเท่านั้น | ห้ามแก้ข้อมูลธุรกิจ |
+| HQ Admin | Locks fields, defines permission ranges, delegates authority to branches | Approves replacement permissions | Owner of per-field permission scope; not owner of PMS room prices |
+| Branch Manager | Configures within delegated fields and ranges | Records bookings at PMS prices and rules within delegated permission | Usable offline when the full grant is fresh and unexpired |
+| Branch Staff | No | Enters data in unlocked fields | Must not set policy |
+| Auditor | No | Read and audit history only | Must not modify business data |
 
-## สิทธิ์รายช่อง (Per-Field Authorization)
+## Per-Field Authorization
 
-HQ เลือกต่อช่องได้สามแบบ: ล็อกช่อง กำหนดช่วงค่าที่อนุญาตแบบมีขอบเขต หรือมอบให้สาขาตั้งค่าเฉพาะช่อง
-ช่องที่ล็อกปฏิเสธการเขียนทุกกรณี ช่องที่มีช่วงปฏิเสธค่าที่อยู่นอกช่วง การมอบอำนาจต้องระบุช่อง
-ช่วง และรุ่นสิทธิ์ไว้ชัด ห้ามตีความสิทธิ์ช่องหนึ่งไปครอบอีกช่องโดยปริยาย
-ช่วงนี้คือขอบเขตสิทธิ์เท่านั้น ค่าราคาและกฎราคาห้อง/ค่าบริการเป็นของ PMS ตัวเลขราคาในเอกสารนี้เป็นตัวอย่างประกอบ ไม่ใช่นโยบายราคา
+HQ chooses per field among three options: lock the field, define a bounded allowed value range, or delegate that specific field to the branch to configure. A locked field rejects every write; a ranged field rejects out-of-range values. Delegation must state the field, range, and grant revision explicitly; never imply that permission for one field covers another. These ranges are permission scope only. Prices and PMS room-price/service-charge rules belong to PMS; price figures in this document are illustrative examples, not pricing policy.
 
-## เมทริกซ์ออกสิทธิ์ทดแทน (Replacement Permissions Exit Matrix)
+## Replacement Permissions Exit Matrix
 
-| สถานการณ์ออก | สิทธิ์เดิม | สิทธิ์ทดแทน | เงื่อนไขสิ้นสุด |
+| Exit scenario | Existing permission | Replacement permission | End condition |
 | --- | --- | --- | --- |
-| ผู้ถือบทบาทลาออก/ย้ายสาขา | ใช้สิทธิ์เดิมต่อไม่ได้ | ผู้สืบทอดที่ HQ อนุมัติรายช่อง | มีผลเมื่อบันทึกและรุ่นสิทธิ์ใหม่เผยแพร่ |
-| สิทธิ์หมดอายุขณะออฟไลน์ | หยุดเขียนทันที | ไม่มีทดแทนอัตโนมัติ รอต่อออนไลน์ | ต่อใหม่แล้วจึงขอสิทธิ์ใหม่ |
-| HQ ยกเลิกการมอบอำนาจ | สาขาใช้ช่วงเดิมไม่ได้ | คืนเป็นค่าที่ HQ ล็อก | รอบเชื่อมต่อถัดไปบังคับใช้ทันที |
-| บุคคลเดียวกันใช้บัญชีที่สองอนุมัติเอง | ปฏิเสธการอนุมัติตนเอง | ผู้อนุมัติคนที่สองคนละบุคคล | ออกเมื่ออนุมัติครบสองบุคคล |
-| เปลี่ยนบริบทหน้าต่าง/บริษัท | คำสั่งเดิมใช้ไม่ได้ | ต้องขอสิทธิ์ตามบริบทใหม่ | callback เก่าหลังเปลี่ยนบริบทถูกปฏิเสธ |
+| Role holder resigns / transfers branch | Existing permission no longer usable | HQ-approved successor, per field | Effective when recorded and the new grant revision is published |
+| Permission expires while offline | Stop writing immediately | No automatic replacement; wait to reconnect | Request new permission only after reconnecting |
+| HQ revokes delegation | Branch can no longer use the previous range | Reverts to the HQ-locked value | Enforced immediately on the next connection round |
+| Same individual uses a second account to approve self | Self-approval rejected | Second approver, a different individual | Exits when approval by two individuals is complete |
+| Window/company context changes | Previous command unusable | Must request permission for the new context | Stale callbacks after a context change are rejected |
 
-เจ้าของเมทริกซ์นี้คือ Identity and Access ออกสิทธิ์ทดแทนได้เมื่อมีหลักฐานบุคคล ช่วงเวลา
-และรุ่นสิทธิ์ครบ ทุกการทดแทนต้องย้อนกลับเป็นนโยบาย HQ ได้เมื่อฝ่ายนั้นยกเลิก
+Identity and Access owns this matrix. Replacement permission is issued only with complete evidence of individual, time period, and grant revision. Every replacement must be revertible to HQ policy when that party revokes it.
 
-## กรณีอนุญาต (Allowed)
+## Allowed Cases
 
-1. Branch Manager ออฟไลน์ตั้งราคาห้อง 2,500 บาท ในช่วงสดล่าสุด 2,000–3,000 บาท สำเร็จ (ตัวอย่างประกอบ ไม่ใช่เกณฑ์ราคา)
-2. HQ ล็อกช่องส่วนลด Staff แก้ช่องอื่นที่ปลดล็อกได้ตามปกติ
-3. หน้าต่างที่สองใช้บทบาท Auditor อ่านอย่างเดียว โดยไม่เปลี่ยนฉบับร่างในหน้าต่างแรก
+1. Offline Branch Manager sets a room price of 2,500 baht within the most recent fresh range of 2,000–3,000 baht — succeeds (illustrative example, not a pricing criterion).
+2. HQ locks the discount field; Staff edits other unlocked fields as usual.
+3. A second window uses the Auditor role read-only, without changing the draft in the first window.
 
-## กรณีปฏิเสธ (Denied)
+## Denied Cases
 
-1. Staff แก้ช่องที่ล็อก หรือ Manager ตั้งราคา 3,500 บาท นอกช่วง 2,000–3,000 บาท ถูกปฏิเสธ (ตัวอย่างประกอบ ไม่ใช่เกณฑ์ราคา)
-2. สิทธิ์หมดอายุหรือหลักฐานองค์กรขาดความสด เขียนไม่ได้จนกว่าจะสดใหม่ตาม ADR-025
-3. บุคคลเดิมใช้บัญชีที่สองอนุมัติรายการตนเอง ถูกปฏิเสธและต้องหาผู้อนุมัติคนที่สอง
-4. ส่ง callback เก่าหลังเปลี่ยนบริบทหน้าต่างหรือบริษัท ถูกปฏิเสธทันที
-5. ค่าที่ทราบแล้วว่าอยู่นอกช่วงสิทธิ์สดล่าสุด แม้ออฟไลน์และสิทธิ์ยังไม่หมดอายุ ถูกปฏิเสธทันที ห้ามอนุมัติแล้วรอตรวจทานเมื่อเชื่อมต่อใหม่
+1. Staff edits a locked field, or Manager sets a price of 3,500 baht outside the 2,000–3,000 baht range — rejected (illustrative example, not a pricing criterion).
+2. Expired permission or stale organisational evidence — no writes until freshly valid per ADR-025.
+3. The same individual uses a second account to approve their own item — rejected; a second approver is required.
+4. Stale callback sent after a window or company context change — rejected immediately.
+5. A value known to be outside the most recent fresh permission range, even offline and unexpired — rejected immediately; never approve now and review after reconnecting.
 
-## หลักฐานที่คาดหวัง
+## Expected Evidence
 
-ตรวจด้วยเคส P04-LOGIN, P04-SHELL และ P06-OFF เมื่อเปิดขั้นทดลองใช้จริง
-กรณีเวลา (ตัวอย่างประกอบ ตัวเลขไม่ใช่เกณฑ์ราคา): หากราคาต่ำสุดของช่วงสิทธิ์เปลี่ยนเป็น 2,300 บาทเวลา 10:15 การจอง 2,100 บาทเวลา 10:10 ที่อยู่ในช่วงสดขณะนั้นคงเดิม
-การจอง 2,100 บาทเวลา 10:30: ถ้าสาขาทราบช่วงใหม่แล้วและหลักฐานยังสดตาม ADR-025 ต้องปฏิเสธทันที ห้ามอนุมัติแล้วรอตรวจทาน ส่วนถ้าสาขายังไม่ทราบช่วงใหม่และผู้ใช้มีสิทธิ์ฉบับเต็มที่ได้รับอนุมัติและยังไม่หมดอายุ ให้ตัดสินตามช่วงสดล่าสุดที่ทราบ ณ เวลานั้น การแก้ราคาหลังเชื่อมต่อใหม่เป็นเรื่องของ PMS ไม่ใช่ของสัญญานี้
-ต้องเห็นบันทึกการปฏิเสธรายช่อง รุ่นสิทธิ์ที่ใช้ และเวลาที่ทราบล่าสุดในหลักฐานทุกครั้ง
+Verify with P04-LOGIN, P04-SHELL, and P06-OFF when the pilot-usage stage opens. Time case (illustrative example; figures are not pricing criteria): if the lowest price of the permission range changes to 2,300 baht at 10:15, a booking of 2,100 baht at 10:10 that was within the then-fresh range stands. Booking of 2,100 baht at 10:30: if the branch already knows the new range and evidence is still fresh per ADR-025, reject immediately — never approve and review later; if the branch does not yet know the new range and the user holds an approved, unexpired full grant, decide against the most recent fresh range known at that time. Correcting the price after reconnecting is a PMS matter, not this contract's. Evidence must always show the per-field denial record, the grant revision used, and the most recent time known.
 
-## ข้อจำกัด
+## Limitations
 
-สัญญานี้เป็นแบบออกแบบ ห้ามอ้างว่ารันไทม์ ร้านเก็บสิทธิ์ หรือการซิงค์ทำงานแล้ว
-ตัวตนออฟไลน์มีผลเฉพาะ LAN ของสาขาที่ได้รับอนุมัติ ไม่ข้ามบริษัทหรือสาขาอื่น
-ช่วงสิทธิ์และขอบเขตรายช่องต้องมาจาก HQ ล่าสุดที่ยืนยันได้ ส่วนราคาและกฎราคาเป็นของ PMS ข้อมูลเก่าห้ามใช้ตัดสินสิทธิ์แทนเจ้าของ
+This contract is a design only; do not claim that runtime, permission storage, or synchronisation already works. Offline identity applies only to the LAN of the approved branch; it does not cross companies or other branches. Permission ranges and per-field scope must come from the latest verifiable HQ source, while prices and pricing rules belong to PMS; stale data must never decide permission in place of its owner.

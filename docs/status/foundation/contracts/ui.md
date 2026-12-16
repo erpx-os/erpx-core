@@ -1,66 +1,66 @@
-# P02-UI · Horizon + Pulse ระดับ Stunning สำหรับ Dioxus Blitz Web, Web DOM สำรอง และ macOS
+# P02-UI · Stunning-Level Horizon + Pulse for Dioxus Blitz Web, Fallback Web DOM, and macOS
 
-**เจ้าของสัญญา** ระบบออกแบบ `platform/ui/` ร่วมกับเจ้าของ UI ผลิตภัณฑ์ใน `products/<product>/ui/` และ `modules/<owner>/ui/` ส่วน Shell อยู่ที่ `platform/workplace/` และ `platform/front/` ตาม [architecture.md](../architecture.md) ผู้ประสานงาน Foundation ตรวจรับสัญญาร่วม สถานะ `done` ใน [queue.json](../queue.json) หมายถึงสัญญาออกแบบฉบับนี้เสร็จ ไม่ได้รับรองพฤติกรรมรันไทม์ที่ยังไม่ได้สร้าง
+**Contract owner** The design system in `platform/ui/` together with product UI owners in `products/<product>/ui/` and `modules/<owner>/ui/`; the Shell lives in `platform/workplace/` and `platform/front/` per [architecture.md](../architecture.md). The Foundation coordinator accepts the shared contract. Status `done` in [queue.json](../queue.json) means this design contract is complete; it does not certify runtime behavior that has not yet been built.
 
-## หลักการ: ออกแบบใหม่จากงานผู้ใช้ ไม่ลอกหน้าจอ Next
+## Principle: Redesign from User Tasks, Do Not Copy Next Screens
 
-หน่วยย้ายงานคือความสามารถหนึ่งเรื่อง เช่น ค้นหาใบเสร็จและขอคืนเงิน ไม่ใช่ไฟล์หน้าหนึ่งต่อหนึ่งหน้า [inventory/routes.csv](../inventory/routes.csv) ใช้ตรวจทางเข้าเดิมและลิงก์ภายนอกที่ตกหล่นเท่านั้น ห้ามใช้จำนวนหน้า Next เป็นจำนวนหน้าเป้าหมายหรือเกณฑ์ผ่าน หน้าใหม่หนึ่งหน้าอาจรวมหลายงาน และงานเดียวอาจรับหลายทางเข้าได้ แต่ละฟีเจอร์ต้องบันทึกเป้าหมาย ผู้ใช้ บทบาท ผลสำเร็จ ข้อห้าม จุดที่ตั้งใจปรับปรุง และทางเข้าเดิมเทียบปลายทาง Dioxus
+The unit of migration is one capability, such as searching a receipt and requesting a refund, not one file per page. Use [inventory/routes.csv](../inventory/routes.csv) only to check legacy entry points and missed external links. Never use the Next page count as the target page count or a pass criterion. One new page may combine several tasks, and one task may accept several entry points. Each feature must record its goal, user, role, successful outcome, prohibitions, intended improvements, and legacy entry versus Dioxus destination.
 
-Horizon ให้บุคลิกและภาพบริบทของบริการโดยไม่บังตัวเลข ส่วน Pulse ให้ตัวอักษร ระยะห่าง แผ่นข้อมูล (Tiles) ตาราง การนำทาง โฟกัส และการเคลื่อนไหว ทุกพื้นผิวตั้งแต่หน้าเริ่ม เข้าสู่ระบบ เลือกบริษัท งานธุรกิจ ไปจนถึงสถานะกำลังโหลด ว่าง ผิดพลาด และออฟไลน์ ใช้ภาษาภาพเดียวกัน หน้าธุรกิจชุดเดียวกันต้องเปิดได้ทั้งแบบเดี่ยว ใน Shell และแยกหน้าต่าง โดยความต่างของแพลตฟอร์มอยู่หลัง adapter เท่านั้น
+Horizon provides the service character and contextual imagery without obscuring numbers; Pulse provides type, spacing, Tiles, tables, navigation, focus, and motion. Every surface, from landing and sign-in to company selection, business work, and loading, empty, error, and offline states, uses the same visual language. The same business screens must open standalone, in the Shell, and in separate windows, with platform differences kept behind adapters only.
 
-## กรณีที่อนุญาตและต้องทำให้สำเร็จ
+## Permitted Cases That Must Succeed
 
-| รหัส | กรณีรูปธรรม | ผลที่ต้องเห็น |
+| ID | Concrete case | Required visible outcome |
 | --- | --- | --- |
-| A1 | หน้าเริ่มและภาพรวมของบทบาทที่ได้รับสิทธิ์ | Tiles ตามบทบาทและ Inbox งานเร่งด่วนแสดงตัวเลขสำคัญ ทางไปต่อ และเวลาที่ทราบล่าสุดตั้งแต่แรกเห็น โดยคงค่าที่ผู้ใช้ตั้งไว้ภายในสิทธิ์เดิม |
-| A2 | POS ตารางบัญชี และงานข้อมูลหนาแน่นบนเว็บ Blitz และ macOS | ตัวอักษร ช่องไฟ และการจัดแนวตัวเลขอ่านเร็ว เห็นแถวที่เลือกและยอดรวมชัดเจน ภาพ Horizon ไม่เบียดพื้นที่ทำงาน |
-| A3 | ฟอร์มยาวและฟอร์มอนุมัติที่เปิดจากหน้าปัจจุบัน | เปิดเป็นแผงด้านขวาหัวคงที่และเนื้อหาเลื่อนได้ เต็มความกว้างบนจอแคบ ส่วนฟอร์มเฉพาะหน้าใช้แบบเต็มหน้าในเนื้อหา สายตาวิ่งจากข้อมูลที่ต้องตรวจไปคำสั่งหลัก |
-| A4 | เปิดงานเดียวกันแบบเดี่ยว ใน Shell แยกหน้าต่าง และผ่าน deep link ที่ถูกต้อง | งาน ข้อมูล และสิทธิ์ตรงกัน ส่วนควบคุม Shell ล้อมรอบได้โดยไม่เปลี่ยนขั้นตอนงาน และฉบับร่างเฉพาะหน้าต่างไม่ปนข้ามหน้าต่างหรือบริษัท |
-| A5 | แยกหน้าต่างสำเร็จหรือล้มเหลว ค้นหาด้วยคีย์บอร์ด วางข้อมูล และพิมพ์ภาษาไทยด้วย IME | ฉบับร่างไม่หาย โฟกัสกลับไปยังช่องเดิมหรือจุดที่ระบุชัด และงานหลักจบได้โดยไม่ต้องโฮเวอร์หรือใช้การเคลื่อนไหว |
-| A6 | ทดสอบที่ 360, 768 และ 1,440 CSS px และปรับขนาดหน้าต่างสดระหว่างทำงาน | เลย์เอาต์เรียงใหม่โดยจอแคบวาง Inbox ใต้ Tiles คำสั่งหลักและแถวที่เลือกไม่หาย โฟกัสและตำแหน่งข้อมูลไม่กระโดด |
+| A1 | Landing page and overview for an authorized role | Role-based Tiles and the urgent-work Inbox show key numbers, next steps, and last-known time from first view, preserving user-set values within existing permissions |
+| A2 | POS, account tables, and data-dense work on Blitz Web and macOS | Type, spacing, and number alignment read quickly; the selected row and totals are clear; Horizon imagery does not crowd the workspace |
+| A3 | Long forms and approval forms opened from the current page | Opens as a right-side panel with fixed header and scrolling body, full-width on narrow screens; page-specific forms use full-page inline layout; the eye moves from data to review to the primary action |
+| A4 | Open the same work standalone, in the Shell, in separate windows, and via a valid deep link | Task, data, and permissions match; Shell chrome can surround it without changing task steps; window-specific drafts do not bleed across windows or companies |
+| A5 | Detach to a separate window succeeds or fails; keyboard search, paste, and Thai IME input | Drafts are not lost; focus returns to the original field or a clearly indicated point; primary tasks complete without hover or motion |
+| A6 | Test at 360, 768, and 1,440 CSS px and resize live during work | Layout reflows with Inbox below Tiles on narrow screens; primary actions and selected rows remain visible; focus and data positions do not jump |
 
-## กรณีที่ห้ามและวิธีจัดการ
+## Prohibited Cases and How to Handle Them
 
-| รหัส | ข้อห้าม | สิ่งที่ต้องทำแทน |
+| ID | Prohibition | Required alternative |
 | --- | --- | --- |
-| D1 | ห้ามบังคับใช้การเคลื่อนไหว โฮเวอร์ หรือการลากเมาส์จึงทำงานหลักได้ | จัดเส้นทางคีย์บอร์ดและคำสั่งชัดแทน เคารพโหมดลดการเคลื่อนไหวและยังแสดงสถานะครบ |
-| D2 | ห้ามใช้ผลค้างเก่าของหน้าต่างอื่นมายืนยันยอด สิทธิ์ หรือความสำเร็จแทนเจ้าของข้อมูล | แสดงว่ารอผลพร้อมเวลาที่ตรวจล่าสุด ให้งานตรวจสอบถามเจ้าของด้วยรหัสเดิมและปรับสถานะเมื่อยืนยันได้ |
-| D3 | ห้ามส่งคำสั่งเขียนซ้ำเมื่อสลับตัวแสดงผลหรือเครือข่ายขัดข้อง | คงรหัสคำสั่งเดิม ป้องกันการส่งซ้ำ และไม่ยืนยันยอดซ้ำโดยไม่ทราบผล |
-| D4 | ห้ามภาพประดับบังตัวเลข ยอดรวม ข้อผิดพลาด หรือคำสั่งหลัก | ลดหรือตัดภาพ Horizon ออกได้โดยงานยังอ่านและจบได้ครบ |
-| D5 | ห้ามลอกโครงหน้าจอ Next หนึ่งต่อหนึ่งหรือนับจำนวนหน้าเป็นเกณฑ์ผ่าน | ออกแบบตามเจตนางาน ลดขั้นตอนและช่องกรอกซ้ำ พร้อมบันทึกเหตุผลของการเปลี่ยนแปลง |
-| D6 | ห้ามให้ UI เรียกฐานข้อมูลหรือโค้ดเซิร์ฟเวอร์ของเจ้าของอื่นโดยตรง | UI เรียกผ่านสัญญาและ client เท่านั้น กฎธุรกิจและการอนุมัติคงอยู่ที่เซิร์ฟเวอร์เจ้าของเสมอ |
+| D1 | Never require motion, hover, or mouse drag to complete primary work | Provide keyboard routes and explicit commands; respect reduced-motion mode and still show complete status |
+| D2 | Never use stale results from another window to confirm totals, permissions, or success in place of the data owner | Show awaiting-result state with last-checked time; let the verification task query the owner with the original ID and update status once confirmed |
+| D3 | Never resend a write command when switching renderers or networks fail | Keep the original command ID, prevent resubmission, and do not reconfirm totals without knowing the result |
+| D4 | Never let decorative imagery obscure numbers, totals, errors, or primary actions | Reduce or remove Horizon imagery while keeping work fully readable and completable |
+| D5 | Never copy Next screen structure one-to-one or count pages as a pass criterion | Design from task intent, reduce steps and duplicate entry, and record the reason for each change |
+| D6 | Never let the UI call another owner's database or server code directly | The UI calls only through contracts and clients; business rules and approvals always remain on the owner's server |
 
-## เมทริกซ์การยอมรับเชิงภาพระดับ Stunning
+## Stunning-Level Visual Acceptance Matrix
 
-ผู้ตรวจเทียบภาพรวมกับต้นแบบ Horizon + Pulse ที่เลือกไว้ และทดลองทำงานหลักจนจบ ห้ามผ่านหากยังใช้ส่วนประกอบชั่วคราว ข้อความถูกตัด คำสั่งหลักหาย หรือการเคลื่อนไหวเสียจังหวะ
+The reviewer compares the overall result against the chosen Horizon + Pulse prototype and completes primary tasks end to end. Fail the review if temporary components remain, text is clipped, primary actions are missing, or motion is mistimed.
 
-| กลุ่มหน้าจอ | เกณฑ์ภาพร่วม | เว็บ Blitz | macOS |
+| Screen group | Shared visual criterion | Blitz Web | macOS |
 | --- | --- | --- | --- |
-| หน้าเริ่มและภาพรวม | ตัวเลขสำคัญ งานเร่งด่วน และทางไปต่อเห็นตั้งแต่แรกเห็น | ลำดับจากตัวเลขไปงานรอดำเนินการโดยไม่ต้องเลื่อนหาคำสั่งหลัก | ปรับกว้างหน้าต่างแล้วลำดับ Tiles และ Inbox คงที่ ไม่ตัดแถวงาน |
-| POS และตารางหนาแน่น | อ่านเร็ว เห็นแถวที่เลือกและยอดรวมเด่น ภาพไม่เบียดงาน | ตัวเลขจัดแนวสม่ำเสมอ หัวตารางและยอดรวมยังเห็นขณะเลื่อน | การขยายตัวอักษรไม่ทับยอดรวมหรือปุ่มหลัก |
-| ฟอร์มและการอนุมัติ | สายตาไล่จากข้อมูลตรวจไปคำสั่งหลัก ฟอร์มยาวใช้แผงด้านขวา | เต็มความกว้างบนจอแคบ หัวคงที่ ข้อผิดพลาดอยู่ใกล้ช่องที่ต้องแก้ | แยกหน้าต่างแล้วฉบับร่างเดิมอยู่ โฟกัสกลับช่องผิดพลาดได้ |
-| Core, Account, Shell, Customer และส่วนเสริม | มาตรฐานเดียวตั้งแต่เข้าสู่ระบบจนถึงโหลด ว่าง ผิดพลาด ออฟไลน์ และทำต่อ | deep link ที่ถูกต้องเข้า Shell ได้โดยขั้นตอนเดิม | เปิดเดี่ยวหรือแยกหน้าต่างแล้วบริษัทและสิทธิ์ตรงกับงาน |
-| การเคลื่อนไหว | กดแล้วตอบทันที เปิดรายละเอียดจากรายการที่เลือก กลับตำแหน่งเดิมได้ | โหมดลดการเคลื่อนไหวยังเห็นสถานะและโฟกัสครบ | ปรับขนาดระหว่างเคลื่อนไหวไม่เสียตำแหน่งโฟกัส |
+| Landing and overview | Key numbers, urgent work, and next steps visible from first view | Number-to-pending-work order without scrolling to find primary actions | After window resize, Tiles and Inbox order stays fixed and task rows are not clipped |
+| POS and dense tables | Fast to read; selected row and totals stand out; imagery does not crowd work | Numbers align consistently; headers and totals stay visible during scroll | Enlarged type does not overlap totals or primary buttons |
+| Forms and approvals | Eye moves from review data to primary action; long forms use a right-side panel | Full-width on narrow screens; fixed header; errors sit next to the field to fix | After detaching, the draft remains and focus can return to the error field |
+| Core, Account, Shell, Customer, and add-ons | One standard from sign-in through loading, empty, error, offline, and resume states | A valid deep link enters the Shell with unchanged steps | Standalone or detached windows keep company and permissions aligned with the work |
+| Motion | Immediate response to press; details open from the selected item; return to the original position | Reduced-motion mode still shows complete status and focus | Resizing during motion does not lose focus position |
 
-## กฎ responsive และการโต้ตอบ
+## Responsive and Interaction Rules
 
-- ทดสอบที่ 360, 768 และ 1,440 CSS px และปรับขนาดสดระหว่างทำงานทั้งบนเว็บ Blitz และ macOS
-- จอแคบวาง Inbox ใต้ Tiles และคงคำสั่งหลักไว้เห็นได้ ฟอร์มยาวเปิดแผงด้านขวาเต็มความกว้างจอแคบ
-- ตรวจ IME ภาษาไทย ค้นหาด้วยคีย์บอร์ด การวางข้อมูล ข้อความยาว และการขยายตัวอักษร
-- ตรวจโฟกัสคีย์บอร์ด การซูม ความต่างสี และสถานะกำลังโหลด ว่าง ผิดพลาด ออฟไลน์ โดยไม่ต้องพึ่งสีอย่างเดียว
-- ความสามารถเฉพาะเครื่อง เช่น ไฟล์ การพิมพ์ และการแจ้งเตือนบน macOS อยู่หลัง adapter ของ `platform/runtime/ui/` หน้าธุรกิจไม่ผูกโดยตรง
+- Test at 360, 768, and 1,440 CSS px and resize live during work on both Blitz Web and macOS
+- On narrow screens place Inbox below Tiles and keep primary actions visible; long forms open in a right-side panel at full narrow-screen width
+- Check Thai IME, keyboard search, paste, long text, and enlarged type
+- Check keyboard focus, zoom, color contrast, and loading, empty, error, and offline states without relying on color alone
+- Device-specific capabilities such as files, printing, and macOS notifications sit behind adapters in `platform/runtime/ui/`; business screens must not bind to them directly
 
-## หลักฐานที่ต้องส่งเมื่อขอตรวจรับ
+## Evidence Required for Acceptance Review
 
-- ระดับ P02 ส่งตัวอย่างมาตรฐานของหน้าสำคัญเทียบต้นแบบ Horizon + Pulse ที่เลือก พร้อมบันทึกเจตนางาน จุดปรับปรุง และข้อจำกัดที่ยังพิสูจน์ไม่ได้
-- ภาพจากแอปจริงและคลิปสั้นของงานหลักบนเว็บ Blitz เว็บ DOM สำรอง และ macOS เทียบจอแคบและกว้าง พร้อมผลสำเร็จ ปฏิเสธ ผิดพลาด และทำต่อ แยกตามขนาดหน้าต่างและวิธีป้อนข้อมูล
-- เทียบข้อมูล บทบาท ขนาดหน้าต่าง และสถานะธุรกิจเดียวกันบนมุมมองเดี่ยว hosted และแยกหน้าต่าง โดย Shell ควบคุมล้อมรอบได้เป็นการยอมรับที่ระบุไว้
-- หลักฐานรันไทม์อ้างอิง P03-RENDER, P04-SHELL และการตรวจขั้น 03–04 ของแต่ละผลิตภัณฑ์ ห้ามอ้างผล P02 แทนผลเหล่านั้น
+- At P02 level, submit canonical examples of key screens against the chosen Horizon + Pulse prototype, with task intent, improvements, and unproven limits recorded
+- Submit screenshots from the real app and short clips of primary tasks on Blitz Web, fallback Web DOM, and macOS, comparing narrow and wide screens, with success, rejection, error, and resume outcomes split by window size and input method
+- Compare identical data, role, window size, and business state across standalone, hosted, and detached views, with surrounding Shell chrome as a stated acceptance point
+- Runtime evidence references P03-RENDER, P04-SHELL, and steps 03–04 review for each product; never cite P02 results in place of those
 
-## ขีดจำกัดของฉบับ P02
+## Limits of P02
 
-- ฉบับนี้เป็นสัญญาออกแบบเท่านั้น สถานะเสร็จของ P02 หมายถึงออกแบบเสร็จ ไม่รับรองว่า renderer โครงสร้างไฟล์ หรือพฤติกรรม Blitz, Web DOM สำรอง และ macOS ทำงานจริง การตรวจนั้นเริ่มที่ P03 เป็นต้นไป
-- ตัวอย่างใช้ข้อมูลสมมติ ไม่แสดงข้อมูลลูกค้าจริงและไม่ใช้แทนการทดสอบสิทธิ์ข้ามบริษัทหรือกับเจ้าของข้อมูลจริง
-- ยังไม่กำหนดตัวเลขขนาดไฟล์ เวลาโหลด หรือคะแนนความสวย จนกว่าจะวัดและสังเกตจากต้นแบบที่ทำงานจริง ขนาดหน้าต่าง 360, 768 และ 1,440 CSS px เป็นขนาดตั้งต้นของการตรวจ ไม่ใช่เกณฑ์ผ่านถาวร ให้ปรับหลังวัดจากต้นแบบจริง
-- เว็บ DOM สำรองต้องผ่านสถานการณ์และเกณฑ์เดียวกับ Blitz รวมข้อห้าม D3 และเมทริกซ์ภาพ/การเคลื่อนไหวด้านบน ตาม [architecture.md](../architecture.md) และ ADR-059 ห้ามเลือก renderer เว็บก่อนตรวจสำรองเสร็จ ฉบับ P02 ยังไม่มีหลักฐานรันไทม์ หลักฐานจริงเริ่มที่ P03-RENDER เป็นต้นไป
-- งาน Enterprise ใน repo ส่วนตัวอยู่นอกขอบเขตและต้องเรียกผ่านสัญญาสาธารณะของ Community เท่านั้น
+- This issue is a design contract only. P02 complete means design complete; it does not certify that the renderer, file structure, or Blitz, fallback Web DOM, and macOS behavior actually work. That verification starts at P03
+- Examples use fictional data; they show no real customer data and do not replace cross-company permission tests or tests against the real data owner
+- File-size, load-time, and beauty-score numbers remain unset until measured and observed from a working prototype. Window sizes 360, 768, and 1,440 CSS px are starting review sizes, not permanent pass criteria; adjust them after measuring a real prototype
+- Fallback Web DOM must pass the same scenarios and criteria as Blitz, including prohibition D3 and the visual/motion matrix above, per [architecture.md](../architecture.md) and ADR-059. Do not choose the Web renderer before fallback review completes. P02 has no runtime evidence; real evidence starts at P03-RENDER
+- Enterprise work in the private repository is out of scope and must be called only through the Community public contract

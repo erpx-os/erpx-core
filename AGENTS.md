@@ -14,6 +14,8 @@ ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directo
 
 ## Foundation branch coordination
 
+Use English for all documentation, plans, task descriptions, issue and pull request text, commit messages, code, tests, diagnostics and generated reports. Preserve localized product strings, Unicode fixtures, legal identifiers and immutable evidence. Keep translations in localization resources. Review generated output after editing its source.
+
 On `codex/erpx-dioxus-foundation`, follow `docs/production-plan.md#foundation` and `docs/status/foundation/queue.json`. The previous migration coordinator and its branch-only push instructions apply only on the migration branch. Do not change its ledger, claim its tasks or overwrite its evidence. Codex coordinates Foundation, reviews shared contracts and owns Git. Run independent, bounded tasks with `muse exec --model muse-ember-1.1 --contributor-mode off`. Keep one writer per path and resource. Never commit credentials or raw agent logs.
 
 ## Development with AI agents
