@@ -191,6 +191,16 @@ fn sales_active(
             || tiles.iter().any(|tile| area_term(tile) == "sales"))
 }
 
+fn assets_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("assets")
+        && (sections.iter().any(|section| section.id() == "assets")
+            || tiles.iter().any(|tile| area_term(tile) == "assets"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -1587,6 +1597,58 @@ fn SalesPanel(port: SalesPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct AssetPort(Arc<dyn erpx_assets_product_ui::AssetsPort>);
+
+impl PartialEq for AssetPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_assets_port() -> AssetPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_assets_product_ui::HttpAssetsPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    AssetPort(Arc::new(http))
+}
+
+#[component]
+fn AssetsPanel(port: AssetPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Assets",
+            { erpx_assets_product_ui::AssetsHome(port.clone(), slug.clone()) }
+            { erpx_assets_product_ui::AssetList(port.clone(), slug.clone()) }
+            { erpx_assets_product_ui::WorkList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -1622,6 +1684,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let choice_message = use_signal(|| None::<String>);
     let finance_port = use_signal(live_finance_port);
     let sales_port = use_signal(live_sales_port);
+    let assets_port = use_signal(live_assets_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -1740,6 +1803,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let finance = finance_port.read().clone();
     let sales_on = sales_active(area_now.as_deref(), &sections, &tiles);
     let sales = sales_port.read().clone();
+    let assets_on = assets_active(area_now.as_deref(), &sections, &tiles);
+    let assets = assets_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -1966,7 +2031,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if sales_on {
                     SalesPanel { port: sales.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on {
+                if assets_on {
+                    AssetsPanel { port: assets.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -2162,7 +2230,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on {
+                if !fin_on && !sales_on && !assets_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -2233,7 +2301,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -2631,6 +2699,32 @@ mod tests {
 
         assert!(sales_active(Some("sales"), &[], &tiles));
         assert!(!sales_active(Some("sales"), &[], &[]));
+    }
+
+    #[test]
+    fn assets_active_requires_the_assets_area_and_an_entitlement() {
+        let work = work_context(true, &["assets.register"]).with_sections(vec![
+            erpx_client::Section::new(
+                "assets",
+                "Assets",
+                Some("assets.register".to_owned()),
+            ),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(assets_active(Some("assets"), &sections, &tiles));
+        assert!(!assets_active(Some("finance"), &sections, &tiles));
+        assert!(!assets_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn assets_active_holds_for_a_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["assets.maintenance"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(assets_active(Some("assets"), &[], &tiles));
+        assert!(!assets_active(Some("assets"), &[], &[]));
     }
 
     #[test]
