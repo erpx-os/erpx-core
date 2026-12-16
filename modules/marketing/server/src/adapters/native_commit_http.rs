@@ -115,7 +115,7 @@ fn bounded(value: Value) -> Response {
     }
     response
 }
-fn unique<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -227,7 +227,7 @@ pub fn native_commit_router(targets: Vec<NativeCommitTarget>) -> Result<Router, 
         .with_state(Arc::new(AppState { targets: configured })))
 }
 
-pub(crate) fn context_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+pub(crate) fn context_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok()).filter(|value| !value.is_empty())
 }
 

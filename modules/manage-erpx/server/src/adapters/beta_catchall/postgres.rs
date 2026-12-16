@@ -8,7 +8,7 @@
 //! `*_PORT_UNAVAILABLE` code instead of inventing facts.
 use crate::adapters::beta_catchall::application::{
     BetaBillingLinkPort, BetaBillingPort, BetaCatchallBackend, BetaCatchallFuture, BetaFilesPort,
-    BetaInvitationIamPort, BetaInvitationMailPort, BetaReportsPort,
+    BetaInvitationIamPort, BetaInvitationMailPort, BetaInvitationRequest, BetaReportsPort,
 };
 use crate::adapters::beta_catchall::domain::{
     assemble_settings, billing_link_port_unavailable, billing_port_unavailable, branch_capacity,
@@ -308,16 +308,19 @@ impl BetaCatchallBackend for PgBetaCatchallBackend {
 
     fn create_invitation<'a>(
         &'a self,
-        company: &'a str,
-        user: &'a str,
-        holding_id: &'a str,
-        holding_slug: &'a str,
-        key: &'a str,
-        email: &'a str,
-        branch_id: &'a str,
-        role: &'a str,
-        now_ms: i64,
+        invitation: BetaInvitationRequest<'a>,
     ) -> BetaCatchallFuture<'a, Value> {
+        let BetaInvitationRequest {
+            company,
+            user,
+            holding_id,
+            holding_slug,
+            key,
+            email,
+            branch_id,
+            role,
+            now_ms,
+        } = invitation;
         let iam = self.invitation_iam.clone();
         let mail = self.invitation_mail.clone();
         let iam_missing = self.invitation_iam.is_none();

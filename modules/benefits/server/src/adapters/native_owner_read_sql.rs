@@ -2962,11 +2962,6 @@ const WRITES: &[NativeBenefitReadStatement] = &[
     WRITE_ATTACHMENT_VERSION_STEP_ELECTION_STATEMENT,
 ];
 
-/// Whether a kind is an allow-listed owner write plan (never in `STATEMENTS`).
-pub fn is_write(kind: &str) -> bool {
-    write_statement(kind).is_some()
-}
-
 /// Resolve an allow-listed owner write kind. Any unregistered kind fails closed.
 pub fn write_statement(kind: &str) -> Option<&'static NativeBenefitReadStatement> {
     WRITES.iter().find(|statement| statement.kind == kind)
@@ -4987,14 +4982,13 @@ fn validate_eng_scheduled(scheduled: &str, company_expr: &str) -> bool {
     let db_idx = scheduled.find(DB_MARKER);
     let fence_idx = scheduled.find(FENCE_MARKER_AT);
     let identity: &str;
-    if db_idx.is_some() && fence_idx.is_none() {
-        let i = db_idx.unwrap();
+    if let Some(i) = db_idx {
+        if fence_idx.is_some() { return false; }
         if i >= eng_idx { return false; }
         identity = &scheduled[i + " OR (".len()..eng_idx];
         let expected_identity = format!("current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')");
         if identity != expected_identity { return false; }
-    } else if fence_idx.is_some() && db_idx.is_none() {
-        let i = fence_idx.unwrap();
+    } else if let Some(i) = fence_idx {
         if i >= eng_idx { return false; }
         identity = &scheduled[i + " OR (".len()..eng_idx];
         if !validate_roster_identity(identity) { return false; }
@@ -5505,12 +5499,12 @@ mod tests {
             assert_eq!(statement.sql, sql, "{kind}");
             assert_eq!(statement.bind_count, 3, "{kind}");
             assert_eq!(statement.sql.matches('?').count(), 3, "{kind}");
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
             assert!(STATEMENTS.iter().all(|item| item.kind != kind), "{kind} must stay out of STATEMENTS");
             assert!(read_statement(kind).is_none(), "{kind} must stay out of read_statement");
         }
         assert!(write_statement("benefits_write_unknown").is_none());
-        assert!(!is_write(RD_ATTACHMENT_BENEFIT_DEPENDENTS));
+        assert!(write_statement(RD_ATTACHMENT_BENEFIT_DEPENDENTS).is_none());
     }
 
     #[test]

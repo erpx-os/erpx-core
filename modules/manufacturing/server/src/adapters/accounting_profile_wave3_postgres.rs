@@ -176,10 +176,9 @@ impl ProfileRepository for PgProfileCommand<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
-            let result = match row.try_get::<Option<String>, _>("result_json")? {
-                Some(text) => Some(serde_json::from_str(&text).unwrap_or(Value::Null)),
-                None => None,
-            };
+            let result = row
+                .try_get::<Option<String>, _>("result_json")?
+                .map(|text| serde_json::from_str(&text).unwrap_or(Value::Null));
             Ok(Some(StoredProfileReceipt {
                 request_hash: row.try_get("request_hash")?,
                 result,

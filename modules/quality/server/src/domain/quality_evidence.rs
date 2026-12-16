@@ -157,17 +157,14 @@ pub fn validate(query: &InspectionEvidenceQuery) -> Result<(), BusinessError> {
         || query.query.chars().count() > MAX_QUERY_CHARS
         || query.query.chars().any(char::is_control)
         || !(MIN_LIMIT..=MAX_LIMIT).contains(&query.limit)
-        || span < 0
-        || span > MAX_DATE_SPAN_DAYS
+        || !(0..=MAX_DATE_SPAN_DAYS).contains(&span)
     {
         return Err(invalid());
     }
-    if let Some(cursor) = &query.cursor {
-        if !(-MAX_SAFE..=MAX_SAFE).contains(&cursor.created_at)
-            || !safe_id(&cursor.id)
-        {
-            return Err(invalid());
-        }
+    if query.cursor.as_ref().is_some_and(|cursor| {
+        !(-MAX_SAFE..=MAX_SAFE).contains(&cursor.created_at) || !safe_id(&cursor.id)
+    }) {
+        return Err(invalid());
     }
     Ok(())
 }

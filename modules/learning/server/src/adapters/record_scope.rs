@@ -60,7 +60,10 @@
 //! scope department, assignment, user, role. Branch/department binds are
 //! `None` (SQL NULL) for unscoped actors, matching TS `null` binds.
 
-use crate::adapters::learning_native_sources::render_learning_native_source_probe;
+use crate::adapters::learning_native_sources::{
+    render_learning_actor_scope_exists_probe, render_learning_clock_probe,
+    render_learning_native_source_probe,
+};
 
 /// Capabilities admitted by the scope, in TS order.
 pub const LEARNING_SOURCE_CAPABILITIES: [&str; 4] = [
@@ -103,10 +106,6 @@ pub struct LearningRecordScopeActor {
     /// 'learning')` render; see module docs for the admitted shapes.
     pub scheduled: String,
 }
-
-/// `clockedSourceCte('learning_source_clock')` with the package clock
-/// inlined (`packageClockSql`).
-const CLOCK_CTE: &str = "WITH learning_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)";
 
 /// `assignmentReadSql('learning_actor_scope','records.read')`, byte-exact.
 const ASSIGNMENT_READ_SQL: &str = r#"EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=learning_actor_scope.company_id
@@ -196,10 +195,20 @@ fn visible_core(
         .collect::<Vec<_>>()
         .join(" OR ");
     format!(
-        "EXISTS({CLOCK_CTE} {probe} CROSS JOIN learning_source_clock WHERE learning_source.id={id_column} AND learning_source.company_id={company_column} AND {perm} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND EXISTS(SELECT 1 FROM (SELECT learning_source.company_id,?::text branch_id,?::text department_id) learning_actor_scope WHERE {assignment}) AND ({capabilities}) AND {scheduled})",
+        "EXISTS({clock} {probe} CROSS JOIN learning_source_clock WHERE learning_source.id={id_column} AND learning_source.company_id={company_column} AND {perm} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND {actor_scope} AND ({capabilities}) AND {scheduled})",
+        clock = format!(
+            "WITH learning_source_clock AS {}",
+            render_learning_clock_probe(
+                "floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+            )
+        ),
         probe = render_learning_native_source_probe("learning_source"),
         perm = lit(permitted),
-        assignment = ASSIGNMENT_READ_SQL,
+        actor_scope = render_learning_actor_scope_exists_probe(
+            "learning_source.company_id,?::text branch_id,?::text department_id",
+            " ",
+            ASSIGNMENT_READ_SQL,
+        ),
         scheduled = scheduled_segment(&actor.scheduled),
     )
 }

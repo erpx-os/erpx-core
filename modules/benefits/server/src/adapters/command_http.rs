@@ -200,10 +200,6 @@ pub fn benefits_command_http_router(
         })))
 }
 
-/// Resolve one allow-listed read, lock, write or engineering-template
-/// kind. Only the typed kind and its positional values cross the wire; the
-/// caller executes the planned statement on its own open unit.
-
 fn scope_text(value: &serde_json::Value, key: &str) -> Result<Option<String>, BusinessError> {
     match value.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
@@ -277,6 +273,9 @@ fn plan_source_scope(scope: &serde_json::Value) -> Result<serde_json::Value, Bus
     Ok(serde_json::json!({"statements": [{"sql": sql, "values": values}]}))
 }
 
+/// Resolve one allow-listed read, lock, write or engineering-template
+/// kind. Only the typed kind and its positional values cross the wire; the
+/// caller executes the planned statement on its own open unit.
 fn plan_read_body(body: &[u8]) -> Result<serde_json::Value, BusinessError> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| malformed())?;
     if let Some(scope) = value.get("sourceScope") {

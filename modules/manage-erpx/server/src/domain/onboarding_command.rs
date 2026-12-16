@@ -76,7 +76,7 @@ fn valid_name(value: &str) -> Option<String> {
     // The retained Zod schema does not reject control characters, but the
     // strict onboarding read does. Reject them here so a command can never
     // persist a slot that the native reader must refuse.
-    if length < NAME_MINIMUM || length > NAME_MAXIMUM || trimmed.chars().any(char::is_control) {
+    if !(NAME_MINIMUM..=NAME_MAXIMUM).contains(&length) || trimmed.chars().any(char::is_control) {
         return None;
     }
     if value.len() > 4096 {

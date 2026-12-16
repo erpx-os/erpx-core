@@ -48,10 +48,12 @@ impl From<ReadRequest> for super::domain::EvidenceQuery {
     }
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn EvidenceReader>>;
+
 /// Each registered Holding owns its own reader (and therefore its own pool).
 /// The map is keyed by the exact `(Host, holding_slug)` pair from the request.
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn EvidenceReader>>,
+    targets: Readers,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -119,7 +121,7 @@ fn valid_scope(value: &str) -> bool {
 /// through it so a Holding can never silently use another Holding's reader.
 fn configure_readers(
     targets: Vec<(LaneTarget, Arc<dyn EvidenceReader>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn EvidenceReader>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()
@@ -137,7 +139,7 @@ fn configure_readers(
     Ok(configured)
 }
 
-fn into_router(targets: BTreeMap<(String, String), Arc<dyn EvidenceReader>>) -> Router {
+fn into_router(targets: Readers) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/learning/evidence-detail",
@@ -293,7 +295,7 @@ mod tests {
     }
 
     async fn search_json(
-        targets: BTreeMap<(String, String), Arc<dyn EvidenceReader>>,
+        targets: Readers,
         slug: &str,
         request: Request,
     ) -> (StatusCode, serde_json::Value) {

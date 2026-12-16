@@ -239,7 +239,7 @@ pub async fn read_benefit_evidence(
     };
     let cursor = cursor_id(input.cursor.as_deref())?;
     let page_limit = input.limit.unwrap_or(25);
-    if page_limit < 1 || page_limit > 50 {
+    if !(1..=50).contains(&page_limit) {
         return Err(invalid());
     }
     let take = if record_id.is_some() {
@@ -616,14 +616,12 @@ async fn run(
         if request.uri().query().is_some() {
             return Err(invalid());
         }
-        if let Some(origin) = unique_header(request.headers(), HeaderName::from_static("origin"))? {
-            if origin != target.origin {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "ORIGIN_FORBIDDEN",
-                    "Use the registered application origin.",
-                ));
-            }
+        if let Some(origin) = unique_header(request.headers(), HeaderName::from_static("origin"))? && origin != target.origin {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the registered application origin.",
+            ));
         }
         let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)

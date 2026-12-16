@@ -8,9 +8,6 @@
 //! registered literals in `native_owner_read_sql`; this module pins their
 //! bind counts and the response invariants, and carries no executable SQL.
 
-use crate::adapters::native_owner_read_sql::{
-    ME_RD_BETA_AI_USAGE, ME_RD_BETA_POLICY_POINT_ALL, read_statement,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
@@ -143,6 +140,9 @@ pub fn valid_month(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_owner_read_sql::{
+        ME_RD_BETA_AI_USAGE, ME_RD_BETA_POLICY_POINT_ALL, read_statement,
+    };
 
     fn policy() -> BetaSettingsPolicy {
         BetaSettingsPolicy {

@@ -161,23 +161,27 @@ fn metric_binds(query: &MetricRowsQuery) -> Vec<Bind> {
     binds
 }
 
+struct Authority<'a> {
+    assignment: &'a Option<String>,
+    actor: &'a str,
+    role: &'a Option<String>,
+}
+
 async fn require_metric_gate(
     connection: &mut sqlx::PgConnection,
     metric: EvidenceMetric,
     company: &str,
     branch: &Option<String>,
     department: &Option<String>,
-    assignment: &Option<String>,
-    actor: &str,
-    role: &Option<String>,
+    authority: Authority<'_>,
 ) -> Result<(), Error> {
     let allowed = sqlx::query_scalar::<_, bool>(RD_METRIC_AUTHORITY_SQL)
-        .bind(assignment.clone().unwrap_or_default())
-        .bind(actor.to_owned())
-        .bind(role.clone().unwrap_or_default())
-        .bind(assignment.clone().unwrap_or_default())
-        .bind(actor.to_owned())
-        .bind(role.clone().unwrap_or_default())
+        .bind(authority.assignment.clone().unwrap_or_default())
+        .bind(authority.actor.to_owned())
+        .bind(authority.role.clone().unwrap_or_default())
+        .bind(authority.assignment.clone().unwrap_or_default())
+        .bind(authority.actor.to_owned())
+        .bind(authority.role.clone().unwrap_or_default())
         .bind(company.to_owned())
         .bind(branch.clone())
         .bind(department.clone())
@@ -275,9 +279,11 @@ impl TalentExecRead for PgTalentEvidenceRead {
                                 &company,
                                 &branch,
                                 &department,
-                                &assignment,
-                                &actor,
-                                &role,
+                                Authority {
+                                    assignment: &assignment,
+                                    actor: &actor,
+                                    role: &role,
+                                },
                             )
                             .await?;
                         }
@@ -331,9 +337,11 @@ impl TalentExecRead for PgTalentEvidenceRead {
                                 &company,
                                 &branch,
                                 &department,
-                                &assignment,
-                                &actor,
-                                &role,
+                                Authority {
+                                    assignment: &assignment,
+                                    actor: &actor,
+                                    role: &role,
+                                },
                             )
                             .await?;
                         }

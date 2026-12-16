@@ -323,6 +323,13 @@ pub trait AttachmentLeasePort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, ReadFault>> + Send + 'a>>;
 }
 
+struct Checks<'a> {
+    initially_current: bool,
+    captured_witness: Option<&'a str>,
+    authorize: bool,
+    denial: bool,
+}
+
 async fn revalidate<P: AttachmentLeasePort>(
     port: &P,
     actor: &ActorRef,
@@ -330,17 +337,14 @@ async fn revalidate<P: AttachmentLeasePort>(
     link_id: &str,
     source: &Source,
     image_before: Option<&Image>,
-    initially_current: bool,
-    captured_witness: Option<&str>,
-    authorize: bool,
-    denial: bool,
+    checks: Checks<'_>,
 ) -> Result<(), LeaseError> {
     if port.actor_identity_now().await? != *identity {
         return Err(LeaseError::Changed);
     }
-    if denial && !initially_current {
+    if checks.denial && !checks.initially_current {
         let fresh = port.denial_authority_witness(actor).await?;
-        if !denial_authority_matches(captured_witness, fresh.as_deref()) {
+        if !denial_authority_matches(checks.captured_witness, fresh.as_deref()) {
             return Err(LeaseError::Changed);
         }
     } else {
@@ -350,7 +354,7 @@ async fn revalidate<P: AttachmentLeasePort>(
             Err(e) => return Err(LeaseError::Failure(e)),
         }
     }
-    if authorize {
+    if checks.authorize {
         port.authorize_source(source).await?;
     }
     let after = port.read_source(actor, link_id).await?;
@@ -412,10 +416,12 @@ pub async fn run_attachment_lease<P: AttachmentLeasePort>(
                 link_id,
                 &source,
                 before.as_ref(),
-                initially_current,
-                captured_witness.as_deref(),
-                true,
-                false,
+                Checks {
+                    initially_current,
+                    captured_witness: captured_witness.as_deref(),
+                    authorize: true,
+                    denial: false,
+                },
             )
             .await?;
             Ok(LeaseOutcome::Released(bytes))
@@ -436,10 +442,12 @@ pub async fn run_attachment_lease<P: AttachmentLeasePort>(
                 link_id,
                 &source,
                 before.as_ref(),
-                initially_current,
-                captured_witness.as_deref(),
-                false,
-                true,
+                Checks {
+                    initially_current,
+                    captured_witness: captured_witness.as_deref(),
+                    authorize: false,
+                    denial: true,
+                },
             )
             .await?;
             let again = port.denied_audits(actor, link_id).await?;

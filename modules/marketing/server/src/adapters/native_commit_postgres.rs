@@ -119,16 +119,29 @@ async fn execute_statement(
     Ok(rows.iter().map(row_json).collect())
 }
 
+struct LedgerWrite<'a> {
+    key: &'a str,
+    user: &'a str,
+    assignment: &'a str,
+    company: &'a str,
+    now: i64,
+    command: &'a NativeCommitCommand,
+    rows: u64,
+}
+
 async fn write_ledger(
     connection: &mut PgConnection,
-    key: &str,
-    user: &str,
-    assignment: &str,
-    company: &str,
-    now: i64,
-    command: &crate::adapters::native_commit_http::NativeCommitCommand,
-    rows: u64,
+    ledger: LedgerWrite<'_>,
 ) -> Result<Value, BusinessError> {
+    let LedgerWrite {
+        key,
+        user,
+        assignment,
+        company,
+        now,
+        command,
+        rows,
+    } = ledger;
     if !connection.is_in_transaction() {
         return Err(unavailable());
     }
@@ -230,7 +243,16 @@ pub(crate) async fn execute_commit_on_connection(
         rows += 1;
     }
     write_ledger(
-        connection, key, user, assignment, company, now, command, rows,
+        connection,
+        LedgerWrite {
+            key,
+            user,
+            assignment,
+            company,
+            now,
+            command,
+            rows,
+        },
     )
     .await
 }
@@ -333,13 +355,15 @@ impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommit
                         }
                         write_ledger(
                             &mut *connection,
-                            &key,
-                            &user,
-                            &assignment,
-                            &company,
-                            now,
-                            &command,
-                            rows,
+                            LedgerWrite {
+                                key: &key,
+                                user: &user,
+                                assignment: &assignment,
+                                company: &company,
+                                now,
+                                command: &command,
+                                rows,
+                            },
                         )
                         .await
                         .map_err(PgTransactionError::Business)

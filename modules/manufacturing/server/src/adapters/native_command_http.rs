@@ -246,20 +246,20 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
             return Err(invalid());
         }
     }
-    if let Some(witness) = scope.witness.as_deref() {
-        if witness.is_empty() || witness.len() > 16384 {
-            return Err(invalid());
-        }
+    if let Some(witness) = scope.witness.as_deref()
+        && (witness.is_empty() || witness.len() > 16384)
+    {
+        return Err(invalid());
     }
-    if let Some(modules) = scope.modules_json.as_deref() {
-        if modules.is_empty() || modules.len() > 512 {
-            return Err(invalid());
-        }
+    if let Some(modules) = scope.modules_json.as_deref()
+        && (modules.is_empty() || modules.len() > 512)
+    {
+        return Err(invalid());
     }
-    if let Some(segment) = scope.eng_scheduled.as_deref() {
-        if segment.is_empty() || segment.len() > 32768 {
-            return Err(invalid());
-        }
+    if let Some(segment) = scope.eng_scheduled.as_deref()
+        && (segment.is_empty() || segment.len() > 32768)
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -374,9 +374,9 @@ async fn read_plan(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
@@ -432,9 +432,9 @@ async fn plan_lock(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
@@ -496,9 +496,9 @@ async fn plan_write_handler(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })

@@ -103,7 +103,7 @@ impl PlanningPackageObligationsSession for HeaderPlanningPackageObligationsSessi
 
 /// The one value of a header, or `None` when it is absent, duplicated or
 /// not visible-ASCII text, so callers fail closed on every drift shape.
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {

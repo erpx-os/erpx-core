@@ -60,10 +60,8 @@ impl EvidenceQuery {
         if metric.requires_range() && range.is_none() {
             return Err(range_required());
         }
-        if let Some(value) = range {
-            if value.from < 0 || value.to_exclusive < value.from {
-                return Err(invalid());
-            }
+        if range.is_some_and(|value| value.from < 0 || value.to_exclusive < value.from) {
+            return Err(invalid());
         }
         Ok(Self {
             metric,

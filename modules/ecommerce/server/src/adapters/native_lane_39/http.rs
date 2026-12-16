@@ -244,7 +244,7 @@ async fn read_rows(State(state): State<Arc<AppState>>, request: Request) -> Resp
             branch_id: branch,
             department_id: department,
         };
-        Ok::<_, BusinessError>(read_workspace_rows(reader.as_ref(), scope).await?)
+        read_workspace_rows(reader.as_ref(), scope).await
     }
     .await;
     match result {

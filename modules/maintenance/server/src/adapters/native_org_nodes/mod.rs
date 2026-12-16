@@ -13,6 +13,6 @@ pub mod http;
 pub mod postgres;
 
 pub use application::{OrgNodeRead, OrgNodeReadFuture, handle};
-pub use domain::{NodeScope, ORG_NODES_SQL, OrgNode, valid_id};
+pub use domain::{NodeScope, ORG_NODES_SQL, OrgNode};
 pub use http::{OrgNodeTarget, router, router_for_holdings, router_with_reader};
 pub use postgres::PgOrgNodeRead;

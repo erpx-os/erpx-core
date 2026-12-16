@@ -225,19 +225,17 @@ fn raw_field_gate(
             .get(field)
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
-        {
-            if value.encode_utf16().count() < min
+            && (value.encode_utf16().count() < min
                 || value.len() > max
-                || value.chars().any(|ch| ch.is_control())
-            {
-                return Err(invalid_submission());
-            }
-        }
-    }
-    if let Some(value) = object.get("campaignId").and_then(serde_json::Value::as_str) {
-        if value.len() > 200 || value.chars().any(|ch| ch.is_control()) {
+                || value.chars().any(|ch| ch.is_control()))
+        {
             return Err(invalid_submission());
         }
+    }
+    if let Some(value) = object.get("campaignId").and_then(serde_json::Value::as_str)
+        && (value.len() > 200 || value.chars().any(|ch| ch.is_control()))
+    {
+        return Err(invalid_submission());
     }
     if let Some(value) = object.get("formVersion") {
         let version = value

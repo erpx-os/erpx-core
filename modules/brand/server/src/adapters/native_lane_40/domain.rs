@@ -51,7 +51,7 @@ pub fn validate_target(id: &str, company_id: Option<&str>) -> Result<(), Busines
 pub fn project_branch(id: &str, display_name: &str) -> Result<ActiveBranch, BusinessError> {
     if !valid_id(id)
         || display_name.is_empty()
-        || display_name.as_bytes().len() > MAX_NAME_BYTES
+        || display_name.len() > MAX_NAME_BYTES
     {
         return Err(invalid(
             "BRAND_MANAGEMENT_RESPONSE_INVALID",

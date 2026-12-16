@@ -210,7 +210,7 @@ impl AgentWorkspaceReadPorts for PgAgentWorkspaceRead<'_> {
         id: &'a str,
     ) -> WorkspaceReadFuture<'a, Option<Value>, Error> {
         Box::pin(async move {
-            Ok(sqlx::query(INVOCATION)
+            sqlx::query(INVOCATION)
                 .bind(company)
                 .bind(id)
                 .fetch_optional(&mut *self.connection)
@@ -218,7 +218,7 @@ impl AgentWorkspaceReadPorts for PgAgentWorkspaceRead<'_> {
                 .map_err(|_| unavailable())?
                 .map(|row| row.try_get::<Value, _>(0))
                 .transpose()
-                .map_err(|_| unavailable())?)
+                .map_err(|_| unavailable())
         })
     }
 
@@ -230,7 +230,7 @@ impl AgentWorkspaceReadPorts for PgAgentWorkspaceRead<'_> {
         manage: bool,
     ) -> WorkspaceReadFuture<'a, Option<Value>, Error> {
         Box::pin(async move {
-            Ok(sqlx::query(SESSION)
+            sqlx::query(SESSION)
                 .bind(company)
                 .bind(id)
                 .bind(user)
@@ -240,7 +240,7 @@ impl AgentWorkspaceReadPorts for PgAgentWorkspaceRead<'_> {
                 .map_err(|_| unavailable())?
                 .map(|row| row.try_get::<Value, _>(0))
                 .transpose()
-                .map_err(|_| unavailable())?)
+                .map_err(|_| unavailable())
         })
     }
 }

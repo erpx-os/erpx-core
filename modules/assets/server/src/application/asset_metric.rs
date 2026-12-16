@@ -52,11 +52,9 @@ impl AssetMetricActor {
         {
             return Err(invalid_request());
         }
-        for value in [&self.branch_id, &self.department_id] {
-            if let Some(value) = value {
-                if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
-                    return Err(invalid_request());
-                }
+        for value in [&self.branch_id, &self.department_id].into_iter().flatten() {
+            if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
+                return Err(invalid_request());
             }
         }
         if enforced {

@@ -311,11 +311,11 @@ pub(crate) fn project_workspace(
         if !purchases.history("people.learner-reference") {
             object.insert("people".to_owned(), Value::Array(Vec::new()));
         }
-        if !purchases.history("learn.results") {
-            if let Some(Value::Array(rows)) = object.get_mut("assignments") {
-                for row in rows {
-                    redact_assignment(row);
-                }
+        if !purchases.history("learn.results")
+            && let Some(Value::Array(rows)) = object.get_mut("assignments")
+        {
+            for row in rows {
+                redact_assignment(row);
             }
         }
         object.insert("purchases".to_owned(), purchases.to_value());

@@ -312,10 +312,10 @@ impl BetaTaskListPort for PgBetaTaskList {
                         let mut out = Vec::with_capacity(images.len());
                         for image in &images {
                             let row: Value = serde_json::from_str(image).map_err(|_| err())?;
-                            if let Some(post) = row.get("source_post_id").and_then(Value::as_str) {
-                                if readable_version(connection, &actor, post, now).await?.is_none() {
-                                    continue;
-                                }
+                            if let Some(post) = row.get("source_post_id").and_then(Value::as_str)
+                                && readable_version(connection, &actor, post, now).await?.is_none()
+                            {
+                                continue;
                             }
                             out.push(row);
                         }

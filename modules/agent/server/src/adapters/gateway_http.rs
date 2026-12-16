@@ -228,7 +228,7 @@ fn required_holding(value: &str) -> Result<HoldingId, BusinessError> {
     if !valid_holding(value) {
         return Err(holding_required());
     }
-    Ok(HoldingId::new(value)?)
+    HoldingId::new(value)
 }
 fn query_holding(request: &Request) -> Result<HoldingId, BusinessError> {
     let Some(raw) = request.uri().query() else {

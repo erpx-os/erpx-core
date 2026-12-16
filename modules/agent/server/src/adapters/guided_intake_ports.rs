@@ -158,7 +158,6 @@ pub async fn assistant_governance_context(
     };
     let mut writer = PgOwnerWrite::new(&mut *connection);
     execute_owner_write(&mut writer, &command, &format!("ag-session:{session_id}")).await?;
-    drop(writer);
     let control_values = vec![json!(session_id), json!(now + SESSION_TTL_MS), json!(now), json!(now)];
     let control = OwnerWriteCommand {
         kind: crate::domain::owner_write_registry::AG_SESSION_CONTROLS_INSERT,

@@ -111,10 +111,7 @@ fn port_unavailable(code: &'static str, message: &'static str) -> BusinessError 
     BusinessError::new(FailureKind::Unavailable, code, message)
 }
 
-fn unique_str<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_str(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {

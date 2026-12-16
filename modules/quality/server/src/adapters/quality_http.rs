@@ -1697,7 +1697,7 @@ async fn parse_quality_command(
 async fn parse_relay_command(
     mut request: Request,
     target: &QualityHttpTarget,
-) -> Result<ParsedQualityCommand, Response> {
+) -> Result<ParsedQualityCommand, Box<Response>> {
     let public = from_public_gateway(&request);
     if public {
         request.headers_mut().insert(
@@ -1705,15 +1705,21 @@ async fn parse_relay_command(
             HeaderValue::from_static("application/json"),
         );
     }
-    parse_quality_command(request, target).await.map_err(|error| {
-        if public && error.code == "QUALITY_COMMAND_REQUIRED" {
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":{
-                "code":"INTERNAL_ERROR","message":"The request could not be completed."
-            }}))).into_response()
-        } else {
-            error_response(error)
-        }
-    })
+    parse_quality_command(request, target)
+        .await
+        .map_err(|error| {
+            Box::new(if public && error.code == "QUALITY_COMMAND_REQUIRED" {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":{
+                        "code":"INTERNAL_ERROR","message":"The request could not be completed."
+                    }})),
+                )
+                    .into_response()
+            } else {
+                error_response(error)
+            })
+        })
 }
 
 async fn create_hold(
@@ -1723,7 +1729,9 @@ async fn create_hold(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let command = parse_hold_create(&parsed.body, parsed.key.clone()).map_err(error_response)?;
         target
             .backend
@@ -1751,7 +1759,9 @@ async fn save_spec(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let command =
             parse_spec_save(&parsed.body, None, parsed.key.clone()).map_err(error_response)?;
         target
@@ -1781,7 +1791,9 @@ async fn transition_spec(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let id = RecordId::new(id).map_err(error_response)?;
         if parsed.body.get("action").is_some() {
             let command = parse_spec_action(&parsed.body, id.as_str(), parsed.key.clone())
@@ -1830,7 +1842,9 @@ async fn inspect(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let id = RecordId::new(id).map_err(error_response)?;
         let command = parse_inspection(&parsed.body, id.as_str(), parsed.key.clone()).map_err(error_response)?;
         target
@@ -1860,7 +1874,9 @@ async fn release(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let id = RecordId::new(id).map_err(error_response)?;
         let command = parse_release(&parsed.body, id.as_str(), parsed.key.clone()).map_err(error_response)?;
         target
@@ -1890,7 +1906,9 @@ async fn disposition_command(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let id = RecordId::new(id).map_err(error_response)?;
         let command = parse_disposition(&parsed.body, id.as_str(), parsed.key.clone()).map_err(error_response)?;
         target
@@ -1920,7 +1938,9 @@ async fn acknowledge_alert(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let id = RecordId::new(id).map_err(error_response)?;
         let command = parse_alert_acknowledge(&parsed.body, id.as_str(), parsed.key.clone())
             .map_err(error_response)?;
@@ -1951,7 +1971,9 @@ async fn cancel(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug).map_err(error_response)?;
-        let parsed = parse_relay_command(request, target).await?;
+        let parsed = parse_relay_command(request, target)
+            .await
+            .map_err(|error| *error)?;
         let hold_id = RecordId::new(id).map_err(error_response)?;
         let command = parse_cancellation(&parsed.body, hold_id.as_str(), parsed.key)
             .map_err(error_response)?;

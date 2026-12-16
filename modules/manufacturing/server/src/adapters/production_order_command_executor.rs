@@ -1351,7 +1351,7 @@ const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspa
 
 /// The one value of a header, or `None` when absent, duplicated or not
 /// visible text, so callers fail closed on every drift shape.
-fn unique_header_text<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header_text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {

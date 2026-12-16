@@ -187,10 +187,10 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     }
     // The work-filter ids channel carries a whole JSON text array inside the
     // 8 KiB body limit, so it is bounded separately from the 200-char fields.
-    if let Some(work_ids) = scope.work_ids.as_deref() {
-        if work_ids.is_empty() || work_ids.len() > 6000 {
-            return Err(invalid());
-        }
+    if let Some(work_ids) = scope.work_ids.as_deref()
+        && (work_ids.is_empty() || work_ids.len() > 6000)
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -298,9 +298,9 @@ fn resolve_target<'a>(
         .or_else(|| {
             origin
                 .strip_prefix("https://")
-                .and_then(|rest| match rest.rsplit_once(':') {
-                    Some((h, _)) => Some(h),
-                    None => Some(rest),
+                .map(|rest| match rest.rsplit_once(':') {
+                    Some((h, _)) => h,
+                    None => rest,
                 })
                 .and_then(|h| state.targets.get(&(h.to_owned(), slug.to_owned())))
         })

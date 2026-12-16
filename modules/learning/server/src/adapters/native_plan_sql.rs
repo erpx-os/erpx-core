@@ -289,7 +289,6 @@ const KINDS: &[&str] = &[
 ];
 
 /// Every allow-listed owner plan kind in registry order.
-
 /// Built rollout segment template for the people-evaluation scheduled kinds
 /// (POS/PMS pattern): the release literal is stamped from the same compiled
 /// artifact at plan time and the built kinds fail closed while unbuilt.
@@ -710,6 +709,10 @@ pub fn plan_learning_scheduled_compiled(
     kind: &str,
     values: &[serde_json::Value],
 ) -> Option<(String, Vec<serde_json::Value>)> {
+    if PEOPLE_EVALUATION_ENG_KINDS.contains(&kind) || PEOPLE_EVALUATION_BUILT_KINDS.contains(&kind)
+    {
+        return plan_people_evaluation_scheduled_compiled(kind, values);
+    }
     plan_learning_scheduled(kind, values, people_evaluation_artifact_version())
 }
 

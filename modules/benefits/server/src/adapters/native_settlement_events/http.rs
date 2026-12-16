@@ -172,14 +172,12 @@ async fn read(
             .lanes
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != lane.target.origin {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "ORIGIN_FORBIDDEN",
-                    "Use the registered application origin.",
-                ));
-            }
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)? && origin != lane.target.origin {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the registered application origin.",
+            ));
         }
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))

@@ -29,7 +29,7 @@ use std::future::Future;
 pub enum OnboardingReservation {
     Waitlisted,
     Reserved {
-        slot: OnboardingSlotFacts,
+        slot: Box<OnboardingSlotFacts>,
         resource: OnboardingCommandResource,
     },
 }
@@ -195,7 +195,10 @@ pub async fn reserve_onboarding<C: OnboardingControlPort>(
         .find(|resource| resource.holding_id == slot.holding_id && resource.beta)
         .ok_or_else(slot_unavailable)?
         .clone();
-    Ok(OnboardingReservation::Reserved { slot, resource })
+    Ok(OnboardingReservation::Reserved {
+        slot: Box::new(slot),
+        resource,
+    })
 }
 
 /// Phase 2. Bootstrap the Company graph and retain the idempotent receipt on

@@ -16,9 +16,7 @@ use crate::adapters::native_talent_read_sql::{NativeTalentReadStatement, read_st
 use crate::application::native_talent_owner_read::{
     OwnerReadFuture, OwnerReadQuery, TalentOwnerRead,
 };
-use crate::domain::native_talent_owner_read::{
-    OWNER_READ_KINDS, invalid, unavailable, validate_values,
-};
+use crate::domain::native_talent_owner_read::{invalid, unavailable, validate_values};
 use erpx_platform_runtime_server::public::postgres::{
     PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -154,6 +152,7 @@ impl TalentOwnerRead for PgTalentOwnerRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::native_talent_owner_read::OWNER_READ_KINDS;
     use serde_json::json;
 
     #[test]

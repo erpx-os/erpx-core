@@ -857,7 +857,7 @@ impl LearningCommandRepository for PgLearning<'_> {
             let Some(evidence) = evidence.as_deref_mut() else {
                 return Err(evidence_port_required().into());
             };
-            let prepared = evidence.prepare(&mut **connection, request).await?;
+            let prepared = evidence.prepare(connection, request).await?;
             Ok(prepared)
         })
     }
@@ -875,9 +875,7 @@ impl LearningCommandRepository for PgLearning<'_> {
             let Some(evidence) = evidence.as_deref_mut() else {
                 return Err(evidence_port_required().into());
             };
-            evidence
-                .require_current(&mut **connection, prepared)
-                .await?;
+            evidence.require_current(connection, prepared).await?;
             Ok(())
         })
     }

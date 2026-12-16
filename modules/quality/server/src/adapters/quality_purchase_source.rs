@@ -360,30 +360,28 @@ pub async fn resolve_quality_hold_purchase_source(
     };
     let root = image_from(&root_row)?;
 
-    if root.spec_id.is_none() && origin_kind_for_source_type(root.source_type.as_deref()).is_some()
-    {
-        if let Some(hit) = origin
+    if root.spec_id.is_none()
+        && origin_kind_for_source_type(root.source_type.as_deref()).is_some()
+        && let Some(hit) = origin
             .origin(Some(&mut *connection), &root)
             .await
             .map_err(Error::from)?
-        {
-            if let Some((capabilities, stock, finance)) = origin_capabilities(&hit.kind) {
-                let witness = serde_json::to_string(&serde_json::json!([
-                    hold.image_json(),
-                    root.image_json(),
-                    hit.witness,
-                ]))
-                .map_err(|_| Error::from(unavailable()))?;
-                return Ok(QualityPurchaseSource {
-                    kind: hit.kind,
-                    capabilities: capabilities.iter().map(|value| value.to_string()).collect(),
-                    stock_capability: stock.to_owned(),
-                    finance_capability: finance.to_owned(),
-                    witness,
-                    hold,
-                });
-            }
-        }
+        && let Some((capabilities, stock, finance)) = origin_capabilities(&hit.kind)
+    {
+        let witness = serde_json::to_string(&serde_json::json!([
+            hold.image_json(),
+            root.image_json(),
+            hit.witness,
+        ]))
+        .map_err(|_| Error::from(unavailable()))?;
+        return Ok(QualityPurchaseSource {
+            kind: hit.kind,
+            capabilities: capabilities.iter().map(|value| value.to_string()).collect(),
+            stock_capability: stock.to_owned(),
+            finance_capability: finance.to_owned(),
+            witness,
+            hold,
+        });
     }
 
     let witness = serde_json::to_string(&serde_json::json!([

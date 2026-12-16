@@ -5,6 +5,6 @@
 pub use crate::adapters::beta_catchall::{
     BetaBillingLinkPort, BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend,
     BetaCatchallFuture, BetaCatchallTarget, BetaFilesPort, BetaFilesPortFuture,
-    BetaInvitationIamPort, BetaInvitationMailPort, BetaInvitationMaterial, BetaReportsPort,
-    BetaReportsPortFuture, PgBetaCatchallBackend, beta_catchall_router,
+    BetaInvitationIamPort, BetaInvitationMailPort, BetaInvitationMaterial, BetaInvitationRequest,
+    BetaReportsPort, BetaReportsPortFuture, PgBetaCatchallBackend, beta_catchall_router,
 };

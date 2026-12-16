@@ -7,7 +7,8 @@ pub use crate::application::offer::{
 pub use crate::domain::offer::{
     CREATE_OPERATION, CreateOfferPlan, HireHandoffSource, MAX_AMOUNT_MINOR, MAX_REASON, MAX_TERMS,
     MONEY_AMOUNT_KIND, MONEY_SOURCE_TYPE, OfferAction, OfferApplicationFact, OfferChange,
-    OfferChangePlan, OfferEventRow, OfferMoneyRequest, OfferMoneySnapshot, OfferReceipt,
+    OfferChangePlan, OfferEventRow, OfferMoneyEvidence, OfferMoneyRequest, OfferMoneySnapshot,
+    OfferReceipt,
     OfferRequest, OfferRow, ValidatedOffer, ValidatedOfferChange, acceptance_evidence_required,
     access_changed, change_identity, change_plan, create_identity, create_plan, handoff_id,
     handoff_not_found, handoff_queue_row, handoff_source_invalid, independent_review_required,

@@ -98,7 +98,7 @@ pub async fn read_ai_gateway_policy<P: AiGatewayPorts>(
     ports: &mut P,
     now: i64,
 ) -> Result<AiGatewayPolicyView, P::Error> {
-    let (start, end) = month_bounds(&billing_month(now)).map_err(Into::into)?;
+    let (start, end) = month_bounds(&billing_month(now))?;
     let facts = ports.policy(start, end).await?.ok_or_else(policy_missing)?;
     Ok(facts.into())
 }
@@ -239,6 +239,6 @@ pub async fn safe_ai_gateway_rows<P: AiGatewayPorts>(
     ports: &mut P,
     month: &str,
 ) -> Result<Vec<AiGatewayRow>, P::Error> {
-    let (start, end) = month_bounds(month).map_err(Into::into)?;
-    Ok(ports.safe_rows(start, end).await?)
+    let (start, end) = month_bounds(month)?;
+    ports.safe_rows(start, end).await
 }

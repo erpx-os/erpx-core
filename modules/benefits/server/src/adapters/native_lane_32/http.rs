@@ -214,14 +214,12 @@ async fn read(
             .lanes
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != lane.target.origin {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "ORIGIN_FORBIDDEN",
-                    "Use the registered application origin.",
-                ));
-            }
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)? && origin != lane.target.origin {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the registered application origin.",
+            ));
         }
         let company = required_header(&headers, CONTEXT_COMPANY)?;
         let engagement_id = required_header(&headers, CONTEXT_ENGAGEMENT)?;
@@ -238,7 +236,7 @@ async fn read(
                 period_start,
             })
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(body).map_err(|_| unavailable())?)
+        serde_json::to_value(body).map_err(|_| unavailable())
     }
     .await;
     match result {

@@ -255,10 +255,8 @@ fn review_input(body: &Value) -> Option<Value> {
 /// the create schema is the fallback; for a create only the create schema
 /// runs. `None` becomes the retained 422 in the adapter.
 pub fn profile_input(body: &Value, review: bool) -> Option<Value> {
-    if review {
-        if let Some(input) = review_input(body) {
-            return Some(input);
-        }
+    if review && let Some(input) = review_input(body) {
+        return Some(input);
     }
     create_input(body)
 }

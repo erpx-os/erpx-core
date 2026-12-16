@@ -203,7 +203,7 @@ impl UpdateStorefrontInput {
             .map(|value| value.trim().to_owned());
         if let Some(value) = &short_name {
             let units = value.chars().count();
-            if units < 1 || units > 40 {
+            if !(1..=40).contains(&units) {
                 return Err(invalid("STOREFRONT_NAME_INVALID", "Use a storefront name between 1 and 40 characters."));
             }
         }
