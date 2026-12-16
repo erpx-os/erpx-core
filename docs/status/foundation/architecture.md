@@ -66,7 +66,7 @@ When the destination save succeeds but the response is lost, the screen shows aw
 
 ## Small Dev Container for every app
 
-**One Community base.** Use the Dockerfile and central configuration files at the repo root. Each product declares only its package and required capabilities. CI shares steps and image layers with development machines. Enterprise private tools live in a private repo.
+**One Community base.** Use the [Foundation workspace](../../../.devcontainer/foundation/README.md#contributor-quickstart) for the lead and all workers. The root demo container has a separate source lifecycle. Each product declares only its package and required capabilities. CI shares steps and image layers with development machines. Enterprise private tools live in a private repo.
 
 | Proposed set | Installed | When required |
 | --- | --- | --- |

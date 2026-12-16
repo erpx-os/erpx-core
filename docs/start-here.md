@@ -1,5 +1,7 @@
 # Run the Service Count demo
 
+For source changes and focused checks, start in the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart). Use fictional data for public contributions. The Service Count demo uses a separate workspace.
+
 Use a fictional Company to create a draft count for Service parts and reopen it after saving.
 
 ## Before you start

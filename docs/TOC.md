@@ -2,6 +2,7 @@
 
 | What do you want to do? | Where to start |
 | --- | --- |
+| Start contributing in a Dev Container | [Foundation setup and first focused test](../.devcontainer/foundation/README.md#contributor-quickstart) |
 | Continue ERPX Foundation | [Integration baseline, queue and architecture](status/foundation/README.md) |
 | Run a local demo | [Service Count quickstart](start-here.md) |
 | Find a screen, business rule, or test | [Find the code](find-the-code.md) |

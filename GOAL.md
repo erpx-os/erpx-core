@@ -1,10 +1,18 @@
-# ERPX Master Goal v2.2 for Muse CLI
+# ERPX Master Goal v2.3 for Muse CLI
 
 ## Owner command for Muse Code
 
-> Act as the sole Muse Ember 1.1 lead in this checkout. Execute GOAL.md end to end on codex/erpx-dioxus-foundation. Reconcile the current work, finish the migration exceptions and CI repairs, then deliver every remaining eligible task through P08-RELEASE readiness. Launch independent Muse Ember 1.1 subagents concurrently. Complete Next.js retirement. Push every reviewed milestone with [skip ci] and use focused checks until the final CI gate. Implement, test, review, integrate, document and continue automatically across batches and phases. Never finish merely because one milestone, prompt or worker completed. Keep advancing independent work around blockers. Preserve all authorization boundaries. Finish with verified readiness evidence or an actionable account of why no authorized work remains possible. Do not publish a release or deploy.
+> Act as the sole Muse Ember 1.1 lead in this checkout. Execute GOAL.md end to end on codex/erpx-dioxus-foundation. Reconcile the current work, finish the migration exceptions and CI repairs, then deliver every remaining eligible task through P08-RELEASE readiness. Use the Foundation Dev Container immediately for the lead and all parallel Muse Ember 1.1 subagents. Migrate only necessary ERPX development infrastructure and databases under the operator procedure. Complete Next.js retirement. Push every reviewed milestone with [skip ci] and use focused checks until the final CI gate. Implement, test, review, integrate, document and continue automatically across batches and phases. Never finish merely because one milestone, prompt or worker completed. Keep advancing independent work around blockers. Preserve all authorization boundaries. Finish with verified readiness evidence or an actionable account of why no authorized work remains possible. Do not publish a release or deploy.
 
 This file defines one objective across sessions. It takes effect when invoked by the owner. Continue in the existing lead if active. A worker receiving a bounded assignment must execute only its grant. The [Foundation plan](docs/production-plan.md#foundation) and [register](docs/status/foundation/queue.json) determine scope and state. The [progress table](docs/status/foundation/progress.md) is generated. Never create a parallel backlog.
+
+## Dev Container first
+
+Apply this policy immediately, including to resumed work. Read the [workspace manual](.devcontainer/foundation/README.md#contributor-quickstart) before running repository commands. Inspect running writers and allow existing writes to checkpoint safely. Reuse one Foundation workspace for the live checkout. Verify its bind mount, architecture, pinned toolchain and Cargo metadata before dispatch. Use the same context, Compose key and service for every grant. A shell opened by Muse on the host must explicitly route the work through Compose.
+
+Run edits, builds, package tools, code generation, Web/WASM, tests, documentation and final local CI in the container. Host coordination is limited to launching Muse, controlling the local container engine, necessary credential transport and access to existing host-only services during migration. Only native Apple SDK, macOS build, interaction or OS integration work may bypass Linux for implementation and verification. Record why, what ran and where. Preserve separate macOS build output. Add missing tools as minimal pinned reusable Linux layers. Prioritize Web/WASM, development scripts and required native libraries. Do not silently fall back to host tooling.
+
+Start the [ERPX development infrastructure migration](docs/status/foundation/contracts/operations.md#erpx-development-infrastructure-migration) now under P03-DEV. Track its subtasks and evidence in the existing register and [P03 checklist](docs/status/foundation/delivery/p03.md). Parallelize isolated setup, tool layers and dependency discovery. Assign a single writer for database transfer and cutover. The lead approves the minimum evidenced database allowlist before any dump. Never bulk-copy a prefix. Continue independent work while blocked. Complete and verify the migration before final readiness.
 
 ## Approved direction
 
@@ -50,7 +58,7 @@ This owner directive supersedes earlier remote claim, milestone push and recurri
 6. Repeat until the exit conditions are satisfied. Budgets, context limits, a completed worker, a passing local suite or a progress report do not establish completion. Before interruption, persist the checkpoint below so the next invocation can resume without guessing.
 
 ```sh
-muse exec --model muse-ember-1.1 "Worker only. Task <ID> at <SHA>. Write only <paths>. Exclusive resources <resources>. Deliver <behavior>. Preserve <constraints>. Run only <focused checks>. No CI or remote operations. Return changed paths, results, remaining callers, risks and next command. No Git writes, shared metadata edits or delegation."
+muse exec --model muse-ember-1.1 "Worker only. Read the Dev Container first policy in GOAL.md. Use <context/key/compose file> and exec -T workspace in /workspace/erpx for all work. Report environment and any required native exception. Task <ID> at <SHA>. Write only <paths>. Exclusive resources <resources>. Deliver <behavior>. Preserve <constraints>. Run only <focused checks>. No CI or remote operations. Return changed paths, results, remaining callers, risks and next command. No Git writes, shared metadata edits or delegation."
 ```
 
 ## Delivery sequence and required evidence
@@ -75,7 +83,7 @@ Report reviewed completion across the whole objective. Weight M00 at 5%, P00 at 
 
 ## Checkpoint and recovery
 
-After each batch update the relevant evidence and append a short resume entry to the [handoff](docs/status/foundation/delivery/muse-handoff.md). Include date, tested SHA, task IDs, exact changes, checks and outcomes, retained legacy paths, remaining risks, active grants, blocked prerequisites and the next executable command with expected result. Record CI as deferred until the final gate, then link results to the tested SHA. Keep credentials and raw logs out of Git.
+Include execution environment, workspace key, native exceptions and sanitized infrastructure evidence. After each batch update the relevant evidence and append a short resume entry to the [handoff](docs/status/foundation/delivery/muse-handoff.md). Include date, tested SHA, task IDs, exact changes, checks and outcomes, retained legacy paths, remaining risks, active grants, blocked prerequisites and the next executable command with expected result. Record CI as deferred until the final gate, then link results to the tested SHA. Keep credentials and raw logs out of Git.
 
 ```sh
 python3 scripts/docs/foundation-progress.py --write

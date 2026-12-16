@@ -1,5 +1,7 @@
 # Open-source preparation
 
+For source changes and focused checks, start in the [Foundation Dev Container](../../.devcontainer/foundation/README.md#contributor-quickstart). Use fictional data for public contributions. The Service Count demo uses a separate workspace.
+
 This guide records public-development requirements, not another delivery plan. The [production plan](../production-plan.md) owns implementation order and status. Adding community files does not publish the repository, accept the Rust migration or clear retained history.
 
 The source grant is [Apache-2.0](../../LICENSE), subject to the [licensing scope](LICENSING.md). [provenance.json](provenance.json) is an incomplete inventory of known review categories. The initial maintainer is [@fluke-jesadakorn](https://github.com/fluke-jesadakorn); [governance](GOVERNANCE.md) records the current one-maintainer model.

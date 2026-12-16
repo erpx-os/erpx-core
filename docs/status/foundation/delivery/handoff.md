@@ -15,7 +15,7 @@ The Git base is the full commit in [queue.json](../queue.json) after merging PR 
 
 ## P01-QUEUE
 
-Git decides status. The Muse Ember 1.1 lead reads the latest HEAD and checks the diff before claiming. Specify worker and resources as folder-path names or resource names, identical on every machine. Use canonical lowercase names such as `modules/pos` and `db/pos-fixture`; never use aliases. Use validated local claim commits in this single checkout. Do not coordinate parallel clones. Push reviewed milestones with `[skip ci]` and defer CI to the [final CI gate](../../../../GOAL.md#parallel-work-and-final-ci-policy).
+Include the verified Foundation Compose context, key, service and focused command in each grant. See [Dev Container first](../../../../GOAL.md#dev-container-first). Git decides status. The Muse Ember 1.1 lead reads the latest HEAD and checks the diff before claiming. Specify worker and resources as folder-path names or resource names, identical on every machine. Use canonical lowercase names such as `modules/pos` and `db/pos-fixture`; never use aliases. Use validated local claim commits in this single checkout. Do not coordinate parallel clones. Push reviewed milestones with `[skip ci]` and defer CI to the [final CI gate](../../../../GOAL.md#parallel-work-and-final-ci-policy).
 
 1. Change planned to in_progress with worker and resources. Instruct Muse Ember 1.1 with the task ID, SHA, write scope, and checklist.
 2. Return the task ID, SHA, files changed, actual check results, remaining callers, limitations, and the next command. Keep temporary logs only in .scratch/dev.

@@ -1,6 +1,52 @@
-# ERPX Foundation Dev Container (Rust-first)
+# ERPX Foundation Dev Container
 
-Status: files only. Nothing in this directory was built or run by the author. No image size, download volume, build time, or speedup is claimed here. The lead builds, measures, and integrates. Baseline: branch `codex/erpx-dioxus-foundation` at `c69acf59bba1fdef26bd2f84e1f844eaebac67a5`. Contracts: `docs/status/foundation/architecture.md` (Small Dev Container, Cache and build rules, Cache acceptance criteria in P03) and `docs/status/foundation/contracts/operations.md` (Smallest shared Dev Container, Machine matrix, Cache and build measurement). The default container in `.devcontainer/` is unchanged and remains the full operational variant (Node, Bun, native file tools, PostgreSQL, scanner, mailbox, HTTPS). This variant is the separate backend-only set for P03-DEV comparison. It publishes no ports, so ports 3000, 3001, and 8080 are not used. Staging is out of scope.
+## Contributor quickstart
+
+Use this Linux workspace for Foundation development from the first change. A Git checkout and a running Docker engine with Compose are sufficient for the Rust quickstart. Work from the repository root. Use a trusted checkout because the workspace mounts it read-write. No Muse account, operator database, production credentials or native Rust installation is required.
+
+| Goal | Workspace |
+| --- | --- |
+| Edit Rust and run focused tests | Foundation workspace below, with live checkout edits |
+| Try a fictional Service Count workflow | [Service Count demo](../../docs/start-here.md) with its own source and services |
+| Build Web or use specialist tools | Add the relevant shared Linux tool layer first. The Rust image alone does not provide these tools |
+| Verify a native Mac window or Apple SDK | Native macOS with its own build output |
+
+### Start the shared workspace
+
+Use a local Docker engine for the checkout. On Windows run these commands in WSL 2 with Docker integration. On a Mac using the existing dedicated Colima profile, run `export DOCKER_CONTEXT=colima-erpx-foundation` first. Other contributors should select their own local engine. Check the context before starting. Never redirect another project's Docker daemon.
+
+```sh
+docker context show
+docker info --format '{{.OSType}}/{{.Architecture}}'
+export ERPX_FOUNDATION_KEY="erpx-$(pwd -P | cksum | cut -d' ' -f1)-$(uname -m)"
+foundation_compose() {
+  if docker compose version >/dev/null 2>&1; then
+    docker compose -f .devcontainer/foundation/compose.yaml "$@"
+  else
+    docker-compose -f .devcontainer/foundation/compose.yaml "$@"
+  fi
+}
+foundation_compose config --quiet
+foundation_compose up -d --no-recreate --pull never workspace
+foundation_compose exec -T workspace sh -ec 'test "$PWD" = /workspace/erpx && test -f Cargo.toml && rustc -V && sccache --version && cargo metadata --locked --offline --no-deps --format-version 1 >/dev/null'
+```
+
+On a fresh engine build the workspace with `foundation_compose build workspace` before the first `up`. If the image is stale, coordinate a rebuild and recreation after all writers finish. The metadata probe checks the mount and workspace manifest. Run a focused test for behavioral evidence. The first test may download dependencies.
+
+```sh
+foundation_compose exec -T workspace cargo test --locked -p erpx-catalog --test trust
+foundation_compose exec -T workspace sh -lc 'pwd && rustup target list --installed'
+```
+
+For an interactive shell use `foundation_compose exec workspace sh`. An editor can attach to the running workspace at `/workspace/erpx`. Select the Foundation configuration explicitly. The root Dev Container is for the separate demo. To resume in a new terminal restore the context, key and function above. Check `foundation_compose ps`. Only the workspace owner may run `foundation_compose stop workspace` after all users finish. Keep named volumes.
+
+### Shared workflow for people and agents
+
+The lead starts or reuses one workspace. Give each worker the exact Docker context, Compose file, key, root, resource grant and focused command. Shell functions do not pass automatically into fresh sessions. Repeat the setup or use the equivalent explicit Compose command. Do not create a container per worker. Coordinate shared build output, lockfiles, databases, ports and fixtures. Independent edits, reviews and isolated tests can proceed in parallel.
+
+Run repository commands, dependency installation, code generation, Rust checks, Web/WASM work, documentation tooling and supported tests inside Linux. Use the host only for necessary orchestration, credential-backed Git transport and genuinely native tasks such as the Apple SDK, native Blitz windows and VoiceOver. Keep credentials outside images. Record each host exception and the reason. Missing tools require a reproducible shared layer or a documented blocker. Never silently install or run the missing tool on the host. Keep Linux package directories separate from host artifacts.
+
+If Compose cannot find a service, compare context, project key and checkout root with the lead. For missing dependencies check the required layer. Never fix a cache issue by pruning other projects. Public development uses synthetic data in disposable services. No private dump is part of onboarding. See [development operations](../../docs/status/foundation/contracts/operations.md) for the separate operator migration.
 
 ## Contents and justification
 
@@ -21,7 +67,7 @@ Base image: `rust:1.99.1-trixie` at digest `sha256:09027f873d45b8ecd1dc86f1fa13b
 | `git` | Git sources and checkout operations |
 | `sccache` | Required by `.cargo/config.toml` (`rustc-wrapper = "sccache"`); without it every Cargo invocation in the workspace fails |
 
-Excluded against the default container: Node.js, Bun, Python tooling, Tesseract, Poppler, libheif, image libraries, and the libvips source provisioning under `/opt/erpx-vips`. Also excluded: WASM target, Dioxus CLI, PostgreSQL, scanner, mailbox, and HTTPS services. Per `architecture.md`, the web layer (WASM target, Dioxus CLI) and database services are separate sets enabled per job, not part of the Rust base. Consequence: crates that probe the provisioned libvips 8.18.7, notably the files server through the `libvips` workspace dependency, do not build in this variant. Scope builds accordingly (see Measurement) or use the default container for full-workspace file work. No project source, cache, or host `target/` is baked into image layers; the Dockerfile copies nothing.
+The Rust image does not provision a dedicated Python toolchain. Other exclusions include Node.js, Bun, Tesseract, Poppler, libheif, image libraries, and the libvips source provisioning under `/opt/erpx-vips`. Also excluded: WASM target, Dioxus CLI, PostgreSQL, scanner, mailbox, and HTTPS services. Per `architecture.md`, the web layer (WASM target, Dioxus CLI) and database services are separate sets enabled per job, not part of the Rust base. Consequence: crates that probe the provisioned libvips 8.18.7, notably the files server through the `libvips` workspace dependency, do not build in this variant. Scope builds accordingly (see Measurement) or add the required shared file tooling to the Foundation workspace. No project source, cache, or host `target/` is baked into image layers; the Dockerfile copies nothing.
 
 ## Toolchain source of truth
 
@@ -41,7 +87,7 @@ One Linux container definition serves all three hosts through Docker Engine on L
 Set the segregation key in the shell that launches the container, before opening it:
 
 ```sh
-export ERPX_FOUNDATION_KEY="$(basename "$PWD")-$(uname -m)"
+export ERPX_FOUNDATION_KEY="erpx-$(pwd -P | cksum | cut -d' ' -f1)-$(uname -m)"
 ```
 
 Use the `uname -m` value verbatim (for example `arm64` or `x86_64`); do not translate it by hand. On WSL 2, run the export inside the WSL terminal that starts VS Code. Compose fails fast when the key is unset, so a missing key cannot silently share caches across checkouts or architectures.
@@ -64,7 +110,7 @@ Every volume name is `erpx-foundation-<ERPX_FOUNDATION_KEY>-rust1.99.1-<kind>`, 
 Run from a clean copy of the baseline SHA, separately on ARM64 and AMD64, in a separate test checkout with initially empty volumes. Never clear the team `target/`. Record SHA, host OS, `uname -m`, and tool versions with every result set, and report backend-only, web, and service-inclusive sets separately (see `architecture.md`, Smallest-set criteria in P03-DEV).
 
 ```sh
-export ERPX_FOUNDATION_KEY="$(basename "$PWD")-$(uname -m)"
+export ERPX_FOUNDATION_KEY="erpx-$(pwd -P | cksum | cut -d' ' -f1)-$(uname -m)"
 cd .devcontainer/foundation
 docker compose build --progress=plain workspace
 docker image inspect erpx-foundation-rust1.99.1:local --format '{{.Id}} {{.Size}}'

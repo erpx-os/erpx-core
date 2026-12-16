@@ -1,10 +1,10 @@
 # Contributing to ERPX
 
-ERPX is migrating its business backend to a Rust modular monolith while keeping Next.js for presentation. Follow [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md) and the [current delivery plan](docs/production-plan.md). A foundation, passing smoke test or historical receipt does not establish that a business owner has migrated.
+ERPX is moving to a Rust modular monolith and a shared Dioxus interface. Existing Next.js routes remain until their replacements pass verification. Follow [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md) and the [current delivery plan](docs/production-plan.md). A foundation, passing smoke test or historical receipt does not establish that a business owner has migrated.
 
 ## Start here
 
-Start with the [Service Count quickstart](docs/start-here.md) to run an example with fictional data. Use [Find the code](docs/find-the-code.md) to trace a screen to its owner and run a focused test. The [documentation index](docs/TOC.md) links to the business glossary, repository instructions, and community policies.
+For development start with the [Foundation Dev Container](.devcontainer/foundation/README.md#contributor-quickstart). Use the separate [Service Count quickstart](docs/start-here.md) to run an example with fictional data. Use [Find the code](docs/find-the-code.md) to trace a screen to its owner and run a focused test. The [documentation index](docs/TOC.md) links to the business glossary, repository instructions, and community policies.
 
 Write maintained engineering and community documentation in English. Preserve exact business names, source quotations, and immutable historical evidence.
 
@@ -12,7 +12,7 @@ Use Issues for reproducible bugs and focused feature proposals. Use a proposal i
 
 ## Local development
 
-Use the versions pinned by the repository: Bun 1.4.3, Node.js 26.11.1, PostgreSQL 18.6 and the Rust toolchain declared by `rust-toolchain.toml` when present. Install JavaScript dependencies with `bun install --frozen-lockfile`. Follow the [local development guide](docs/development.md) and [local seed guide](docs/local-seed.md) for the current development path.
+Run development commands inside the shared Linux workspace. Use macOS for tasks requiring Apple frameworks or native interaction. Add optional tools to a shared container layer when needed. For remaining JavaScript or database tasks use the versions pinned by the repository, including Bun 1.4.3, Node.js 26.11.1, PostgreSQL 18.6 and the Rust toolchain declared by `rust-toolchain.toml` when present. Install JavaScript dependencies with `bun install --frozen-lockfile`. Follow the [local development guide](docs/development.md) and [local seed guide](docs/local-seed.md) for the current development path.
 
 Create private local configuration from `.env.example`, replace secret placeholders with generated values, and use separate disposable development databases. Examples are not deployment credentials. Keep provider adapters disabled or use their documented synthetic test adapters when no provider account is available. Do not use an operator's saved credentials, production data, private manifests or live provider account to make a public contribution pass.
 

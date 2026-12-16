@@ -1,6 +1,6 @@
 # Muse Code handoff for ERPX Foundation 1.5
 
-For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
+On every resume, apply [Dev Container first](../../../../GOAL.md#dev-container-first) to all grants. Continue the [P03 infrastructure checklist](p03.md#container-first-rollout) from evidence. No private data belongs in this handoff. For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
 
 
 ## Current entry point
