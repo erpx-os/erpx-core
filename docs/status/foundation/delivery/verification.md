@@ -224,3 +224,11 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | P03-RENDER browser matrix | Pass (lead-run, headless Chrome + Playwright): WebGPU-on → `/blitz/` canvas, adapter-null → `/dom/`, overrides, deep-link suffix preservation, noscript links, JS-disabled note. Blitz release 19,541,901 B, DOM release 20,239,359 B, macOS `ErpxLauncher.app` 25,249,791 B. One DOM completion driven through the real browser transport (5 open → 4 open). Screen readers, native keyboard focus and long-session performance remain open. |
 | Holding-context contract | Server accepts the all-or-nothing `x-erpx-context-*` set plus workspace slug headers; client sender is the only missing piece. Lead decisions Q1–Q6 recorded in [p04-shell-context.md](p04-shell-context.md) §5 (fallback-first reads, permissions-keyed tiles, workspace-preference persistence). |
 | P04-LOCAL G2 spec | ClientConfig + `/api/health` version-probe contract recorded in [p04-local-g2.md](p04-local-g2.md); runtime-owner confirmation of the schema derivation is the blocking decision before implementation lanes 1–3. |
+
+### Batch J addendum — 2026-12-16 (v2.2 lead session, cleanup + SSO finding)
+
+| Gate | Result |
+| --- | --- |
+| Disk cleanup (user request) | Freed ~502 GB: workspace `target/` (366 GB), `/private/tmp` lane scratch (115 GB), app `.next` dirs, old lane checkouts under `.scratch/dev/lanes` (REPORT.md files preserved under `.scratch/dev/lane-reports/`), stale scratch binaries and eight merged local branches. Credentials and the migration ledger/evidence files preserved. Disk now 512 GiB available (44% used). Two in-flight lanes were cancelled for the cleanup; their source WIP survived and replacement lanes resumed them. |
+| P03-CUT signed-in attempt | Real headless-browser session against the gateway: holding root `307` → `/sso/start?next=%2F`, which returns upstream `404 Not Found` (no handler exists in launcher/workplace). No holding session can be established, so cookie replay and logout remain unproven; unauthenticated inbox read through the edge is generic 404. Unblock: implement the upstream `/sso/start` handler. |
+| Convergence decision | Option C accepted and recorded in [p04-shell-convergence.md](p04-shell-convergence.md) §5, [ui.md](../contracts/ui.md) and the retained-journey ledger in [p05-exit-next.md](p05-exit-next.md) §6. |
