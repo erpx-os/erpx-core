@@ -153,3 +153,118 @@ head -25 "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finan
 ```
 
 Expected results at discovery HEAD `032d25f17f`: queue lines show `P04-READY` and all five `P05-FINANCE-*` tasks `planned` on branch `codex/erpx-dioxus-foundation`; intent count 274; route counts 270/265/48; server counts 523/615; KPI row `finance ... 0 0` for `executeCommand`; audit prints `TS_SQL_EXECUTION_AUDIT:0`; importer grep lists commerce/organization/collaboration/field-service files; `ls products/` has no `finance` entry. Any mismatch falsifies the corresponding claim in this document and must be reconciled before `-02`.
+
+## 5. Release review submission (P05-FINANCE-05)
+
+Appended for `P05-FINANCE-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation`, checkout HEAD `80ccc6dfbf`, against the current swept pattern slice in `products/finance/ui/` (crate `erpx-finance-product-ui`; pattern slice `2b245ecaf9`, correctness sweep `6a23fa14f2`). This section is append-only; the earlier `## 5` entry-criteria section above is retained unchanged and its checkboxes are not re-judged here. Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven below must be treated as unproven by the reviewer.
+
+The pattern slice is read-only. `FinancePort` (`products/finance/ui/src/port.rs`) exposes exactly four methods — `list_invoices`, `get_invoice`, `list_journals`, `get_journal` — implemented by `HttpFinancePort` over `GET` only. Screens (`products/finance/ui/src/screens.rs`) are `FinanceHome`, `InvoiceList`, `InvoiceRecord`, `JournalList`, `JournalRecord`. There is no write/command method, no form, and no other port kind. Recording-transport evidence is in `products/finance/ui/tests/screen_tests.rs` (`Rec`/`Seq` transports and a `Mock` port); screens themselves have no rendered-DOM tests, only pure-helper tests (`money`, `error_line`, `retryable`, `invoice_rows`, `journal_rows`, `pick_invoice`, `pick_journal`).
+
+Verbatim crate test result, run in the Foundation container (`erpx-foundation-...-workspace-1`, bind-mounted checkout) with `cargo test --locked -p erpx-finance-product-ui`:
+
+```text
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 26 tests
+test error_lines_and_retry_flags ... ok
+test empty_pages_have_no_rows ... ok
+test http_get_invoice_absent_after_all_pages ... ok
+test http_get_invoice_denied_and_transport_fail ... ok
+test http_get_invoice_absent_page_is_none ... ok
+test http_get_invoice_list_404_is_error ... ok
+test http_get_invoice_found_in_list ... ok
+test http_get_invoice_pagination_loop_fails_unavailable ... ok
+test http_get_journal_generic_404_is_error ... ok
+test http_get_invoice_walks_pages_to_find ... ok
+test http_get_journal_malformed_bodies_fail_unavailable ... ok
+test http_get_journal_not_found_code_is_none ... ok
+test http_get_journal_parse_detail ... ok
+test http_list_invoices_malformed_bodies_fail_unavailable ... ok
+test http_list_invoices_request_shape ... ok
+test http_list_invoices_parse_page ... ok
+test http_list_journals_denied_and_journal_transport_fail ... ok
+test http_list_journals_malformed_bodies_fail_unavailable ... ok
+test http_list_journals_parse_page ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test http_validation_errors_stay_local ... ok
+test mock_failure_surfaces_error ... ok
+test mock_list_then_record_selection ... ok
+test mock_journal_list_then_record_selection ... ok
+test money_formats_minor_units ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Doc-tests erpx_finance_product_ui
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### Journey-to-evidence table (§2 journeys J01–J22)
+
+Verdicts: **Covered (slice)** means the port method and screen exist and the cited recording-transport/mock tests prove found, not-found, malformed, denied and transport behavior at the port/helper level. **Partial** means a named sub-surface exists but the journey as inventoried is mostly absent. **Absent remainder** means no port kind, screen or write exists in this crate.
+
+| Journey | Verdict | Port method / screen | Evidence (test names) or remainder |
+| --- | --- | --- | --- |
+| J01 sign-in form | Absent remainder | none; denial text only in `fail_block` | `http_unauthorized_maps_to_error`, `error_lines_and_retry_flags` prove 401/403 → sign-in-required error line; no form, return-path sanitization or session flow |
+| J02 continue after sign-in | Absent remainder | none | no route/screen |
+| J03 product-entry chooser | Absent remainder | none | no screen; context headers exist in port only |
+| J04 launch workspace | Absent remainder | none | no route/screen |
+| J05 choose work role | Absent remainder | none | context sent as headers (`http_list_invoices_request_shape`); no role-choice UI |
+| J06 app shell | Absent remainder | none in this crate | `FinanceHome` is a standalone screen, not the shared Shell host; Shell proof is out of crate scope and unproven here |
+| J07 Finance home | Partial | `FinanceHome` tiles from `list_invoices` + `list_journals` first pages | first-page parse proven by `http_list_invoices_parse_page`, `http_list_journals_parse_page`; destination-index links/tiles of the legacy home are absent; tile rendering itself has no direct test |
+| J08 Today home/lists | Absent remainder | none | no port kind/screen |
+| J09 accounting home; journals list+record; ledger | Partial | `list_journals`/`get_journal`; `JournalList`/`JournalRecord` | found `http_list_journals_parse_page`, `http_get_journal_parse_detail`; not-found `http_get_journal_not_found_code_is_none`, `mock_journal_list_then_record_selection`; malformed `http_list_journals_malformed_bodies_fail_unavailable`, `http_get_journal_malformed_bodies_fail_unavailable`; denied/transport `http_list_journals_denied_and_journal_transport_fail`; accounting home and ledger absent |
+| J10 documents lists/records | Partial | `list_invoices`/`get_invoice` (page walk); `InvoiceList`/`InvoiceRecord` | found `http_list_invoices_parse_page`, `http_get_invoice_found_in_list`, `http_get_invoice_walks_pages_to_find`; not-found `http_get_invoice_absent_page_is_none`, `http_get_invoice_absent_after_all_pages`; malformed `http_list_invoices_malformed_bodies_fail_unavailable`; denied/transport `http_get_invoice_denied_and_transport_fail`; loop guard `http_get_invoice_pagination_loop_fails_unavailable`; expenses, sales, payable, receivable, due drafts, contracts absent |
+| J11 cash lists/records | Absent remainder | none | no payment/refund/supplier-batch/bank/collection port kind or screen |
+| J12 reports | Absent remainder | none | no port kind/screen |
+| J13 setup | Absent remainder | none | no port kind/screen |
+| J14 tax | Absent remainder | none | no port kind/screen |
+| J15 hotel/restaurant accounting | Absent remainder | none | no port kind/screen |
+| J16 accounting record family (62 kinds) | Partial (1 kind) | journal record only (`get_journal`) | same journal evidence as J09; the other record kinds have no port kind/screen |
+| J17 cash/documents record family | Partial (1 kind) | invoice record only (`get_invoice`) | same invoice evidence as J10; payment, refund, bank, expense, receipt and other kinds absent |
+| J18 accounting operations lists | Absent remainder | none | no book-adjustment/close/engine/instrument/asset port kind or screen |
+| J19 blank new expense form | Absent remainder | none; no writes at all | no form/screen; "viewing creates nothing" is unproven as a journey (no screen to view) |
+| J20 blank new sales form | Absent remainder | none; no writes at all | no form/screen |
+| J21 sales settings | Absent remainder | none | no port kind/screen |
+| J22 unmatched `@record` drawer | Absent remainder | none | inline `not_found` blocks exist in `InvoiceRecord`/`JournalRecord`; no drawer/parallel-route resolution, no `recordSection` handling |
+
+### Allowed and denied roles
+
+Server side (read routes the port uses, in `platform/composition/src/finance_journal_detail_http.rs` and `finance_journal_detail.rs`): journal list and detail require work permission `finance.read` plus `module.finance.read` and the `finance.accounting` purchase capability for History purpose in Enforced mode; the invoice page requires `finance.read` for destination `finance/invoices`. The port sends holding context as headers (`x-erpx-context-company`, `-assignment`, `-revision`, `-assignment-version`, optional branch/department), replacing any stale caller-supplied context headers; `http_list_invoices_request_shape` proves the sent values, cursor escaping, host and `accept` headers against the recording transport.
+
+Client side: HTTP 401 and 403 both map to `FinanceError::Unauthorized`; screens render the sign-in-required block (`SIGN_IN_TEXT`, retryable). Proven at port/helper level by `http_unauthorized_maps_to_error` (401 on invoice list, 403 on journal detail), `http_get_invoice_denied_and_transport_fail` (403), `http_list_journals_denied_and_journal_transport_fail` (403), `error_lines_and_retry_flags` and `mock_failure_surfaces_error` (helper-level error/retry mapping).
+
+Unproven: no test exercises a live signed-in, signed-out, wrong-holding or under-privileged role against the real gateway, so holding isolation, permission splits finer than `finance.read` (viewer vs preparer vs approver), expiry/revocation and Shell-cache denial are all unproven for this slice. The uniform intent permission noted in §2 still has no presenter-derived finer matrix in this crate. Note also that 401 (unauthenticated) and 403 (authenticated but forbidden, e.g. missing `finance.accounting` purchase) are conflated into the same "session has expired, sign in again" screen text; a forbidden user is told to sign in again. Recorded as a code issue below, not fixed here.
+
+### Data round-trip statement
+
+Proven by the recording-transport and mock tests: request shape (holding-scoped URLs `/api/v1/holdings/{slug}/finance/invoices`, `/journals`, `/journals/{id}`, `?cursor=` with escaping); response parsing with strict malformed-body rejection to `Unavailable` (missing envelope/list, wrong-typed fields, missing/invalid `nextCursor`, malformed journal lines, journal id mismatch); minor-unit values preserved as `i64` through parsing (`186400`, journal list `debit`, detail sum of `debit_minor` lines = `12345`) and display formatting (`money_formats_minor_units`); pagination walk with loop detection; local validation (empty slug/id) failing before any transport call (`http_validation_errors_stay_local`, zero recorded calls).
+
+Not proven and requiring live proof: every read against the real gateway and PostgreSQL (no live server is exercised by this crate's tests; `Rec`/`Seq`/`Mock` are in-process fakes whose fixtures were authored to the port's expected field names — `items`/`invoice_number`/`party_name`/`total_minor`/`status`, `journals`/`debit`, `journal`+`lines[]`/`debit_minor` — cross-checked against server code by reading, not by a live call); server-side holding/company scoping of returned rows; money equality end-to-end in minor units against real rows. There are no writes in the slice, so no create/update/post round trip, idempotency/replay safety, denial-leaves-no-partial-write, or re-read-after-write behavior is proven — the fake transports explicitly fail `POST` with "post is not used by reads". Any `-04` round-trip claim for mutations remains entirely open.
+
+### Known server gaps affecting journeys
+
+- **No `GET /finance/invoices/{id}`.** The mounted routes in `finance_journal_detail_http.rs` are `GET /finance/invoices` (page), `GET /finance/invoices/aging`, `POST /finance/invoices/{id}` (edit) and `GET /finance/invoices/{id}/workspace`. There is no single-invoice read, so `get_invoice` walks list pages until the id appears or pages exhaust. Consequences: an invoice deep in the list costs one request per preceding page; absence can only be concluded after a full walk; the list filters the server accepts (`q`, `kind`, `status`, `queue`, `chartId`) are unused by the port.
+- **Journal secondary-book denial mismatch.** `read_journal_detail` (`modules/finance/server/src/adapters/postgres_journal_detail.rs`) refuses — as `404 JOURNAL_NOT_FOUND` via its `denied()` error — any journal whose ancestry is secondary-book (present in `finance_book_postings` as `secondary_journal_id`, or whose chart has an approved secondary book rule) and any root that is not a manual draft or opening import. The journal list feed is not bound by that ancestry fence, so a secondary-book journal can appear in `JournalList` yet open in `JournalRecord` as "Journal not found": the port maps exactly `404` + `JOURNAL_NOT_FOUND` to `Ok(None)`, indistinguishable from a truly missing record, while a generic `404 NOT_FOUND` (http-layer `missing()`) maps to a `NotFound` error block instead (`http_get_journal_not_found_code_is_none` vs `http_get_journal_generic_404_is_error`). List-visible but detail-refused is the mismatch; the user cannot tell "does not exist" from "exists but this reader refuses its lineage".
+- **401/403 conflation (client-visible).** Purchase-capability and permission denials (403) render the same sign-in-expired text as unauthenticated (401). See allowed/denied above.
+- **Empty-id inconsistency (minor, client).** `InvoiceRecord`/`JournalRecord` screens short-circuit an empty id to `Ok(None)` (not-found block), while the port's `get_invoice("")`/`get_journal("")` return `Invalid` without a transport call. Both are safe (no write, no data), but the same input yields different states depending on entry point.
+
+Code issues found during this review and deliberately not fixed (docs-only task): the 401/403 conflation and the empty-id inconsistency above. No other defects were observed in the slice; strict parsing, pagination-loop guard and transport-error mapping behaved as tested.
+
+### Recommendation: go / no-go for release review
+
+**GO for release review of the pattern slice as a pattern; NO-GO for release of the Finance product, for route retirement, or for any certification claim.**
+
+The slice proves one repeatable read pattern — holding-scoped list + record open for invoices (via page walk) and journals (via detail route), with found/not-found/malformed/denied/transport states — well enough to review as the pattern for the remaining families. That is the whole of the GO.
+
+Blockers that keep Finance itself out of release and keep every legacy Finance route retained:
+
+1. No live data round trip: zero tests against the real gateway/PostgreSQL; fixture field names unproven live; no write path exists to round-trip.
+2. Coverage is 2 list+record pairs (J09 journals, J10 invoices) plus home tiles (J07 partial) out of 22 journeys; J01–J06, J08, J11–J15, J18–J22 are absent remainders, and J16/J17 are single-kind representatives only.
+3. Server gaps above: missing single-invoice read forcing full page walks, and the secondary-book list/detail denial mismatch.
+4. Denied-role evidence is simulated (recorded 401/403), not live: no signed-out, wrong-holding or under-privileged live case has been run for this slice, and 403 renders misleading sign-in text.
+5. No Shell-integration, window-context, desktop/mobile or accessibility evidence exists in this crate; the §5 entry-criteria gate above was not re-evaluated by this submission.
+
+Reviewer next action: rerun the crate suite command above, then pick one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–4 close, no Finance journey may be retired per §4.
