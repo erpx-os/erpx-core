@@ -154,3 +154,15 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | Supply lint (CI blocker) | Pass: 0 errors (452 pre-existing warnings) after the `prefer-const` fix in Legal service. |
 | People-payroll clippy | Fixed by the lead (two `unwrap_or` lazy-evaluation sites); reverification rides the next clippy gate/CI. |
 | Repository hygiene | `.gitignore` now covers detached fixture `target/` output (608 build files had flooded status). `.scratch/` evidence stays ignored. |
+
+### Batch C addendum — 2026-12-16 (v2.2 lead session, reconciliation)
+
+| Gate | Result |
+| --- | --- |
+| Inherited dirty tree at `032d25f17f` | Reconciled without discarding work. Fixed two `erpx-client` compile errors (double-wrapped parse error, `ok_or` lifetime) and the `erpx-ui` generic-screen `'static` bounds plus five redundant-reference clippy errors; fixed one `load(&cfg)` mismatch in composition `catalog_verify`. |
+| Foundation crates (`erpx-edge`, `erpx-catalog`, `erpx-client`, `erpx-ui`) | Pass: 118 tests, clippy `-D warnings` clean. New coverage: HTTP inbox client tests, edge TCP-upstream forwarding and repeated `Set-Cookie` preservation, UI mock-transport tests. |
+| Catalog verify HTTP (`catalog_verify_http`) | Pass: 11/11 through the real composition route (valid, revoked, expired, digest mismatch, bad signature, unknown signer, fail-closed config). |
+| Composition checks | Pass: lib and binary with `existing-business`; private-development-api lib check (pre-existing warnings only). First-admin CLI (`first-admin --development-config … --email … --name …`) compiles in the binary. |
+| TypeScript | Pass: root `tsc --noEmit` (billing and people-access adapters de-`any`-ed with typed native-plan results). |
+| Repository gates | Pass: suite catalogue (2,736 suites), structure/layout, documentation check (332 Markdown files; P05 scope-doc links repaired), Foundation self-checks (12 cases, 0 findings). |
+| Push policy | v2.2: reviewed milestones push with `[skip ci]`; comprehensive CI deferred to the final P08 candidate. Queue statuses unchanged this batch except the five P05 scope definitions already in review. |

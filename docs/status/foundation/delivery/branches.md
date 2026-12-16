@@ -1,5 +1,8 @@
 # P01-BRANCH: Git Branch Structure after Foundation Integration
 
+For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
+
+
 Register status: `P01-BRANCH` = `done` in [queue.json](../queue.json) means this design document was delivered; it does not confirm that the new runtime or a separate branch has started work.
 Document reference baseline: `codex/erpx-dioxus-foundation` baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` in [queue.json](../queue.json) and [README](../README.md) · Architecture principles in [architecture.md](../architecture.md) · `b0b7373957` in [boundaries.md](boundaries.md) was HEAD at drafting time, not the register baseline and not the default for a new grant.
 

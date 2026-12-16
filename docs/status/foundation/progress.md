@@ -10,7 +10,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 | P02 | 8/8 | 0 | 0 | 0 | 0 | 0 |
 | P03 | 0/5 | 0 | 3 | 0 | 2 | 0 |
 | P04 | 0/4 | 0 | 0 | 0 | 0 | 4 |
-| P05 | 0/90 | 0 | 0 | 0 | 0 | 90 |
+| P05 | 0/90 | 0 | 0 | 0 | 5 | 85 |
 | P06 | 0/5 | 0 | 0 | 0 | 0 | 5 |
 | P07 | 0/4 | 0 | 0 | 0 | 0 | 4 |
 | P08 | 0/4 | 0 | 0 | 0 | 0 | 4 |
@@ -68,22 +68,22 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 
 ## P05
 
-- [ ] P05-APPS-01 · planned · Define scope
+- [ ] P05-APPS-01 · [review](delivery/p05-apps.md) · Define scope
 - [ ] P05-APPS-02 · planned · Standalone use
 - [ ] P05-APPS-03 · planned · Open in ERPX
 - [ ] P05-APPS-04 · planned · Verify correctness
 - [ ] P05-APPS-05 · planned · Submit for release review
-- [ ] P05-POS-01 · planned · Define scope
+- [ ] P05-POS-01 · [review](delivery/p05-pos.md) · Define scope
 - [ ] P05-POS-02 · planned · Standalone use
 - [ ] P05-POS-03 · planned · Open in ERPX
 - [ ] P05-POS-04 · planned · Verify correctness
 - [ ] P05-POS-05 · planned · Submit for release review
-- [ ] P05-PMS-01 · planned · Define scope
+- [ ] P05-PMS-01 · [review](delivery/p05-pms.md) · Define scope
 - [ ] P05-PMS-02 · planned · Standalone use
 - [ ] P05-PMS-03 · planned · Open in ERPX
 - [ ] P05-PMS-04 · planned · Verify correctness
 - [ ] P05-PMS-05 · planned · Submit for release review
-- [ ] P05-FINANCE-01 · planned · Define scope
+- [ ] P05-FINANCE-01 · [review](delivery/p05-finance.md) · Define scope
 - [ ] P05-FINANCE-02 · planned · Standalone use
 - [ ] P05-FINANCE-03 · planned · Open in ERPX
 - [ ] P05-FINANCE-04 · planned · Verify correctness
@@ -98,7 +98,7 @@ Generated from [queue.json](queue.json). Done counts reviewed phase deliverables
 - [ ] P05-SALES-03 · planned · Open in ERPX
 - [ ] P05-SALES-04 · planned · Verify correctness
 - [ ] P05-SALES-05 · planned · Submit for release review
-- [ ] P05-SUPPLY-01 · planned · Define scope
+- [ ] P05-SUPPLY-01 · [review](delivery/p05-supply.md) · Define scope
 - [ ] P05-SUPPLY-02 · planned · Standalone use
 - [ ] P05-SUPPLY-03 · planned · Open in ERPX
 - [ ] P05-SUPPLY-04 · planned · Verify correctness

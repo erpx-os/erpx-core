@@ -1,10 +1,13 @@
 # Muse Code handoff for ERPX Foundation 1.5
 
+For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
+
+
 ## Current entry point
 
 Use the [continuous goal](../../../../GOAL.md) and [live register](../queue.json). Read the newest dated evidence at the end of this file, [verification](verification.md) and [P03](p03.md) before interpreting older instructions. The first handoff was resumed. Its unpublished commit, dirty file counts, failing jobs and commands describe an earlier checkout. Never roll back to match it.
 
-At commit `c0d31e4e21` the first integration batch had landed on the Foundation branch. On 2026-12-16 the checkout subsequently showed edits in Identity Access, Files composition, catalog trust, Foundation UI and tests. Inspect current writers and diffs before assigning these areas. File presence alone proves neither completion nor ownership. Recheck CI for the current remote SHA. Append future handoffs below the latest entry.
+At commit `c0d31e4e21` the first integration batch had landed on the Foundation branch. On 2026-12-16 the checkout subsequently showed edits in Identity Access, Files composition, catalog trust, Foundation UI and tests. Inspect current writers and diffs before assigning these areas. File presence alone proves neither completion nor ownership. Check the final candidate at the final CI gate. Append future handoffs below the latest entry.
 
 ## Historical pause and initial recovery
 
@@ -56,7 +59,7 @@ git diff --check
 The single lead session owns integration, shared files, root manifests, the lockfile, CI, the queue and Git. Assign a unique ID, base SHA, allowed paths, excluded paths, test command and return condition to each Ember worker. Assign one writer per file and resource. Workers must report changed files, evidence and any caller outside their scope. No nested agents or worker Git writes. Serialize Cargo commands on the shared target and route cross-owner changes back to the lead. Select `muse-ember-1.1` for both roles. Start subagents with the following command.
 
 ```sh
-muse exec --model muse-ember-1.1 --contributor-mode off "Read AGENTS.md and GOAL.md. Work only on <task ID> at <base SHA> in <assigned paths>. Preserve all existing work. Run <focused check>. Report the diff, evidence, blockers and external callers. No nested agents or Git writes."
+muse exec --model muse-ember-1.1 "Read AGENTS.md and GOAL.md. Work only on <task ID> at <base SHA> in <assigned paths>. Preserve all existing work. Run <focused check>. Report the diff, evidence, blockers and external callers. No nested agents or Git writes."
 ```
 
 ### 1. Finish the native worker build
@@ -127,3 +130,11 @@ The owner resumed work with one Muse Ember 1.1 lead session and parallel Ember s
 Completed in this session: the composition library is green under both the worker clippy gate and the private-API check (the interrupted `OriginalByteStore` failure is gone); all-targets clippy went from 219 errors in 26 test targets to exit 0 with test-only fixes; the Launcher `oasis-feed` lint error is fixed; P03-CAT gained the format-1 file-store registry (5 tests); P03-RENDER gained 40 pure-logic UI tests; the edge binary gained a fail-closed loopback upstream proxy (14 tests); the Talent PostgreSQL `AttachmentLeasePort` slice landed with its leased-database suite at 3/3 and the mock suite at 19/19; the revocation suite reran at 39/39. Evidence is recorded in [verification.md](verification.md) and [p03.md](p03.md). Queue statuses did not advance: P03-CAT and P03-RENDER remain in review, P03-CUT, P03-DEV and P03-QUALITY remain blocked.
 
 Next executable actions, in order: wire the Files dispatcher arm for the talent reader with the generic-target exclusion and resolve the revoked-actor parity delta before deleting the TypeScript lease; smoke the deployed control-read-plan HTTP caller including a fail-closed negative; run the P03-DEV ARM64 clean-fork re-profile on the running Colima profile; verify a real Account and Holding upstream behind the edge proxy on shadow ports with signed-in, denied, replay and logout matrices; supply trusted keys with fresh revocation data and open an independently built signed product from Shell; measure release size and exercise automatic fallback, screen readers and native keyboard focus for P03-RENDER. No staging, production, Cloudflare route or full-acceptance action was taken.
+
+## Resume addendum — 2026-12-16, Master Goal v2.2 lead session
+
+Tested base: `032d25f17fa0e7be16bc2ae9e5a29f2ef282c43c` on `codex/erpx-dioxus-foundation`. The inherited dirty tree was reconciled and compile-fixed in place (client HTTP parse/`ok_or` errors, UI `'static` bounds and clippy references, composition `load(&cfg)`); no pre-existing work was discarded. Verified: foundation crates 118 tests + clippy `-D warnings`, `catalog_verify_http` 11/11, composition lib/binary/private-API checks, root TypeScript check, suite catalogue (2,736), structure, documentation (332 files) and Foundation self-checks. Evidence: [verification.md](verification.md) Batch C and [p03.md](p03.md).
+
+Landed slices: catalog verify HTTP endpoint for the browser, live HTTP inbox client with a generic UI screen (native curl transport; WASM transport still unavailable), edge proxy keep-alive and repeated `Set-Cookie` fixes, first-admin CLI wiring, typed Billing/People-Access native-plan results, thirteen P05 scope documents (five in review in the queue). Retained legacy paths unchanged; TypeScript talent lease and Next.js runtimes stay until replacements are proven.
+
+Next executable actions: supply trusted keys with fresh revocation data and open an independently built signed product from the running Shell through the verify endpoint; implement the WASM inbox transport and exercise automatic fallback without WebGPU plus screen-reader/native-keyboard passes and release-size measurement for P03-RENDER; verify a real Account/Holding upstream behind the edge proxy on shadow ports (signed-in, denied, replay, logout) for P03-CUT; run the first-admin CLI against a leased development database and cover branch/organization login plus offline expiry for P04-LOGIN; review the five P05 scope documents and author the remaining five family scopes. CI is deferred to the final gate per the v2.2 policy; milestones push with `[skip ci]`.

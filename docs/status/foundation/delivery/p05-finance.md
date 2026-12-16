@@ -1,0 +1,155 @@
+# P05-FINANCE scope
+
+Scope definition for `P05-FINANCE-01` on `codex/erpx-dioxus-foundation` (queue baseline `d1f9fee6ee`, checkout HEAD `032d25f17f` at discovery). The [queue](../queue.json) tracks `P05-FINANCE-01` through `-05` as `planned`. This document defines scope only; it cites no Dioxus code, because none exists for Finance yet. Every journey below traces to a legacy intent row in [finance.csv](../intents/finance.csv) (274 rows) and to a Next.js file read in this checkout.
+
+GOAL.md delivery sequence, P05 row: run all registered product families in parallel where independent; for each family complete its five tasks in order from scope through standalone use, Shell integration, correctness and release review; trace real user journeys to legacy intent, test allowed and denied roles and verify data round trips; a scaffold or screenshot alone cannot close a product.
+
+## 1. Family-to-owner mapping
+
+| Layer | Path | Role |
+| --- | --- | --- |
+| App | `apps/finance/` (`@erpx/app-finance`) | Next.js app shell. `apps/finance/src/app/page.tsx`, `layout.tsx`, `login/page.tsx`, `product-entry/page.tsx`, `choose-work-role/page.tsx`, `launch/route.ts`, `account/continue/route.ts`, `proxy.ts`. Holding routes under `apps/finance/src/app/holdings/[holdingSlug]/...` are thin re-exports, e.g. `finance/page.tsx` re-exports `@erpx/finance-ui/routes/holdings/[holdingSlug]/finance/page`. 270 `page.tsx` files, 2 `route.ts` files. |
+| Owner UI (routes + components) | `modules/finance/ui/` (`@erpx/finance-ui`) | Canonical Finance routes: `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/...` (265 `page.tsx`), mirrored `@record/...` drawer routes, plus `modules/finance/ui/src/routes/api/` (no files at discovery) and `modules/finance/ui/src/public/` (`client.ts`, `server.ts`, `contracts.ts`, `native/native-finance-owner-envelope.ts`). 59 components under `modules/finance/ui/src/components/` (workspace, today, invoice/payment/refund/bank/consolidation controls, money provider). |
+| Owner server (TS + Rust) | `modules/finance/server/` (`@erpx/finance-server`, crate `erpx-finance-server`) | `modules/finance/server/src/adapters/` (523 TS files, 615 Rust files; `lib.rs` exposes `adapters`, `application`, `domain`, `public`). Public entry `modules/finance/server/src/public/finance.ts` (workspace reads, `invoicesPage`, `aging`, `invoiceWorkspace`) consumed by presenters; native read facade `modules/finance/ui/src/lib/native-invoice-read.ts` (`nativeInvoicesPage`, `nativeInvoiceAging`). |
+| Presenters (shared workplace) | `platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/` | 48 `screen.tsx` files that render lists and records. Example: `_presenters/finance/invoices/screen.tsx` imports `FinanceWorkspace` from `@erpx/finance-ui/components/finance-workspace`, `financeChartListNative` / `invoicesPage` from `@erpx/finance-server/public/finance`, and `requireWorkContext` / `publicScope` from `@erpx/identity-access-server/public/authorization`. |
+| Workplace API stub | `platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/` | Contains only `[...path]/` and `sales/` directories at discovery; no `route.ts` handler was found under `platform/workplace/src/routes/api/` for Finance. Finance data currently flows server-side through presenters, not through a Finance REST route in the app tree. Verify the live mount before `-02` (see Gaps). |
+| Product assembly | *(none)* | There is no `products/finance/`. `products/` holds `account`, `admin`, `apps`, `booking`, `forms`, `learn`, `legal-portal`, `people`, `portal`, `recruit`, `service`, `supply` only. Finance assembly today is `apps/finance` + `modules/finance/ui` routes + workplace presenters. `-02`/`-03` must create or explicitly waive a product assembly entry; do not assume one exists. |
+| Contracts | `platform/contracts/src/finance-journal-*.generated.ts`, `platform/contracts/src/finance-purchase-controls.ts` | Generated journal create/read/edit/post contracts. There is no `contracts/next/` directory in this checkout (`contracts/` holds only `modules/` and `plugins/`); the brief's `contracts/next/` reference resolves to these generated contracts plus owner `public/` modules. Recorded as a gap, not guessed. |
+| Cross-owner | `modules/commerce/`, `modules/organization/`, `modules/collaboration/`, `modules/field-service/` (consumers) | Import `@erpx/finance-server` / `@erpx/finance-ui` for posting setup, attachment purchases and facts (see §4). |
+
+## 2. User-journey inventory
+
+Counts from `docs/status/foundation/intents/finance.csv` (274 rows): 199 record-open intents, 52 list intents (45 distinct list nouns), 10 home intents, 8 entry/shell intents, 2 blank-create intents, 3 other (sales settings, unmatched drawer resolve, shell render counted in entry). Record-open rows repeat one record noun across three presentation variants — full page, drawer over current page, and full page/drawer at a requested record section — so the 22 principal journeys below group those variants. Permission for almost every Finance intent is `signed-in user authorized for this holding finance workspace`; allow means the authorized holding user sees only that holding's data, deny means signed-out, unauthorized or wrong-holding users see no Finance data, and failure means missing record/section shows not-found and changes nothing, or list load failure shows an error and changes nothing.
+
+| # | Journey | Legacy intent source ([finance.csv](../intents/finance.csv)) | Current Next.js implementation |
+| --- | --- | --- | --- |
+| J01 | Sign-in form; anonymous visitor authenticates and returns to the requested page; unsafe return paths sanitized | `T-3e2f60132b84` | `apps/finance/src/app/login/page.tsx` |
+| J02 | Continue signed-in user after sign-in to the authorized Finance return destination | `T-1a187ffc9bcc` | `apps/finance/src/app/account/continue/route.ts` |
+| J03 | Product-entry workspace chooser; signed-in users proceed to their Finance workspace or choose one | `T-7b87ffa4be8f`, `T-e1cb1e80c97c` | `apps/finance/src/app/product-entry/page.tsx` |
+| J04 | Launch the requested Finance workspace; browser access failures recover to role choice | `T-ba0c91e82e7c` | `apps/finance/src/app/launch/route.ts` |
+| J05 | Offer current work roles for the requested Finance workspace so one can be selected | `T-5db8c62deb5c` | `apps/finance/src/app/choose-work-role/page.tsx` |
+| J06 | Render the Finance app shell shared by every Finance route | `T-428fdce3f2dc`, `T-8a0fb1ed6d52` | `apps/finance/src/app/layout.tsx`; `apps/finance/src/app/holdings/[holdingSlug]/layout.tsx` (delegates to `@erpx/platform-workplace/routes/holdings/[holdingSlug]/layout`) |
+| J07 | Finance home (destination index for `path="finance"`) | `T-77906ebe6b30` | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/page.tsx` → `DestinationIndex` from `@erpx/platform-workplace/components/destination-index` |
+| J08 | Today home + actions / team / waiting lists | `T-d3c47fbcbb38`; lists `T-12be024f7416`, `T-2bbee31d8c91`, `T-ca22c7235507` | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/today/page.tsx`, `today/actions/page.tsx`, `today/team/page.tsx`, `today/waiting/page.tsx`; presenter `_presenters/finance/screen.tsx` |
+| J09 | Accounting home; journals list + journal record; ledger | `T-eaaec2fc8b3a`; list `T-4959ba80153f`; records `T-00b677327801`, `T-076e979c1d4c`, `T-146bb219783e` (+ drawer/section variants) | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/page.tsx`, `accounting/journals/page.tsx`, `accounting/journals/[id]/page.tsx`, `accounting/journals/[id]/[recordSection]/page.tsx`; presenters `_presenters/finance/accounting/screen.tsx`, `_presenters/finance/journals/[id]/screen.tsx`, `_presenters/finance/ledger/screen.tsx` |
+| J10 | Documents home; invoices, expenses, sales (invoices/sales/quote/receipts), payable, receivable, due drafts, contracts lists + records | `T-93435ec85726`; lists `T-284fc8926672`, `T-21ed35c46f30`, `T-e1521ac43a89`, `T-4287a1b53e2c`, `T-3419a22c2dd1`, `T-3856c9a465b2`, `T-0b4780004a1f`, `T-a29402a95a32`; records `T-0646494e252d`, `T-77f8ab90cdf5`, `T-999a3ef75045` (+ variants) | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/page.tsx`, `documents/invoices/page.tsx`, `documents/expenses/page.tsx`, `documents/sales/page.tsx` (+ `sales/invoices`, `sales/sales`, `sales/quote`, `sales/receipts`); presenters `_presenters/finance/invoices/screen.tsx`, `_presenters/finance/invoices/[id]/screen.tsx`, `_presenters/finance/sales/screen.tsx` |
+| J11 | Cash home; payments, refunds, supplier batches, bank, collections lists + records (bank profile/statement/transaction, bank match group, collection case) | `T-ed1edf138c14`; lists `T-6fba8d0b78ee`, `T-29e2053f5a53`, `T-761183c31931`, `T-411a128ccf09`, `T-850e239813c1` (collections `T-850e237807b9`); records `T-f7c3d98b9964`, `T-9bd818262133`, `T-242a2f0da962` (+ variants) | `.../finance/cash/page.tsx`, `cash/payments/page.tsx`, `cash/refunds/page.tsx`, `cash/supplier-batches/page.tsx`, `cash/bank/page.tsx`, `cash/collections/page.tsx`; presenters `_presenters/finance/payments/screen.tsx`, `_presenters/finance/refunds/screen.tsx`, `_presenters/finance/bank/screen.tsx`, `_presenters/finance/collections/screen.tsx` |
+| J12 | Reports home; company, group, group editions, statement packages lists + records; source journal behind a group edition entry | `T-530b59663e0a`; lists `T-42895464afd9`, `T-43678632cdd0`, `T-d6968fa8b921`; records `T-122b0026f03e`, `T-8b271e1ba956`; deep link `T-011ff7bfe4af` | `.../finance/reports/page.tsx`, `reports/company/page.tsx`, `reports/group/page.tsx`, `reports/group-editions/page.tsx`, `reports/group-editions/[id]/source/[journalId]/page.tsx`, `reports/statement-packages/page.tsx`; presenters `_presenters/finance/reports/screen.tsx`, `_presenters/finance/group-editions/screen.tsx`, `_presenters/finance/group-editions/[id]/source/[journalId]/screen.tsx` |
+| J13 | Setup home + profile, books, chart, policy, checklist, opening, tools, AI, asset policies, expenses, hospitality settings, hotel import, thai tax lists | `T-4e0f52636da3`; lists `T-0a749e7dbb84`, `T-afb4f346a92b`, `T-6c9aaf54c593`, `T-4701bff8f447`, `T-6712ad7581ff`, `T-9192d2e743f6`, `T-3011d44f373c`, `T-47147f45cec9`, `T-35788a6e50ae`, `T-5fd725c7460d`, `T-a600de4513f1`, `T-8bcc9c1e7271` | `.../finance/setup/page.tsx` + `setup/profile|books|chart|policy|checklist|opening|tools|ai|asset-policies|expenses|hospitality-settings|hotel-import|thai-tax/page.tsx`; presenters `_presenters/finance/setup/screen.tsx`, `_presenters/finance/asset-policies/screen.tsx` |
+| J14 | Tax home; entries, corrections, packages lists + records | `T-f7a642f8df4b`; lists `T-239714f59118`, `T-893d416e7fe3`, `T-0ea3d0f935d0`; records `T-6d86c735e4f3`, `T-d6ce9cf258ea`, `T-8fdd2e30f7ff` (+ variants) | `.../finance/accounting/tax/page.tsx`, `tax/entries/page.tsx`, `tax/corrections/page.tsx`, `tax/packages/page.tsx`; presenters `_presenters/finance/tax/screen.tsx`, `_presenters/finance/tax/entries/[id]/screen.tsx` |
+| J15 | Hotel accounting home (+ hotel accounts/documents); restaurant accounting home | `T-90d241403006`, `T-65f7083d3412` | `.../finance/accounting/hotels/page.tsx`, `hotels/accounts/page.tsx`, `hotels/documents/page.tsx`, `accounting/restaurants/page.tsx`; presenters `_presenters/finance/hotels/screen.tsx`, `_presenters/finance/hotel-accounts/[id]/screen.tsx`, `_presenters/finance/restaurants/screen.tsx` |
+| J16 | Accounting record family: open any of accrual run/schedule, aging bucket, calculation run, close, consolidation (+ elimination), finance account/book/plan/report (+ row/snapshot), asset (+ policy/run), instrument (+ run), obligation, recognition, business contract/bill, group acquisition/edition/ownership/pair/source(s), intercompany, trial balance, price list, statement/budget/cash-forecast sources — full page and drawer, with/without record section | 62 `finance/accounting/records/<kind>/[id]` route pairs; representative intents `T-02d38a50e543`, `T-108e048a7ea6`, `T-12a7a6d617ef`, `T-00a6743b877c`, `T-38b1b1b40b40` (full noun list in §6 reproduce) | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/records/<kind>/[id]/page.tsx` + `[id]/[recordSection]/page.tsx`, mirrored under `@record/...`; `apps/finance/src/app/holdings/[holdingSlug]/@record/...` and `.../finance/accounting/records/...` re-exports |
+| J17 | Cash/documents record family: payment, refund, supplier batch, bank match group/profile/statement/transaction, collection case, cash forecast sources, expense, invoice, thai document, document, receipt, account, entry, correction — full page and drawer variants | Representative intents `T-5912c250980f`, `T-431befe397cb`, `T-09128c88d6ef`, `T-1aa8a02e2d12`, `T-2c9124b4d99c` | `.../finance/cash/payments/[id]/page.tsx`, `cash/refunds/[id]/page.tsx`, `cash/supplier-batches/[id]/page.tsx`, `cash/records/<kind>/[id]/page.tsx`, `documents/expenses/[id]/page.tsx`, `documents/invoices/[id]/page.tsx`, `setup/thai-documents/[id]/page.tsx` (+ `@record` mirrors) |
+| J18 | Book adjustments, close, engines, instruments, assets lists (accounting operations) | Lists `T-0b3d4c27460d`, `T-d0512a0032fc`, `T-a0e193959d9d`, `T-9140197b0af0`, `T-bac748431ece`, `T-7f60ed9d7f06` (accounts) | `.../finance/accounting/book-adjustments/page.tsx`, `close/page.tsx`, `engines/page.tsx`, `instruments/page.tsx`, `assets/page.tsx`; presenters `_presenters/finance/book-adjustments/screen.tsx`, `_presenters/finance/close/screen.tsx`, `_presenters/finance/engines/screen.tsx`, `_presenters/finance/instruments/screen.tsx`, `_presenters/finance/assets/screen.tsx` |
+| J19 | Blank new expense form; viewing creates nothing | `T-614009d3273f` | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/expenses/new/page.tsx` |
+| J20 | Blank new sales form; viewing creates nothing | `T-85f9990dea56` | `modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/sales/new/page.tsx`; presenter `_presenters/finance/sales/new/screen.tsx` |
+| J21 | Sales document settings review; company list | `T-524116f69da4`; list `T-4ebdb57735d1` | `.../finance/documents/sales/settings/page.tsx`; presenter `_presenters/finance/sales/settings/screen.tsx` |
+| J22 | Unmatched Finance record drawer path resolves to its record or an unavailable notice | `T-f4865e423b34` | `apps/finance/src/app/holdings/[holdingSlug]/@record/[...path]/page.tsx` (+ `default.tsx`, `error.tsx`) |
+
+No journey above is invented: each cites an intent `case_id` read from [finance.csv](../intents/finance.csv) and a route/presenter file present in this checkout. The remaining intent rows are presentation variants (full page vs drawer vs section) of J09–J18 records and lists already covered.
+
+### Gaps and conflicts in intent sources
+
+- **Truncated nouns.** Several list intents use clipped labels (`List company`, `List AI`, `List team`, `List waiting`, `supplier batche` [sic]). Map them by route file, not by intent wording; J08/J13/J17 already do this. Do not create Dioxus screens named from the clipped noun alone.
+- **No write/command intents.** The CSV covers open/list/home/entry only. Create/save/post/approve commands (expenses, sales, journals, payments) have no intent rows; their behavior must be scoped from components and server adapters in `-02`, not from the CSV. J19/J20 assert only that viewing a blank form creates nothing.
+- **Permission is uniform.** 272 of 274 rows use the single holding-Finance permission (exceptions: anonymous sign-in `T-3e2f60132b84`, post-auth continue `T-1a187ffc9bcc`). Finer role splits (approver vs viewer vs preparer) are not in the intent map; `-02` must derive them from `requireWorkContext` / `hasPermission` call sites in presenters before claiming denied-role coverage.
+- **API mount unclear.** No Finance `route.ts` handler exists under `apps/finance/src/app/` (only `launch` and `account/continue`) or `modules/finance/ui/src/routes/api/`. Whether the production gateway mounts Finance reads elsewhere must be verified live; the doc does not claim a REST contract that the tree does not show.
+
+## 3. Dioxus scope for `-02` to `-05`
+
+Shared constraints for all four tasks: one Dioxus business UI for standalone and Shell; company, branch and role independent per window; preserve user outcomes, permissions, links and data; long forms use a right drawer in the legacy UI and must keep deep links (`/holdings/[holdingSlug]/finance/...`, `?recordSection=`) working in Dioxus navigation. Data round trip for every mutation journey means: Dioxus command → existing Rust Finance owner (`erpx-finance-server`) or its successor port → PostgreSQL → re-read shows the change, with idempotency/replay safety. A screenshot or in-memory fixture cannot close any task (GOAL.md P05 row).
+
+### `-02` Standalone use
+
+- Surfaces: J01–J15 homes/lists and J19/J20 blank forms as standalone Dioxus screens (web + macOS, Blitz primary, DOM fallback), plus J16/J17 record opens for at least one record per family (journal, invoice, payment, bank statement) in both full-page and drawer presentations. Remaining record kinds follow in `-04` correctness sweeps; `-02` proves the pattern, not all 62 kinds.
+- Data round trips: sign-in → return destination (J01/J02); role choice → holding workspace (J03–J05); invoice list → invoice record → save expense/sales blank form submit → list re-read (J10/J19/J20); journal list → journal record (J09). Each round trip must work against the real Holding upstream on an isolated dev port, never the active gateway.
+- Allowed/denied: authorized holding Finance user allowed (sees only that holding); signed-out redirected to sign-in with sanitized return; wrong-holding or unauthorized role denied with no Finance data leaked; missing record/section shows not-found and writes nothing; list load failure shows error and writes nothing.
+
+### `-03` Open in ERPX (Shell integration)
+
+- Surfaces: J06 shell replaced by the shared Shell host; J07 Finance home as role-allowed start page (Tiles + Inbox deep link); J22 drawer resolution inside Shell windows; J12 group-edition source-journal deep link (J18) opened from Shell.
+- Data round trips: Shell launch with selected company/branch/role context → Finance home → open invoice/payment record in a detached window → mutate (e.g. payment correction via `payment-correction` controls) → close and reopen from Shell Inbox shows persisted state; window context switches do not leak company/branch/role across windows.
+- Allowed/denied: only role-allowed start pages offered; a role without Finance entitlement gets no Finance tile/link and direct deep link denies without data; revoked/expired grant denies even with a stale Shell cache (trust freshness per P03-CAT).
+
+### `-04` Verify correctness
+
+- Surfaces: complete J16/J17 record-kind matrix (all 62 accounting `records/<kind>` pairs + cash/document records), every list in J08/J11/J13/J14/J18, J15 hotel/restaurant homes, J21 sales settings, keyboard/screen-reader/reduced-motion/empty/error/offline states at narrow/medium/wide widths (GOAL.md P05 evidence rule).
+- Data round trips: for each record family, create/update via Dioxus, verify by independent re-read (SQL or legacy Next read of the same holding), verify denial leaves no partial write, verify replay of the same command (same idempotency key) creates no duplicate. Money fields round-trip in minor units with currency from `modules/finance/ui/src/components/money/currency-provider.tsx` semantics.
+- Allowed/denied: matrix per journey — authorized role allowed; signed-out, wrong-holding, and (where presenters check `hasPermission`) under-privileged roles denied; denied cases assert both the refusal and the absence of data/write side effects.
+
+### `-05` Submit for release review
+
+- Surfaces: per-product readiness matrix row for Finance (install, N/N−1 upgrade, restore/data comparison), release notes, known issues, support instructions. No new screens; `-05` packages `-02`–`-04` evidence.
+- Data round trips: rerun the `-04` round-trip suite on the release candidate binary against a restored backup; compare row counts/sums for journals, invoices, payments before/after upgrade.
+- Allowed/denied: reviewer reruns one allowed and one denied case per family from §2 on the candidate; any gap keeps the task open. `-05` records readiness and approval status separately and never infers release authorization (GOAL.md P08 rule applied early).
+
+## 4. Retained TypeScript consumers and retirement criteria
+
+Retained TS that must keep working until Dioxus proves replacement, per GOAL.md ("Retire a legacy route only after proving its replacement"):
+
+- `apps/finance/` (270 pages) and `modules/finance/ui/src/routes/` (265 pages) — the entire legacy Finance UI. Retire per journey, never wholesale.
+- `platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/` (48 screens) — server-rendered lists/records calling `@erpx/finance-server/public/finance`.
+- `modules/finance/server/src/adapters/*.ts` (523 files) — TS adapters executing native-planned statements on the caller unit. `bun scripts/testing/ts-execution-kpi.ts` reports Finance `executeCommand: 0` and `bun scripts/testing/ts-sql-execution-audit.ts --check` reports `TS_SQL_EXECUTION_AUDIT:0` at discovery, so writers are already native-planned; the TS files remain as the execution transport and public API. Deleting them before Dioxus parity would break every presenter.
+- Cross-owner consumers importing Finance (must keep working through `-05`): `modules/commerce/server/src/adapters/posting-setup.ts`, `commerce-goods-accounting.ts`, `sales-posting-setup` paths and `modules/commerce/ui/src/components/posting-setup-prerequisites.tsx`; `modules/organization/server/src/adapters/attachment-read.ts`; `modules/collaboration/server/src/adapters/messaging-attachment-purchases.ts` (and siblings); `modules/field-service/ui/src/lib/customer-preparation-command.ts`. Full importer list is reproducible by the §6 grep.
+
+Retirement criteria (all required per journey before its Next route/presenter may be deleted):
+
+1. Dioxus replacement passes the §3 round trip for that journey on the same holding data, including allowed, denied (signed-out/wrong-holding/under-privileged) and not-found/error cases.
+2. Deep links preserved: legacy `/holdings/[holdingSlug]/finance/...` URLs (including `@record` drawer and `[recordSection]` forms) resolve in Dioxus or redirect without data loss.
+3. At least one independent re-read (legacy Next or SQL) confirms Dioxus writes; fixture/screenshot evidence alone never retires a route.
+4. No remaining importer of the specific TS symbol (grep evidence attached); shared symbols retire only when their last consumer retires.
+5. `bun run typecheck`, `bun run structure:check` and the Finance audit (`TS_SQL_EXECUTION_AUDIT:0`, `executeCommand: 0`) still pass after deletion.
+
+## 5. Entry criteria for `-02`, blockers and risks
+
+Entry criteria (all must hold before `-02` dispatch):
+
+- [ ] **P04-READY gate (GOAL.md P04 row):** reviewed P04-READY evidence exists before dispatching product implementation. In the queue, `P04-READY` ("Certify the shared base for per-app teams") is still `planned`, as are `P04-LOGIN`, `P04-SHELL` and `P04-LOCAL`. `-02` must not start until P04-READY is reviewed and closed; this scope doc (`-01`) is the only Finance task allowed before the gate.
+- [ ] First-administrator bootstrap, branch/organization login, offline expiry, role-specific Tiles/Inbox, deep links and isolated window contexts verified under P04 (GOAL.md P04 row); macOS Local, Server and free LAN modes exercised.
+- [ ] P03 runtime proven for the Shell host Finance will open in (gateway auth/denial/replay/logout, signed install/trust, Blitz + DOM fallback) per [p03.md](p03.md); open P03 items there remain blockers for `-03` even if `-02` standalone proceeds.
+- [ ] Live Finance read mount verified (see §2 gap): reviewer confirms how presenters' `@erpx/finance-server/public/finance` calls resolve in the running dev gateway (port 3100) before Dioxus clients are pointed anywhere.
+- [ ] Finer denied-role matrix derived from presenter `requireWorkContext`/`hasPermission` sites and recorded; the uniform intent permission alone is insufficient for `-04`.
+
+Blockers at discovery: P04-READY `planned` (hard gate); no `products/finance` assembly entry; no Finance Dioxus crate/screen exists yet.
+
+Risks:
+
+- **Scale.** 274 intent rows / 265 UI route pages / 62 record kinds invite a big-bang rewrite. Mitigate by journey-at-a-time retirement (§4); `-02` proves one record per family.
+- **Uniform-permission trap.** Treating the CSV's single permission as the real policy would under-test denials. Mitigate via the presenter-derived matrix above.
+- **Money correctness.** FX, minor-unit rounding and currency-provider behavior span `modules/finance/server` Rust kinds and UI money components; a display-only Dioxus port that reformats amounts will corrupt round trips. `-04` must assert minor-unit equality.
+- **Drawer/section deep links.** `@record` parallel routes and `[recordSection]` segments are load-bearing URLs; losing them breaks bookmarks and cross-app links even if screens look identical.
+
+## 6. Evidence commands
+
+Rerun from the repository root to confirm today's claims. Bun is at `~/.bun/bin/bun` (1.4.3).
+
+```bash
+# Queue state: P04-READY and P05-FINANCE-01..05 all planned; baseline/branch
+python3 -c "import json; q=json.load(open('docs/status/foundation/queue.json')); print(q['branch'], q['baseline']); [print(t) for t in q['tasks'] if t['id']=='P04-READY' or t['id'].startswith('P05-FINANCE')]"
+git rev-parse --short HEAD && git branch --show-current
+
+# Intent inventory: 274 rows; family split 199 record-open / 52 list / 10 home / 8 entry / 2 create / 3 other
+wc -l docs/status/foundation/intents/finance.csv
+python3 -c "import csv,collections; rows=list(csv.DictReader(open('docs/status/foundation/intents/finance.csv'))); print(len(rows)); print(collections.Counter('list' if r['intent'].startswith('List ') else 'record' if 'record' in r['intent'] else 'other' for r in rows))"
+
+# Route/presenter/server counts: 270 app pages, 265 UI routes, 48 presenters, 523 TS + 615 RS server files
+find apps/finance/src/app -name 'page.tsx' | wc -l
+find modules/finance/ui/src/routes -name 'page.tsx' | wc -l
+find "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance" -name 'screen.tsx' | wc -l
+find modules/finance/server/src -name '*.ts' | wc -l; find modules/finance/server/src -name '*.rs' | wc -l
+ls products/   # no finance/ entry
+
+# Native execution state: executeCommand 0; strict audit 0
+bun scripts/testing/ts-execution-kpi.ts
+bun scripts/testing/ts-sql-execution-audit.ts --check
+
+# Cross-owner TS consumers of Finance (non-Finance importers)
+grep -rl "@erpx/finance-server\|@erpx/finance-ui" --include="*.ts" --include="*.tsx" modules apps platform products | grep -v node_modules | grep -v "/finance/"
+
+# Spot-check the J07/J10 wiring claimed in §1-2
+cat "modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/page.tsx"
+cat "modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/invoices/page.tsx"
+head -25 "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/invoices/screen.tsx"
+```
+
+Expected results at discovery HEAD `032d25f17f`: queue lines show `P04-READY` and all five `P05-FINANCE-*` tasks `planned` on branch `codex/erpx-dioxus-foundation`; intent count 274; route counts 270/265/48; server counts 523/615; KPI row `finance ... 0 0` for `executeCommand`; audit prints `TS_SQL_EXECUTION_AUDIT:0`; importer grep lists commerce/organization/collaboration/field-service files; `ls products/` has no `finance` entry. Any mismatch falsifies the corresponding claim in this document and must be reconciled before `-02`.

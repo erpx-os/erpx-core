@@ -265,7 +265,8 @@
     {
       "id": "P05-APPS-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p05-apps.md"
     },
     {
       "id": "P05-APPS-02",
@@ -290,7 +291,8 @@
     {
       "id": "P05-POS-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p05-pos.md"
     },
     {
       "id": "P05-POS-02",
@@ -315,7 +317,8 @@
     {
       "id": "P05-PMS-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p05-pms.md"
     },
     {
       "id": "P05-PMS-02",
@@ -340,7 +343,8 @@
     {
       "id": "P05-FINANCE-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p05-finance.md"
     },
     {
       "id": "P05-FINANCE-02",
@@ -415,7 +419,8 @@
     {
       "id": "P05-SUPPLY-01",
       "title": "Define scope",
-      "status": "planned"
+      "status": "review",
+      "evidence": "delivery/p05-supply.md"
     },
     {
       "id": "P05-SUPPLY-02",
