@@ -177,5 +177,122 @@ Behavioral confirmation (signed-in browser, development hosts only; never stagin
 
 Unverified in `-01` (by design — documentation/discovery only, no services started, no Cargo run): live presenter behavior beyond the files read (only pipeline/prospects routes, both hub screens, both presenters, the three consoles, `navigation.ts` and `leads.ts` were read in full; remaining CRM adapters and the full `crmDetail` payload were listed, not read), owner-read parity for each journey, native-selector configuration in the running gateway, and any CRM write round trip. `-02` must close these with executable evidence before claiming standalone use.
 
+## 7. Release review submission (P05-CRM-05)
+
+Submission date context: HEAD `4832027a36` (includes CRM sweep `f51ef29262` code-aware not-found + strict lists, and `f7a39955ab` inline activities under picked lead). This section is append-only evidence for the `-05` task. Submitting records readiness only; it does not authorize release and certifies nothing (see §3 `-05` rule).
+
+The pattern slice is read-only. `CrmPort` (`products/crm/ui/src/port.rs`) exposes exactly four methods — `list_leads`, `get_lead`, `list_activities`, `get_activity` — implemented by `HttpCrmPort` over `GET` only. Screens (`products/crm/ui/src/screens.rs`) are `CrmHome`, `LeadList`, `LeadRecord`, `ActivityList`, `ActivityRecord`. There is no write/command method, no form, and no other port kind. Recording-transport evidence is in `products/crm/ui/tests/screen_tests.rs` (`Rec`/`RouteRec` transports and a `Mock` port); screens themselves have no rendered-DOM tests, only pure-helper tests (`money`, `error_line`, `retryable`, `lead_rows`, `activity_rows`, `pick_lead`, `pick_activity`, `activities_lead`, `qualified_count`).
+
+Verbatim crate test result, run in the Foundation container (`erpx-foundation-erpx-3595247530-arm64-workspace-1`, bind-mounted checkout) with `cargo test --locked -p erpx-crm-product-ui` (35 passed):
+
+```text
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 35 tests
+test empty_pages_have_no_rows ... ok
+test error_lines_and_retry_flags ... ok
+test http_get_activity_collaboration_404_propagates ... ok
+test http_get_activity_collaboration_denied_propagates ... ok
+test http_get_activity_collaboration_missing_lead_id_is_unavailable ... ok
+test http_get_activity_absent_from_lead_list_is_none ... ok
+test http_get_activity_derives_lead_then_record ... ok
+test http_get_activity_missing_lead_is_none ... ok
+test http_get_activity_second_hop_lead_gone_is_none ... ok
+test http_get_activity_second_hop_missing_items_is_unavailable ... ok
+test http_get_lead_denied_is_unauthorized_not_none ... ok
+test http_get_lead_malformed_row_is_unavailable_not_none ... ok
+test http_get_lead_missing_row_is_unavailable_not_none ... ok
+test http_get_lead_parse_workspace_row ... ok
+test http_get_lead_source_not_found_is_none ... ok
+test http_get_lead_unregistered_target_404_is_error_not_none ... ok
+   Doc-tests erpx_crm_product_ui
+test http_list_activities_absent_lead_is_not_found_error ... ok
+test http_list_activities_missing_items_is_unavailable_not_empty ... ok
+test http_list_activities_request_shape_and_parse ... ok
+test http_list_leads_missing_items_is_unavailable_not_empty ... ok
+test http_list_leads_parse_page ... ok
+test http_list_leads_request_shape ... ok
+test http_not_found_detail_is_none ... ok
+test http_rows_never_show_ids_as_names ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test http_validation_errors_stay_local ... ok
+test mock_activity_list_then_record_selection ... ok
+test mock_failure_surfaces_error ... ok
+test mock_lead_list_then_record_selection ... ok
+test money_formats_minor_units ... ok
+test picked_empty_lead_id_is_port_error_not_empty_page ... ok
+test picked_lead_mounts_activities_for_picked_id ... ok
+test qualified_counts_only_opportunities ... ok
+test http_get_activity_transport_error_propagates ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### Journey-to-evidence table (§2 journeys J1–J9)
+
+Verdicts: **Covered (slice)** means the port method and screen exist and the cited recording-transport/mock tests prove found, not-found, malformed, denied and transport behavior at the port/helper level. **Absent remainder** means no port kind, screen or write exists in this crate.
+
+| Journey | Verdict | Port method / screen | Evidence (test names) or remainder |
+| --- | --- | --- | --- |
+| J1 pipeline list | Covered (slice) | `list_leads` (cursor only); `LeadList`, `CrmHome` tiles | found `http_list_leads_parse_page`, `mock_lead_list_then_record_selection`; request shape `http_list_leads_request_shape`; malformed `http_list_leads_missing_items_is_unavailable_not_empty`; denied/transport `http_unauthorized_maps_to_error`, `http_unavailable_on_transport_and_server_errors`; list 404 `http_not_found_detail_is_none`. Remainder: server `q`/`stage` params unexposed, no search/stage UI, no cursor paging UI beyond first page |
+| J2 pipeline record (full page) | Covered (slice, inline) | `get_lead`; detail reachable inline in `LeadList`, plus standalone `LeadRecord` | found `http_get_lead_parse_workspace_row`, `mock_lead_list_then_record_selection`; not-found `http_not_found_detail_is_none`, `http_get_lead_source_not_found_is_none`; malformed `http_get_lead_missing_row_is_unavailable_not_none`, `http_get_lead_malformed_row_is_unavailable_not_none`; denied `http_get_lead_denied_is_unauthorized_not_none`. `LeadRecord` is a standalone screen duplicating the `LeadList`-internal detail pattern; detail is reachable inline under the picked lead. Section URLs (`[recordSection]`) and canonical `/crm/{id}` routing absent |
+| J3 record-panel (drawer) record | Covered (slice, inline only) | same `get_lead` inline detail in `LeadList` | same `get_lead` evidence as J2; no drawer/panel presentation, no `@record` parallel-route resolution |
+| J4 prospects list | Absent remainder | none | no identities/prospects port kind or screen; G3 (list vs console) still undecided |
+| J5 capture a new lead | Absent remainder | none; no writes at all | no form/screen; `canCreate`/`newWork` purchase gate unexercised |
+| J6 lead detail commands + activities | Partial (activities read only) | `list_activities`/`get_activity`; `ActivityList` (inline under picked lead in `LeadList` via `LeadActivities`), plus standalone `ActivityRecord` | activities found `http_list_activities_request_shape_and_parse`, `http_get_activity_derives_lead_then_record`, `mock_activity_list_then_record_selection`, `picked_lead_mounts_activities_for_picked_id`; not-found `http_get_activity_missing_lead_is_none`, `http_get_activity_absent_from_lead_list_is_none`, `http_get_activity_second_hop_lead_gone_is_none`, `http_list_activities_absent_lead_is_not_found_error`; malformed `http_list_activities_missing_items_is_unavailable_not_empty`, `http_get_activity_collaboration_missing_lead_id_is_unavailable`, `http_get_activity_second_hop_missing_items_is_unavailable`; denied/transport `http_get_activity_collaboration_denied_propagates`, `http_get_activity_transport_error_propagates`, `http_get_activity_collaboration_404_propagates`. Commands (qualify, win/lost, reopen, reassign, link-guest, activity schedule/complete) absent; `ActivityRecord` duplicates the `ActivityList`-internal detail pattern |
+| J7 identities | Absent remainder | none | no port kind/screen; customer-link review boundary (G5) unrecorded |
+| J8 CRM reports/analytics | Absent remainder | none | no port kind/screen; owner assignment (G7) unrecorded |
+| J9 Today CRM segment | Absent remainder | none in this crate | SALES-owned surface; no CRM-segment screen or deep-link proof here |
+
+Boundary journeys B1–B4 (§2): absent from this crate by design; no B-journey evidence is claimed here. `-04` must still prove denial/redirect behavior from CRM surfaces toward B1/B2 before any retirement.
+
+### Allowed and denied roles
+
+Server side (routes the port uses): `GET /api/v1/holdings/{slug}/crm/leads` (pipeline HTTP), `GET .../crm/workspace/{lead_id}` (workspace detail HTTP), `GET .../crm/activities?leadId=` (activity workspace HTTP), `GET .../crm/collaboration-lead?id=` (collaboration-lead HTTP). Composition targets require work permission `commerce.read` plus the `crm` module/entitlement (`platform/composition/src/crm.rs`: `crm_entitlement`, `module: Some("crm")`, `require_permission("commerce.read")`; `crm_activity_workspace.rs` and `crm_collaboration_lead.rs` likewise). The port sends holding context as headers (`x-erpx-context-company`, `-assignment`, `-revision`, `-assignment-version`, optional branch/department), replacing any stale caller-supplied context headers; `http_list_leads_request_shape` proves the sent values, cursor escaping, host and `accept` headers against the recording transport.
+
+Client side: HTTP 401 and 403 both map to `CrmError::Unauthorized`; screens render the sign-in-required block (`SIGN_IN_TEXT`, retryable). Code-aware not-found semantics (sweep `f51ef29262`): `get_lead` maps exactly `404` + `CRM_LEAD_NOT_FOUND`/`CRM_SOURCE_NOT_FOUND` to `Ok(None)` (not-found block), while a generic `404 NOT_FOUND` maps to `CrmError::NotFound` error block (`http_get_lead_unregistered_target_404_is_error_not_none` vs `http_get_lead_source_not_found_is_none`); denied (403 `CRM_MODULE_FORBIDDEN`) on `get_lead` stays `Unauthorized`, never `None` (`http_get_lead_denied_is_unauthorized_not_none`). `list_activities` for an absent lead surfaces `CRM_LEAD_NOT_FOUND` as a `NotFound` error, not an empty page (`http_list_activities_absent_lead_is_not_found_error`). Proven at port/helper level by `http_unauthorized_maps_to_error` (401 on lead list, 403 on activities), `error_lines_and_retry_flags` and `mock_failure_surfaces_error`.
+
+Unproven: no test exercises a live signed-in, signed-out, wrong-holding or under-privileged role against the real gateway, so holding isolation, the `canCreate`/`canAct`/`canManage` and purchase splits (§5 risk), expiry/revocation and Shell-cache denial are all unproven for this slice. Note also that 401 (unauthenticated) and 403 (authenticated but forbidden, e.g. missing `crm` module) are conflated into the same "session has expired, sign in again" text; a forbidden user is told to sign in again. Recorded as a code issue below, not fixed here.
+
+### Data round-trip statement
+
+Proven by the recording-transport and mock tests: request shape (holding-scoped URLs `/api/v1/holdings/{slug}/crm/leads?cursor=`, `/workspace/{id}`, `/activities?leadId=`, `/collaboration-lead?id=` with escaping); response parsing with strict malformed-body rejection to `Unavailable` (missing `data` envelope, missing `items`, missing/malformed lead `row`, missing collaboration `lead_id`); minor-unit values preserved as `i64` through parsing (`250000` → `Some(250_000)`, `null` → `None`) and display formatting (`money_formats_minor_units`); rows never show ids as names (`http_rows_never_show_ids_as_names`); local validation (empty slug/id) failing before any transport call (`http_validation_errors_stay_local`, `picked_empty_lead_id_is_port_error_not_empty_page`).
+
+Not proven and requiring live proof: every read against the real gateway and PostgreSQL (no live server is exercised by this crate's tests; `Rec`/`RouteRec`/`Mock` are in-process fakes whose fixtures were authored to the port's expected field names — lead `items[]`/`stage`/`expected_minor`, workspace `row`, activities `items[]`/`activity_type`, collaboration `lead_id` — cross-checked against server code by reading, not by a live call); server-side holding/company scoping of returned rows; money equality end-to-end in minor units against real rows. There are no writes in the slice, so no capture/qualify/win/activity-complete round trip, idempotency/replay safety, stale-version refusal, denial-leaves-no-partial-write, or re-read-after-write behavior is proven — the fake transports explicitly fail `POST` with "post is not used by reads". Any `-04` round-trip claim for mutations (J5/J6 commands) remains entirely open.
+
+### Known server gaps affecting journeys
+
+- **No single-activity GET.** The mounted activity routes are `GET .../crm/activities?leadId=` (list under a lead), `GET .../crm/activities/work` (work queue) and `POST .../crm/activities/{activity_id}/changes` (command). There is no `GET .../crm/activities/{id}`, so `get_activity` derives the lead via `GET .../crm/collaboration-lead?id=` (returns `lead_id`, or `data:null` when absent) and then scans that lead's activity list for the id. The two-hop derivation via collaboration-lead is the only honest path today; consequences: a standalone activity open costs two requests and a full per-lead list scan, absence is concluded from either hop, and a generic collaboration 404 propagates as a `NotFound` error rather than `None` (`http_get_activity_collaboration_404_propagates`) while `data:null` is `None` (`http_get_activity_missing_lead_is_none`).
+- **`list_leads` filters unexposed.** The server pipeline read accepts search/stage filtering (J1 intent: `q` + stage); the port exposes only `cursor`. The Dioxus slice therefore cannot reproduce the J1 filtered list.
+- **401/403 conflation (client-visible).** Module/permission denials (403) render the same sign-in-expired text as unauthenticated (401). See allowed/denied above.
+- **Lenient list parsing asymmetry (minor, client).** Detail reads are strict (missing/malformed `row` → `Unavailable`), but list reads silently drop rows whose `id` is missing/non-string via `filter_map(lead_of)`/`filter_map(activity_of)`, and a missing/wrong-typed `nextCursor` silently becomes `None` (end of pages) instead of `Unavailable`. A malformed list row or cursor can therefore look like a shorter/complete page.
+
+Code issues found during this review and deliberately not fixed (docs-only task): the 401/403 conflation, the lenient list-parsing asymmetry, and the `CrmHome` "Qualified" tile counting `expected_minor.is_some()` as a proxy for qualification (`qualified_count`, `qualified_counts_only_opportunities`) rather than lead/opportunity state. Also noted: `LeadRecord`/`ActivityRecord` standalone screens duplicate the `LeadList`/`ActivityList` inline-detail patterns (maintenance duplication, no behavioral defect observed). No other defects were observed in the slice; strict detail parsing, code-aware not-found mapping and transport-error mapping behaved as tested.
+
+### Recommendation: go / no-go for release review
+
+**GO for release review of the pattern slice as a pattern; NO-GO for release of the CRM product, for route retirement, or for any certification claim.**
+
+The slice proves one repeatable read pattern — holding-scoped lead list + inline lead detail, and per-lead activity list + inline activity detail (with the two-hop single-activity derivation) — with found/not-found/malformed/denied/transport states well enough to review as the pattern for the remaining families. That is the whole of the GO.
+
+Blockers that keep CRM itself out of release and keep every legacy CRM route retained:
+
+1. No live data round trip: zero tests against the real gateway/PostgreSQL; fixture field names unproven live; no write path exists to round-trip (capture, qualify-once, win-against-confirmed-order, activity lifecycle, replay/stale-version refusals all unproven).
+2. Coverage is J1/J2/J3 lead reads plus the J6 activities read out of J1–J9; J4 prospects/identities, J5 capture, J6 commands, J7 identities, J8 reports and J9 Today rows are absent remainders, and `list_leads` `q`/`stage` params remain unexposed.
+3. Server gap above: missing single-activity GET forcing the two-hop collaboration-lead derivation.
+4. Denied-role evidence is simulated (recorded 401/403), not live: no signed-out, wrong-holding or under-privileged live case has been run for this slice, and 403 renders misleading sign-in text.
+5. No Shell-integration, drawer/section/deep-link, window-context, desktop/mobile or accessibility evidence exists in this crate; the §5 entry-criteria gate above was not re-evaluated by this submission.
+
+Reviewer next action: rerun the crate suite command above, then pick one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–4 close, no CRM journey may be retired per §4.
+
 
 
