@@ -742,7 +742,12 @@
     {
       "id": "P05-CRM-02",
       "title": "Standalone use",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-crm.md",
+      "resources": [
+        "products/crm/ui"
+      ]
     },
     {
       "id": "P05-CRM-03",
