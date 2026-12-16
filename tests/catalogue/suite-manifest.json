@@ -54690,6 +54690,7 @@
       ],
       "packages": [
         "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
         "@erpx/platform-contracts",
         "@erpx/platform-runtime-server",
         "@erpx/records-ui",

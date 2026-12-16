@@ -114,5 +114,9 @@ export async function invoiceSalesCompletion(actor: WorkContext, invoiceId: stri
   const receipt = await nativeFinanceReadFirst<{result_json:string}>('finance_rd_sales_completion_receipt', [invoiceId, actor.companyId, ...scopeArgs(actor)], db);
   return receipt ? (JSON.parse(receipt.result_json).completionEvidence ?? null) as { note: string; confirmedBy: string; confirmedAt: number; invoiceRevision: number } | null : null;
 }
+export async function invoiceCustomerReceipts(actor: WorkContext, invoiceId: string) {
+  const db = await database(actor);
+  return (await nativeFinanceReadAll<Row>('finance_rd_sales_customer_receipts', [invoiceId, actor.companyId, ...scopeArgs(actor)], db)).results;
+}
 
 
