@@ -340,3 +340,52 @@ pub fn validate_scope(
     }
     Ok(())
 }
+
+/// Retained `levelLeaveInput` (`domain/staff-defaults.ts`): annual/sick days
+/// are JSON numbers in [0, 365] (fractional values allowed; the HR settings
+/// form steps by 0.5) and `expectedVersion` is a non-negative integer.
+/// Unknown keys are ignored, matching the non-strict zod object. The
+/// original `serde_json::Number` values are retained so the command receipt
+/// echoes the accepted input exactly.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelLeaveInput {
+    pub annual_days: serde_json::Number,
+    pub sick_days: serde_json::Number,
+    pub expected_version: i64,
+}
+
+fn leave_days(
+    value: Option<&Value>,
+    message: &'static str,
+) -> Result<serde_json::Number, BusinessError> {
+    let number = value
+        .and_then(Value::as_number)
+        .ok_or_else(|| invalid("VALIDATION_FAILED", message))?;
+    let days = number
+        .as_f64()
+        .filter(|days| days.is_finite() && (0.0..=365.0).contains(days))
+        .ok_or_else(|| invalid("VALIDATION_FAILED", message))?;
+    let _ = days;
+    Ok(number.clone())
+}
+
+impl LevelLeaveInput {
+    pub fn parse(value: &Value) -> Result<Self, BusinessError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| invalid("VALIDATION_FAILED", "Provide a complete level leave default."))?;
+        let annual_days = leave_days(object.get("annualDays"), "Provide the annual leave days.")?;
+        let sick_days = leave_days(object.get("sickDays"), "Provide the sick leave days.")?;
+        let expected_version = integer(object.get("expectedVersion").ok_or_else(|| {
+            invalid("VALIDATION_FAILED", "Provide the leave default version.")
+        })?)
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| invalid("VALIDATION_FAILED", "Provide the leave default version."))?;
+        Ok(Self {
+            annual_days,
+            sick_days,
+            expected_version,
+        })
+    }
+}

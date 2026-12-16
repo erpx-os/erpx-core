@@ -77,6 +77,9 @@ const deletedBranches = [
   'getFinalPayCancellation',
   'cancelFinalPayPreparation',
   'finalPayCancellationSchema',
+  // Packet D3a: levels default-leave POST native (organization_setup route).
+  'levelLeaveInput',
+  'saveLevelLeaveDefault',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -136,6 +139,7 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes/{id}/cancel'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/changes/{id}/review'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/levels'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/levels/{id}/default-leave'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/positions'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/positions/{id}'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/templates'],
@@ -382,5 +386,15 @@ describe('people catch-all retired payroll branches are native transport', () =>
     // GET arm deleted by D2b-core, POST arm + import deleted by D2b-fields.
     expect(source).not.toContain('directoryOperationsApi');
     expect(source).not.toContain('directory-operations');
+  });
+  it('serves the D3a levels default-leave POST from the exact native organization_setup route', () => {
+    const http = read('modules/organization/server/src/adapters/organization_setup_http.rs');
+    expect(http).toContain('"people/organization/levels/{level_id}/default-leave"');
+    expect(http).toContain('post(save_level_leave_handler)');
+    const gate = read(gateway);
+    expect(gate).toContain('"default-leave"');
+    const source = read(route);
+    expect(source).not.toContain('saveLevelLeaveDefault');
+    expect(source).not.toContain('levelLeaveInput');
   });
 });

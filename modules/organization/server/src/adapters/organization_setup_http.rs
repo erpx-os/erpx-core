@@ -5,7 +5,7 @@
 //! Account session, current Holding authority and serializable owner unit are
 //! supplied by the composition backend through `OrganizationSetupHttpBackend`.
 //! This module never mints a session, actor or Holding scope.
-use crate::domain::organization_setup::{ApplyTemplateInput, TemplateInput};
+use crate::domain::organization_setup::{ApplyTemplateInput, LevelLeaveInput, TemplateInput};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, post, serde_json,
@@ -44,6 +44,15 @@ pub struct ApplyTemplateHttpRequest<'a> {
     pub input: &'a ApplyTemplateInput,
 }
 
+pub struct SaveLevelLeaveHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub key: &'a str,
+    pub level_id: &'a str,
+    pub input: &'a LevelLeaveInput,
+}
+
 /// Composition-owned Account session, current IAM authority and Company unit.
 pub trait OrganizationSetupHttpBackend: Send + Sync {
     fn install_levels<'a>(
@@ -59,6 +68,11 @@ pub trait OrganizationSetupHttpBackend: Send + Sync {
     fn apply_template<'a>(
         &'a self,
         request: ApplyTemplateHttpRequest<'a>,
+    ) -> OrganizationSetupHttpFuture<'a>;
+
+    fn save_level_leave<'a>(
+        &'a self,
+        request: SaveLevelLeaveHttpRequest<'a>,
     ) -> OrganizationSetupHttpFuture<'a>;
 }
 
@@ -191,6 +205,26 @@ fn result_apply(value: &Value) -> Result<Value, BusinessError> {
     }
     Ok(json!({"id": id, "positionIds": ids}))
 }
+fn result_level_leave(value: &Value) -> Result<Value, BusinessError> {
+    let object = value.as_object().ok_or_else(source_invalid)?;
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(source_invalid)?;
+    let version = object
+        .get("version")
+        .and_then(integer)
+        .ok_or_else(source_invalid)?;
+    let policy_version_id = object
+        .get("policyVersionId")
+        .and_then(Value::as_str)
+        .ok_or_else(source_invalid)?;
+    if !identifier(id) || !identifier(policy_version_id) {
+        return Err(source_invalid());
+    }
+    Ok(json!({"id": id, "version": version, "policyVersionId": policy_version_id}))
+}
+
 
 fn secured(mut response: Response) -> Response {
     for (name, value) in [
@@ -461,6 +495,59 @@ impl OrganizationSetupHttpState {
             json!({"data": result_apply(&result)?}),
         ))
     }
+
+    pub async fn save_level_leave(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        level_id: &str,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Response {
+        match self
+            .save_level_leave_inner(headers, holding_slug, level_id, query, body)
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn save_level_leave_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        level_id: &str,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Result<Response, BusinessError> {
+        if query.is_some() {
+            return Err(request_invalid());
+        }
+        let (target, host) = self.target(headers, holding_slug)?;
+        Self::content_type(headers)?;
+        let key = Self::command_key(headers)?;
+        if !identifier(level_id) {
+            return Err(request_invalid());
+        }
+        let value = Self::body(body)?;
+        let input = LevelLeaveInput::parse(&value)?;
+        let result = target
+            .backend
+            .save_level_leave(SaveLevelLeaveHttpRequest {
+                host,
+                holding_slug: &target.holding_slug,
+                headers,
+                key: key.as_str(),
+                level_id,
+                input: &input,
+            })
+            .await?;
+        Ok(json_response(
+            StatusCode::OK,
+            json!({"data": result_level_leave(&result)?}),
+        ))
+    }
 }
 
 /// Router is mounted by the composition root after it implements the backend
@@ -472,6 +559,10 @@ pub fn organization_setup_router(
         .route(
             "/api/v1/holdings/{holding_slug}/people/organization/levels",
             post(install_levels_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/organization/levels/{level_id}/default-leave",
+            post(save_level_leave_handler),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/people/organization/templates",
@@ -558,6 +649,28 @@ async fn apply_template_handler(
             &headers,
             &holding_slug,
             &template_id,
+            query.as_deref(),
+            &body,
+        )
+        .await
+}
+
+async fn save_level_leave_handler(
+    State(state): State<Arc<OrganizationSetupHttpState>>,
+    Path((holding_slug, level_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let query = request.uri().query().map(str::to_owned);
+    let headers = request.headers().clone();
+    let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(_) => return error_response(request_invalid()),
+    };
+    state
+        .save_level_leave(
+            &headers,
+            &holding_slug,
+            &level_id,
             query.as_deref(),
             &body,
         )

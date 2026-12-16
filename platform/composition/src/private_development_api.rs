@@ -23231,6 +23231,23 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 slug,
                 "people",
                 "organization",
+                "levels",
+                id,
+                "default-leave",
+            ],
+        ) if !id.is_empty() => state
+            .organization_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "people",
+                "organization",
                 "templates",
             ],
         ) => state

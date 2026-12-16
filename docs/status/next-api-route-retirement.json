@@ -1312,7 +1312,7 @@
         "Catch-all serves dozens of payroll/organization/directory subpaths; only some have native subroutes",
         "TS branches still execute raw SQL and nativePpStatement bindings",
         "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)",
-        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields). Slice D2b-fields closed: people/directory-operations/fields/preview|sync pinned to native technology_http aliases behind the composition field-sync executor (owner facts/authorize port in directory_operation_postgres), TS POST arm and import deleted."
+        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields). Slice D2b-fields closed: people/directory-operations/fields/preview|sync pinned to native technology_http aliases behind the composition field-sync executor (owner facts/authorize port in directory_operation_postgres), TS POST arm and import deleted. Slice D3a closed: people/organization/levels/{id}/default-leave POST pinned to the native organization_setup route, TS catch-all arm and staff-defaults import deleted (TS application retained for direct callers/tests); B2 org GET hybrid and D1a posting-prerequisites remain open."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
@@ -1338,6 +1338,7 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/changes/{id}/review",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/drafts",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/levels",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/levels/{id}/default-leave",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/position-moves",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/position-moves/preview",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/position-moves/submit",
@@ -1404,6 +1405,7 @@
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/changes/{id}/review",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/drafts",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/levels",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/levels/{id}/default-leave",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/position-moves",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/position-moves/preview",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/position-moves/submit",
@@ -1470,6 +1472,7 @@
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/changes/{id}/review",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/drafts",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/levels",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/levels/{id}/default-leave",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/organization/position-moves",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/position-moves/preview",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/organization/position-moves/submit",

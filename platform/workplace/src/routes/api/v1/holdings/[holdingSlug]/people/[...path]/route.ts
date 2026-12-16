@@ -23,7 +23,6 @@ import { createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSch
 import { consumeHireHandoff,hireConsumptionSchema } from "@erpx/people-payroll-server/public/people-handoffs";
 import { submitPayrollReview, payrollSubmitReviewSchema } from "@erpx/people-payroll-server/public/payroll-readiness";
 import { remitPayrollLiability, payrollRemittanceSchema } from "@erpx/people-payroll-server/public/payroll-remittance";
-import { levelLeaveInput, saveLevelLeaveDefault } from "@erpx/organization-server/public/staff-defaults";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
@@ -133,7 +132,6 @@ export async function POST(request: Request, context: Context) {
     if(p[0]==="organization") {
       if(p[1]==="drafts"){const {write}=await holdingResources(actor.holdingId);return Response.json(canonicalDestinationLinks({data:await organizationDraftApi(write as PostgresDatabase,actor,p.slice(2),input,id)}));}
       const {write}=await holdingResources(actor.holdingId);
-      if(p[1]==="levels" && p[2] && p[3]==="default-leave")return Response.json(canonicalDestinationLinks({data:await saveLevelLeaveDefault(write,actor,p[2],parsed(levelLeaveInput.safeParse(input)),id)}));
       if(p[1]==="acceptance" && p[2]==="submit") return Response.json(canonicalDestinationLinks({data:await submitCompanyBusinessAcceptance(write,actor,parsed(companyAcceptanceSubmitSchema.safeParse(input)),id)}));
       if(p[1]==="acceptance" && p[2]==="review") return Response.json(canonicalDestinationLinks({data:await decideCompanyBusinessAcceptance(write,actor,parsed(companyAcceptanceDecisionSchema.safeParse(input)),id)}));
       if(p[1]==="acceptance" && p[2]==="revoke") return Response.json(canonicalDestinationLinks({data:await revokeCompanyBusinessAcceptance(write,actor,parsed(companyAcceptanceRevokeSchema.safeParse(input)),id)}));

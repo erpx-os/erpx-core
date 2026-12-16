@@ -99,6 +99,11 @@ struct FakeRepository {
     ceo: Option<String>,
     calls: Vec<String>,
     applied: Option<ApplyTemplateCommand>,
+    level_leave_authority: bool,
+    level_number: Option<i64>,
+    leave_types: Vec<(String, String)>,
+    leave_version: i64,
+    saved_level_leave: Option<SaveLevelLeaveCommand>,
 }
 
 impl OrganizationSetupRepository for FakeRepository {
@@ -194,6 +199,52 @@ impl OrganizationSetupRepository for FakeRepository {
         let id = command.template_id.clone();
         let ids = command.position_ids.clone();
         Box::pin(async move { Ok(json!({"id": id, "positionIds": ids})) })
+    }
+
+    fn company_authority<'a>(
+        &'a mut self,
+        _actor: &'a OrganizationCommandActor,
+        _now: i64,
+    ) -> erpx_organization_server::public::organization_nodes::OrganizationFuture<'a, bool> {
+        Box::pin(async move { Ok(self.level_leave_authority) })
+    }
+
+    fn level_number<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        _level_id: &'a str,
+    ) -> erpx_organization_server::public::organization_nodes::OrganizationFuture<'a, Option<i64>> {
+        Box::pin(async move { Ok(self.level_number) })
+    }
+
+    fn leave_types<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+    ) -> erpx_organization_server::public::organization_nodes::OrganizationFuture<'a, Vec<(String, String)>> {
+        Box::pin(async move { Ok(self.leave_types.clone()) })
+    }
+
+    fn leave_version<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        _level_id: &'a str,
+    ) -> erpx_organization_server::public::organization_nodes::OrganizationFuture<'a, i64> {
+        Box::pin(async move { Ok(self.leave_version) })
+    }
+
+    fn persist_save_level_leave<'a>(
+        &'a mut self,
+        command: &'a SaveLevelLeaveCommand,
+        _now: i64,
+    ) -> erpx_organization_server::public::organization_nodes::OrganizationFuture<'a, Value> {
+        self.calls.push("save_level_leave".into());
+        self.saved_level_leave = Some(command.clone());
+        let id = command.record_id.clone();
+        let version = command.version;
+        let policy_id = command.policy_id.clone();
+        Box::pin(async move {
+            Ok(json!({"id": id, "version": version, "policyVersionId": policy_id}))
+        })
     }
 }
 
@@ -559,4 +610,179 @@ fn generated_template_and_application_identifiers_stay_inside_the_owner_contract
         positions.get("ceo").map(String::as_str),
         Some("position-ceo")
     );
+}
+
+fn level_leave_input() -> LevelLeaveInput {
+    LevelLeaveInput::parse(&json!({
+        "annualDays": 7,
+        "sickDays": 15,
+        "expectedVersion": 1
+    }))
+    .unwrap()
+}
+
+#[test]
+fn level_leave_input_accepts_fractional_days_and_ignores_unknown_keys() {
+    let input = LevelLeaveInput::parse(&json!({
+        "annualDays": 1.5,
+        "sickDays": 15,
+        "expectedVersion": 0,
+        "ignored": true
+    }))
+    .unwrap();
+    assert_eq!(input.annual_days.to_string(), "1.5");
+    assert_eq!(input.expected_version, 0);
+    assert!(LevelLeaveInput::parse(&json!({
+        "annualDays": 366,
+        "sickDays": 15,
+        "expectedVersion": 0
+    }))
+    .is_err());
+}
+
+#[tokio::test]
+async fn save_level_leave_checks_permission_authority_replay_facts_and_version() {
+    let clock = TestClock;
+    // No leave.policy.manage: denied before any repository call.
+    let mut denied = FakeRepository::default();
+    let error = save_level_leave(
+        &mut denied,
+        actor(&["organization.manage"], None, None),
+        "level-1",
+        level_leave_input(),
+        "key-denied",
+        &clock,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PERMISSION_REQUIRED");
+    assert!(denied.calls.is_empty());
+
+    // Company authority read fails closed before replay.
+    let mut unauthorized = FakeRepository {
+        level_leave_authority: false,
+        ..Default::default()
+    };
+    let error = save_level_leave(
+        &mut unauthorized,
+        actor(&["leave.policy.manage"], None, None),
+        "level-1",
+        level_leave_input(),
+        "key-unauthorized",
+        &clock,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "COMPANY_AUTHORITY_REQUIRED");
+    assert!(unauthorized.calls.is_empty());
+
+    // Replay returns the prior result without facts or persistence.
+    let mut replayed = FakeRepository {
+        replay: Some(json!({"id": "level-leave-old", "version": 2, "policyVersionId": "policy-old"})),
+        level_leave_authority: true,
+        ..Default::default()
+    };
+    let prior = save_level_leave(
+        &mut replayed,
+        actor(&["leave.policy.manage"], None, None),
+        "level-1",
+        level_leave_input(),
+        "key-replay",
+        &clock,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prior["policyVersionId"], json!("policy-old"));
+    assert!(replayed.saved_level_leave.is_none());
+
+    // Unknown level, then wrong tracked-type count, then stale version.
+    let mut missing = FakeRepository {
+        level_leave_authority: true,
+        ..Default::default()
+    };
+    let error = save_level_leave(
+        &mut missing,
+        actor(&["leave.policy.manage"], None, None),
+        "level-1",
+        level_leave_input(),
+        "key-missing",
+        &clock,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "LEVEL_NOT_FOUND");
+
+    let mut one_type = FakeRepository {
+        level_leave_authority: true,
+        level_number: Some(1),
+        leave_types: vec![("type-annual".into(), "annual".into())],
+        ..Default::default()
+    };
+    let error = save_level_leave(
+        &mut one_type,
+        actor(&["leave.policy.manage"], None, None),
+        "level-1",
+        level_leave_input(),
+        "key-types",
+        &clock,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "LEAVE_TYPES_REQUIRED");
+
+    let mut stale = FakeRepository {
+        level_leave_authority: true,
+        level_number: Some(1),
+        leave_types: vec![
+            ("type-annual".into(), "annual".into()),
+            ("type-sick".into(), "sick".into()),
+        ],
+        leave_version: 7,
+        ..Default::default()
+    };
+    let error = save_level_leave(
+        &mut stale,
+        actor(&["leave.policy.manage"], None, None),
+        "level-1",
+        level_leave_input(),
+        "key-stale",
+        &clock,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "DEFAULT_CHANGED");
+
+    // Happy path persists version+1 with derived ids.
+    let mut happy = FakeRepository {
+        level_leave_authority: true,
+        level_number: Some(3),
+        leave_types: vec![
+            ("type-annual".into(), "annual".into()),
+            ("type-sick".into(), "sick".into()),
+        ],
+        leave_version: 1,
+        ..Default::default()
+    };
+    let result = save_level_leave(
+        &mut happy,
+        actor(&["leave.policy.manage"], None, None),
+        "level-3",
+        level_leave_input(),
+        "key-happy",
+        &clock,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "id": "level-leave-key-happy",
+            "version": 2,
+            "policyVersionId": "policy-key-happy"
+        })
+    );
+    let saved = happy.saved_level_leave.as_ref().unwrap();
+    assert_eq!(saved.level_number, 3);
+    assert_eq!(saved.version, 2);
+    assert_eq!(saved.policy_id, "policy-key-happy");
 }

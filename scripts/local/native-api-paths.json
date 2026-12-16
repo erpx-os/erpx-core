@@ -2853,6 +2853,10 @@
     },
     {
       "method": "POST",
+      "path": "people/organization/levels/{id}/default-leave"
+    },
+    {
+      "method": "POST",
       "path": "people/organization/templates"
     },
     {
