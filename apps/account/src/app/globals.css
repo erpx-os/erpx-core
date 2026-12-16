@@ -404,7 +404,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/legal-people-source.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-companies.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-context.ts";
-@source "../../../../modules/identity-access/server/src/adapters/native-account-entry.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-http.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-security.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-control-read-plan.ts";
@@ -477,7 +476,6 @@
 @source "../../../../modules/identity-access/server/src/public/attachments-finance-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/attachments-service-facts.ts";
-@source "../../../../modules/identity-access/server/src/public/auth.ts";
 @source "../../../../modules/identity-access/server/src/public/authorization.ts";
 @source "../../../../modules/identity-access/server/src/public/collaboration-social-authorization.ts";
 @source "../../../../modules/identity-access/server/src/public/directory-lookup.ts";
@@ -491,7 +489,6 @@
 @source "../../../../modules/identity-access/server/src/public/iam-store.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-throttle.ts";
 @source "../../../../modules/identity-access/server/src/public/legal-people-source.ts";
-@source "../../../../modules/identity-access/server/src/public/native-account-entry.ts";
 @source "../../../../modules/identity-access/server/src/public/native-account-http.ts";
 @source "../../../../modules/identity-access/server/src/public/native-identity-write.ts";
 @source "../../../../modules/identity-access/server/src/public/native-quick-access.ts";
@@ -615,7 +612,6 @@
 @source "../../../../modules/legal/server/src/adapters/legal-read-tail-r29-sources.ts";
 @source "../../../../modules/legal/server/src/adapters/legal/access.ts";
 @source "../../../../modules/legal/server/src/adapters/legal/assignees.ts";
-@source "../../../../modules/legal/server/src/adapters/legal/body.ts";
 @source "../../../../modules/legal/server/src/adapters/legal/portal-attachments.ts";
 @source "../../../../modules/legal/server/src/adapters/legal/portal.ts";
 @source "../../../../modules/legal/server/src/adapters/legal/service.ts";
@@ -629,7 +625,6 @@
 @source "../../../../modules/legal/server/src/adapters/runtime-minio-mutation-authority.ts";
 @source "../../../../modules/legal/server/src/application/access.ts";
 @source "../../../../modules/legal/server/src/application/assignees.ts";
-@source "../../../../modules/legal/server/src/application/body.ts";
 @source "../../../../modules/legal/server/src/application/portal-attachments.ts";
 @source "../../../../modules/legal/server/src/application/portal.ts";
 @source "../../../../modules/legal/server/src/application/service.ts";
@@ -646,7 +641,6 @@
 @source "../../../../modules/legal/server/src/public/evidence-attachment-read.ts";
 @source "../../../../modules/legal/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/legal/server/src/public/legal/access.ts";
-@source "../../../../modules/legal/server/src/public/legal/body.ts";
 @source "../../../../modules/legal/server/src/public/runtime-minio-mutation-authority.ts";
 @source "../../../../modules/legal/ui/src/components/legal-enrollment.tsx";
 @source "../../../../modules/legal/ui/src/lib/workspace-snapshot.ts";
@@ -1408,7 +1402,6 @@
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/activate/activation-form.tsx";
-@source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";
@@ -1422,7 +1415,6 @@
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../platform/workplace/src/routes/security/security-form.tsx";
 @source "../../../../products/account/ui/src/routes/activate/page.tsx";
-@source "../../../../products/account/ui/src/routes/api/v1/account/iam/[[...path]]/route.ts";
 @source "../../../../products/account/ui/src/routes/forgot-password/page.tsx";
 @source "../../../../products/account/ui/src/routes/join/page.tsx";
 @source "../../../../products/account/ui/src/routes/legal-portal/continue/route.ts";

@@ -35,7 +35,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/iam-store.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-companies.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-context.ts";
-@source "../../../../modules/identity-access/server/src/adapters/native-account-http.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-control-read-plan.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-identity-write.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-lane-10/client.ts";
@@ -72,14 +71,12 @@
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-time-preference.ts";
-@source "../../../../modules/identity-access/server/src/public/auth.ts";
 @source "../../../../modules/identity-access/server/src/public/authorization.ts";
 @source "../../../../modules/identity-access/server/src/public/directory-lookup.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-auth.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-providers.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-store.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-throttle.ts";
-@source "../../../../modules/identity-access/server/src/public/native-account-http.ts";
 @source "../../../../modules/identity-access/server/src/public/native-identity-write.ts";
 @source "../../../../modules/identity-access/server/src/public/native-work-role-transport.ts";
 @source "../../../../modules/identity-access/server/src/public/public-surface-entry.ts";
@@ -360,7 +357,6 @@
 @source "../../../../platform/workplace/src/entries/public.tsx";
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
-@source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";

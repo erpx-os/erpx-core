@@ -54,7 +54,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/iam-store.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-companies.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-account-context.ts";
-@source "../../../../modules/identity-access/server/src/adapters/native-account-http.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-control-read-plan.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-identity-write.ts";
 @source "../../../../modules/identity-access/server/src/adapters/native-lane-10/client.ts";
@@ -91,14 +90,12 @@
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-time-preference.ts";
-@source "../../../../modules/identity-access/server/src/public/auth.ts";
 @source "../../../../modules/identity-access/server/src/public/authorization.ts";
 @source "../../../../modules/identity-access/server/src/public/directory-lookup.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-auth.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-providers.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-store.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-throttle.ts";
-@source "../../../../modules/identity-access/server/src/public/native-account-http.ts";
 @source "../../../../modules/identity-access/server/src/public/native-identity-write.ts";
 @source "../../../../modules/identity-access/server/src/public/native-work-role-transport.ts";
 @source "../../../../modules/identity-access/server/src/public/public-surface-entry.ts";
@@ -129,12 +126,9 @@
 @source "../../../../modules/identity-access/ui/src/lib/verified-form-submit.ts";
 @source "../../../../modules/identity-access/ui/src/lib/work-role-display.ts";
 @source "../../../../modules/identity-access/ui/src/public/client.ts";
-@source "../../../../modules/legal/server/src/adapters/legal/body.ts";
 @source "../../../../modules/legal/server/src/adapters/native-legal-lock.ts";
 @source "../../../../modules/legal/server/src/adapters/native-legal-read.ts";
 @source "../../../../modules/legal/server/src/adapters/runtime-minio-mutation-authority.ts";
-@source "../../../../modules/legal/server/src/application/body.ts";
-@source "../../../../modules/legal/server/src/public/legal/body.ts";
 @source "../../../../modules/legal/server/src/public/runtime-minio-mutation-authority.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/beta-email.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/native-email-delivery-command.ts";
@@ -378,7 +372,6 @@
 @source "../../../../platform/workplace/src/entries/public.tsx";
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
-@source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";
@@ -391,9 +384,6 @@
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../platform/workplace/src/routes/public/launch/route.ts";
 @source "../../../../products/portal/ui/src/adapters/server/native-customer-ticket-portal.ts";
-@source "../../../../products/portal/ui/src/public/native-portal-enrollment.ts";
-@source "../../../../products/portal/ui/src/routes/api/customer-portal/[holdingSlug]/route.ts";
-@source "../../../../products/portal/ui/src/routes/api/customer-portal/enroll/route.ts";
 @source "../../../../products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx";
 @source "../../../../products/portal/ui/src/routes/customer-portal/[holdingSlug]/tickets/page.tsx";
 @source "../../../../products/portal/ui/src/routes/customer-portal/enroll/page.tsx";
