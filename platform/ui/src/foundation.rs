@@ -321,6 +321,16 @@ fn learn_active(
             || tiles.iter().any(|tile| area_term(tile) == "learning"))
 }
 
+fn recruit_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("talent")
+        && (sections.iter().any(|section| section.id() == "talent")
+            || tiles.iter().any(|tile| area_term(tile) == "talent"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2391,6 +2401,58 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct RecruitPort(Arc<dyn erpx_recruit_product_ui::RecruitPort>);
+
+impl PartialEq for RecruitPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_recruit_port() -> RecruitPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_recruit_product_ui::HttpRecruitPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    RecruitPort(Arc::new(http))
+}
+
+#[component]
+fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Recruit",
+            { erpx_recruit_product_ui::RecruitHome(port.clone(), slug.clone()) }
+            { erpx_recruit_product_ui::RequisitionList(port.clone(), slug.clone()) }
+            { erpx_recruit_product_ui::ApplicationList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2439,6 +2501,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let people_port = use_signal(live_people_port);
     let supply_port = use_signal(live_supply_port);
     let learn_port = use_signal(live_learn_port);
+    let recruit_port = use_signal(live_recruit_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2583,6 +2646,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let supply = supply_port.read().clone();
     let learn_on = learn_active(area_now.as_deref(), &sections, &tiles);
     let learn = learn_port.read().clone();
+    let recruit_on = recruit_active(area_now.as_deref(), &sections, &tiles);
+    let recruit = recruit_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2848,7 +2913,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if learn_on {
                     LearnPanel { port: learn.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on {
+                if recruit_on {
+                    RecruitPanel { port: recruit.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -3044,7 +3112,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -3115,7 +3183,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -3900,6 +3968,44 @@ mod tests {
             &tiles
         ));
         assert!(!learn_active(Some("learning"), &[], &[]));
+    }
+
+    #[test]
+    fn recruit_active_requires_the_talent_area_and_an_entitlement() {
+        let work = work_context(true, &["talent.documents.read", "recruit.applications"])
+            .with_sections(vec![erpx_client::Section::new(
+                "talent",
+                "Talent",
+                Some("talent.documents.read".to_owned()),
+            )]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(recruit_active(Some("talent"), &sections, &tiles));
+        assert!(!recruit_active(Some("finance"), &sections, &tiles));
+        assert!(!recruit_active(Some("recruit"), &sections, &tiles));
+        assert!(!recruit_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn recruit_active_holds_for_a_talent_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["talent.documents.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(recruit_active(Some("talent"), &[], &tiles));
+        assert!(!recruit_active(Some("talent"), &[], &[]));
+    }
+
+    #[test]
+    fn recruit_active_ignores_recruit_capability_tiles_without_a_server_section() {
+        let work = work_context(true, &["recruit.applications"]);
+        let tiles = area_tiles(Some(&work));
+        assert!(!recruit_active(
+            Some("talent"),
+            &[],
+            &tiles
+        ));
+        assert!(!recruit_active(Some("talent"), &[], &[]));
     }
 
     #[test]
