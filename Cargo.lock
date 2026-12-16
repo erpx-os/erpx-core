@@ -3321,6 +3321,7 @@ dependencies = [
  "dioxus",
  "erpx-client",
  "erpx-finance-product-ui",
+ "erpx-sales-product-ui",
  "web-sys",
 ]
 
