@@ -15,6 +15,7 @@ mod supply;
 mod learn;
 mod recruit;
 mod service;
+mod apps;
 
 #[cfg(all(feature = "blitz", target_arch = "wasm32"))]
 fn main() {
@@ -55,6 +56,8 @@ fn main() {
         dioxus::native::launch_cfg(recruit::RecruitStandalone, vec![], vec![Box::new(config)]);
     } else if service::selected() {
         dioxus::native::launch_cfg(service::ServiceStandalone, vec![], vec![Box::new(config)]);
+    } else if apps::selected() {
+        dioxus::native::launch_cfg(apps::AppsStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -100,6 +103,8 @@ fn main() {
         dioxus::native::launch_cfg(recruit::RecruitStandalone, vec![], vec![Box::new(config)]);
     } else if service::selected() {
         dioxus::native::launch_cfg(service::ServiceStandalone, vec![], vec![Box::new(config)]);
+    } else if apps::selected() {
+        dioxus::native::launch_cfg(apps::AppsStandalone, vec![], vec![Box::new(config)]);
     } else {
         dioxus::native::launch_cfg(erpx_ui::FoundationScreen, vec![], vec![Box::new(config)]);
     }
@@ -141,6 +146,8 @@ fn main() {
         dioxus::launch(recruit::RecruitStandalone);
     } else if service::selected() {
         dioxus::launch(service::ServiceStandalone);
+    } else if apps::selected() {
+        dioxus::launch(apps::AppsStandalone);
     } else {
         dioxus::launch(erpx_ui::FoundationScreen);
     }
