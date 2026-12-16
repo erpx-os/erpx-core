@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50917,
+    "revision": 50922,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261216-muse-lead-r19",
       "agentId": "muse-lead",
       "startedAt": "2026-12-16T06:52:04.288Z",
-      "heartbeatAt": "2026-12-16T08:27:48.419Z",
-      "expiresAt": "2026-12-16T08:57:48.419Z",
+      "heartbeatAt": "2026-12-16T08:40:32.913Z",
+      "expiresAt": "2026-12-16T09:10:32.913Z",
       "generation": 367,
       "tokenHash": "fbb52c01daf0749b2ba93be8fff091a131233f8febb81af945e4c212762c8811"
     },
@@ -497062,14 +497062,41 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+        "lastPushedSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+        "checks": [
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-platform-composition --features private-development-api,existing-business,business-http,files-scan-worker",
+            "result": "passed",
+            "sourceSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+            "evidence": "WT check green at lead integration (Finished dev profile); staged-tree check zero people-delta errors (native_lane_mounts/people_ports/people PDA segments clean), 28 pre-existing HEAD-drift errors attributed (files native_r3_*, identity PC_PMS/identity_write_generated, commerce RD_MFG/order_http, people explorer/templates HEAD files, legal_queue_administration, cust360, pos/inventory fns); scratch-only patches in staged tree: pms_front file copies + mod decl, people-payroll unavailable() stubs, people_templates decl exclusions (HEAD-incoherent module WT deleted)"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-people-payroll-server --lib",
+            "result": "passed",
+            "sourceSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+            "evidence": "staged-tree people-payroll lib compiles clean after owner staging (19 slice dirs + access slice WT files + explorer application/domain files + domain decls); WT also green"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/people_payroll/native-catchall-people-route-gone.test.ts tests/unit/people_payroll/people-access-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+            "evidence": "7 passed at lead integration (catch-all + access deletions, A1/A2/A6/A10 pins per holding host, directory-operations rewrite runtime, mounts/admission strings, access parity keys)"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "9dc6b4c3d2f6067ab61949a5d9e2d1231a94a253",
+            "before": 509,
+            "after": 509,
+            "evidence": "git ls-tree at bind: 509 .ts files under modules/people-payroll/server/src (retained TS services untouched; deleted Next handlers live outside this glob); flat bound via retire.people-payroll.* tasks"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r16w11",
@@ -497085,7 +497112,8 @@
         "title": "impl.r16w11.people-catchall",
         "allowedPaths": [],
         "resources": [],
-        "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+        "nextAction": "people catch-all retired 247/248 (bind 9dc6b4c3d2, register 831c6bba); waivers W-A7-PARITY/W-C1-GET/W-PEOPLE-PORTS/W-UNPINNED/W-PARITY recorded; next: front catch-all",
+        "retireTaskId": "retire.people-payroll.benefits-hire-locks"
       },
       {
         "goalId": "G4",
@@ -497593,8 +497621,8 @@
           "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T06:52:11.897Z",
-          "heartbeatAt": "2026-12-16T08:27:48.419Z",
-          "expiresAt": "2026-12-16T08:57:48.419Z",
+          "heartbeatAt": "2026-12-16T08:40:32.913Z",
+          "expiresAt": "2026-12-16T09:10:32.913Z",
           "generation": 367
         },
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
@@ -501328,8 +501356,8 @@
           "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T07:45:51.176Z",
-          "heartbeatAt": "2026-12-16T08:27:48.419Z",
-          "expiresAt": "2026-12-16T08:57:48.419Z",
+          "heartbeatAt": "2026-12-16T08:40:32.913Z",
+          "expiresAt": "2026-12-16T09:10:32.913Z",
           "generation": 367
         },
         "baseSha": null,
@@ -501583,20 +501611,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 4016,
-      "migratedPackets": 3710,
+      "migratedPackets": 3711,
       "statusCounts": {
         "pending": 2,
         "in_progress": 0,
         "ready_for_integration": 29,
         "integrating": 2,
-        "migrated": 3710,
-        "blocked": 273,
+        "migrated": 3711,
+        "blocked": 272,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 367,
-    "updatedAt": "2026-12-16T08:40:14.621Z",
+    "updatedAt": "2026-12-16T08:55:45.683Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
