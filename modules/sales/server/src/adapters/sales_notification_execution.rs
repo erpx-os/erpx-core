@@ -93,8 +93,10 @@ impl PgNotificationExecution {
     fn ready(connection: &PgConnection) -> Result<(), Error> {
         if !connection.is_in_transaction() {
             return Err(
-                erpx_platform_runtime_server::public::postgres::PersistenceError::new(TRANSACTION_REQUIRED)
-                    .into(),
+                erpx_platform_runtime_server::public::postgres::PersistenceError::new(
+                    TRANSACTION_REQUIRED,
+                )
+                .into(),
             );
         }
         Ok(())

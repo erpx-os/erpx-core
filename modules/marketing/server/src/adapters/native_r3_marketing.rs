@@ -28,9 +28,8 @@ use crate::adapters::lead_candidate::PgMarketingLead;
 use crate::adapters::lead_candidate_command_http::{
     ASSET_BODY_LIMIT, CANDIDATE_BODY_LIMIT, COMMAND_BODY_LIMIT, MarketingAssetReviewHttpRequest,
     MarketingCommandHttpRequest, MarketingLeadCommandHttpBackend, MarketingLeadCommandHttpFuture,
-    MarketingLeadCommandHttpRequest, parse_asset_create, parse_asset_review,
-    parse_campaign_create, parse_candidate_create, parse_command, parse_engagement,
-    parse_handoff, parse_link_cost,
+    MarketingLeadCommandHttpRequest, parse_asset_create, parse_asset_review, parse_campaign_create,
+    parse_candidate_create, parse_command, parse_engagement, parse_handoff, parse_link_cost,
 };
 use crate::adapters::lead_candidate_http::{
     MarketingLeadHttpBackend, MarketingLeadHttpReadRequest,
@@ -47,30 +46,45 @@ use crate::adapters::marketing_route_http::{
     MarketingWorkspaceHttpBackend, MarketingWorkspaceHttpRequest, marketing_route_query,
 };
 use crate::adapters::marketing_workspace::{
-    MarketingWorkspaceActorResolver, UnboundWorkspaceActorResolver,
+    MarketingPurchaseEnvelope, MarketingWorkspaceActorResolver, MarketingWorkspacePorts,
+    UnboundWorkspaceActorResolver,
 };
+use crate::adapters::native_command_sql::statement;
+use crate::adapters::native_lane_40::postgres::campaign_summary_sql;
+use crate::adapters::native_read::{ReadScope, bind as bind_read_plan};
 use crate::domain::lead_candidate::{
     MarketingAssetCreateInput, MarketingAssetReviewInput, MarketingCampaignCreateInput,
     MarketingLeadActionInput, MarketingLeadActor, MarketingLeadCandidateInput, source_invalid,
 };
 use crate::domain::marketing_route_command::{MarketingRouteCommand, marketing_route_command};
 use crate::domain::native_r3_marketing::{
-    NativeR3PurchaseScope, asset_create_scope, asset_review_scope, campaign_create_scope,
-    candidate_create_scope, engagement_scope, handoff_scope, link_cost_envelope, link_cost_scope,
-    receipt_envelope, strip_transport_context,
+    NativeR3PurchaseAdmission, NativeR3PurchasePurpose, NativeR3PurchaseScope, asset_create_scope,
+    asset_review_scope, campaign_create_scope, candidate_create_scope, engagement_scope,
+    handoff_scope, link_cost_envelope, link_cost_scope, purchase_admission, receipt_envelope,
+    strip_transport_context,
+};
+use crate::public::native_read::{
+    RD_BRANCHES, RD_COMMAND_RECEIPT_PRIOR, RD_PURCHASE_SOURCE_ASSET, RD_PURCHASE_SOURCE_CAMPAIGN,
+    RD_PURCHASE_SOURCE_CAMPAIGN_COST, RD_PURCHASE_SOURCE_CANDIDATE,
+};
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, PurchaseWitness,
 };
 use erpx_crm_server::public::leads_native::LeadActor;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, RecordId, TimestampMillis};
-use sqlx::PgConnection;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
+};
+use sqlx::{PgConnection, Row};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
@@ -118,6 +132,44 @@ fn crm_actor_unbound() -> BusinessError {
     )
 }
 
+fn workspace_port_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MARKETING_WORKSPACE_PORT_UNBOUND",
+        "A required Marketing workspace source is not mounted for this workspace.",
+    )
+}
+
+fn workspace_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MARKETING_WORKSPACE_UNAVAILABLE",
+        "The Marketing workspace is unavailable.",
+    )
+}
+
+/// Renumber a registered plan's `?` placeholders to positional `$n`
+/// binds for sqlx. The registered branches and receipt-prior plans
+/// contain no literal `?`; the bind-count guard rejects any plan whose
+/// placeholder count drifts from its bound values.
+fn renumber_placeholders(sql: &str, bind_count: usize) -> Result<String, BusinessError> {
+    let mut out = String::with_capacity(sql.len() + bind_count * 2);
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    if index != bind_count {
+        return Err(workspace_unavailable());
+    }
+    Ok(out)
+}
+
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(value) => value,
@@ -141,8 +193,9 @@ pub trait NativeR3PurchasePort: Send + Sync {
         actor: &'a MarketingLeadActor,
         scope: &'a NativeR3PurchaseScope,
         key: &'a str,
+        now: TimestampMillis,
     ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
-        let _ = (c, actor, scope, key);
+        let _ = (c, actor, scope, key, now);
         Box::pin(async { Err(purchase_unbound().into()) })
     }
 
@@ -154,8 +207,9 @@ pub trait NativeR3PurchasePort: Send + Sync {
         scope: &'a NativeR3PurchaseScope,
         key: &'a str,
         token: &'a serde_json::Value,
+        now: TimestampMillis,
     ) -> PgWorkFuture<'a, (), BusinessError> {
-        let _ = (c, actor, scope, key, token);
+        let _ = (c, actor, scope, key, token, now);
         Box::pin(async { Err(purchase_unbound().into()) })
     }
 }
@@ -165,6 +219,593 @@ pub trait NativeR3PurchasePort: Send + Sync {
 pub struct UnboundNativeR3PurchasePort;
 
 impl NativeR3PurchasePort for UnboundNativeR3PurchasePort {}
+
+/// Prior-receipt verdict for one command, on the registered
+/// `command-receipt-prior` plan (key/operation/target/actor/company):
+/// the retained wrapper's replay check that selects `History`.
+async fn command_replayed(
+    c: &mut PgConnection,
+    actor: &MarketingLeadActor,
+    scope: &NativeR3PurchaseScope,
+    key: &str,
+) -> Result<bool, BusinessError> {
+    let read_scope = ReadScope {
+        command_id: Some(key),
+        operation: Some(scope.operation),
+        record_id: Some(&scope.target_id),
+        actor_id: Some(&actor.user_id),
+        company_id: Some(&actor.company_id),
+        ..ReadScope::default()
+    };
+    let plan = bind_read_plan(RD_COMMAND_RECEIPT_PRIOR, &read_scope)?;
+    let sql = renumber_placeholders(plan.sql, plan.binds.len())?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for bind in &plan.binds {
+        query = query.bind(bind.as_deref());
+    }
+    let prior = query
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(|_| command_unavailable())?;
+    match prior {
+        Some(row) => row
+            .try_get::<i32, _>(0)
+            .map(|_| true)
+            .map_err(|_| command_unavailable()),
+        None => Ok(false),
+    }
+}
+
+/// Composition purchase inspection over resolved admission facts:
+/// capability inspection (`inspect`) and the same-unit revalidation
+/// (`revalidate`), mirroring `PgCompanyPurchaseReader`
+/// witness/revalidate. The returned token is opaque here;
+/// [`ScopedPurchasePort`] wraps it with the admission and the captured
+/// source-row witnesses so revalidation replays the exact facts
+/// admitted. Defaults fail closed.
+pub trait NativeR3PurchaseInspector: Send + Sync {
+    fn inspect<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a MarketingLeadActor,
+        admission: &'a NativeR3PurchaseAdmission,
+        key: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
+        let _ = (c, actor, admission, key, now);
+        Box::pin(async { Err(purchase_unbound().into()) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revalidate<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a MarketingLeadActor,
+        admission: &'a NativeR3PurchaseAdmission,
+        key: &'a str,
+        token: &'a serde_json::Value,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        let _ = (c, actor, admission, key, token, now);
+        Box::pin(async { Err(purchase_unbound().into()) })
+    }
+}
+
+/// Fail-closed default purchase inspector.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnboundNativeR3PurchaseInspector;
+
+impl NativeR3PurchaseInspector for UnboundNativeR3PurchaseInspector {}
+
+fn capability_purpose(purpose: NativeR3PurchasePurpose) -> CapabilityPurpose {
+    match purpose {
+        NativeR3PurchasePurpose::NewWork => CapabilityPurpose::NewWork,
+        NativeR3PurchasePurpose::SettleExisting => CapabilityPurpose::SettleExisting,
+        NativeR3PurchasePurpose::History => CapabilityPurpose::History,
+    }
+}
+
+fn purchase_request(
+    admission: &NativeR3PurchaseAdmission,
+    mode: PackageEnforcementMode,
+) -> PurchaseRequest {
+    PurchaseRequest {
+        capabilities: admission.capabilities.clone(),
+        purpose: capability_purpose(admission.purpose),
+        mode,
+    }
+}
+
+/// The link-cost wrapper's second scope (`purchases.ts:50`): the
+/// `finance.accounting` history check, always `History` purpose.
+fn finance_history_request(mode: PackageEnforcementMode) -> PurchaseRequest {
+    PurchaseRequest {
+        capabilities: vec!["finance.accounting".to_owned()],
+        purpose: CapabilityPurpose::History,
+        mode,
+    }
+}
+
+/// Commercial witnesses retained between `inspect` and its matching
+/// `revalidate`: `PurchaseWitness` has no public constructor, so the
+/// inspector (not the opaque JSON token) carries the struct.
+struct RetainedPurchaseWitnesses {
+    primary: PurchaseWitness,
+    finance_history: Option<PurchaseWitness>,
+}
+
+/// Owner-local [`NativeR3PurchaseInspector`] over
+/// `PgCompanyPurchaseReader`: one instance per Holding (composition
+/// supplies the `HoldingId`, the current `CommercialCatalogue` and the
+/// resolved `PackageEnforcementMode`), shared as `Arc` across that
+/// Holding's commands. `inspect` runs the admitted capabilities (plus
+/// the `finance.accounting` history scope when `finance_history`),
+/// requires them allowed under `mode`, retains the returned witness
+/// keyed by its transaction-bound token string, and returns that
+/// string as the token; `revalidate` removes the retained entry and
+/// revalidates it on the caller's connection. A token this instance
+/// never issued (or already consumed) fails closed as an invalid
+/// Marketing source. Entries are removed on `revalidate`; a unit that
+/// fails between inspect and revalidate leaves its entry behind,
+/// bounded by the failed units.
+pub struct PgNativeR3PurchaseInspector {
+    holding_id: HoldingId,
+    catalogue: Arc<CommercialCatalogue>,
+    mode: PackageEnforcementMode,
+    witnesses: Mutex<HashMap<String, RetainedPurchaseWitnesses>>,
+}
+
+impl PgNativeR3PurchaseInspector {
+    pub fn new(
+        holding_id: HoldingId,
+        catalogue: Arc<CommercialCatalogue>,
+        mode: PackageEnforcementMode,
+    ) -> Self {
+        Self {
+            holding_id,
+            catalogue,
+            mode,
+            witnesses: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn retain(
+        &self,
+        token: String,
+        retained: RetainedPurchaseWitnesses,
+    ) -> Result<(), BusinessError> {
+        let mut witnesses = self.witnesses.lock().map_err(|_| source_invalid())?;
+        witnesses.insert(token, retained);
+        Ok(())
+    }
+
+    fn take(&self, token: &str) -> Result<RetainedPurchaseWitnesses, BusinessError> {
+        let mut witnesses = self.witnesses.lock().map_err(|_| source_invalid())?;
+        witnesses.remove(token).ok_or_else(source_invalid)
+    }
+}
+
+impl NativeR3PurchaseInspector for PgNativeR3PurchaseInspector {
+    fn inspect<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a MarketingLeadActor,
+        admission: &'a NativeR3PurchaseAdmission,
+        _key: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
+        Box::pin(async move {
+            let company_id = CompanyId::new(actor.company_id.clone())?;
+            let mut reader = PgCompanyPurchaseReader::new(
+                self.holding_id.clone(),
+                company_id,
+                c,
+                self.catalogue.as_ref(),
+            );
+            let inspection = reader
+                .inspect(&purchase_request(admission, self.mode), now)
+                .await?;
+            let primary = inspection.require_allowed()?.clone();
+            let finance_history = match admission.finance_history {
+                true => {
+                    let inspection = reader
+                        .inspect(&finance_history_request(self.mode), now)
+                        .await?;
+                    Some(inspection.require_allowed()?.clone())
+                }
+                false => None,
+            };
+            let token = primary.as_str().to_owned();
+            self.retain(
+                token.clone(),
+                RetainedPurchaseWitnesses {
+                    primary,
+                    finance_history,
+                },
+            )?;
+            Ok(serde_json::json!(token))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revalidate<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a MarketingLeadActor,
+        _admission: &'a NativeR3PurchaseAdmission,
+        _key: &'a str,
+        token: &'a serde_json::Value,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let token = token.as_str().ok_or_else(source_invalid)?;
+            let retained = self.take(token)?;
+            let company_id = CompanyId::new(actor.company_id.clone())?;
+            let mut reader = PgCompanyPurchaseReader::new(
+                self.holding_id.clone(),
+                company_id,
+                c,
+                self.catalogue.as_ref(),
+            );
+            let current = reader.revalidate(&retained.primary, now).await?;
+            current.require_allowed()?;
+            if let Some(finance_history) = &retained.finance_history {
+                let current = reader.revalidate(finance_history, now).await?;
+                current.require_allowed()?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Owner-local [`NativeR3PurchasePort`] over a composition
+/// [`NativeR3PurchaseInspector`]: resolves the prior-receipt replay
+/// verdict on the caller's connection, maps the branch scope through
+/// [`purchase_admission`], delegates inspection/revalidation, and
+/// brackets the owner command with the retained source-row witnesses
+/// (`withMarketingPurchasedCommand`): `admit` captures the existing
+/// target witness (existing-source commands, and replayed commands)
+/// and every extra source witness before inspection; `revalidate`
+/// rereads the target and each source and fails with
+/// `MARKETING_SOURCE_CHANGED` on any drift before the inspector
+/// revalidates. The admit token wraps `{admission, token, existing,
+/// sources}` so revalidation cannot drift when the owner command
+/// writes its receipt inside the same unit. Composition binds the
+/// commercial reader plus any receipt-ledger lock its policy requires
+/// (cf. workflow `asset_purchase_receipt`).
+pub struct ScopedPurchasePort<I: NativeR3PurchaseInspector> {
+    inspector: I,
+}
+
+impl<I: NativeR3PurchaseInspector> ScopedPurchasePort<I> {
+    pub fn new(inspector: I) -> Self {
+        Self { inspector }
+    }
+
+    pub fn inspector(&self) -> &I {
+        &self.inspector
+    }
+}
+
+impl ScopedPurchasePort<UnboundNativeR3PurchaseInspector> {
+    /// Fail-closed scoped port: every admission fails before inspection.
+    pub fn fail_closed() -> Self {
+        Self::new(UnboundNativeR3PurchaseInspector)
+    }
+}
+
+fn source_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MARKETING_SOURCE_NOT_FOUND",
+        "The original Marketing source is unavailable in this workspace.",
+    )
+}
+
+fn source_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MARKETING_SOURCE_CHANGED",
+        "The original Marketing source changed before commit.",
+    )
+}
+
+fn source_changed_captured() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MARKETING_SOURCE_CHANGED",
+        "The captured Marketing source changed before commit.",
+    )
+}
+
+fn purchase_source_kind(target_kind: &str) -> Result<&'static str, BusinessError> {
+    match target_kind {
+        "asset" => Ok(RD_PURCHASE_SOURCE_ASSET),
+        "candidate" => Ok(RD_PURCHASE_SOURCE_CANDIDATE),
+        "campaign" => Ok(RD_PURCHASE_SOURCE_CAMPAIGN),
+        "campaign-cost" => Ok(RD_PURCHASE_SOURCE_CAMPAIGN_COST),
+        _ => Err(source_invalid()),
+    }
+}
+
+/// One purchase-source witness on the caller's connection, on the
+/// registered `marketing-purchase-source-*` plan (record/company/
+/// branch/department binds) exactly as the retained wrapper's
+/// `source()` reads it. An absent source is the retained 404.
+async fn purchase_source_witness(
+    c: &mut PgConnection,
+    actor: &MarketingLeadActor,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<String, BusinessError> {
+    let read_scope = ReadScope {
+        record_id: Some(target_id),
+        company_id: Some(&actor.company_id),
+        branch_id: actor.branch_id.as_ref().map(|id| id.as_str()),
+        department_id: actor.department_id.as_ref().map(|id| id.as_str()),
+        ..ReadScope::default()
+    };
+    let plan = bind_read_plan(purchase_source_kind(target_kind)?, &read_scope)?;
+    let sql = renumber_placeholders(plan.sql, plan.binds.len())?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for bind in &plan.binds {
+        query = query.bind(bind.as_deref());
+    }
+    let row = query
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(|_| command_unavailable())?;
+    match row {
+        Some(row) => row
+            .try_get::<String, _>("witness")
+            .map_err(|_| command_unavailable()),
+        None => Err(source_not_found()),
+    }
+}
+
+/// Source-row witnesses captured at admit: the existing-target witness
+/// when the scope carries one (or the command replays) and one witness
+/// per extra source, mirroring the retained `before`/`sources` reads.
+#[derive(Clone, Debug)]
+struct CapturedSources {
+    existing: Option<String>,
+    items: Vec<(&'static str, String, String)>,
+}
+
+async fn capture_sources(
+    c: &mut PgConnection,
+    actor: &MarketingLeadActor,
+    admission: &NativeR3PurchaseAdmission,
+    replayed: bool,
+) -> Result<CapturedSources, BusinessError> {
+    let existing = if admission.existing_witness || replayed {
+        Some(purchase_source_witness(c, actor, admission.target_kind, &admission.target_id).await?)
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(admission.sources.len());
+    for (kind, id) in &admission.sources {
+        let witness = purchase_source_witness(c, actor, kind, id).await?;
+        items.push((*kind, id.clone(), witness));
+    }
+    Ok(CapturedSources { existing, items })
+}
+
+fn require_existing_unchanged(captured: Option<&str>, after: &str) -> Result<(), BusinessError> {
+    match captured {
+        Some(witness) if witness != after => Err(source_changed()),
+        _ => Ok(()),
+    }
+}
+
+fn require_source_unchanged(captured: &str, after: &str) -> Result<(), BusinessError> {
+    if captured != after {
+        return Err(source_changed_captured());
+    }
+    Ok(())
+}
+
+fn admission_token(
+    admission: &NativeR3PurchaseAdmission,
+    token: serde_json::Value,
+    captured: &CapturedSources,
+) -> Result<serde_json::Value, BusinessError> {
+    Ok(serde_json::json!({
+        "admission": serde_json::to_value(admission).map_err(|_| source_invalid())?,
+        "token": token,
+        "existing": captured.existing,
+        "sources": captured
+            .items
+            .iter()
+            .map(|(kind, id, witness)| serde_json::json!([kind, id, witness]))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+fn split_admission_token(
+    token: &serde_json::Value,
+) -> Result<
+    (
+        NativeR3PurchaseAdmission,
+        serde_json::Value,
+        CapturedSources,
+    ),
+    BusinessError,
+> {
+    // Manual parse: admission carries `&'static str` facts, so it has no
+    // general `Deserialize`; the closed operation/kind sets below are
+    // exactly the values `purchase_admission` can emit.
+    let raw = token.get("admission").ok_or_else(source_invalid)?;
+    let text = |field: &str| {
+        raw.get(field)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(source_invalid)
+    };
+    let operation = match text("operation")? {
+        "marketing.campaign.create" => "marketing.campaign.create",
+        "marketing.campaign.link-cost" => "marketing.campaign.link-cost",
+        "marketing.candidate.create" => "marketing.candidate.create",
+        "marketing.asset.create" => "marketing.asset.create",
+        "marketing.asset.activate" => "marketing.asset.activate",
+        "marketing.asset.reject" => "marketing.asset.reject",
+        "marketing.asset.retire" => "marketing.asset.retire",
+        "marketing.candidate.engagement" => "marketing.candidate.engagement",
+        "marketing.candidate.handoff" => "marketing.candidate.handoff",
+        _ => return Err(source_invalid()),
+    };
+    let target_kind = match text("target_kind")? {
+        "campaign" => "campaign",
+        "campaign-cost" => "campaign-cost",
+        "candidate" => "candidate",
+        "asset" => "asset",
+        _ => return Err(source_invalid()),
+    };
+    let purpose = match text("purpose")? {
+        "NewWork" => NativeR3PurchasePurpose::NewWork,
+        "SettleExisting" => NativeR3PurchasePurpose::SettleExisting,
+        "History" => NativeR3PurchasePurpose::History,
+        _ => return Err(source_invalid()),
+    };
+    let strings = |field: &str| -> Result<Vec<String>, BusinessError> {
+        raw.get(field)
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(source_invalid)?
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned).ok_or_else(source_invalid))
+            .collect()
+    };
+    let sources = raw
+        .get("sources")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(source_invalid)?
+        .iter()
+        .map(|pair| {
+            let pair = pair.as_array().ok_or_else(source_invalid)?;
+            if pair.len() != 2 {
+                return Err(source_invalid());
+            }
+            let kind = match pair[0].as_str() {
+                Some("campaign") => "campaign",
+                Some("asset") => "asset",
+                _ => return Err(source_invalid()),
+            };
+            let id = pair[1].as_str().ok_or_else(source_invalid)?.to_owned();
+            Ok((kind, id))
+        })
+        .collect::<Result<Vec<_>, BusinessError>>()?;
+    let flag = |field: &str| {
+        raw.get(field)
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(source_invalid)
+    };
+    let admission = NativeR3PurchaseAdmission {
+        operation,
+        target_kind,
+        target_id: text("target_id")?.to_owned(),
+        capabilities: strings("capabilities")?,
+        purpose,
+        finance_history: flag("finance_history")?,
+        existing_witness: flag("existing_witness")?,
+        sources,
+    };
+    let existing = match token.get("existing") {
+        Some(serde_json::Value::Null) => None,
+        Some(value) => Some(value.as_str().ok_or_else(source_invalid)?.to_owned()),
+        None => return Err(source_invalid()),
+    };
+    let items = token
+        .get("sources")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(source_invalid)?
+        .iter()
+        .map(|triple| {
+            let triple = triple.as_array().ok_or_else(source_invalid)?;
+            if triple.len() != 3 {
+                return Err(source_invalid());
+            }
+            let kind = match triple[0].as_str() {
+                Some("campaign") => "campaign",
+                Some("asset") => "asset",
+                _ => return Err(source_invalid()),
+            };
+            let id = triple[1].as_str().ok_or_else(source_invalid)?.to_owned();
+            let witness = triple[2].as_str().ok_or_else(source_invalid)?.to_owned();
+            Ok((kind, id, witness))
+        })
+        .collect::<Result<Vec<_>, BusinessError>>()?;
+    if items.len() != admission.sources.len()
+        || items.iter().zip(&admission.sources).any(
+            |((kind, id, _), (expected_kind, expected_id))| {
+                *kind != *expected_kind || id != expected_id
+            },
+        )
+    {
+        return Err(source_invalid());
+    }
+    let inner = token.get("token").cloned().ok_or_else(source_invalid)?;
+    Ok((admission, inner, CapturedSources { existing, items }))
+}
+
+impl<I: NativeR3PurchaseInspector> NativeR3PurchasePort for ScopedPurchasePort<I> {
+    fn admit<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a MarketingLeadActor,
+        scope: &'a NativeR3PurchaseScope,
+        key: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
+        Box::pin(async move {
+            let replayed = command_replayed(c, actor, scope, key)
+                .await
+                .map_err(PgTransactionError::Business)?;
+            let admission = purchase_admission(scope, replayed);
+            let captured = capture_sources(c, actor, &admission, replayed)
+                .await
+                .map_err(PgTransactionError::Business)?;
+            let token = self
+                .inspector
+                .inspect(c, actor, &admission, key, now)
+                .await?;
+            admission_token(&admission, token, &captured).map_err(PgTransactionError::Business)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revalidate<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a MarketingLeadActor,
+        scope: &'a NativeR3PurchaseScope,
+        key: &'a str,
+        token: &'a serde_json::Value,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let (admission, inner, captured) =
+                split_admission_token(token).map_err(PgTransactionError::Business)?;
+            if admission.operation != scope.operation || admission.target_id != scope.target_id {
+                return Err(PgTransactionError::Business(source_invalid()));
+            }
+            let after =
+                purchase_source_witness(c, actor, admission.target_kind, &admission.target_id)
+                    .await
+                    .map_err(PgTransactionError::Business)?;
+            require_existing_unchanged(captured.existing.as_deref(), &after)
+                .map_err(PgTransactionError::Business)?;
+            for (kind, id, witness) in &captured.items {
+                let current = purchase_source_witness(c, actor, kind, id)
+                    .await
+                    .map_err(PgTransactionError::Business)?;
+                require_source_unchanged(witness, &current)
+                    .map_err(PgTransactionError::Business)?;
+            }
+            self.inspector
+                .revalidate(c, actor, &admission, key, &inner, now)
+                .await
+        })
+    }
+}
 
 /// CRM actor for the candidate handoff child lead. Composition builds
 /// the CRM `LeadActor` plus selected department from the resolved
@@ -186,6 +827,47 @@ pub trait NativeR3CrmActorFactory: Send + Sync {
 pub struct UnboundNativeR3CrmActorFactory;
 
 impl NativeR3CrmActorFactory for UnboundNativeR3CrmActorFactory {}
+
+/// Pure CRM actor mapping, mirroring composition `crm.rs::actor_for`:
+/// the same user/company, CRM capability flags from the resolved
+/// Marketing permissions, empty person-link set, and the selected
+/// department as the handoff department. Composition may wrap this
+/// factory to enrich `same_person_ids`; the mapping itself needs no
+/// session or SQL.
+pub fn crm_actor_from_marketing_actor(actor: &MarketingLeadActor) -> (LeadActor, Option<String>) {
+    let has = |permission: &str| actor.permissions.iter().any(|value| value == permission);
+    (
+        LeadActor {
+            user_id: actor.user_id.clone(),
+            company_id: actor.company_id.clone(),
+            can_read: has("commerce.read"),
+            can_sales: has("commerce.sales"),
+            can_manage: has("commerce.approve"),
+            can_pms: has("pms.read"),
+            can_support: has("support.read"),
+            same_person_ids: Vec::new(),
+        },
+        actor
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+    )
+}
+
+/// CRM actor factory binding the pure [`crm_actor_from_marketing_actor`]
+/// mapping; composition mounts it directly or wraps it to enrich the
+/// person-link set.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DirectNativeR3CrmActorFactory;
+
+impl NativeR3CrmActorFactory for DirectNativeR3CrmActorFactory {
+    fn crm_actor(
+        &self,
+        actor: &MarketingLeadActor,
+    ) -> Result<(LeadActor, Option<String>), BusinessError> {
+        Ok(crm_actor_from_marketing_actor(actor))
+    }
+}
 
 /// Pool-backed owner backend for every exact-path POST branch.
 /// Composition constructs it with the registered Holding pool, the
@@ -246,7 +928,9 @@ impl PgNativeR3MarketingBackend {
         headers: &HeaderMap,
         now: TimestampMillis,
     ) -> Result<MarketingLeadActor, BusinessError> {
-        self.resolver.resolve(host, holding_slug, headers, now).await
+        self.resolver
+            .resolve(host, holding_slug, headers, now)
+            .await
     }
 
     /// One purchase-bracketed owner unit: admit, run the owner work,
@@ -256,7 +940,7 @@ impl PgNativeR3MarketingBackend {
         actor: MarketingLeadActor,
         scope: NativeR3PurchaseScope,
         key: String,
-        _now: TimestampMillis,
+        now: TimestampMillis,
         work: impl Fn(&mut PgConnection) -> PgWorkFuture<'_, T, BusinessError> + Send + Sync + 'static,
     ) -> Result<T, BusinessError> {
         let purchase = self.purchase.clone();
@@ -270,9 +954,11 @@ impl PgNativeR3MarketingBackend {
                 let scope = scope.clone();
                 let key = key.clone();
                 Box::pin(async move {
-                    let token = purchase.admit(c, &actor, &scope, &key).await?;
+                    let token = purchase.admit(c, &actor, &scope, &key, now).await?;
                     let out = work(c).await?;
-                    purchase.revalidate(c, &actor, &scope, &key, &token).await?;
+                    purchase
+                        .revalidate(c, &actor, &scope, &key, &token, now)
+                        .await?;
                     Ok(out)
                 })
             })
@@ -281,7 +967,236 @@ impl PgNativeR3MarketingBackend {
     }
 }
 
-fn command_body<T: serde::de::DeserializeOwned>(body: &serde_json::Value) -> Result<T, BusinessError> {
+/// Workspace branches on the caller's connection, on the registered
+/// `marketing-branches` plan (company + nullable branch scope):
+/// `{id, name}` rows exactly as the retained workspace returns them.
+async fn branch_rows(
+    actor: &MarketingLeadActor,
+    c: &mut PgConnection,
+) -> Result<Vec<serde_json::Value>, BusinessError> {
+    let read_scope = ReadScope {
+        company_id: Some(&actor.company_id),
+        branch_id: actor.branch_id.as_ref().map(|id| id.as_str()),
+        ..ReadScope::default()
+    };
+    let plan = bind_read_plan(RD_BRANCHES, &read_scope)?;
+    let sql = renumber_placeholders(plan.sql, plan.binds.len())?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for bind in &plan.binds {
+        query = query.bind(bind.as_deref());
+    }
+    let rows = query
+        .fetch_all(&mut *c)
+        .await
+        .map_err(|_| workspace_unavailable())?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(serde_json::json!({
+                "id": row.try_get::<String, _>("id").map_err(|_| workspace_unavailable())?,
+                "name": row.try_get::<String, _>("name").map_err(|_| workspace_unavailable())?,
+            }))
+        })
+        .collect()
+}
+
+/// Workspace campaign summary on the caller's connection, mirroring
+/// the lane-40 reader's `fetch_summary` shaping over
+/// [`campaign_summary_sql`] (company/branch/department binds).
+async fn campaign_summary_rows(
+    actor: &MarketingLeadActor,
+    enforced: bool,
+    c: &mut PgConnection,
+) -> Result<Vec<serde_json::Value>, BusinessError> {
+    let sql = campaign_summary_sql(enforced);
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&actor.company_id)
+        .bind(actor.branch_id.as_ref().map(|id| id.as_str()))
+        .bind(actor.department_id.as_ref().map(|id| id.as_str()))
+        .fetch_all(&mut *c)
+        .await
+        .map_err(|_| workspace_unavailable())?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(serde_json::json!({
+                "company_id": row.try_get::<String, _>("company_id").map_err(|_| workspace_unavailable())?,
+                "campaign": row.try_get::<String, _>("campaign").map_err(|_| workspace_unavailable())?,
+                "source": row.try_get::<String, _>("source").map_err(|_| workspace_unavailable())?,
+                "captured": row.try_get::<i64, _>("captured").map_err(|_| workspace_unavailable())?,
+                "pending": row.try_get::<i64, _>("pending").map_err(|_| workspace_unavailable())?,
+                "handed_off": row.try_get::<i64, _>("handed_off").map_err(|_| workspace_unavailable())?,
+                "rejected": row.try_get::<i64, _>("rejected").map_err(|_| workspace_unavailable())?,
+            }))
+        })
+        .collect()
+}
+
+/// Workspace campaign ledger on the caller's connection, on the owner
+/// `marketing_campaigns_read` statement (company bind, code order):
+/// `{id, code, name, version}` rows.
+async fn campaign_rows(
+    actor: &MarketingLeadActor,
+    c: &mut PgConnection,
+) -> Result<Vec<serde_json::Value>, BusinessError> {
+    let read = statement("marketing_campaigns_read").ok_or_else(workspace_unavailable)?;
+    let rows = sqlx::query(read.sql)
+        .bind(&actor.company_id)
+        .fetch_all(&mut *c)
+        .await
+        .map_err(|_| workspace_unavailable())?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(serde_json::json!({
+                "id": row.try_get::<String, _>("id").map_err(|_| workspace_unavailable())?,
+                "code": row.try_get::<String, _>("code").map_err(|_| workspace_unavailable())?,
+                "name": row.try_get::<String, _>("name").map_err(|_| workspace_unavailable())?,
+                "version": row.try_get::<i64, _>("version").map_err(|_| workspace_unavailable())?,
+            }))
+        })
+        .collect()
+}
+
+/// Owner-local [`MarketingWorkspacePorts`] preparation for the exact
+/// GET workspace branch: the branches, campaign-summary and campaign
+/// ledger slices run owner-locally on the caller's connection (above);
+/// the cross-owner slices (Finance cost sources, Files form readiness
+/// and publications, commercial purchase envelope) delegate to the
+/// optional composition ports and fail closed while unbound, exactly
+/// like `UnboundWorkspacePorts`. `campaign_summary_enforced` is the
+/// commerce enforcement mode the retained route reads per call;
+/// composition supplies it from its package-mode resolution.
+pub struct NativeR3WorkspacePorts {
+    pub campaign_summary_enforced: bool,
+    pub cost_sources: Option<Arc<dyn MarketingWorkspacePorts>>,
+    pub form_readiness: Option<Arc<dyn MarketingWorkspacePorts>>,
+    pub publications: Option<Arc<dyn MarketingWorkspacePorts>>,
+    pub purchase_envelope: Option<Arc<dyn MarketingWorkspacePorts>>,
+}
+
+impl NativeR3WorkspacePorts {
+    /// Owner-local slices only; every cross-owner slice unbound.
+    pub fn owner_local(campaign_summary_enforced: bool) -> Self {
+        Self {
+            campaign_summary_enforced,
+            cost_sources: None,
+            form_readiness: None,
+            publications: None,
+            purchase_envelope: None,
+        }
+    }
+}
+
+impl Default for NativeR3WorkspacePorts {
+    fn default() -> Self {
+        Self::owner_local(false)
+    }
+}
+
+impl MarketingWorkspacePorts for NativeR3WorkspacePorts {
+    fn branches<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Vec<serde_json::Value>, BusinessError> {
+        Box::pin(async move {
+            branch_rows(actor, c)
+                .await
+                .map_err(PgTransactionError::Business)
+        })
+    }
+
+    fn campaign_summary<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Vec<serde_json::Value>, BusinessError> {
+        let enforced = self.campaign_summary_enforced;
+        Box::pin(async move {
+            campaign_summary_rows(actor, enforced, c)
+                .await
+                .map_err(PgTransactionError::Business)
+        })
+    }
+
+    fn campaigns<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Vec<serde_json::Value>, BusinessError> {
+        Box::pin(async move {
+            campaign_rows(actor, c)
+                .await
+                .map_err(PgTransactionError::Business)
+        })
+    }
+
+    fn cost_sources<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Vec<serde_json::Value>, BusinessError> {
+        match &self.cost_sources {
+            Some(delegate) => {
+                let delegate = delegate.clone();
+                Box::pin(async move { delegate.cost_sources(actor, c).await })
+            }
+            None => Box::pin(async { Err(workspace_port_unbound().into()) }),
+        }
+    }
+
+    fn form_readiness<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        configuration_json: &'a str,
+    ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
+        match &self.form_readiness {
+            Some(delegate) => {
+                let delegate = delegate.clone();
+                Box::pin(async move { delegate.form_readiness(actor, c, configuration_json).await })
+            }
+            None => Box::pin(async { Err(workspace_port_unbound().into()) }),
+        }
+    }
+
+    fn publications<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        asset_id: &'a str,
+    ) -> PgWorkFuture<'a, Vec<serde_json::Value>, BusinessError> {
+        match &self.publications {
+            Some(delegate) => {
+                let delegate = delegate.clone();
+                Box::pin(async move { delegate.publications(actor, c, asset_id).await })
+            }
+            None => Box::pin(async { Err(workspace_port_unbound().into()) }),
+        }
+    }
+
+    fn purchase_envelope<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Option<MarketingPurchaseEnvelope>, BusinessError> {
+        match &self.purchase_envelope {
+            Some(delegate) => {
+                let delegate = delegate.clone();
+                Box::pin(async move { delegate.purchase_envelope(actor, c).await })
+            }
+            None => Box::pin(async { Err(workspace_port_unbound().into()) }),
+        }
+    }
+
+    fn publications_readable(&self) -> bool {
+        self.publications
+            .as_ref()
+            .is_some_and(|delegate| delegate.publications_readable())
+    }
+}
+
+fn command_body<T: serde::de::DeserializeOwned>(
+    body: &serde_json::Value,
+) -> Result<T, BusinessError> {
     serde_json::from_value(body.clone()).map_err(|_| malformed())
 }
 
@@ -319,7 +1234,13 @@ impl MarketingLeadCommandHttpBackend for PgNativeR3MarketingBackend {
                         Box::pin(async move {
                             let mut repository = PgMarketingLead;
                             record_engagement(
-                                &actor, &candidate_id, &input, &key, &mut repository, c, now,
+                                &actor,
+                                &candidate_id,
+                                &input,
+                                &key,
+                                &mut repository,
+                                c,
+                                now,
                             )
                             .await
                         })
@@ -452,10 +1373,8 @@ impl MarketingLeadCommandHttpBackend for PgNativeR3MarketingBackend {
                         let key = key.clone();
                         Box::pin(async move {
                             let mut repository = PgMarketingLead;
-                            review_asset(
-                                &actor, &asset_id, &input, &key, &mut repository, c, now,
-                            )
-                            .await
+                            review_asset(&actor, &asset_id, &input, &key, &mut repository, c, now)
+                                .await
                         })
                     }
                 })
@@ -901,9 +1820,9 @@ mod tests {
     use crate::adapters::marketing_route_http::{
         MarketingWorkspaceHttpFuture, MarketingWorkspaceHttpResponse,
     };
+    use erpx_commercial_server::public::purchases::current_package_catalogue;
     use erpx_platform_runtime_server::public::http_support::serve;
     use serde_json::json;
-    use std::sync::Mutex;
 
     #[derive(Default)]
     struct Probe {
@@ -1069,8 +1988,7 @@ mod tests {
             let _ = serve(listener, router).await;
         });
 
-        let raw =
-            "GET /api/v1/holdings/acme/marketing HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n";
+        let raw = "GET /api/v1/holdings/acme/marketing HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n";
         let (status, body) = roundtrip(addr, raw.to_owned()).await;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("\"assets\""), "{body}");
@@ -1136,6 +2054,192 @@ mod tests {
                 "candidate-create".to_owned(),
                 "handoff:candidate-1".to_owned(),
             ]
+        );
+    }
+
+    fn marketing_actor(permissions: &[&str]) -> MarketingLeadActor {
+        MarketingLeadActor {
+            user_id: "user-1".into(),
+            company_id: "company-1".into(),
+            branch_id: Some(RecordId::new("branch-1").expect("branch id")),
+            department_id: Some(RecordId::new("department-1").expect("department id")),
+            assignment_id: "assignment-1".into(),
+            role: None,
+            authority_revision: None,
+            assignment_version: None,
+            permissions: permissions.iter().map(|value| value.to_string()).collect(),
+            modules: vec!["marketing".into()],
+            expires_at: 10_000,
+        }
+    }
+
+    #[test]
+    fn renumber_rewrites_question_placeholders_in_order() {
+        assert_eq!(
+            renumber_placeholders("SELECT * FROM t WHERE a=? AND (?::text IS NULL OR b=?)", 3)
+                .unwrap(),
+            "SELECT * FROM t WHERE a=$1 AND ($2::text IS NULL OR b=$3)"
+        );
+        assert_eq!(renumber_placeholders("SELECT 1", 0).unwrap(), "SELECT 1");
+        assert_eq!(
+            renumber_placeholders("SELECT * FROM t WHERE a=?", 2)
+                .unwrap_err()
+                .code,
+            "MARKETING_WORKSPACE_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn crm_actor_mapping_mirrors_composition_actor_for() {
+        let actor = marketing_actor(&["commerce.read", "commerce.sales", "pms.read"]);
+        let (crm, department) = crm_actor_from_marketing_actor(&actor);
+        assert_eq!(crm.user_id, "user-1");
+        assert_eq!(crm.company_id, "company-1");
+        assert!(crm.can_read);
+        assert!(crm.can_sales);
+        assert!(!crm.can_manage);
+        assert!(crm.can_pms);
+        assert!(!crm.can_support);
+        assert!(crm.same_person_ids.is_empty());
+        assert_eq!(department.as_deref(), Some("department-1"));
+        let (direct, _) = DirectNativeR3CrmActorFactory.crm_actor(&actor).unwrap();
+        assert_eq!(direct.user_id, crm.user_id);
+        assert!(UnboundNativeR3CrmActorFactory.crm_actor(&actor).is_err());
+    }
+
+    #[test]
+    fn admission_token_roundtrips_the_admitted_facts() {
+        let admission = purchase_admission(&link_cost_scope("k1", "campaign-1"), true);
+        let captured = CapturedSources {
+            existing: Some("w-before".to_owned()),
+            items: vec![("campaign", "campaign-1".to_owned(), "w-campaign".to_owned())],
+        };
+        let token = admission_token(&admission, json!({"witness": "w-1"}), &captured).unwrap();
+        let (split, inner, split_captured) = split_admission_token(&token).unwrap();
+        assert_eq!(split, admission);
+        assert_eq!(inner, json!({"witness": "w-1"}));
+        assert_eq!(split_captured.existing.as_deref(), Some("w-before"));
+        assert_eq!(
+            split_captured.items,
+            vec![("campaign", "campaign-1".to_owned(), "w-campaign".to_owned())]
+        );
+        assert_eq!(
+            split_admission_token(&json!({"token": {}}))
+                .unwrap_err()
+                .code,
+            "MARKETING_SOURCE_INVALID"
+        );
+        let mut trimmed = token.clone();
+        trimmed
+            .as_object_mut()
+            .expect("token object")
+            .remove("sources");
+        assert_eq!(
+            split_admission_token(&trimmed).unwrap_err().code,
+            "MARKETING_SOURCE_INVALID"
+        );
+    }
+
+    #[test]
+    fn source_witness_compares_fail_with_the_retained_changed_code() {
+        require_existing_unchanged(Some("w-1"), "w-1").unwrap();
+        require_existing_unchanged(None, "w-1").unwrap();
+        let changed = require_existing_unchanged(Some("w-1"), "w-2").unwrap_err();
+        assert_eq!(changed.code, "MARKETING_SOURCE_CHANGED");
+        assert!(matches!(changed.kind, FailureKind::Conflict));
+        assert_eq!(
+            changed.message,
+            "The original Marketing source changed before commit."
+        );
+        require_source_unchanged("w-1", "w-1").unwrap();
+        let captured = require_source_unchanged("w-1", "w-2").unwrap_err();
+        assert_eq!(captured.code, "MARKETING_SOURCE_CHANGED");
+        assert_eq!(
+            captured.message,
+            "The captured Marketing source changed before commit."
+        );
+        assert_eq!(source_not_found().code, "MARKETING_SOURCE_NOT_FOUND");
+        assert!(matches!(source_not_found().kind, FailureKind::NotFound));
+        assert_eq!(
+            purchase_source_kind("asset").unwrap(),
+            RD_PURCHASE_SOURCE_ASSET
+        );
+        assert_eq!(
+            purchase_source_kind("candidate").unwrap(),
+            RD_PURCHASE_SOURCE_CANDIDATE
+        );
+        assert_eq!(
+            purchase_source_kind("campaign").unwrap(),
+            RD_PURCHASE_SOURCE_CAMPAIGN
+        );
+        assert_eq!(
+            purchase_source_kind("campaign-cost").unwrap(),
+            RD_PURCHASE_SOURCE_CAMPAIGN_COST
+        );
+        assert_eq!(
+            purchase_source_kind("unknown").unwrap_err().code,
+            "MARKETING_SOURCE_INVALID"
+        );
+    }
+
+    #[test]
+    fn workspace_ports_owner_local_defaults_fail_closed() {
+        let ports = NativeR3WorkspacePorts::owner_local(true);
+        assert!(ports.campaign_summary_enforced);
+        assert!(ports.cost_sources.is_none());
+        assert!(ports.form_readiness.is_none());
+        assert!(ports.publications.is_none());
+        assert!(ports.purchase_envelope.is_none());
+        assert!(!ports.publications_readable());
+        assert!(!NativeR3WorkspacePorts::default().campaign_summary_enforced);
+        assert_eq!(
+            workspace_port_unbound().code,
+            "MARKETING_WORKSPACE_PORT_UNBOUND"
+        );
+    }
+
+    #[test]
+    fn purchase_requests_mirror_the_retained_scopes() {
+        let fresh = purchase_admission(&link_cost_scope("k1", "campaign-1"), false);
+        let request = purchase_request(&fresh, PackageEnforcementMode::Enforced);
+        assert_eq!(request.capabilities, vec!["sales.marketing".to_owned()]);
+        assert_eq!(request.purpose, CapabilityPurpose::SettleExisting);
+        assert_eq!(request.mode, PackageEnforcementMode::Enforced);
+
+        let replayed = purchase_admission(&link_cost_scope("k1", "campaign-1"), true);
+        assert_eq!(
+            purchase_request(&replayed, PackageEnforcementMode::Enforced).purpose,
+            CapabilityPurpose::History
+        );
+
+        let handoff = purchase_admission(&handoff_scope("candidate-1"), false);
+        let request = purchase_request(&handoff, PackageEnforcementMode::Shadow);
+        assert_eq!(
+            request.capabilities,
+            vec!["sales.crm".to_owned(), "sales.marketing".to_owned()]
+        );
+        assert_eq!(request.purpose, CapabilityPurpose::SettleExisting);
+
+        let finance = finance_history_request(PackageEnforcementMode::Shadow);
+        assert_eq!(finance.capabilities, vec!["finance.accounting".to_owned()]);
+        assert_eq!(finance.purpose, CapabilityPurpose::History);
+        assert_eq!(finance.mode, PackageEnforcementMode::Shadow);
+    }
+
+    #[test]
+    fn inspector_rejects_a_token_it_never_retained() {
+        let inspector = PgNativeR3PurchaseInspector::new(
+            HoldingId::new("holding-1").expect("holding id"),
+            Arc::new(current_package_catalogue().expect("catalogue")),
+            PackageEnforcementMode::Enforced,
+        );
+        assert_eq!(
+            inspector
+                .take("never-issued")
+                .err()
+                .expect("unknown token")
+                .code,
+            "MARKETING_SOURCE_INVALID"
         );
     }
 }

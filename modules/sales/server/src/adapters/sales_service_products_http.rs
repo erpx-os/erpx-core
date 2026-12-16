@@ -7,8 +7,8 @@
 //! responsibilities supplied through the backend trait.
 use crate::domain::sales_service_products::request_invalid;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, header, routing::get,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -74,13 +74,17 @@ fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a st
     if values.next().is_some() {
         return Err(request_invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| request_invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| request_invalid()))
+        .transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
     origin.strip_prefix("https://").is_some_and(|rest| {
         !rest.is_empty()
-            && !rest.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !rest
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
     })
 }
 
@@ -113,7 +117,9 @@ pub fn sales_service_products_router(
             "/api/v1/holdings/{holding_slug}/commerce/sales-service-products",
             get(list_products),
         )
-        .with_state(Arc::new(SalesServiceProductsHttpState { targets: configured })))
+        .with_state(Arc::new(SalesServiceProductsHttpState {
+            targets: configured,
+        })))
 }
 
 fn status_code(kind: FailureKind) -> StatusCode {
@@ -142,7 +148,9 @@ fn bounded(value: serde_json::Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -232,7 +240,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
@@ -251,7 +260,10 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     fn raw(host: &str, suffix: &str) -> String {
@@ -265,7 +277,10 @@ mod tests {
         let backend: Arc<dyn SalesServiceProductsHttpBackend> =
             probe(serde_json::json!([])) as Arc<dyn SalesServiceProductsHttpBackend>;
         assert!(sales_service_products_router(vec![target(backend.clone())]).is_ok());
-        assert!(sales_service_products_router(vec![target(backend.clone()), target(backend.clone())]).is_err());
+        assert!(
+            sales_service_products_router(vec![target(backend.clone()), target(backend.clone())])
+                .is_err()
+        );
         assert!(sales_service_products_router(vec![]).is_err());
         let mut bad = target(backend);
         bad.origin = "http://acme.example.test".into();
@@ -291,7 +306,10 @@ mod tests {
 
         let query = http(addr, raw("acme.example.test", "?x=1")).await;
         assert_eq!(query.0, 422);
-        assert_eq!(query.1["error"]["code"], "SALES_SERVICE_PRODUCTS_REQUEST_INVALID");
+        assert_eq!(
+            query.1["error"]["code"],
+            "SALES_SERVICE_PRODUCTS_REQUEST_INVALID"
+        );
         server.abort();
     }
 
@@ -303,7 +321,10 @@ mod tests {
         let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let response = http(addr, raw("acme.example.test", "")).await;
         assert_eq!(response.0, 503);
-        assert_eq!(response.1["error"]["code"], "SALES_SERVICE_PRODUCTS_SOURCE_INVALID");
+        assert_eq!(
+            response.1["error"]["code"],
+            "SALES_SERVICE_PRODUCTS_SOURCE_INVALID"
+        );
         server.abort();
     }
 }

@@ -8,7 +8,7 @@
 //! SQL; all values are positional binds inside a serializable owner unit.
 
 use super::application::{CustomerNoteRead, CustomerNoteReadFuture};
-use super::domain::{NoteQuery, NoteRecord, NotesResponse, HistoryRecord};
+use super::domain::{HistoryRecord, NoteQuery, NoteRecord, NotesResponse};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -127,8 +127,16 @@ impl CustomerNoteRead for PgCustomerNoteRead {
                 let id = id.clone();
                 Box::pin(async move {
                     let by_order = source == super::domain::NOTE_SOURCE_ORDER;
-                    let notes_sql = if by_order { SQL_ORDER_NOTES } else { SQL_CUSTOMER_NOTES };
-                    let history_sql = if by_order { SQL_ORDER_HISTORY } else { SQL_CUSTOMER_HISTORY };
+                    let notes_sql = if by_order {
+                        SQL_ORDER_NOTES
+                    } else {
+                        SQL_CUSTOMER_NOTES
+                    };
+                    let history_sql = if by_order {
+                        SQL_ORDER_HISTORY
+                    } else {
+                        SQL_CUSTOMER_HISTORY
+                    };
                     let first = if by_order { &id } else { &company };
                     let second = if by_order { &company } else { &id };
                     let branch = branch.as_deref();
@@ -153,7 +161,10 @@ impl CustomerNoteRead for PgCustomerNoteRead {
 
                     Ok(NotesResponse {
                         notes: note_rows.iter().map(note).collect::<Result<Vec<_>, _>>()?,
-                        history: history_rows.iter().map(history).collect::<Result<Vec<_>, _>>()?,
+                        history: history_rows
+                            .iter()
+                            .map(history)
+                            .collect::<Result<Vec<_>, _>>()?,
                     })
                 })
             })

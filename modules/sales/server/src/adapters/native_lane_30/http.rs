@@ -11,7 +11,9 @@ use super::postgres::PgCustomerNoteRead;
 use super::read_execute::{PgSalesReadExecute, SalesReadExecute};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header,
+    StatusCode,
+    body::to_bytes,
+    header,
     routing::{get, post},
     serde_json,
 };
@@ -268,9 +270,7 @@ async fn current(
 fn bounded_scalar(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null | serde_json::Value::Bool(_) => true,
-        serde_json::Value::Number(number) => {
-            number.as_f64().is_some_and(|value| value.is_finite())
-        }
+        serde_json::Value::Number(number) => number.as_f64().is_some_and(|value| value.is_finite()),
         serde_json::Value::String(text) => text.len() <= 8192,
         _ => false,
     }
@@ -392,14 +392,13 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
 
-    async fn serve(
-        reader: Arc<dyn CustomerNoteRead>,
-    ) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve(reader: Arc<dyn CustomerNoteRead>) -> (u16, tokio::task::JoinHandle<()>) {
         serve_router(router_with_reader(reader, vec![target()]).unwrap()).await
     }
 
@@ -457,11 +456,7 @@ mod tests {
         let (port, server) = serve_router(router).await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let body = r#"{"kind":"sales_rd_notification_settings","values":["company"]}"#;
-        let (status, value) = http(
-            addr,
-            execute_request("acme.example.test", body),
-        )
-        .await;
+        let (status, value) = http(addr, execute_request("acme.example.test", body)).await;
         assert_eq!(status, 200);
         assert_eq!(
             value,
@@ -483,14 +478,16 @@ mod tests {
         assert!(router_with_reader(probe.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(probe.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(probe.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            probe,
-            vec![LaneTarget {
-                holding_slug: "BAD".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                probe,
+                vec![LaneTarget {
+                    holding_slug: "BAD".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -540,7 +537,10 @@ mod tests {
         )
         .await;
         assert_eq!(no_company.0, 422);
-        assert_eq!(no_company.1["error"]["code"], "SALES_CUSTOMER_NOTES_REQUEST_INVALID");
+        assert_eq!(
+            no_company.1["error"]["code"],
+            "SALES_CUSTOMER_NOTES_REQUEST_INVALID"
+        );
         server.abort();
     }
 
@@ -612,7 +612,10 @@ mod tests {
         )
         .await;
         assert_eq!(response.0, 503);
-        assert_eq!(response.1["error"]["code"], "SALES_CUSTOMER_NOTES_UNAVAILABLE");
+        assert_eq!(
+            response.1["error"]["code"],
+            "SALES_CUSTOMER_NOTES_UNAVAILABLE"
+        );
         server.abort();
     }
 }

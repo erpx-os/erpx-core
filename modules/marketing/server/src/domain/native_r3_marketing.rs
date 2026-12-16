@@ -16,6 +16,7 @@
 //! route carry no destination fields.
 use crate::domain::lead_candidate::{MarketingCommandReceipt, source_invalid};
 use erpx_platform_shared_server::public::BusinessError;
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 /// `canonicalDestinationLinks({ data })` browser envelope for one branch.
@@ -69,14 +70,16 @@ pub fn link_cost_envelope(result: Value) -> Result<Value, BusinessError> {
     }
 }
 
-/// Fresh (non-replay) purchase purpose for one branch, mirroring the
-/// retained `withMarketingPurchasedCommand` call sites. On a command
-/// replay the admission port selects `History` itself, as the retained
-/// wrapper does from the prior receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Purchase purpose for one branch, mirroring the retained
+/// `withMarketingPurchasedCommand` call sites. On a command replay
+/// (a prior receipt exists for the key/operation/target) the retained
+/// wrapper selects `History` instead of the fresh purpose; see
+/// [`purchase_admission`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum NativeR3PurchasePurpose {
     NewWork,
     SettleExisting,
+    History,
 }
 
 /// One branch's same-unit purchase admission facts (capabilities,
@@ -192,6 +195,48 @@ pub fn engagement_scope(candidate_id: &str) -> NativeR3PurchaseScope {
         NativeR3PurchasePurpose::SettleExisting,
         true,
     )
+}
+
+/// One branch's resolved purchase admission: the scope facts with
+/// replay-aware purpose and owned capability strings, ready for the
+/// composition purchase inspector (capability inspection plus source
+/// witnesses) without re-deriving branch policy there.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct NativeR3PurchaseAdmission {
+    pub operation: &'static str,
+    pub target_kind: &'static str,
+    pub target_id: String,
+    pub capabilities: Vec<String>,
+    /// `History` exactly when a prior receipt exists for the command
+    /// (`replayed`), otherwise the scope's fresh purpose.
+    pub purpose: NativeR3PurchasePurpose,
+    pub finance_history: bool,
+    pub existing_witness: bool,
+    pub sources: Vec<(&'static str, String)>,
+}
+
+/// Resolve a branch scope into its admission facts. `replayed` is the
+/// prior-receipt verdict for the same key/operation/target/actor/company
+/// (the retained wrapper's replay check); it only switches the purpose
+/// to `History`, mirroring `withMarketingPurchasedCommand`.
+pub fn purchase_admission(
+    scope: &NativeR3PurchaseScope,
+    replayed: bool,
+) -> NativeR3PurchaseAdmission {
+    NativeR3PurchaseAdmission {
+        operation: scope.operation,
+        target_kind: scope.target_kind,
+        target_id: scope.target_id.clone(),
+        capabilities: scope.capabilities.iter().map(|value| (*value).to_owned()).collect(),
+        purpose: if replayed {
+            NativeR3PurchasePurpose::History
+        } else {
+            scope.purpose
+        },
+        finance_history: scope.finance_history,
+        existing_witness: scope.existing_witness,
+        sources: scope.sources.clone(),
+    }
 }
 
 /// Candidate CRM handoff (`crmMarketingCandidateTransaction`):
@@ -311,5 +356,31 @@ mod tests {
         assert_eq!(handoff.operation, "marketing.candidate.handoff");
         assert_eq!(handoff.capabilities, &["sales.crm", "sales.marketing"]);
         assert!(handoff.existing_witness);
+    }
+
+    #[test]
+    fn admission_selects_history_only_on_replay() {
+        let fresh = purchase_admission(&campaign_create_scope("k1"), false);
+        assert_eq!(fresh.purpose, NativeR3PurchasePurpose::NewWork);
+        assert_eq!(fresh.capabilities, vec!["sales.marketing".to_owned()]);
+        assert_eq!(fresh.target_id, "campaign-k1");
+        assert!(!fresh.finance_history);
+        assert!(fresh.sources.is_empty());
+
+        let replayed = purchase_admission(&campaign_create_scope("k1"), true);
+        assert_eq!(replayed.purpose, NativeR3PurchasePurpose::History);
+        assert_eq!(replayed.capabilities, fresh.capabilities);
+
+        let handoff = purchase_admission(&handoff_scope("candidate-1"), false);
+        assert_eq!(handoff.purpose, NativeR3PurchasePurpose::SettleExisting);
+        assert_eq!(
+            handoff.capabilities,
+            vec!["sales.crm".to_owned(), "sales.marketing".to_owned()]
+        );
+
+        let link = purchase_admission(&link_cost_scope("k1", "campaign-1"), true);
+        assert_eq!(link.purpose, NativeR3PurchasePurpose::History);
+        assert!(link.finance_history);
+        assert_eq!(link.sources, vec![("campaign", "campaign-1".to_owned())]);
     }
 }

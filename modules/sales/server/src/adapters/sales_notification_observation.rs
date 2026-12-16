@@ -6,10 +6,10 @@
 use crate::application::sales_notification_reconciliation::{
     ProviderObservationPort, ReconcileFuture,
 };
+use crate::domain::sales_notification_execution::not_configured;
 use crate::domain::sales_notification_reconciliation::{
     ProviderEvent, ProviderObservation, provider_unconfirmed,
 };
-use crate::domain::sales_notification_execution::not_configured;
 use erpx_platform_shared_server::public::BusinessError;
 use std::time::Duration;
 
@@ -106,10 +106,7 @@ impl ProviderObservationPort for ResendEmailObservation {
             if !response.status().is_success() {
                 return Err(provider_unconfirmed());
             }
-            let body = response
-                .text()
-                .await
-                .map_err(|_| provider_unconfirmed())?;
+            let body = response.text().await.map_err(|_| provider_unconfirmed())?;
             if body.len() > MAX_RESPONSE_BYTES {
                 return Err(provider_unconfirmed());
             }

@@ -8,15 +8,14 @@ use crate::adapters::native_r3_followup_workspace::domain::{
     WORKSPACE_PATH, WorkspaceQuery, request_invalid,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, get, header, to_bytes,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, get, header, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
-pub const WORKSPACE_CONTEXT_COMPANY: HeaderName =
-    HeaderName::from_static("x-erpx-context-company");
+pub const WORKSPACE_CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 pub const WORKSPACE_CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 pub const WORKSPACE_CONTEXT_PERMISSIONS: HeaderName =
     HeaderName::from_static("x-erpx-context-permissions");
@@ -35,8 +34,13 @@ pub struct FollowupWorkspaceTarget {
 }
 
 pub trait FollowupWorkspaceBackend: Send + Sync {
-    fn read<'a>(&'a self, host: &'a str, holding_slug: &'a str, headers: &'a HeaderMap, query: &'a WorkspaceQuery)
-        -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace>;
+    fn read<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+        query: &'a WorkspaceQuery,
+    ) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace>;
 }
 
 /// Produced by the composition backend after its session, selection and
@@ -74,9 +78,9 @@ fn valid_host(host: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn bounded_id(value: &str) -> bool {
@@ -120,7 +124,9 @@ pub fn router(targets: Vec<FollowupWorkspaceTarget>) -> Result<Router, BusinessE
     }
     Ok(Router::new()
         .route(WORKSPACE_PATH, get(read))
-        .with_state(Arc::new(AppState { targets: registered })))
+        .with_state(Arc::new(AppState {
+            targets: registered,
+        })))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -178,9 +184,7 @@ async fn read(
             .targets
             .get(&(host.to_owned(), slug))
             .ok_or_else(missing)?;
-        if unique_header(&headers, header::ORIGIN)?
-            .is_some_and(|origin| origin != target.origin)
-        {
+        if unique_header(&headers, header::ORIGIN)?.is_some_and(|origin| origin != target.origin) {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "FOLLOWUP_WORKSPACE_ORIGIN",
@@ -192,13 +196,25 @@ async fn read(
                 return Err(request_invalid());
             }
         }
-        let authorized = target.backend.read(host, &target.holding_slug, &headers, &query).await?;
+        let authorized = target
+            .backend
+            .read(host, &target.holding_slug, &headers, &query)
+            .await?;
         let mut data = authorized.data;
         let object = data.as_object_mut().ok_or_else(request_invalid)?;
-        let can_create = object.get("canCreate").and_then(serde_json::Value::as_bool).ok_or_else(request_invalid)?;
+        let can_create = object
+            .get("canCreate")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(request_invalid)?;
         if let Some(purchase) = authorized.purchase {
-            let new_work = purchase.get("newWork").and_then(serde_json::Value::as_bool).ok_or_else(request_invalid)?;
-            object.insert("canCreate".into(), serde_json::Value::Bool(can_create && new_work));
+            let new_work = purchase
+                .get("newWork")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(request_invalid)?;
+            object.insert(
+                "canCreate".into(),
+                serde_json::Value::Bool(can_create && new_work),
+            );
             object.insert("purchase".into(), purchase);
         }
         Ok(json!({ "data": data }))
@@ -215,18 +231,40 @@ mod tests {
     async fn forged_permissions_cannot_replace_authority_and_bad_scope_fails_closed() {
         struct Deny;
         impl FollowupWorkspaceBackend for Deny {
-            fn read<'a>(&'a self, _: &'a str, _: &'a str, _: &'a HeaderMap, _: &'a WorkspaceQuery) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace> {
-                Box::pin(async { Err(BusinessError::new(FailureKind::Forbidden, "AUTHORITY_DENIED", "Denied.")) })
+            fn read<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a HeaderMap,
+                _: &'a WorkspaceQuery,
+            ) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace> {
+                Box::pin(async {
+                    Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "AUTHORITY_DENIED",
+                        "Denied.",
+                    ))
+                })
             }
         }
-        let target = FollowupWorkspaceTarget { host: "acme.jesadakorn.com".into(), holding_slug: "acme".into(), origin: "https://acme.jesadakorn.com".into(), backend: Arc::new(Deny) };
-        let state = Arc::new(AppState { targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]) });
-        let request = |scope: &str| Request::builder()
-            .uri("/api/v1/holdings/acme/customer-followups")
-            .header("host", "acme.jesadakorn.com")
-            .header("x-erpx-context-permissions", "commerce.read,commerce.sales")
-            .header("x-erpx-workspace-branch", scope)
-            .body(erpx_platform_runtime_server::public::http_support::Body::empty()).unwrap();
+        let target = FollowupWorkspaceTarget {
+            host: "acme.jesadakorn.com".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.jesadakorn.com".into(),
+            backend: Arc::new(Deny),
+        };
+        let state = Arc::new(AppState {
+            targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+        });
+        let request = |scope: &str| {
+            Request::builder()
+                .uri("/api/v1/holdings/acme/customer-followups")
+                .header("host", "acme.jesadakorn.com")
+                .header("x-erpx-context-permissions", "commerce.read,commerce.sales")
+                .header("x-erpx-workspace-branch", scope)
+                .body(erpx_platform_runtime_server::public::http_support::Body::empty())
+                .unwrap()
+        };
         let forbidden = read(State(state.clone()), Path("acme".into()), request("branch")).await;
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         let invalid = read(State(state), Path("acme".into()), request("../other")).await;
@@ -237,13 +275,37 @@ mod tests {
     async fn backend_purchase_controls_gate_creation() {
         struct Restricted;
         impl FollowupWorkspaceBackend for Restricted {
-            fn read<'a>(&'a self, _: &'a str, _: &'a str, _: &'a HeaderMap, _: &'a WorkspaceQuery) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace> {
-                Box::pin(async { Ok(AuthorizedFollowupWorkspace { data: json!({"canCreate": true}), purchase: Some(json!({"newWork": false, "history": true, "revision": "r1"})) }) })
+            fn read<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a HeaderMap,
+                _: &'a WorkspaceQuery,
+            ) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace> {
+                Box::pin(async {
+                    Ok(AuthorizedFollowupWorkspace {
+                        data: json!({"canCreate": true}),
+                        purchase: Some(
+                            json!({"newWork": false, "history": true, "revision": "r1"}),
+                        ),
+                    })
+                })
             }
         }
-        let target = FollowupWorkspaceTarget { host: "acme.jesadakorn.com".into(), holding_slug: "acme".into(), origin: "https://acme.jesadakorn.com".into(), backend: Arc::new(Restricted) };
-        let state = Arc::new(AppState { targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]) });
-        let request = Request::builder().uri("/api/v1/holdings/acme/customer-followups").header("host", "acme.jesadakorn.com").body(erpx_platform_runtime_server::public::http_support::Body::empty()).unwrap();
+        let target = FollowupWorkspaceTarget {
+            host: "acme.jesadakorn.com".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.jesadakorn.com".into(),
+            backend: Arc::new(Restricted),
+        };
+        let state = Arc::new(AppState {
+            targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+        });
+        let request = Request::builder()
+            .uri("/api/v1/holdings/acme/customer-followups")
+            .header("host", "acme.jesadakorn.com")
+            .body(erpx_platform_runtime_server::public::http_support::Body::empty())
+            .unwrap();
         let response = read(State(state), Path("acme".into()), request).await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
@@ -254,17 +316,27 @@ mod tests {
 
     #[tokio::test]
     async fn unsafe_database_number_matches_typescript_internal_error() {
-        let response = error_response(BusinessError::new(FailureKind::Unavailable, "DATABASE_NUMBER_OUT_OF_RANGE", "internal detail"));
+        let response = error_response(BusinessError::new(
+            FailureKind::Unavailable,
+            "DATABASE_NUMBER_OUT_OF_RANGE",
+            "internal detail",
+        ));
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["error"]["code"], "INTERNAL_ERROR");
-        assert_eq!(value["error"]["message"], "The request could not be completed.");
+        assert_eq!(
+            value["error"]["message"],
+            "The request could not be completed."
+        );
     }
 
     #[test]
     fn path_is_the_shared_handler_route() {
-        assert_eq!(WORKSPACE_PATH, "/api/v1/holdings/{holding_slug}/customer-followups");
+        assert_eq!(
+            WORKSPACE_PATH,
+            "/api/v1/holdings/{holding_slug}/customer-followups"
+        );
     }
 
     #[test]
@@ -273,10 +345,18 @@ mod tests {
         impl FollowupWorkspaceBackend for Backend {
             fn read<'a>(
                 &'a self,
-                _: &'a str, _: &'a str, _: &'a HeaderMap, _: &'a WorkspaceQuery,
-            ) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace>
-            {
-                Box::pin(async { Err(BusinessError::new(FailureKind::Unavailable, "FOLLOWUP_AUTHORITY_REQUIRED", "Current authority is required.")) })
+                _: &'a str,
+                _: &'a str,
+                _: &'a HeaderMap,
+                _: &'a WorkspaceQuery,
+            ) -> WorkspaceFuture<'a, AuthorizedFollowupWorkspace> {
+                Box::pin(async {
+                    Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "FOLLOWUP_AUTHORITY_REQUIRED",
+                        "Current authority is required.",
+                    ))
+                })
             }
         }
         let target = || FollowupWorkspaceTarget {
@@ -290,7 +370,10 @@ mod tests {
             router(vec![target(), target()]).unwrap_err().code,
             "CUSTOMER_FOLLOWUP_WORKSPACE_CONFIG_INVALID"
         );
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]

@@ -4,9 +4,7 @@
 //! Idempotency-Key, bounded exact JSON input and business-error mapping. Current
 //! Account/Holding authority, purchase capability and the serializable owner
 //! unit remain composition responsibilities supplied through the backend trait.
-use crate::adapters::native_r3_followup_workspace::{
-    AuthorizedFollowupWorkspace, WorkspaceQuery,
-};
+use crate::adapters::native_r3_followup_workspace::{AuthorizedFollowupWorkspace, WorkspaceQuery};
 use crate::domain::followups::{
     ChangeFollowup, CreateFollowup, FollowupAction, request_invalid, source_changed,
 };
@@ -133,30 +131,27 @@ fn valid_order_id(value: &str) -> bool {
 /// required view keys, array/boolean/object types (its `purchase` is optional).
 fn valid_workspace(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
-        object
-            .keys()
-            .all(|key| {
-                [
-                    "order",
-                    "items",
-                    "recipients",
-                    "canCreate",
-                    "canManage",
-                    "userId",
-                    "purchase",
-                ]
-                .contains(&key.as_str())
-            })
-            && [
+        object.keys().all(|key| {
+            [
                 "order",
                 "items",
                 "recipients",
                 "canCreate",
                 "canManage",
                 "userId",
+                "purchase",
             ]
-            .iter()
-            .all(|key| object.contains_key(*key))
+            .contains(&key.as_str())
+        }) && [
+            "order",
+            "items",
+            "recipients",
+            "canCreate",
+            "canManage",
+            "userId",
+        ]
+        .iter()
+        .all(|key| object.contains_key(*key))
             && object
                 .get("order")
                 .is_some_and(|value| value.is_null() || value.is_object())
@@ -192,7 +187,10 @@ fn valid_origin(origin: &str) -> bool {
     })
 }
 
-fn text<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a str, BusinessError> {
+fn text<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, BusinessError> {
     object
         .get(key)
         .and_then(Value::as_str)
@@ -218,9 +216,15 @@ fn parse_create(body: &[u8]) -> Result<CreateFollowup, BusinessError> {
         .as_object()
         .filter(|object| {
             object.len() == 5
-                && ["orderId", "expectedVersion", "ownerId", "dueDate", "nextAction"]
-                    .iter()
-                    .all(|key| object.contains_key(*key))
+                && [
+                    "orderId",
+                    "expectedVersion",
+                    "ownerId",
+                    "dueDate",
+                    "nextAction",
+                ]
+                .iter()
+                .all(|key| object.contains_key(*key))
         })
         .ok_or_else(request_invalid)?;
     CreateFollowup {
@@ -253,11 +257,21 @@ fn parse_change(body: &[u8]) -> Result<ChangeFollowup, BusinessError> {
         expected_version: integer(object, "expectedVersion", 1, i64::MAX)?,
         owner_id: object
             .get("ownerId")
-            .map(|value| value.as_str().map(str::to_owned).ok_or_else(request_invalid))
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(request_invalid)
+            })
             .transpose()?,
         due_date: object
             .get("dueDate")
-            .map(|value| value.as_str().map(str::to_owned).ok_or_else(request_invalid))
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(request_invalid)
+            })
             .transpose()?,
         reason: text(object, "reason")?.to_owned(),
     }
@@ -536,10 +550,7 @@ impl FollowupHttpState {
                 .get("canCreate")
                 .and_then(Value::as_bool)
                 .ok_or_else(request_invalid)?;
-            object.insert(
-                "canCreate".to_owned(),
-                Value::Bool(can_create && new_work),
-            );
+            object.insert("canCreate".to_owned(), Value::Bool(can_create && new_work));
             object.insert("purchase".to_owned(), purchase);
         }
         // Exact envelope the TS route forwarder accepts: one `data` key.
@@ -547,7 +558,9 @@ impl FollowupHttpState {
     }
 }
 
-pub fn customer_followups_router(targets: Vec<FollowupHttpTarget>) -> Result<Router, BusinessError> {
+pub fn customer_followups_router(
+    targets: Vec<FollowupHttpTarget>,
+) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/customer-followups",
@@ -680,7 +693,11 @@ mod tests {
         });
         let (status, value) = body(
             state
-                .workspace(&headers("acme.example.test"), "acme", Some("orderId=order-1"))
+                .workspace(
+                    &headers("acme.example.test"),
+                    "acme",
+                    Some("orderId=order-1"),
+                )
                 .await,
         )
         .await;
@@ -701,7 +718,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(value["error"]["code"], "CUSTOMER_FOLLOWUP_WORKSPACE_UNAVAILABLE");
+        assert_eq!(
+            value["error"]["code"],
+            "CUSTOMER_FOLLOWUP_WORKSPACE_UNAVAILABLE"
+        );
     }
 
     #[tokio::test]
@@ -712,11 +732,7 @@ mod tests {
         });
         let (status, _) = body(
             state
-                .workspace(
-                    &headers("acme.example.test"),
-                    "acme",
-                    Some("orderId=a%2Fb"),
-                )
+                .workspace(&headers("acme.example.test"), "acme", Some("orderId=a%2Fb"))
                 .await,
         )
         .await;
@@ -737,12 +753,14 @@ mod tests {
     // POST-only and `workspace_inner` remains the fail-closed seam.
     #[test]
     fn workspace_router_builds_without_duplicate_get_route() {
-        assert!(customer_followups_router(vec![FollowupHttpTarget {
-            host: "acme.example.test".to_owned(),
-            holding_slug: "acme".to_owned(),
-            origin: "https://acme.example.test".to_owned(),
-            backend: Arc::new(Probe::failing()),
-        }])
-        .is_ok());
+        assert!(
+            customer_followups_router(vec![FollowupHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend: Arc::new(Probe::failing()),
+            }])
+            .is_ok()
+        );
     }
 }

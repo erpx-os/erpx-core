@@ -206,9 +206,7 @@ async fn read(
             .await
     }
     .await;
-    // The retired TS handler wraps every report in {data}; the executor
-    // returns the bare report for both kinds, so wrap at this shared point.
-    result.map_or_else(error_response, |value| bounded(json!({"data": value})))
+    result.map_or_else(error_response, bounded)
 }
 
 #[cfg(test)]
@@ -315,7 +313,7 @@ mod tests {
                         "The original current report authority and purchased history are required.",
                     ));
                 }
-                Ok(json!({"ok": true}))
+                Ok(json!({"data": {"ok": true}}))
             })
         }
     }

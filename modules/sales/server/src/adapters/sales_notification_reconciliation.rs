@@ -5,12 +5,9 @@
 //! the delivery worker hash), preserves the immutable attempt, and writes one
 //! reconciliation, receipt, audit and outbox unit before deferred constraints,
 //! current reviewer authority and the settlement capability are re-checked.
-use crate::adapters::sales_notification_execution::{
-    AUTHORITY, RELEASE_READY, SOURCE_IMAGE,
-};
+use crate::adapters::sales_notification_execution::{AUTHORITY, RELEASE_READY, SOURCE_IMAGE};
 use crate::application::sales_notification_reconciliation::{
-    NotificationReconciliationRepository, ReconcileFuture, ReconcilePlan,
-    ReconcileReceiptSnapshot,
+    NotificationReconciliationRepository, ReconcileFuture, ReconcilePlan, ReconcileReceiptSnapshot,
 };
 use crate::domain::sales_notification_execution::NotificationSource;
 use crate::domain::sales_notification_reconciliation::{
@@ -20,7 +17,7 @@ use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionRea
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PersistenceError};
+use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 
@@ -38,15 +35,18 @@ impl<'c> PgNotificationReconciliation<'c> {
 
     fn ready(&self) -> Result<(), Error> {
         if !self.connection.is_in_transaction() {
-            return Err(
-                PersistenceError::new("SALES_NOTIFICATION_RECONCILIATION_TRANSACTION_REQUIRED")
-                    .into(),
-            );
+            return Err(PersistenceError::new(
+                "SALES_NOTIFICATION_RECONCILIATION_TRANSACTION_REQUIRED",
+            )
+            .into());
         }
         Ok(())
     }
 
-    async fn load_source(&mut self, notification_id: &str) -> Result<Option<NotificationSource>, Error> {
+    async fn load_source(
+        &mut self,
+        notification_id: &str,
+    ) -> Result<Option<NotificationSource>, Error> {
         let sql = format!(
             "SELECT n.id,n.company_id,n.branch_id,n.order_id,n.fulfillment_id,\
              n.party_id,n.recipient_email,n.subject,n.body_text,n.adapter,n.status,n.version,\
@@ -231,10 +231,7 @@ impl<'c> PgNotificationReconciliation<'c> {
 impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
     type Error = Error;
 
-    fn lock_command<'a>(
-        &'a mut self,
-        key: &'a str,
-    ) -> ReconcileFuture<'a, (), Self::Error> {
+    fn lock_command<'a>(&'a mut self, key: &'a str) -> ReconcileFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready()?;
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -248,12 +245,12 @@ impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
     fn digest<'a>(&'a mut self, value: &'a str) -> ReconcileFuture<'a, String, Self::Error> {
         Box::pin(async move {
             self.ready()?;
-            Ok(sqlx::query_scalar(
-                "SELECT encode(sha256(convert_to($1,'UTF8')),'hex')",
+            Ok(
+                sqlx::query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
+                    .bind(value)
+                    .fetch_one(&mut *self.connection)
+                    .await?,
             )
-            .bind(value)
-            .fetch_one(&mut *self.connection)
-            .await?)
         })
     }
 
@@ -322,7 +319,10 @@ impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
         attempt_id: &'a str,
         company_id: &'a str,
     ) -> ReconcileFuture<'a, Option<ReconcileAttempt>, Self::Error> {
-        Box::pin(async move { self.load_attempt(notification_id, attempt_id, company_id).await })
+        Box::pin(async move {
+            self.load_attempt(notification_id, attempt_id, company_id)
+                .await
+        })
     }
 
     fn settle_capability<'a>(
@@ -377,7 +377,9 @@ impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
             .fetch_optional(&mut *self.connection)
             .await?;
             if changed.is_none() {
-                return Err(crate::domain::sales_notification_reconciliation::version_conflict().into());
+                return Err(
+                    crate::domain::sales_notification_reconciliation::version_conflict().into(),
+                );
             }
             let observation = plan.observation.wire().to_string();
             sqlx::query(

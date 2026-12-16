@@ -16,11 +16,12 @@ pub mod native_guard;
 pub mod native_read;
 pub mod native_read_http;
 pub mod record_purchases;
-pub use crate::adapters::native_read::{bind, BoundPlan, ReadScope};
+pub use crate::adapters::native_read::{BoundPlan, ReadScope, bind};
 
 pub mod asset_normalization;
 pub mod native_lane_40;
-pub mod public_form_source;
 pub mod native_public_marketing;
+pub mod public_form_source;
 pub mod public_presentation;
 pub mod public_submission;
+pub mod native_r3_marketing;

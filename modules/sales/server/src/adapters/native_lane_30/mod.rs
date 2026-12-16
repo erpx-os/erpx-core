@@ -17,9 +17,9 @@ mod read_execute;
 
 pub use application::{CustomerNoteRead, CustomerNoteReadFuture, read_notes};
 pub use domain::{
-    HistoryRecord, NoteQuery, NoteRecord, NotesResponse, ORACLE_CUSTOMER_HISTORY_SQL,
-    ORACLE_CUSTOMER_NOTES_SQL, ORACLE_ORDER_HISTORY_SQL, ORACLE_ORDER_NOTES_SQL,
-    NOTE_SOURCE_CUSTOMER, NOTE_SOURCE_ORDER,
+    HistoryRecord, NOTE_SOURCE_CUSTOMER, NOTE_SOURCE_ORDER, NoteQuery, NoteRecord, NotesResponse,
+    ORACLE_CUSTOMER_HISTORY_SQL, ORACLE_CUSTOMER_NOTES_SQL, ORACLE_ORDER_HISTORY_SQL,
+    ORACLE_ORDER_NOTES_SQL,
 };
 pub use http::{LaneTarget, router, router_for_holdings, router_with_reader};
 pub use postgres::PgCustomerNoteRead;
@@ -29,7 +29,8 @@ pub use pricing_domain::{
     PriceListWorkspace,
 };
 pub use pricing_http::{
-    PriceListTarget, router as price_list_router, router_for_holdings as price_list_router_for_holdings,
+    PriceListTarget, router as price_list_router,
+    router_for_holdings as price_list_router_for_holdings,
     router_with_reader as price_list_router_with_reader,
 };
 pub use pricing_postgres::PgPriceListRead;

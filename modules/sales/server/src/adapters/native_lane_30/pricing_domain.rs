@@ -39,10 +39,9 @@ impl PriceListQuery {
         if RecordId::new(self.company.as_str()).is_err()
             || self.company.is_empty()
             || self.company.len() > 200
-            || !self
-                .company
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
+            || !self.company.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':'
+            })
         {
             return Err(invalid());
         }
@@ -159,17 +158,28 @@ mod tests {
 
     #[test]
     fn query_validation_is_bounded() {
-        let valid = PriceListQuery { company: "company-1".into() };
+        let valid = PriceListQuery {
+            company: "company-1".into(),
+        };
         assert!(valid.validate().is_ok());
         for bad in ["", "bad id", "x/../y"] {
-            assert!(PriceListQuery { company: bad.into() }.validate().is_err());
+            assert!(
+                PriceListQuery {
+                    company: bad.into()
+                }
+                .validate()
+                .is_err()
+            );
         }
     }
 
     #[test]
     fn oracle_sql_is_read_only_company_scoped_and_byte_stable() {
         // Byte counts pin the rendered TypeScript statements from git HEAD.
-        for (sql, bytes) in [(ORACLE_PRICE_LISTS_SQL, 444usize), (ORACLE_PRICE_ITEMS_SQL, 328)] {
+        for (sql, bytes) in [
+            (ORACLE_PRICE_LISTS_SQL, 444usize),
+            (ORACLE_PRICE_ITEMS_SQL, 328),
+        ] {
             assert_eq!(sql.len(), bytes);
             let upper = sql.to_ascii_uppercase();
             assert!(upper.starts_with("SELECT"));

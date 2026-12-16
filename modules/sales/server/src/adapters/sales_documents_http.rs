@@ -10,7 +10,8 @@ use crate::domain::sales_documents::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    body::to_bytes, header,
+    body::to_bytes,
+    header,
     routing::{get, post},
     serde_json,
 };
@@ -247,14 +248,12 @@ async fn plan_read(
             return Err(request_invalid());
         }
         let headers = request.headers().clone();
-        if !unique_header(&headers, "content-type")?
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
-            })
-        {
+        if !unique_header(&headers, "content-type")?.is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        }) {
             return Err(request_invalid());
         }
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)

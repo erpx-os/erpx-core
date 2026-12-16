@@ -18,7 +18,7 @@ use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionRea
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PersistenceError};
+use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 
@@ -296,12 +296,12 @@ impl FollowupCommandRepository for PgFollowups<'_> {
     fn digest<'a>(&'a mut self, value: &'a str) -> FollowupFuture<'a, String, Self::Error> {
         Box::pin(async move {
             self.ready()?;
-            Ok(sqlx::query_scalar(
-                "SELECT encode(sha256(convert_to($1,'UTF8')),'hex')",
+            Ok(
+                sqlx::query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
+                    .bind(value)
+                    .fetch_one(&mut *self.connection)
+                    .await?,
             )
-            .bind(value)
-            .fetch_one(&mut *self.connection)
-            .await?)
         })
     }
 
@@ -460,7 +460,11 @@ impl FollowupCommandRepository for PgFollowups<'_> {
             )
             .await?;
             if !self
-                .owner_is_eligible(&plan.input.order_id, &plan.actor.company_id, &plan.input.owner_id)
+                .owner_is_eligible(
+                    &plan.input.order_id,
+                    &plan.actor.company_id,
+                    &plan.input.owner_id,
+                )
                 .await?
             {
                 return Err(owner_changed().into());
@@ -557,10 +561,12 @@ impl FollowupCommandRepository for PgFollowups<'_> {
                 now,
             )
             .await?;
-            if matches!(plan.input.action, FollowupAction::Reassign | FollowupAction::Complete)
-                && !self
-                    .owner_is_eligible(&plan.source.order_id, &plan.actor.company_id, plan.owner)
-                    .await?
+            if matches!(
+                plan.input.action,
+                FollowupAction::Reassign | FollowupAction::Complete
+            ) && !self
+                .owner_is_eligible(&plan.source.order_id, &plan.actor.company_id, plan.owner)
+                .await?
             {
                 return Err(owner_changed().into());
             }

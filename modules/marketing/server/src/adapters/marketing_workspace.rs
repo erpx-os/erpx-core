@@ -26,11 +26,14 @@ use crate::adapters::marketing_route_http::{
     MarketingWorkspaceHttpResponse,
 };
 use crate::domain::lead_candidate::{MarketingLeadActor, source_invalid};
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, header};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
+    TimestampMillis,
+};
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use std::future::Future;
@@ -192,6 +195,279 @@ impl MarketingWorkspaceActorResolver for UnboundWorkspaceActorResolver {
         _now: TimestampMillis,
     ) -> MarketingWorkspaceActorFuture<'a> {
         Box::pin(async { Err(actor_unbound()) })
+    }
+}
+
+fn actor_configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MARKETING_WORKSPACE_ACTOR_CONFIGURATION_INVALID",
+        "The Marketing workspace actor binding is invalid.",
+    )
+}
+
+const CONTEXT_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_ASSIGNMENT_VERSION: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment-version");
+
+/// The one value of a header, or `None` when it is absent, duplicated or
+/// not visible text, so callers fail closed on every drift shape.
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && !host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@'))
+}
+
+fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+fn context_required(message: &'static str) -> BusinessError {
+    BusinessError::invalid("MARKETING_CONTEXT_REQUIRED", message)
+}
+
+/// The expected selected-work pin for one command request, in owner
+/// facts. Composition maps it onto the Identity
+/// `ExpectedWorkSelection` when it binds the session port.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarketingExpectedSelection {
+    pub revision: i64,
+    pub assignment_id: String,
+    pub assignment_version: i64,
+}
+
+/// The expected selected-work pin for one command request, parsed from
+/// the single work-context headers exactly as the retained composition
+/// `command_context` does. Missing, duplicated, empty or out-of-range
+/// values fail closed before any session resolution.
+fn command_expected(headers: &HeaderMap) -> Result<MarketingExpectedSelection, BusinessError> {
+    let field = |name: HeaderName, message: &'static str| -> Result<&str, BusinessError> {
+        unique_header(headers, name)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| context_required(message))
+    };
+    let revision = field(
+        CONTEXT_REVISION,
+        "Use the current work revision and assignment.",
+    )?
+    .parse::<i64>()
+    .map_err(|_| context_required("Use the current work revision."))?;
+    if revision < 0 {
+        return Err(context_required("Use the current work revision."));
+    }
+    let assignment_id = AssignmentId::new(field(
+        CONTEXT_ASSIGNMENT,
+        "Use the current work revision and assignment.",
+    )?)?;
+    let assignment_version = field(
+        CONTEXT_ASSIGNMENT_VERSION,
+        "Use the current assignment version.",
+    )?
+    .parse::<i64>()
+    .map_err(|_| context_required("Use the current assignment version."))?;
+    if assignment_version < 1 {
+        return Err(context_required("Use the current assignment version."));
+    }
+    Ok(MarketingExpectedSelection {
+        revision,
+        assignment_id: assignment_id.as_str().to_owned(),
+        assignment_version,
+    })
+}
+
+/// Identity facts verified inside the authorizer unit. This is the only
+/// input to [`MarketingLeadActor`] construction for the session-backed
+/// resolver; nothing here is derived from request headers.
+#[derive(Clone, Debug)]
+pub struct MarketingActorFacts {
+    pub user_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub assignment_id: String,
+    pub role: Option<String>,
+    pub revision: i64,
+    pub assignment_version: i64,
+    pub permissions: Vec<String>,
+    pub modules: Vec<String>,
+    pub expires_at: i64,
+    pub holding_id: String,
+}
+
+fn facts_valid(facts: &MarketingActorFacts) -> bool {
+    !facts.user_id.is_empty()
+        && !facts.company_id.is_empty()
+        && !facts.assignment_id.is_empty()
+        && !facts.holding_id.is_empty()
+}
+
+/// Map verified Identity facts to the owner actor, mirroring the
+/// composition `marketing_actor` builder field for field. Empty
+/// identity facts mint no actor.
+pub fn marketing_actor_from_facts(
+    facts: &MarketingActorFacts,
+) -> Result<MarketingLeadActor, BusinessError> {
+    if !facts_valid(facts) {
+        return Err(actor_unbound());
+    }
+    let record_id = |value: &Option<String>| -> Result<Option<RecordId>, BusinessError> {
+        value
+            .as_ref()
+            .map(|id| RecordId::new(id.clone()))
+            .transpose()
+            .map_err(|_| actor_unbound())
+    };
+    Ok(MarketingLeadActor {
+        user_id: facts.user_id.clone(),
+        company_id: facts.company_id.clone(),
+        branch_id: record_id(&facts.branch_id)?,
+        department_id: record_id(&facts.department_id)?,
+        assignment_id: facts.assignment_id.clone(),
+        role: facts.role.clone(),
+        authority_revision: Some(facts.revision),
+        assignment_version: Some(facts.assignment_version),
+        permissions: facts.permissions.clone(),
+        modules: facts.modules.clone(),
+        expires_at: facts.expires_at,
+    })
+}
+
+/// Session proof input for one resolution: the exact registered host,
+/// the pinned Company, the raw request headers, and the command
+/// selection pin (`mutation` selects the write access + expected pin).
+pub struct MarketingActorIdentityRequest<'a> {
+    pub host: &'a str,
+    pub company_id: &'a str,
+    pub headers: &'a HeaderMap,
+    pub expected: Option<MarketingExpectedSelection>,
+    pub mutation: bool,
+}
+
+pub type MarketingActorFactsFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<MarketingActorFacts, BusinessError>> + Send + 'a>>;
+
+/// The Identity port composition binds to
+/// [`SessionMarketingActorResolver`]. The production implementation
+/// runs the PDA `HoldingWorkAuthorizer` over the parsed inbound
+/// proof and extracts verified facts inside its transaction (the
+/// lane report carries the paste-ready composition impl); tests may
+/// use a fake returning fixed facts. This crate stays free of the
+/// Identity session types: only verified facts cross the port.
+pub trait MarketingActorIdentityPort: Send + Sync {
+    fn resolve_facts<'a>(
+        &'a self,
+        request: MarketingActorIdentityRequest<'a>,
+    ) -> MarketingActorFactsFuture<'a>;
+}
+
+/// Session-backed [`MarketingWorkspaceActorResolver`], one instance per
+/// registered Holding target. The read form (`mutation: false`) serves
+/// the workspace backend with no expected-selection pin; the command
+/// form (`mutation: true`) serves the command backend and requires the
+/// single work-context headers. A foreign host/slug, a mismatched Host
+/// header, or verified facts for another Holding/Company fail closed
+/// before any actor exists.
+///
+/// Binding map for the lead mount (one per Holding): composition
+/// builds its `HoldingWorkAuthorizer` port once and mounts
+/// `SessionMarketingActorResolver::new(port.clone(), &holding.host,
+/// &holding.registration.slug, company.as_str(),
+/// holding.registration.holding_id.as_str(), false)` for the
+/// workspace backend and the same with `true` for the command
+/// backend (exact PDA lines in the lane report).
+pub struct SessionMarketingActorResolver<P: MarketingActorIdentityPort> {
+    port: Arc<P>,
+    host: String,
+    holding_slug: String,
+    company_id: String,
+    holding_id: String,
+    mutation: bool,
+}
+
+impl<P: MarketingActorIdentityPort> SessionMarketingActorResolver<P> {
+    pub fn new(
+        port: Arc<P>,
+        host: &str,
+        holding_slug: &str,
+        company_id: &str,
+        holding_id: &str,
+        mutation: bool,
+    ) -> Result<Self, BusinessError> {
+        if !valid_host(host) || !valid_slug(holding_slug) {
+            return Err(actor_configuration_invalid());
+        }
+        CompanyId::new(company_id.to_owned()).map_err(|_| actor_configuration_invalid())?;
+        HoldingId::new(holding_id.to_owned()).map_err(|_| actor_configuration_invalid())?;
+        Ok(Self {
+            port,
+            host: host.to_owned(),
+            holding_slug: holding_slug.to_owned(),
+            company_id: company_id.to_owned(),
+            holding_id: holding_id.to_owned(),
+            mutation,
+        })
+    }
+
+    async fn resolve_actor(
+        &self,
+        host: &str,
+        holding_slug: &str,
+        headers: &HeaderMap,
+    ) -> Result<MarketingLeadActor, BusinessError> {
+        if host != self.host || holding_slug != self.holding_slug {
+            return Err(actor_unbound());
+        }
+        if unique_header(headers, header::HOST) != Some(host) {
+            return Err(actor_unbound());
+        }
+        let expected = if self.mutation {
+            Some(command_expected(headers)?)
+        } else {
+            None
+        };
+        let facts = self
+            .port
+            .resolve_facts(MarketingActorIdentityRequest {
+                host,
+                company_id: &self.company_id,
+                headers,
+                expected,
+                mutation: self.mutation,
+            })
+            .await?;
+        if facts.company_id != self.company_id || facts.holding_id != self.holding_id {
+            return Err(actor_unbound());
+        }
+        marketing_actor_from_facts(&facts)
+    }
+}
+
+impl<P: MarketingActorIdentityPort> MarketingWorkspaceActorResolver
+    for SessionMarketingActorResolver<P>
+{
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+        _now: TimestampMillis,
+    ) -> MarketingWorkspaceActorFuture<'a> {
+        Box::pin(async move { self.resolve_actor(host, holding_slug, headers).await })
     }
 }
 
@@ -534,5 +810,272 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
         assert!(matches!(error.kind, FailureKind::Unavailable));
+    }
+
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+    use std::sync::Mutex;
+
+    fn identity_facts() -> MarketingActorFacts {
+        MarketingActorFacts {
+            user_id: "user-1".into(),
+            company_id: "company-1".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            assignment_id: "assignment-1".into(),
+            role: Some("marketer".into()),
+            revision: 7,
+            assignment_version: 3,
+            permissions: vec!["records.read".into(), "records.write".into()],
+            modules: vec!["marketing".into()],
+            expires_at: 10_000,
+            holding_id: "holding-1".into(),
+        }
+    }
+
+    type SeenIdentity = Option<(bool, Option<(i64, String, i64)>)>;
+
+    struct FakeIdentityPort {
+        facts: MarketingActorFacts,
+        seen: Mutex<SeenIdentity>,
+    }
+
+    impl FakeIdentityPort {
+        fn new(facts: MarketingActorFacts) -> Self {
+            Self {
+                facts,
+                seen: Mutex::new(None),
+            }
+        }
+    }
+
+    impl MarketingActorIdentityPort for FakeIdentityPort {
+        fn resolve_facts<'a>(
+            &'a self,
+            request: MarketingActorIdentityRequest<'a>,
+        ) -> MarketingActorFactsFuture<'a> {
+            Box::pin(async move {
+                *self.seen.lock().unwrap() = Some((
+                    request.mutation,
+                    request.expected.map(|expected| {
+                        (
+                            expected.revision,
+                            expected.assignment_id.as_str().to_owned(),
+                            expected.assignment_version,
+                        )
+                    }),
+                ));
+                Ok(self.facts.clone())
+            })
+        }
+    }
+
+    fn resolver_headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_str("acme.example.test").unwrap(),
+        );
+        for (name, value) in pairs {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn session_resolver(
+        port: Arc<FakeIdentityPort>,
+        mutation: bool,
+    ) -> SessionMarketingActorResolver<FakeIdentityPort> {
+        SessionMarketingActorResolver::new(
+            port,
+            "acme.example.test",
+            "acme",
+            "company-1",
+            "holding-1",
+            mutation,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn facts_mapping_mirrors_the_composition_actor_builder() {
+        let actor = marketing_actor_from_facts(&identity_facts()).unwrap();
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.company_id, "company-1");
+        assert_eq!(
+            actor.branch_id.as_ref().map(|id| id.as_str()),
+            Some("branch-1")
+        );
+        assert!(actor.department_id.is_none());
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.role.as_deref(), Some("marketer"));
+        assert_eq!(actor.authority_revision, Some(7));
+        assert_eq!(actor.assignment_version, Some(3));
+        assert_eq!(actor.expires_at, 10_000);
+        let mut empty = identity_facts();
+        empty.user_id.clear();
+        assert_eq!(
+            marketing_actor_from_facts(&empty)
+                .expect_err("empty user")
+                .code,
+            "MARKETING_WORKSPACE_ACTOR_UNBOUND"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_resolver_read_mode_resolves_without_an_expected_pin() {
+        let mut facts = identity_facts();
+        facts.holding_id = "holding-1".into();
+        let port = Arc::new(FakeIdentityPort::new(facts));
+        let resolver = session_resolver(port.clone(), false);
+        let headers = resolver_headers(&[]);
+        let actor = resolver
+            .resolve(
+                "acme.example.test",
+                "acme",
+                &headers,
+                TimestampMillis::new(1_000),
+            )
+            .await
+            .unwrap();
+        assert_eq!(actor.company_id, "company-1");
+        assert_eq!(*port.seen.lock().unwrap(), Some((false, None)));
+    }
+
+    #[tokio::test]
+    async fn session_resolver_command_mode_parses_the_expected_selection() {
+        let mut facts = identity_facts();
+        facts.holding_id = "holding-1".into();
+        let port = Arc::new(FakeIdentityPort::new(facts));
+        let resolver = session_resolver(port.clone(), true);
+        let headers = resolver_headers(&[
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        let actor = resolver
+            .resolve(
+                "acme.example.test",
+                "acme",
+                &headers,
+                TimestampMillis::new(1_000),
+            )
+            .await
+            .unwrap();
+        assert_eq!(actor.authority_revision, Some(7));
+        assert_eq!(
+            *port.seen.lock().unwrap(),
+            Some((true, Some((7, "assignment-1".to_owned(), 3))))
+        );
+    }
+
+    #[tokio::test]
+    async fn session_resolver_command_mode_requires_the_context_headers() {
+        let mut facts = identity_facts();
+        facts.holding_id = "holding-1".into();
+        let port = Arc::new(FakeIdentityPort::new(facts));
+        let resolver = session_resolver(port, true);
+        let headers = resolver_headers(&[]);
+        let error = resolver
+            .resolve(
+                "acme.example.test",
+                "acme",
+                &headers,
+                TimestampMillis::new(1_000),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_CONTEXT_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn session_resolver_rejects_foreign_scope_and_foreign_facts() {
+        let mut facts = identity_facts();
+        facts.holding_id = "holding-1".into();
+        let port = Arc::new(FakeIdentityPort::new(facts));
+        let resolver = session_resolver(port, false);
+        let headers = resolver_headers(&[]);
+        let foreign_host = resolver
+            .resolve(
+                "other.example.test",
+                "acme",
+                &headers,
+                TimestampMillis::new(1_000),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_host.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+
+        let mut foreign_company = identity_facts();
+        foreign_company.holding_id = "holding-1".into();
+        foreign_company.company_id = "company-2".into();
+        let resolver = session_resolver(Arc::new(FakeIdentityPort::new(foreign_company)), false);
+        let error = resolver
+            .resolve(
+                "acme.example.test",
+                "acme",
+                &headers,
+                TimestampMillis::new(1_000),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+
+        let mut foreign_holding = identity_facts();
+        foreign_holding.holding_id = "holding-2".into();
+        let resolver = session_resolver(Arc::new(FakeIdentityPort::new(foreign_holding)), false);
+        let error = resolver
+            .resolve(
+                "acme.example.test",
+                "acme",
+                &headers,
+                TimestampMillis::new(1_000),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+    }
+
+    #[test]
+    fn session_resolver_constructor_rejects_an_invalid_binding() {
+        let port = Arc::new(FakeIdentityPort::new(identity_facts()));
+        let error = SessionMarketingActorResolver::new(
+            port.clone(),
+            "acme.example.test",
+            "ACME!",
+            "company-1",
+            "holding-1",
+            false,
+        )
+        .err()
+        .expect("invalid slug");
+        assert_eq!(
+            error.code,
+            "MARKETING_WORKSPACE_ACTOR_CONFIGURATION_INVALID"
+        );
+        assert!(
+            SessionMarketingActorResolver::new(
+                port.clone(),
+                "acme.example.test",
+                "acme",
+                "",
+                "holding-1",
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            SessionMarketingActorResolver::new(
+                port,
+                "acme.example.test",
+                "acme",
+                "company-1",
+                "",
+                false,
+            )
+            .is_err()
+        );
     }
 }

@@ -205,24 +205,31 @@ async fn get_form(
 }
 
 /// Retained route raw-field gate: the zod schema trims the four text
-/// fields, then the route bounds their UTF-8 byte length and rejects
-/// control characters. `campaignId` is not trimmed by the schema, so
-/// its gate reads the raw value.
+/// fields and bounds them by UTF-16 code units (JS `String.length`:
+/// min 2/3/3/2, max 160/2000/3000/120), then the route bounds their
+/// UTF-8 byte length and rejects control characters. The UTF-16
+/// minima are pinned here because the sibling wire parser counts
+/// bytes, which would admit multibyte text the zod schema rejects
+/// (e.g. a two-character `éé` contact detail). `campaignId` is not
+/// trimmed by the schema, so its gate reads the raw value.
 fn raw_field_gate(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), BusinessError> {
-    for (field, max) in [
-        ("contactName", 160usize),
-        ("contactDetail", 2000),
-        ("brief", 3000),
-        ("source", 120),
+    for (field, min, max) in [
+        ("contactName", 2usize, 160usize),
+        ("contactDetail", 3, 2000),
+        ("brief", 3, 3000),
+        ("source", 2, 120),
     ] {
         if let Some(value) = object
             .get(field)
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
         {
-            if value.len() > max || value.chars().any(|ch| ch.is_control()) {
+            if value.encode_utf16().count() < min
+                || value.len() > max
+                || value.chars().any(|ch| ch.is_control())
+            {
                 return Err(invalid_submission());
             }
         }
@@ -739,6 +746,155 @@ mod tests {
         assert!(calls[1].contains("campaign=None"), "{calls:?}");
         assert!(calls[1].contains("formVersion=None"), "{calls:?}");
         assert!(calls[1].contains("ip=local"), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn post_abuse_gates_fail_closed_before_backend() {
+        let submission = FakeSubmission::default();
+        let state = fake_state(FakePresentation::default(), submission.clone());
+        fn slug_form() -> Path<(String, String)> {
+            Path(("acme".into(), "form-1".into()))
+        }
+
+        // Oversized body: the bounded read answers 413 before parsing.
+        let big = "a".repeat(32 * 1024 + 1);
+        let response = post_form(
+            State(state.clone()),
+            slug_form(),
+            post_request("/api/public/marketing/acme/form-1", &big, &[]),
+        )
+        .await;
+        let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
+        assert_eq!(value["error"]["code"], "BODY_TOO_LARGE");
+
+        // Invalid UTF-8 and empty bodies keep their retained codes.
+        for (body, code) in [
+            ("\u{fffd}{x".to_owned(), "INVALID_JSON"),
+            (String::new(), "INVALID_JSON"),
+        ] {
+            let response = post_form(
+                State(state.clone()),
+                slug_form(),
+                post_request("/api/public/marketing/acme/form-1", &body, &[]),
+            )
+            .await;
+            let (status, _, value) = response_full(response).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(value["error"]["code"], code, "{body}");
+        }
+        let raw_builder = Request::builder()
+            .header(header::HOST, "acme.example")
+            .header("origin", "https://acme.example")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "public-key-123456")
+            .uri("/api/public/marketing/acme/form-1");
+        let raw_request = raw_builder
+            .body(erpx_platform_runtime_server::public::http_support::body::Body::from(
+                vec![0xff_u8, 0xfe],
+            ))
+            .unwrap();
+        let response = post_form(State(state.clone()), slug_form(), raw_request).await;
+        let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "INVALID_ENCODING");
+
+        // Missing and too-short idempotency keys.
+        for headers in [
+            vec![
+                ("origin", "https://acme.example"),
+                ("content-type", "application/json"),
+            ],
+            vec![
+                ("origin", "https://acme.example"),
+                ("content-type", "application/json"),
+                ("idempotency-key", "short"),
+            ],
+        ] {
+            let response = post_form(
+                State(state.clone()),
+                slug_form(),
+                request("/api/public/marketing/acme/form-1", &headers, VALID_BODY),
+            )
+            .await;
+            let (status, _, value) = response_full(response).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+            assert_eq!(value["error"]["code"], "COMMAND_KEY_REQUIRED");
+        }
+
+        // Duplicated edge-IP headers read as a spoofable chain.
+        let response = post_form(
+            State(state.clone()),
+            slug_form(),
+            post_request(
+                "/api/public/marketing/acme/form-1",
+                VALID_BODY,
+                &[
+                    ("cf-connecting-ip", "203.0.113.7"),
+                    ("cf-connecting-ip", "198.51.100.2"),
+                ],
+            ),
+        )
+        .await;
+        let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "MARKETING_PUBLIC_SUBMISSION_INVALID");
+
+        // Field abuse gates: consent, control characters, version pin,
+        // campaign bound and the zod UTF-16 minima.
+        let long_campaign = "c".repeat(201);
+        for body in [
+            r#"{"contactName":"Test guest","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":false,"source":"hotel site","formVersion":2}"#.to_owned(),
+            "{\"contactName\":\"Test guest\",\"contactDetail\":\"guest@example.invalid\",\"brief\":\"Room\\tinquiry\",\"consentAccepted\":true,\"source\":\"hotel site\",\"formVersion\":2}".to_owned(),
+            r#"{"contactName":"Test guest","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","formVersion":0}"#.to_owned(),
+            r#"{"contactName":"Test guest","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","formVersion":2.5}"#.to_owned(),
+            r#"{"contactName":"Test guest","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","formVersion":9007199254740992}"#.to_owned(),
+            format!(
+                r#"{{"contactName":"Test guest","contactDetail":"guest@example.invalid","brief":"Room inquiry","consentAccepted":true,"source":"hotel site","campaignId":"{long_campaign}","formVersion":2}}"#
+            ),
+            "{\"contactName\":\"Test guest\",\"contactDetail\":\"éé\",\"brief\":\"Room inquiry\",\"consentAccepted\":true,\"source\":\"hotel site\",\"formVersion\":2}".to_owned(),
+        ] {
+            let response = post_form(
+                State(state.clone()),
+                slug_form(),
+                post_request("/api/public/marketing/acme/form-1", &body, &[]),
+            )
+            .await;
+            let (status, _, value) = response_full(response).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {value}");
+            assert_eq!(
+                value["error"]["code"], "MARKETING_PUBLIC_SUBMISSION_INVALID",
+                "{body}"
+            );
+        }
+        assert!(submission.calls.lock().unwrap().is_empty());
+
+        // Unknown registered target answers the native 404 on both verbs.
+        let unknown_post = {
+            use erpx_platform_runtime_server::public::http_support::body::Body;
+            Request::builder()
+                .header(header::HOST, "unknown.example")
+                .header("origin", "https://acme.example")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "public-key-123456")
+                .uri("/api/public/marketing/acme/form-1")
+                .body(Body::from(VALID_BODY.to_owned()))
+                .unwrap()
+        };
+        let response = post_form(State(state.clone()), slug_form(), unknown_post).await;
+        let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+
+        // GET keeps the retained route's query-ignoring behaviour.
+        let response = get_form(
+            State(state),
+            slug_form(),
+            request("/api/public/marketing/acme/form-1?x=1", &[], ""),
+        )
+        .await;
+        let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
     }
 
     #[tokio::test]

@@ -249,7 +249,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
@@ -267,7 +268,13 @@ mod tests {
             failing: false,
         });
         assert!(router_with_reader(reader.clone(), vec![target("a.test", "acme")]).is_ok());
-        assert!(router_with_reader(reader.clone(), vec![target("a.test", "acme"), target("a.test", "acme")]).is_err());
+        assert!(
+            router_with_reader(
+                reader.clone(),
+                vec![target("a.test", "acme"), target("a.test", "acme")]
+            )
+            .is_err()
+        );
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
         assert!(router_with_reader(reader, vec![target("a.test", "BAD")]).is_err());
     }
@@ -276,8 +283,14 @@ mod tests {
     async fn two_holdings_route_to_distinct_readers() {
         let first_seen = Arc::new(Mutex::new(Vec::new()));
         let second_seen = Arc::new(Mutex::new(Vec::new()));
-        let first: Arc<dyn PriceListRead> = Arc::new(Probe { seen: first_seen.clone(), failing: false });
-        let second: Arc<dyn PriceListRead> = Arc::new(Probe { seen: second_seen.clone(), failing: false });
+        let first: Arc<dyn PriceListRead> = Arc::new(Probe {
+            seen: first_seen.clone(),
+            failing: false,
+        });
+        let second: Arc<dyn PriceListRead> = Arc::new(Probe {
+            seen: second_seen.clone(),
+            failing: false,
+        });
         let router = with_readers(vec![
             (target("acme.test", "acme"), first),
             (target("other.test", "other"), second),
@@ -308,7 +321,10 @@ mod tests {
         assert_eq!(unknown.0, 404);
         let unavailable = http(addr, request("acme.test", "acme", "acme-co")).await;
         assert_eq!(unavailable.0, 503);
-        assert_eq!(unavailable.1["error"]["code"], "SALES_PRICE_LIST_WORKSPACE_UNAVAILABLE");
+        assert_eq!(
+            unavailable.1["error"]["code"],
+            "SALES_PRICE_LIST_WORKSPACE_UNAVAILABLE"
+        );
         server.abort();
     }
 }

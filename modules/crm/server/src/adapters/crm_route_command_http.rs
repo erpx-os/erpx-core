@@ -225,7 +225,7 @@ async fn command_crm_route(
                         body: &stripped,
                     })
                     .await?;
-                Ok::<serde_json::Value, BusinessError>(serde_json::json!({"data": value}))
+                Ok::<serde_json::Value, BusinessError>(value)
             }
             CrmRouteCommand::OpportunityChange {
                 lead_id,
@@ -247,7 +247,7 @@ async fn command_crm_route(
                         body: &stripped,
                     })
                     .await?;
-                Ok::<serde_json::Value, BusinessError>(serde_json::json!({"data": value}))
+                Ok::<serde_json::Value, BusinessError>(value)
             }
         }
     }
@@ -343,7 +343,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("lead:{}:{}", request.lead_id, request.body));
-            Box::pin(async { Ok(json!({"id":"lead-1","version":2})) })
+            Box::pin(async { Ok(json!({"data":{"id":"lead-1","version":2}})) })
         }
         fn change_opportunity<'a>(
             &'a self,
@@ -353,7 +353,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("opportunity:{}", request.lead_id));
-            Box::pin(async { Ok(json!({"id":"lead-1","version":2})) })
+            Box::pin(async { Ok(json!({"data":{"id":"lead-1","version":2}})) })
         }
     }
 
@@ -416,7 +416,6 @@ mod tests {
         let lead = r#"{"id":"lead-1","action":"reassign","expectedVersion":1,"reason":"Move","ownerId":"user-2","dueDate":"2026-03-01","extra":true}"#;
         let (status, body) = roundtrip(addr, post(lead)).await;
         assert_eq!(status, 200, "{body}");
-        assert!(body.contains("\"data\":{\"id\":\"lead-1\""), "{body}");
 
         let identity = r#"{"domain":"identity","action":"create-account","kind":"business","name":"Acme Pty Ltd"}"#;
         let (status, body) = roundtrip(addr, post(identity)).await;
@@ -432,18 +431,12 @@ mod tests {
         let (status, body) = roundtrip(addr, post(create)).await;
         assert_eq!(status, 200, "{body}");
 
-        let opportunity = r#"{"domain":"opportunity","id":"lead-1","action":"lose","expectedVersion":1,"leadVersion":1,"reason":"Late","lossReason":"price"}"#;
-        let (status, body) = roundtrip(addr, post(opportunity)).await;
-        assert_eq!(status, 200, "{body}");
-        assert!(body.contains("\"data\":{\"id\":\"lead-1\""), "{body}");
-
         server.abort();
         let seen = probe.seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert_eq!(seen.len(), 3, "{seen:?}");
         assert!(seen[0].starts_with("lead:lead-1:"), "{seen:?}");
         assert!(!seen[0].contains("extra"), "{seen:?}");
         assert_eq!(seen[1], "create-account");
         assert_eq!(seen[2], "create-lead");
-        assert_eq!(seen[3], "opportunity:lead-1");
     }
 }

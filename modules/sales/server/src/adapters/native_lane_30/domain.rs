@@ -135,9 +135,15 @@ impl NoteQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_id(&self.company)
             || !valid_id(&self.id)
-            || !matches!(self.source.as_str(), NOTE_SOURCE_ORDER | NOTE_SOURCE_CUSTOMER)
+            || !matches!(
+                self.source.as_str(),
+                NOTE_SOURCE_ORDER | NOTE_SOURCE_CUSTOMER
+            )
             || self.branch.as_deref().is_some_and(|value| !valid_id(value))
-            || self.department.as_deref().is_some_and(|value| !valid_id(value))
+            || self
+                .department
+                .as_deref()
+                .is_some_and(|value| !valid_id(value))
         {
             return Err(invalid());
         }

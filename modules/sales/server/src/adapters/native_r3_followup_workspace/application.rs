@@ -1,7 +1,5 @@
 //! Application port and pure projection for the native follow-up workspace.
-use crate::adapters::native_r3_followup_workspace::domain::{
-    WorkspaceQuery, request_invalid,
-};
+use crate::adapters::native_r3_followup_workspace::domain::{WorkspaceQuery, request_invalid};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
 use std::future::Future;
@@ -37,10 +35,7 @@ pub struct WorkspaceRows {
 /// Composition injects the owner pool; the port never opens a transaction and
 /// accepts no SQL from the wire.
 pub trait FollowupWorkspaceStore: Send + Sync {
-    fn read<'a>(
-        &'a self,
-        input: WorkspaceInput<'a>,
-    ) -> WorkspaceFuture<'a, WorkspaceRows>;
+    fn read<'a>(&'a self, input: WorkspaceInput<'a>) -> WorkspaceFuture<'a, WorkspaceRows>;
 }
 
 /// Validate, execute the owner reads and render the exact retired envelope.
@@ -105,7 +100,9 @@ mod tests {
     async fn renders_the_exact_retired_workspace_envelope() {
         let seen = Arc::new(Mutex::new(None));
         let store = Store { seen: seen.clone() };
-        let query = WorkspaceQuery { order_id: Some("order-1".into()) };
+        let query = WorkspaceQuery {
+            order_id: Some("order-1".into()),
+        };
         let value = read_workspace(
             &store,
             &query,
@@ -135,7 +132,9 @@ mod tests {
 
     #[tokio::test]
     async fn unauthorized_and_bad_queries_fail_closed() {
-        let store = Store { seen: Arc::new(Mutex::new(None)) };
+        let store = Store {
+            seen: Arc::new(Mutex::new(None)),
+        };
         let base = WorkspaceInput {
             company_id: "co-1",
             branch_id: None,
@@ -155,7 +154,22 @@ mod tests {
                 .code,
             "FOLLOWUP_ACCESS_REQUIRED"
         );
-        let allowed = WorkspaceInput { can_read: true, ..base };
-        assert_eq!(read_workspace(&store, &WorkspaceQuery { order_id: Some("different".into()) }, allowed).await.unwrap_err().code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+        let allowed = WorkspaceInput {
+            can_read: true,
+            ..base
+        };
+        assert_eq!(
+            read_workspace(
+                &store,
+                &WorkspaceQuery {
+                    order_id: Some("different".into())
+                },
+                allowed
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "CUSTOMER_FOLLOWUP_REQUEST_INVALID"
+        );
     }
 }

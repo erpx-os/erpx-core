@@ -9,6 +9,8 @@
 //! member rejection and the raw UTF-8 field bounds) plus the
 //! host-derived `versioned` pin. Composition binds one [`Target`] per
 //! Holding and mounts [`router`]; the unmounted router fails closed.
+pub mod backend;
 pub mod http;
 
+pub use backend::{PublicPoolEntry, router_with_pools};
 pub use http::{Target, router, router_unmounted};

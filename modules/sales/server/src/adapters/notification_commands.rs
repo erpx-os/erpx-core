@@ -7,18 +7,18 @@
 //! current actor, capability and exact readback.
 use crate::adapters::sales_notification_execution::{RELEASE_READY, SOURCE_IMAGE};
 use crate::application::notification_commands::{
-    NotificationCommandRepository, NotificationFuture, NotificationPurpose, QueuePlan,
-    RetryPlan, SettingsPlan,
+    NotificationCommandRepository, NotificationFuture, NotificationPurpose, QueuePlan, RetryPlan,
+    SettingsPlan,
 };
 use crate::domain::notifications::{
-    DeliveryFacts, NotificationActor, NotificationReceiptSnapshot, NoticeSource, SettingsAdapter,
+    DeliveryFacts, NoticeSource, NotificationActor, NotificationReceiptSnapshot, SettingsAdapter,
     access_changed, feature_unavailable, readback_invalid, source_changed, version_conflict,
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PersistenceError};
+use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 
@@ -170,7 +170,12 @@ impl<'c> PgNotificationCommands<'c> {
             NotificationPurpose::History => CapabilityPurpose::History,
         };
         PgCapabilityDecisionReader::new(company, self.connection, &catalogue)
-            .require("sales.orders", purpose, self.mode, TimestampMillis::new(now))
+            .require(
+                "sales.orders",
+                purpose,
+                self.mode,
+                TimestampMillis::new(now),
+            )
             .await?;
         Ok(())
     }
@@ -261,12 +266,12 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
     fn digest<'a>(&'a mut self, value: &'a str) -> NotificationFuture<'a, String, Self::Error> {
         Box::pin(async move {
             self.ready()?;
-            Ok(sqlx::query_scalar(
-                "SELECT encode(sha256(convert_to($1,'UTF8')),'hex')",
+            Ok(
+                sqlx::query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
+                    .bind(value)
+                    .fetch_one(&mut *self.connection)
+                    .await?,
             )
-            .bind(value)
-            .fetch_one(&mut *self.connection)
-            .await?)
         })
     }
 
@@ -466,10 +471,7 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
             )
             .await?;
             self.flush().await?;
-            if !self
-                .authority(plan.actor, "commerce.approve", now)
-                .await?
-            {
+            if !self.authority(plan.actor, "commerce.approve", now).await? {
                 return Err(access_changed().into());
             }
             let purpose = if plan.input.adapter == SettingsAdapter::Disabled {
@@ -525,7 +527,10 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
                 .load_notice(plan.id)
                 .await?
                 .ok_or_else(readback_invalid)?;
-            if source.invalid_reason().is_some() || source.status != "pending" || source.version != 1 {
+            if source.invalid_reason().is_some()
+                || source.status != "pending"
+                || source.version != 1
+            {
                 return Err(source_changed().into());
             }
             let authority = plan.actor.authority_json();
@@ -561,12 +566,8 @@ impl NotificationCommandRepository for PgNotificationCommands<'_> {
             if !self.authority(plan.actor, "commerce.sales", now).await? {
                 return Err(access_changed().into());
             }
-            self.capability(
-                &plan.actor.company_id,
-                NotificationPurpose::NewWork,
-                now,
-            )
-            .await?;
+            self.capability(&plan.actor.company_id, NotificationPurpose::NewWork, now)
+                .await?;
             let final_source = self
                 .load_notice(plan.id)
                 .await?

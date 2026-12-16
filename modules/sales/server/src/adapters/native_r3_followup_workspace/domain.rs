@@ -28,7 +28,9 @@ impl WorkspaceQuery {
                 if bytes[i] == b'%' && i + 2 < bytes.len() {
                     let hex = |b: u8| (b as char).to_digit(16).filter(|_| b.is_ascii());
                     if let (Some(a), Some(b)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                        out.push((a * 16 + b) as u8); i += 3; continue;
+                        out.push((a * 16 + b) as u8);
+                        i += 3;
+                        continue;
                     }
                 }
                 out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
@@ -36,10 +38,14 @@ impl WorkspaceQuery {
             }
             String::from_utf8_lossy(&out).into_owned()
         }
-        let order_id = query.unwrap_or("").split('&').filter(|part| !part.is_empty()).find_map(|part| {
-            let (key, value) = part.split_once('=').unwrap_or((part, ""));
-            (decode(key) == "orderId").then(|| decode(value))
-        });
+        let order_id = query
+            .unwrap_or("")
+            .split('&')
+            .filter(|part| !part.is_empty())
+            .find_map(|part| {
+                let (key, value) = part.split_once('=').unwrap_or((part, ""));
+                (decode(key) == "orderId").then(|| decode(value))
+            });
         Self { order_id }
     }
     pub fn validate(&self) -> Result<(), BusinessError> {
@@ -76,15 +82,33 @@ mod tests {
 
     #[test]
     fn path_is_the_shared_handler_route() {
-        assert_eq!(WORKSPACE_PATH, "/api/v1/holdings/{holding_slug}/customer-followups");
+        assert_eq!(
+            WORKSPACE_PATH,
+            "/api/v1/holdings/{holding_slug}/customer-followups"
+        );
     }
 
     #[test]
     fn query_matches_url_search_params_first_value_and_decoding() {
         assert!(WorkspaceQuery::default().validate().is_ok());
-        assert_eq!(WorkspaceQuery::from_query(Some("other=1&orderId=one&orderId=two")).order_id.as_deref(), Some("one"));
-        assert_eq!(WorkspaceQuery::from_query(Some("orderId=&orderId=two")).order_id.as_deref(), Some(""));
-        assert_eq!(WorkspaceQuery::from_query(Some("order%49d=%E0%B9%84%E0%B8%97%E0%B8%A2+%ZZ")).order_id.as_deref(), Some("ไทย %ZZ"));
+        assert_eq!(
+            WorkspaceQuery::from_query(Some("other=1&orderId=one&orderId=two"))
+                .order_id
+                .as_deref(),
+            Some("one")
+        );
+        assert_eq!(
+            WorkspaceQuery::from_query(Some("orderId=&orderId=two"))
+                .order_id
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            WorkspaceQuery::from_query(Some("order%49d=%E0%B9%84%E0%B8%97%E0%B8%A2+%ZZ"))
+                .order_id
+                .as_deref(),
+            Some("ไทย %ZZ")
+        );
     }
 
     #[test]
@@ -98,7 +122,14 @@ mod tests {
         assert!(items_sql().contains("o.kind='sales' AND $6"));
         assert!(order_sql().contains("o.branch_id=$3"));
         assert!(order_sql().contains("o.department_id=$4"));
-        for field in ["party_name", "party_code", "notification_email", "notification_consent", "party_version", "warehouse_name"] {
+        for field in [
+            "party_name",
+            "party_code",
+            "notification_email",
+            "notification_consent",
+            "party_version",
+            "warehouse_name",
+        ] {
             assert!(order_sql().contains(field));
         }
         assert!(recipients_sql().contains("iam_assignment_active"));

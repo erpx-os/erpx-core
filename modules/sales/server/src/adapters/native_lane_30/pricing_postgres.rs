@@ -5,7 +5,7 @@
 //! columns, company-scoped physical joins, and typed `PriceListRow` values.
 
 use super::pricing_application::{PriceListRead, PriceListReadFuture};
-use super::pricing_domain::{PriceListQuery, PriceListItemRow, PriceListRow, PriceListWorkspace};
+use super::pricing_domain::{PriceListItemRow, PriceListQuery, PriceListRow, PriceListWorkspace};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -45,7 +45,9 @@ fn list(row: &sqlx::postgres::PgRow) -> Result<PriceListRow, BusinessError> {
         customer_id: row.try_get("customer_id").map_err(|_| unavailable())?,
         valid_from: row.try_get("valid_from").map_err(|_| unavailable())?,
         valid_until: row.try_get("valid_until").map_err(|_| unavailable())?,
-        max_auto_discount_bps: row.try_get("max_auto_discount_bps").map_err(|_| unavailable())?,
+        max_auto_discount_bps: row
+            .try_get("max_auto_discount_bps")
+            .map_err(|_| unavailable())?,
         status: row.try_get("status").map_err(|_| unavailable())?,
         version: row.try_get("version").map_err(|_| unavailable())?,
         created_by: row.try_get("created_by").map_err(|_| unavailable())?,
@@ -82,7 +84,10 @@ impl PgPriceListRead {
 }
 
 impl PriceListRead for PgPriceListRead {
-    fn workspace<'a>(&'a self, query: &'a PriceListQuery) -> PriceListReadFuture<'a, PriceListWorkspace> {
+    fn workspace<'a>(
+        &'a self,
+        query: &'a PriceListQuery,
+    ) -> PriceListReadFuture<'a, PriceListWorkspace> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let company = query.company.clone();
         Box::pin(async move {

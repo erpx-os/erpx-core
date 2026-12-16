@@ -5,15 +5,18 @@
 //! the owner handoff use case, which runs it on the caller's connection
 //! inside the candidate transaction. The CRM owner creates the lead rows;
 //! Marketing never writes CRM tables itself.
-use crate::adapters::lead_candidate_use_cases::MarketingCrmHandoffPort;
+use crate::adapters::lead_candidate_use_cases::{
+    MarketingCrmHandoffPort, MarketingLeadRepository, handoff_candidate as handoff_use_case,
+};
 use crate::domain::lead_candidate::{
-    MarketingCrmLeadRequest, MarketingCrmLeadResult, source_invalid,
+    MarketingCommandReceipt, MarketingCrmLeadRequest, MarketingCrmLeadResult,
+    MarketingLeadActionInput, MarketingLeadActor, source_invalid,
 };
 use erpx_crm_server::public::leads_native::{
     LeadActor, LeadCreateInput, create_lead_on_connection,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use sqlx::PgConnection;
 
 /// Map the exact handoff request onto the CRM create input. Optional
@@ -75,6 +78,39 @@ impl MarketingCrmHandoffPort for CrmLeadHandoffPort {
             })
         })
     }
+}
+
+/// Run the owner handoff use case on the caller's connection with
+/// the CRM lead port bound from the resolved CRM actor. Composition
+/// owns session/purchase admission around this call; without a CRM
+/// actor no handoff is attempted, keeping the command fail-closed.
+#[allow(clippy::too_many_arguments)]
+pub async fn handoff_candidate_on_connection<R: MarketingLeadRepository + ?Sized>(
+    actor: &MarketingLeadActor,
+    candidate_id: &str,
+    input: &MarketingLeadActionInput,
+    key: &str,
+    repository: &mut R,
+    crm_actor: LeadActor,
+    department_id: Option<String>,
+    c: &mut PgConnection,
+    now: TimestampMillis,
+) -> Result<MarketingCommandReceipt, PgTransactionError<BusinessError>> {
+    let mut crm = CrmLeadHandoffPort {
+        actor: crm_actor,
+        department_id,
+    };
+    handoff_use_case(
+        actor,
+        candidate_id,
+        input,
+        key,
+        repository,
+        &mut crm,
+        c,
+        now,
+    )
+    .await
 }
 
 #[cfg(test)]

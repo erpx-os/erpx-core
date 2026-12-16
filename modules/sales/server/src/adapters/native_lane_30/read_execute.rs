@@ -304,10 +304,7 @@ impl SalesReadExecute for PgSalesReadExecute {
                     for row in &rows {
                         let mut object = serde_json::Map::with_capacity(row.columns().len());
                         for column in row.columns() {
-                            object.insert(
-                                column.name().to_owned(),
-                                cell(row, column)?,
-                            );
+                            object.insert(column.name().to_owned(), cell(row, column)?);
                         }
                         decoded.push(serde_json::Value::Object(object));
                     }
@@ -351,7 +348,10 @@ mod tests {
                 "{kind} placeholder count"
             );
             assert!(statement_for(kind, statement.bind_count).is_ok(), "{kind}");
-            assert!(statement_for(kind, statement.bind_count + 1).is_err(), "{kind}");
+            assert!(
+                statement_for(kind, statement.bind_count + 1).is_err(),
+                "{kind}"
+            );
         }
     }
 
@@ -608,7 +608,10 @@ mod tests {
         assert!(statement_for(kind, 2).is_ok(), "{kind}");
         assert!(statement_for(kind, 3).is_err(), "{kind}");
         assert!(!is_read_execute_kind("sales_rd_pricing_items_by_list"));
-        assert!(read_statement("sales_rd_pricing_items_by_list").is_none(), "{kind}");
+        assert!(
+            read_statement("sales_rd_pricing_items_by_list").is_none(),
+            "{kind}"
+        );
     }
 
     #[test]
@@ -741,24 +744,19 @@ mod tests {
         // UNIQUE(followup_id,version) makes version DESC total; the
         // separate null-guard bind keeps the numeric cursor
         // never-null on the first page.
-        let recipients = read_statement("sales_rd_followup_recipients").expect("recipients kind is registered");
+        let recipients =
+            read_statement("sales_rd_followup_recipients").expect("recipients kind is registered");
         assert_eq!(recipients.bind_count, 11);
-        assert!(
-            recipients
-                .sql
-                .ends_with("AND (p.legal_name,c.owner_id)>(?,?) ORDER BY p.legal_name,c.owner_id LIMIT ?")
-        );
+        assert!(recipients.sql.ends_with(
+            "AND (p.legal_name,c.owner_id)>(?,?) ORDER BY p.legal_name,c.owner_id LIMIT ?"
+        ));
         assert!(is_read_execute_kind("sales_rd_followup_recipients"));
         assert!(statement_for("sales_rd_followup_recipients", 11).is_ok());
         assert!(statement_for("sales_rd_followup_recipients", 12).is_err());
         assert!(statement_for("sales_rd_followup_recipients", 8).is_err());
         let events = read_statement("sales_rd_followup_events").expect("events kind is registered");
         assert_eq!(events.bind_count, 4);
-        assert!(
-            events
-                .sql
-                .ends_with("ORDER BY version DESC LIMIT ?")
-        );
+        assert!(events.sql.ends_with("ORDER BY version DESC LIMIT ?"));
         assert!(
             events
                 .sql

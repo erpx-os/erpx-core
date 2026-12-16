@@ -6,7 +6,9 @@
 //! exact-path `GET .../marketing` router's workspace backend. The
 //! unbound defaults fail closed.
 pub use crate::adapters::marketing_workspace::{
-    MarketingPurchaseEnvelope, MarketingWorkspaceActorFuture, MarketingWorkspaceActorResolver,
-    MarketingWorkspacePorts, PgMarketingWorkspaceBackend, UnboundWorkspaceActorResolver,
-    UnboundWorkspacePorts, workspace,
+    MarketingActorFacts, MarketingActorFactsFuture, MarketingActorIdentityPort,
+    MarketingActorIdentityRequest, MarketingExpectedSelection, MarketingPurchaseEnvelope,
+    MarketingWorkspaceActorFuture, MarketingWorkspaceActorResolver, MarketingWorkspacePorts,
+    PgMarketingWorkspaceBackend, SessionMarketingActorResolver, UnboundWorkspaceActorResolver,
+    UnboundWorkspacePorts, marketing_actor_from_facts, workspace,
 };
