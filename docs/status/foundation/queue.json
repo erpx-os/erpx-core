@@ -327,7 +327,7 @@
     {
       "id": "P05-POS-03",
       "title": "Open in ERPX",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-pos.md",
       "resources": [
@@ -564,7 +564,12 @@
     {
       "id": "P05-PROJECTS-03",
       "title": "Open in ERPX",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ]
     },
     {
       "id": "P05-PROJECTS-04",
