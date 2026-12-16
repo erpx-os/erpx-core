@@ -1,15 +1,15 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "81caefcbdd07d2cebac5aa3c8e181569d86a51cc",
-  "generatedAt": "2026-12-15T21:30:17Z",
+  "sourceSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
+  "generatedAt": "2026-12-16T04:16:33Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 239,
-    "remaining": 9,
-    "deleteReady": 85,
-    "catchAlls": 10,
+    "retired": 240,
+    "remaining": 8,
+    "deleteReady": 86,
+    "catchAlls": 9,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
     "R5-provider": 0,
@@ -1372,7 +1372,6 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/cancel",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
-
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/liabilities",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-liabilities",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/payslips",
@@ -1444,7 +1443,6 @@
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/cancel",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/final-pay-cancellation",
-
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/liabilities",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/other-liabilities",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/runs/{id}/payslips",
@@ -2269,19 +2267,186 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders",
           "methods": [
-            "GET",
             "POST"
           ],
           "executesSql": true,
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/transition",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{id}/transition",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{id}/reservations",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{id}/fulfill",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pending-quotations",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/editor-options",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/products",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/products/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/parties",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/parties/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/warehouses",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/warehouses/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/invoice",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/invoices/{id}/settle",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/returns",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/returns/{id}/approve",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/returns/{id}/reject",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/returns/{id}/complete",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/purchase-orders/{id}/goods-receipts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/reorder-policies",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/reorder-policies",
           "methods": [
             "POST"
           ],
@@ -2297,15 +2462,15 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/command-plan",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/posting-setup",
           "methods": [
-            "POST"
+            "GET"
           ],
-          "executesSql": false,
-          "planOnly": true
+          "executesSql": true,
+          "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/orders",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/posting-setup",
           "methods": [
             "POST"
           ],
@@ -2313,7 +2478,15 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfill",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/sales-goods-posting-setup",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/sales-goods-posting-setup",
           "methods": [
             "POST"
           ],
@@ -2321,7 +2494,71 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{fulfillment_id}/notify",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/sales-service-products",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/sales-service-products",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/quality-receipt-origin",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing/{id}/edit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing/{id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/notify",
           "methods": [
             "POST"
           ],
@@ -2337,7 +2574,7 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/retry",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{id}/reconcile",
           "methods": [
             "POST"
           ],
@@ -2345,7 +2582,7 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/reconcile",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{id}/retry",
           "methods": [
             "POST"
           ],
@@ -2353,44 +2590,20 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/command-plan",
           "methods": [
             "POST"
           ],
-          "executesSql": true,
-          "planOnly": false
+          "executesSql": false,
+          "planOnly": true
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}/edit",
+          "path": "/api/v1/holdings/{holding_slug}/commerce/lock-plan",
           "methods": [
             "POST"
           ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}",
-          "methods": [
-            "POST"
-          ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing",
-          "methods": [
-            "GET"
-          ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/commerce",
-          "methods": [
-            "GET"
-          ],
-          "executesSql": true,
-          "planOnly": false
+          "executesSql": false,
+          "planOnly": true
         }
       ],
       "consumers": [
@@ -2399,9 +2612,9 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/commerce/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves remaining TS-owned subpaths (returns approve/complete); products/parties/warehouses/posting setups ride native pins but this file remains their fallback transport",
-        "Orders create/update/fulfill native-mounted, gated and gateway-pinned (commerce commit 3); authenticated browser parity probes P-E4/P-W (r63d01 probe-list) owed",
-        "WAIVER W-PARITY: authenticated handoff purchase + purchase-receipt replay and browser F2 checks not run at bind (no dev session at land time); unauthenticated PDA probe reached fulfill (422 vs 404 control) and cargo/vitest suites green"
+        "WAIVER W-HANDOFF: linked purchase order saves fail closed with COMMERCE_ORDER_HANDOFF_UNAVAILABLE (14-key wire contract incl. requestId/rfqId retained; execution awaits the lead-owned Records/Procurement composition port). Link-less purchase orders and all other branches execute natively. Formerly TS saveOrder execution.",
+        "WAIVER W-PARITY: authenticated browser probes for former TS-served branches (bare GET overview, pricing workspace/writes, customer notifications, invoice settle, returns request/reject/approve/complete, goods-receipts) owed post-cutover. Route-gone witnesses green (tests/unit/commerce/native-commerce-catchall-route-gone.test.ts + commerce-route-branches.test.ts, 17/17).",
+        "command-plan/lock-plan remain R2 plan-only endpoints (return SQL, execute none) by design; not part of handler retirement."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/editor-options",
@@ -2454,15 +2667,18 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/pricing/{}/edit",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/pricing/{}",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/pricing",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/pricing",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/returns/{}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/returns/{}/complete",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/purchase-orders/{}/goods-receipts"
       ],
       "deletionPlan": [
-        "Split the catch-all by subpath; migrate each TS SQL branch to an exact Rust owner route",
-        "Remove TS fallbacks and plan-only execution for pricing/order reads",
-        "Add gateway entries per subpath, move all four app callers, then delete the catch-all"
+        "done: every branch native-mounted in PDA (masters/invoicing/returns/receipt/order/overview/pricing/pricing-commands/notifications; commerce_reads session backends + Sales forwarding binds) behind commerce gate arms; 5 owed pins added (GET commerce, GET commerce/pricing, returns approve/complete, goods-receipts). TS catch-all handler + sales/supply/finance re-exports + workplace package export + 3 globals.css @source lines deleted in bind f2fcb59fada0f5717492e2b2036cb824952e0bf3. Owner TS application fns kept exported for non-route callers; linked-purchase handoff fails closed (see WAIVER W-HANDOFF)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
@@ -4897,16 +5113,13 @@
         }
       ],
       "consumers": [
-
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts"
       ],
       "blockers": [
         "Catch-all still serves TS provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths",
-
         "R3: TS executes SQL on the retained paths",
         "Provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented",
         "Provisioning evidence router unmounted in composition; files-prepare port unwired"
-
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/refresh",
