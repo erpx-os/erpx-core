@@ -439,6 +439,25 @@ mod tests {
             let e = resolve_post(segments, false, false).unwrap_err();
             assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
         }
+        // D3 (Batch D third family): the acquisition-edition
+        // POSTs flipped TsOnly -> PINNED (gateway-pinned, served
+        // by their PDA-mounted router, so the TS catch-all
+        // reports them unserved like any other pin). The
+        // route-level key gate and actor requirement are
+        // unchanged.
+        for segments in [
+            &["acquisition-editions"][..],
+            &["acquisition-editions", "acquisition-1", "approve"][..],
+            &["acquisition-editions", "acquisition-1", "reject"][..],
+        ] {
+            let pinned_d3 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_d3), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed D3 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         let moved = classify_post(&["expenses"]).unwrap();
         let e = unserved_error(&moved).expect("410");
         assert_eq!((e.status, e.code), (410, "EXPENSE_API_MOVED"));

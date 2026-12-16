@@ -1885,6 +1885,18 @@
     },
     {
       "method": "POST",
+      "path": "finance/acquisition-editions"
+    },
+    {
+      "method": "POST",
+      "path": "finance/acquisition-editions/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/acquisition-editions/{id}/reject"
+    },
+    {
+      "method": "POST",
       "path": "finance/recognition-plans"
     },
     {

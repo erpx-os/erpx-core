@@ -1300,7 +1300,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "acquisition-editions" && n == 1 {
-        return Ok(classified(Action::AcquisitionEditionPrepare, DUE));
+        return Ok(classified(Action::AcquisitionEditionPrepare, PINNED));
     }
     if s0 == "acquisition-editions" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1309,7 +1309,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2800,6 +2800,36 @@ mod tests {
         assert_eq!(
             post(&["group-editions"]).unwrap().disposition,
             Disposition::TsOnly
+        );
+    }
+
+    #[test]
+    fn acquisition_edition_posts_are_native_pinned() {
+        let c = post(&["acquisition-editions"]).unwrap();
+        assert_eq!(c.action, Action::AcquisitionEditionPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareAcquisitionEdition");
+        for action in ["approve", "reject"] {
+            let c = post(&["acquisition-editions", "acquisition-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::AcquisitionEditionDecide {
+                    id: "acquisition-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideAcquisitionEdition");
+        }
+        assert_eq!(
+            post(&["acquisition-editions", "acquisition-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["acquisition-editions", "acquisition-1"]).unwrap_err(),
+            not_found()
         );
     }
 
