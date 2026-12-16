@@ -680,7 +680,12 @@
     {
       "id": "P05-MANUFACTURING-02",
       "title": "Standalone use",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-manufacturing.md",
+      "resources": [
+        "products/manufacturing/ui"
+      ]
     },
     {
       "id": "P05-MANUFACTURING-03",

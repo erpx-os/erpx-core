@@ -1,0 +1,484 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_manufacturing_product_ui::port::{
+    Fut, HttpManufacturingPort, ManufacturingError, ManufacturingPort, Scenario, ScenarioPage,
+    Spec, SpecPage,
+};
+use erpx_manufacturing_product_ui::screens::{
+    Pick, error_line, find_scenario, find_spec, pick_scenario, pick_spec, qty, retryable,
+    scenario_rows, spec_rows,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    specs: Vec<Spec>,
+    scenarios: Vec<Scenario>,
+    fail: Option<ManufacturingError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            specs: vec![
+                Spec {
+                    id: "spec1".to_owned(),
+                    name: "Widget A".to_owned(),
+                    mode: "make".to_owned(),
+                    output_product_id: "prod1".to_owned(),
+                    batch_quantity_milli: 10_000,
+                    expected_yield_bps: 9_500,
+                    state: "approved".to_owned(),
+                    version: 3,
+                    line_count: 2,
+                    operation_count: 1,
+                },
+                Spec {
+                    id: "spec2".to_owned(),
+                    name: "Widget B".to_owned(),
+                    mode: "make".to_owned(),
+                    output_product_id: "prod2".to_owned(),
+                    batch_quantity_milli: 2_500,
+                    expected_yield_bps: 9_000,
+                    state: "draft".to_owned(),
+                    version: 1,
+                    line_count: 1,
+                    operation_count: 0,
+                },
+            ],
+            scenarios: vec![Scenario {
+                id: "scn1".to_owned(),
+                specification_id: "spec1".to_owned(),
+                specification_version: 3,
+                demand_quantity_milli: 25_000,
+                due_date: "2026-09-01".to_owned(),
+                capacity_minutes: 480,
+                state: "calculated".to_owned(),
+                version: 2,
+                shortage_count: 1,
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl ManufacturingPort for Mock {
+    fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
+        let page = SpecPage {
+            items: self.specs.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>> {
+        let found = self.specs.iter().find(|spec| spec.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
+        let page = ScenarioPage {
+            items: self.scenarios.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>> {
+        let found = self
+            .scenarios
+            .iter()
+            .find(|scenario| scenario.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_spec_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_specs()).expect("spec page");
+    let rows = spec_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Widget A");
+    assert_eq!(rows[0].sub, "make · approved");
+    assert_eq!(rows[0].amount, "10.000");
+    assert_eq!(pick_spec(&page, "spec2"), Pick::Show("spec2".to_owned()));
+    assert_eq!(
+        pick_spec(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let found = run(mock.get_spec("spec2")).expect("spec read");
+    assert_eq!(found.map(|spec| spec.name), Some("Widget B".to_owned()));
+    let absent = run(mock.get_spec("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_spec(&page, "spec1").is_some());
+}
+
+#[test]
+fn mock_scenario_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_scenarios()).expect("scenario page");
+    let rows = scenario_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "scn1");
+    assert_eq!(rows[0].sub, "calculated · 2026-09-01");
+    assert_eq!(rows[0].amount, "25.000");
+    assert_eq!(pick_scenario(&page, "scn1"), Pick::Show("scn1".to_owned()));
+    assert_eq!(
+        pick_scenario(&page, "nope"),
+        Pick::Missing("nope".to_owned())
+    );
+    assert!(find_scenario(&page, "scn1").is_some());
+    let found = run(mock.get_scenario("scn1")).expect("scenario read");
+    assert_eq!(
+        found.map(|scenario| scenario.specification_id),
+        Some("spec1".to_owned())
+    );
+    assert_eq!(run(mock.get_scenario("nope")).expect("missing read"), None);
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let specs = SpecPage {
+        items: Vec::new(),
+    };
+    let scenarios = ScenarioPage {
+        items: Vec::new(),
+    };
+    assert!(spec_rows(&specs).is_empty());
+    assert!(scenario_rows(&scenarios).is_empty());
+    assert_eq!(pick_spec(&specs, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(pick_scenario(&scenarios, "x"), Pick::Missing("x".to_owned()));
+}
+
+#[test]
+fn qty_formats_milli_units() {
+    assert_eq!(qty(10_000), "10.000");
+    assert_eq!(qty(0), "0.000");
+    assert_eq!(qty(5), "0.005");
+    assert_eq!(qty(-500), "-0.500");
+    assert_eq!(qty(1_234_567_890), "1,234,567.890");
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&ManufacturingError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&ManufacturingError::Unauthorized));
+    assert_eq!(
+        error_line(&ManufacturingError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&ManufacturingError::NotFound));
+    assert_eq!(
+        error_line(&ManufacturingError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&ManufacturingError::Unavailable("down".to_owned())));
+    assert!(!retryable(&ManufacturingError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ManufacturingError::Unavailable("down".to_owned()));
+    let err = run(mock.list_specs()).expect_err("page must fail");
+    assert_eq!(err, ManufacturingError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpManufacturingPort<Rec> {
+    HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn http_list_specs_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"specifications":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_specs()).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_specs_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"specifications":[{"id":"spec1","name":"Widget A","mode":"make","output_product_id":"prod1","batch_quantity_milli":10000,"expected_yield_bps":9500,"status":"approved","version":3,"lines":[{"id":"l1"},{"id":"l2"}],"operations":[{"id":"o1"}]}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_specs()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let spec = &page.items[0];
+    assert_eq!(spec.id, "spec1");
+    assert_eq!(spec.name, "Widget A");
+    assert_eq!(spec.mode, "make");
+    assert_eq!(spec.output_product_id, "prod1");
+    assert_eq!(spec.batch_quantity_milli, 10_000);
+    assert_eq!(spec.expected_yield_bps, 9_500);
+    assert_eq!(spec.state, "approved");
+    assert_eq!(spec.version, 3);
+    assert_eq!(spec.line_count, 2);
+    assert_eq!(spec.operation_count, 1);
+}
+
+#[test]
+fn http_list_scenarios_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[{"id":"s1"}]}],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_scenarios()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let scenario = &page.items[0];
+    assert_eq!(scenario.id, "scn1");
+    assert_eq!(scenario.specification_id, "spec1");
+    assert_eq!(scenario.specification_version, 3);
+    assert_eq!(scenario.demand_quantity_milli, 25_000);
+    assert_eq!(scenario.due_date, "2026-09-01");
+    assert_eq!(scenario.capacity_minutes, 480);
+    assert_eq!(scenario.state, "calculated");
+    assert_eq!(scenario.version, 2);
+    assert_eq!(scenario.shortage_count, 1);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+    );
+}
+
+#[test]
+fn http_get_records_are_unavailable_without_call() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_spec("spec1")).expect_err("spec record must be unavailable");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("specification record is not available".to_owned())
+    );
+    let err = run(port.get_scenario("scn1")).expect_err("scenario record must be unavailable");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "planning scenario record is not available".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_specs()).expect_err("must be unauthorized");
+    assert_eq!(err, ManufacturingError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.list_scenarios()).expect_err("must be unauthorized");
+    assert_eq!(err, ManufacturingError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_list_maps_to_error() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.list_specs()).expect_err("list 404 must fail");
+    assert_eq!(err, ManufacturingError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.list_scenarios()).expect_err("list 404 must fail");
+    assert_eq!(err, ManufacturingError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_scenarios()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"MANUFACTURING_BOM_SOURCE_INVALID","message":"Reload the current BOM."}}"#,
+    ));
+    let err = run(port.list_specs()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable("Reload the current BOM.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpManufacturingPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_specs()).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("holding slug is required".to_owned())
+    );
+    let err = run(port.get_spec("spec1")).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_spec("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("specification id is required".to_owned())
+    );
+    let err = run(port.get_scenario("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("planning scenario id is required".to_owned())
+    );
+}
