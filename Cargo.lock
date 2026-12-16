@@ -2704,6 +2704,8 @@ name = "erpx-launcher"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "erpx-client",
+ "erpx-finance-product-ui",
  "erpx-ui",
  "web-sys",
 ]

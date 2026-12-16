@@ -13,6 +13,8 @@ web = ["dioxus/web", "dep:web-sys"]
 
 [dependencies]
 dioxus.workspace = true
+erpx-client = { path = "../../platform/client" }
+erpx-finance-product-ui = { path = "../../products/finance/ui" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

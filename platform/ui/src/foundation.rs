@@ -730,18 +730,18 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct Live;
+pub struct Live;
 
 #[cfg(target_arch = "wasm32")]
-type Live = erpx_client::Browser;
+pub type Live = erpx_client::Browser;
 
 #[cfg(target_arch = "wasm32")]
-fn live_transport() -> Live {
+pub fn live_transport() -> Live {
     erpx_client::Browser
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn live_transport() -> Live {
+pub fn live_transport() -> Live {
     Live
 }
 
