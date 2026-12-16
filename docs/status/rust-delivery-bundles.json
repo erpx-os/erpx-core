@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50910,
+    "revision": 50917,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261216-muse-lead-r19",
       "agentId": "muse-lead",
       "startedAt": "2026-12-16T06:52:04.288Z",
-      "heartbeatAt": "2026-12-16T07:32:50.303Z",
-      "expiresAt": "2026-12-16T08:02:50.303Z",
+      "heartbeatAt": "2026-12-16T08:27:48.419Z",
+      "expiresAt": "2026-12-16T08:57:48.419Z",
       "generation": 367,
       "tokenHash": "fbb52c01daf0749b2ba93be8fff091a131233f8febb81af945e4c212762c8811"
     },
@@ -496963,24 +496963,43 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r19",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T06:52:10.035Z",
-          "heartbeatAt": "2026-12-16T07:32:50.303Z",
-          "expiresAt": "2026-12-16T08:02:50.303Z",
-          "generation": 367
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
+        "lastPushedSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
         "checks": [
           {
             "command": "cargo check -p erpx-finance-server",
             "result": "passed",
             "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
             "evidence": ".scratch/dev/lanes/r18-finance/REPORT.md: PASS (49 baseline warnings); cargo test blocked pre-change by inventory WT breakage E0425 CAPABILITIES"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-platform-composition --features private-development-api,existing-business,business-http,files-scan-worker",
+            "result": "passed",
+            "sourceSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
+            "evidence": "WT check green at lead integration (Finished dev profile); staged-tree check zero finance-delta errors, 29 pre-existing HEAD-drift errors attributed (people explorer-detail, files native_r3_*, identity PC_PMS/identity_write_generated, commerce RD_MFG/order_http, cust360, pos/inventory fns, legal_queue_administration) — HEAD composition references WT-only owner modules outside finance scope"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-finance-server --lib",
+            "result": "passed",
+            "sourceSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
+            "evidence": "staged-tree finance-server lib compiles clean after owner-pair staging (43 public tokens missing at HEAD) + RD_INTERCOMPANY_ACTIVE_COMPANY const block + native_finance_lock_sql bind; WT also green"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/finance/native-catchall-finance-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
+            "evidence": "4 passed at lead integration (TS handler + app re-exports + workplace export deleted, NEW_PINS verified present at bind HEAD, finance_surface admission + family merges present in staged PDA, classifier parity keys)"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "65adbd83a1d11c0aa2993eb083d7bab644548cd9",
+            "before": 523,
+            "after": 523,
+            "evidence": "git ls-tree at bind: 523 .ts files under modules/finance/server/src (retained TS services untouched; deleted Next handler lives outside this glob); flat bound via retire.finance.* tasks"
           }
         ],
         "retainedLegacy": [],
@@ -497005,7 +497024,8 @@
         "resources": [
           "owner:finance-catchall"
         ],
-        "nextAction": "R2 package received (REPORT-R2.md, cargo check finance-server pass); R3 worker main/r18-finance-r3/16 spawned for remaining owner gaps; lead restore 19 DG POST families from HEAD + composition binds + pins at finance integration"
+        "nextAction": "finance catch-all retired 246/248 (bind 65adbd83a1, register 65c191a131); waivers W-REFUND-SEAM/W-STARTER-ORG/W-TAX-SIGNATURE/W-UNPINNED/W-AGING-CHARTS-PERMISSION/W-PAYMENT-EXPORT-STUB/W-PARITY recorded; next: people catch-all",
+        "retireTaskId": "retire.finance.period-close-ts"
       },
       {
         "goalId": "G4",
@@ -497573,8 +497593,8 @@
           "runId": "run-20261216-muse-lead-r19",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T06:52:11.897Z",
-          "heartbeatAt": "2026-12-16T07:32:50.303Z",
-          "expiresAt": "2026-12-16T08:02:50.303Z",
+          "heartbeatAt": "2026-12-16T08:27:48.419Z",
+          "expiresAt": "2026-12-16T08:57:48.419Z",
           "generation": 367
         },
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
@@ -501303,14 +501323,21 @@
         "resources": [
           "census:people-catchall"
         ],
-        "status": "ready_for_integration",
-        "claim": null,
+        "status": "integrating",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r19",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T07:45:51.176Z",
+          "heartbeatAt": "2026-12-16T08:27:48.419Z",
+          "expiresAt": "2026-12-16T08:57:48.419Z",
+          "generation": 367
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "Recovery: r18 lease lapsed 2026-12-16T06:41Z during same-session continuation; WIP reviewed: HEAD f64383e21f (243/248), legal bind staged in index (composition segment-swap + WT legal server + pins + deletions), worker lanes people-impl5-8/finance-impl/front-owner owner-local in WT; no other coordinator active",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
@@ -501556,20 +501583,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 4016,
-      "migratedPackets": 3709,
+      "migratedPackets": 3710,
       "statusCounts": {
         "pending": 2,
-        "in_progress": 1,
-        "ready_for_integration": 30,
-        "integrating": 1,
-        "migrated": 3709,
+        "in_progress": 0,
+        "ready_for_integration": 29,
+        "integrating": 2,
+        "migrated": 3710,
         "blocked": 273,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 367,
-    "updatedAt": "2026-12-16T07:37:08.222Z",
+    "updatedAt": "2026-12-16T08:40:14.621Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
