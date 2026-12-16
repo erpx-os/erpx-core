@@ -311,6 +311,16 @@ fn supply_active(
             || tiles.iter().any(|tile| area_term(tile) == "procurement"))
 }
 
+fn learn_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("learning")
+        && (sections.iter().any(|section| section.id() == "learning")
+            || tiles.iter().any(|tile| area_term(tile) == "learning"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -2329,6 +2339,58 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct LearnPort(Arc<dyn erpx_learn_product_ui::LearnPort>);
+
+impl PartialEq for LearnPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_learn_port() -> LearnPort {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor) = match live_config() {
+        Ok(config) => (config.base.clone(), config.slug.clone(), config.anchor.clone()),
+        Err(_) => (default_base(), String::new(), String::new()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let mut http = erpx_learn_product_ui::HttpLearnPort::new(
+        base,
+        slug,
+        headers,
+        live_transport(),
+    );
+    if let Some(context) = live_context() {
+        http = http.with_context(context);
+    }
+    LearnPort(Arc::new(http))
+}
+
+#[component]
+fn LearnPanel(port: LearnPort, slug: String) -> Element {
+    let port = port.0.clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Learn",
+            { erpx_learn_product_ui::LearnHome(port.clone(), slug.clone()) }
+            { erpx_learn_product_ui::CourseList(port.clone(), slug.clone()) }
+            { erpx_learn_product_ui::AssignmentList(port.clone(), slug.clone()) }
+        }
+    }
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
     let state = use_signal(live_inbox);
@@ -2376,6 +2438,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let it_port = use_signal(live_it_port);
     let people_port = use_signal(live_people_port);
     let supply_port = use_signal(live_supply_port);
+    let learn_port = use_signal(live_learn_port);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -2518,6 +2581,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let people = people_port.read().clone();
     let supply_on = supply_active(area_now.as_deref(), &sections, &tiles);
     let supply = supply_port.read().clone();
+    let learn_on = learn_active(area_now.as_deref(), &sections, &tiles);
+    let learn = learn_port.read().clone();
     let draft_choice = draft.read().clone();
     let recovery = needs_recovery(work.as_ref());
     let origin_error = state
@@ -2780,7 +2845,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if supply_on {
                     SupplyPanel { port: supply.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on {
+                if learn_on {
+                    LearnPanel { port: learn.clone(), slug: panel_slug.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -2976,7 +3044,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -3047,7 +3115,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !it_on && !people_on && !supply_on && !learn_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -3794,6 +3862,44 @@ mod tests {
             &commerce_tiles
         ));
         assert!(!supply_active(Some("procurement"), &[], &[]));
+    }
+
+    #[test]
+    fn learn_active_requires_the_learning_area_and_an_entitlement() {
+        let work = work_context(true, &["learning.documents.read", "learn.assignments"])
+            .with_sections(vec![erpx_client::Section::new(
+                "learning",
+                "Learning",
+                Some("learning.documents.read".to_owned()),
+            )]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(learn_active(Some("learning"), &sections, &tiles));
+        assert!(!learn_active(Some("finance"), &sections, &tiles));
+        assert!(!learn_active(Some("learn"), &sections, &tiles));
+        assert!(!learn_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn learn_active_holds_for_a_learning_permission_tile_without_a_server_section() {
+        let work = work_context(true, &["learning.documents.read"]);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(learn_active(Some("learning"), &[], &tiles));
+        assert!(!learn_active(Some("learning"), &[], &[]));
+    }
+
+    #[test]
+    fn learn_active_ignores_learn_capability_tiles_without_a_server_section() {
+        let work = work_context(true, &["learn.assignments"]);
+        let tiles = area_tiles(Some(&work));
+        assert!(!learn_active(
+            Some("learning"),
+            &[],
+            &tiles
+        ));
+        assert!(!learn_active(Some("learning"), &[], &[]));
     }
 
     #[test]
