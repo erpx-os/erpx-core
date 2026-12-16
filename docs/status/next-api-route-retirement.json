@@ -1312,7 +1312,7 @@
         "Catch-all serves dozens of payroll/organization/directory subpaths; only some have native subroutes",
         "TS branches still execute raw SQL and nativePpStatement bindings",
         "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)",
-        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields). Slice D2b-fields closed: people/directory-operations/fields/preview|sync pinned to native technology_http aliases behind the composition field-sync executor (owner facts/authorize port in directory_operation_postgres), TS POST arm and import deleted. Slice D3a closed: people/organization/levels/{id}/default-leave POST pinned to the native organization_setup route, TS catch-all arm and staff-defaults import deleted (TS application retained for direct callers/tests); B2 org GET hybrid and D1a posting-prerequisites remain open."
+        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained). Packet B1 closed: schedule POST caller repointed pay-groups->payroll/groups (pin pre-existed), TS proxy arm deleted. Org GET hybrid arm explicitly held pending lead parity compare (see Packet B/D). Packet D1b closed: final-pay-cancellation GET+POST native-mounted and pinned, TS arms deleted. Slice D2b-core closed: people/directory-operations GET + refresh/configure/preview/submit/apply/cancel/retry POST pinned to native iam alias routes (directory_operation_http), TS GET arm deleted; POST arm retained only for fields/preview|sync pending the Rust fields executor (D2b-fields). Slice D2b-fields closed: people/directory-operations/fields/preview|sync pinned to native technology_http aliases behind the composition field-sync executor (owner facts/authorize port in directory_operation_postgres), TS POST arm and import deleted. Slice D3a closed: people/organization/levels/{id}/default-leave POST pinned to the native organization_setup route, TS catch-all arm and staff-defaults import deleted (TS application retained for direct callers/tests). Slice D2a closed: people/templates publish/preview/adopt pinned to native people_templates_http behind the composition PeopleTemplatesBackend (lane-12 attributes port on the Holding pool), TS templates arm and imports deleted. B2 org GET hybrid and D1a posting-prerequisites remain open."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
@@ -1381,6 +1381,9 @@
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/thai-configuration",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/summary",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/templates",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/adopt",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/publish",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/{id}",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
         "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory",
@@ -1448,6 +1451,9 @@
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/thai-configuration",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/summary",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/templates",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/adopt",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/preview",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/publish",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/{id}",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",
         "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/directory",
@@ -1514,6 +1520,9 @@
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/payroll/thai-configuration",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/summary",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/templates",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/adopt",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/preview",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/templates/publish",
         "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/{id}"
       ],
       "deletionPlan": [

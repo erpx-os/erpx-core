@@ -65,6 +65,8 @@ pub mod field_service_worker;
 pub mod payroll_accounting;
 pub mod payroll_run;
 pub mod payroll_run_http;
+pub mod people_templates;
+pub mod people_templates_http;
 pub mod final_pay_cancellation {
     pub use crate::adapters::final_pay_cancellation::{
         FinalPayCancellationActor, cancel_final_pay_preparation, cancellation_grant,

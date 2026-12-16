@@ -6,8 +6,6 @@ import { rehireInput, createRehireEngagement, peopleLifecycleData, previewPackag
 import { packageInput, lifecycleInput } from "@erpx/people-payroll-ui/lib/people-lifecycle";
 import { placementBatchInput, previewPlacementBatch, submitPlacementBatch } from "@erpx/people-payroll-server/public/people-placement-batch";
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
-import {saveHoldingTemplate,adoptHoldingTemplate,adoptTemplateInput} from "@erpx/people-payroll-server/public/people-templates";
-import { iamActorFromWork } from "@erpx/identity-access-server/public/iam-context";
 import { expenseRoute } from "@erpx/people-payroll-server/public/expense-routing";
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
 import { holdingResources } from "../../../../../../../../../runtime/server/src/public/runtime";
@@ -106,7 +104,6 @@ export async function POST(request: Request, context: Context) {
     if(p[0]==='payroll'&&p[1]?.startsWith('posting-prerequisites')){if(p[1]!=='posting-prerequisites'||p.length!==3)throw new ApiError(404,'NOT_FOUND','People resource not found.');if(p[2]==='confirmations')return Response.json(canonicalDestinationLinks({data:await payrollPostingPrerequisiteConfirmation(actor,parsed(payrollPostingPrerequisiteConfirmationSchema.safeParse(input)),id)}),{headers:{'Cache-Control':'private, no-store'}});const result=p[2]==='charts'?await createPayrollPostingChart(actor,parsed(payrollPostingChartSchema.safeParse(input)),id):p[2]==='accounts'?await createPayrollPostingAccount(actor,parsed(payrollPostingAccountSchema.safeParse(input)),id):p[2]==='periods'?await createPayrollPostingPeriod(actor,parsed(payrollPostingPeriodSchema.safeParse(input)),id):p[2]==='rates'?await confirmPayrollPostingRate(actor,parsed(payrollPostingRateSchema.safeParse(input)),id):null;if(!result)throw new ApiError(404,'NOT_FOUND','People resource not found.');return Response.json(canonicalDestinationLinks({data:result}),{status:201,headers:{'Cache-Control':'private, no-store'}});}
     if(p[0]==="payroll"&&p[1]==="runs"&&p[2]&&p[3]==="issue-payslips"&&p.length===4)return Response.json(canonicalDestinationLinks({data:await issuePostedPayslips(actor,p[2],parsed(issuePayslipSchema.safeParse(input)),id)}),{status:201});
     if(p[0]==="hire-handoffs"&&(p.length===1||(p.length===2&&p[1]==="consume")))return Response.json(canonicalDestinationLinks({data:await consumeHireHandoff(actor,parsed(hireConsumptionSchema.safeParse(input)),id)}),{status:201});
-    if(p[0]==="templates"&&p.length===2&&["publish","preview","adopt"].includes(p[1])){const {write}=await holdingResources(actor.holdingId),iam=iamActorFromWork(actor);return Response.json(canonicalDestinationLinks({data:p[1]==="publish"?await saveHoldingTemplate(write as PostgresDatabase,iam,input,id):await adoptHoldingTemplate(write as PostgresDatabase,iam,parsed(adoptTemplateInput.safeParse(input)),id,p[1]==="preview")}));}
     if(p[0]==="lifecycle") {
       const {write}=await holdingResources(actor.holdingId),db=write as PostgresDatabase;
       if(p[1]==="placements" && p[2]==="batch" && p[3]==="preview")return Response.json(canonicalDestinationLinks({data:await previewPlacementBatch(db,actor,parsed(placementBatchInput.safeParse(input)))}),{headers:{"Cache-Control":"private, no-store"}});

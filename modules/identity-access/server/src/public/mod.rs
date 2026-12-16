@@ -189,6 +189,10 @@ pub mod native_read_plan {
 
 /// Native Control read-plan port: a closed kind resolves to a byte-pinned
 /// statement the caller executes on its own Control unit.
+pub mod identity_write_generated {
+    pub use crate::adapters::identity_write_generated::{generated_sql, generated_supported};
+}
+
 pub mod control_read_plan {
     pub use crate::adapters::control_read_plan::{
         ControlReadPlan, ControlReadTarget, IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY,

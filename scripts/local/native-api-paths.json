@@ -3184,6 +3184,18 @@
       "path": "people/templates"
     },
     {
+      "method": "POST",
+      "path": "people/templates/adopt"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/templates/publish"
+    },
+    {
       "method": "GET",
       "path": "people/access/tree"
     },

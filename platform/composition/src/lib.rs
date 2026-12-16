@@ -337,6 +337,7 @@ pub mod organization_owner_write;
 pub mod organization_setup;
 pub mod people_evaluation;
 pub mod people_payroll;
+pub mod people_templates;
 pub mod people_final_pay_cancellation;
 pub mod people_payroll_axum_wave4;
 pub mod people_commands;

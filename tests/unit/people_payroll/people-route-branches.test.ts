@@ -80,6 +80,11 @@ const deletedBranches = [
   // Packet D3a: levels default-leave POST native (organization_setup route).
   'levelLeaveInput',
   'saveLevelLeaveDefault',
+  // Packet D2a: templates publish/preview/adopt POST arm deleted (native pin).
+  'saveHoldingTemplate',
+  'adoptHoldingTemplate',
+  'adoptTemplateInput',
+  'iamActorFromWork',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -149,6 +154,9 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/submit'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/{id}/cancel'],
   ['POST', '/api/v1/holdings/{slug}/people/payroll/groups/{id}/schedule'],
+  ['POST', '/api/v1/holdings/{slug}/people/templates/adopt'],
+  ['POST', '/api/v1/holdings/{slug}/people/templates/preview'],
+  ['POST', '/api/v1/holdings/{slug}/people/templates/publish'],
 ] as const;
 
 describe('people catch-all retired payroll branches are native transport', () => {
@@ -396,5 +404,18 @@ describe('people catch-all retired payroll branches are native transport', () =>
     const source = read(route);
     expect(source).not.toContain('saveLevelLeaveDefault');
     expect(source).not.toContain('levelLeaveInput');
+  });
+  it('serves the Packet D2a templates POSTs from exact native axum routes', () => {
+    const http = read('modules/people-payroll/server/src/adapters/people_templates_http.rs');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/templates/publish"');
+    expect(http).toContain('post(publish_template)');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/templates/preview"');
+    expect(http).toContain('post(preview_template)');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/people/templates/adopt"');
+    expect(http).toContain('post(adopt_template)');
+    const pda = read(gateway);
+    expect(pda).toContain('people_templates_http::people_templates_router(');
+    expect(pda).toContain('people_template_targets');
+    expect(pda).toContain('let people_templates =');
   });
 });
