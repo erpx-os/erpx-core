@@ -2880,6 +2880,7 @@ dependencies = [
  "erpx-benefits-server",
  "erpx-billing-server",
  "erpx-brand-server",
+ "erpx-catalog",
  "erpx-collaboration-server",
  "erpx-commerce-server",
  "erpx-commercial-server",

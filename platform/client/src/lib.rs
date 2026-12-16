@@ -1,3 +1,7 @@
+pub mod http;
+
+pub use http::{HttpError, HttpInbox, Transport, TransportResponse};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: u64,

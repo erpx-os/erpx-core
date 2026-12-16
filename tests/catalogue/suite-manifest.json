@@ -50347,6 +50347,87 @@
       }
     },
     {
+      "id": "shared.foundation.rust-catalog-verify-http.integration",
+      "lane": "integration",
+      "owner": "shared.foundation",
+      "modules": [
+        "manage_erpx"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Native catalog verification endpoint returns trustworthy verdicts only from fresh trust snapshots and fails closed otherwise."
+      },
+      "files": [
+        "tests/integration/shared.foundation/rust-catalog-verify-http.test.rs"
+      ],
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-composition",
+        "targets": [
+          "catalog_verify_http"
+        ],
+        "features": [
+          "existing-business"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/composition/Cargo.toml"
+      ],
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/commercial-server",
+        "@erpx/field-service-ui",
+        "@erpx/files-server",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/legal-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-ui",
+        "@erpx/records-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
+    },
+    {
       "lane": "integration",
       "owner": "finance",
       "modules": [

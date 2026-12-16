@@ -17882,6 +17882,10 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
+        {
+            router = router.merge(crate::catalog_verify::router());
+        }
+        #[cfg(feature = "existing-business")]
         #[cfg(feature = "existing-business")]
         if !sales_cancellation_targets.is_empty() {
             router = router.merge(

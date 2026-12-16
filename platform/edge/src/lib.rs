@@ -575,8 +575,6 @@ impl Exchange for TcpUpstream {
             write_half.write_all(&head).await?;
             let mut body = request.body;
             write_body(&mut write_half, &mut body, chunked).await?;
-            write_half.shutdown().await?;
-            drop(write_half);
             let mut reader = BufReader::new(read_half);
             let (status, headers) = read_head(&mut reader).await?;
             if status == StatusCode::SWITCHING_PROTOCOLS {
@@ -615,6 +613,7 @@ impl Exchange for TcpUpstream {
                 reader.read_to_end(&mut body).await?;
                 body
             };
+            drop(write_half);
             Ok(UpstreamResponse {
                 status,
                 headers,
@@ -641,11 +640,9 @@ async fn forward(State(exchange): State<Arc<dyn Exchange>>, request: Request) ->
     match exchange.call(exchange_request).await {
         Ok(upstream) => {
             let mut builder = axum::http::Response::builder().status(upstream.status);
-            for (name, value) in filtered(&upstream.headers)
-                .into_iter()
-                .filter_map(|(name, value)| name.map(|name| (name, value)))
-            {
-                builder = builder.header(name, value);
+            let response_headers = filtered(&upstream.headers);
+            for (name, value) in response_headers.iter() {
+                builder = builder.header(name.clone(), value.clone());
             }
             match builder.body(axum::body::Body::from(upstream.body)) {
                 Ok(response) => response,
@@ -1205,5 +1202,102 @@ mod tests {
             (status, body.as_str()),
             (StatusCode::BAD_GATEWAY, "Bad Gateway\n")
         );
+    }
+
+    async fn spawn_upstream(app: Router) -> (TcpUpstream, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (
+            TcpUpstream {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            handle,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tcp_upstream_forwards_request_to_hyper_upstream() {
+        let app = Router::new()
+            .route("/health", get(|| async { "upstream" }))
+            .fallback(|request: axum::extract::Request| async move {
+                let bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (StatusCode::OK, bytes).into_response()
+            });
+        let (upstream, handle) = spawn_upstream(app).await;
+        let router = proxy(Arc::new(upstream));
+        for _ in 0..10 {
+            let request = HttpRequest::builder()
+                .method(Method::GET)
+                .uri("/health")
+                .header(header::HOST, "acme.jesadakorn.com")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(bytes.as_ref(), b"upstream");
+            let request = HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/echo")
+                .header(header::HOST, "acme.jesadakorn.com")
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(axum::body::Body::from("payload"))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(bytes.as_ref(), b"payload");
+        }
+        handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tcp_upstream_preserves_repeated_set_cookie() {
+        let app = Router::new().fallback(|| async {
+            let mut response = StatusCode::OK.into_response();
+            response.headers_mut().append(
+                header::SET_COOKIE,
+                HeaderValue::from_static("device=1; Path=/; HttpOnly"),
+            );
+            response.headers_mut().append(
+                header::SET_COOKIE,
+                HeaderValue::from_static("session=abc; Path=/; HttpOnly"),
+            );
+            response
+        });
+        let (upstream, handle) = spawn_upstream(app).await;
+        let router = proxy(Arc::new(upstream));
+        let request = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/sign-in")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<&str> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            cookies,
+            vec![
+                "device=1; Path=/; HttpOnly",
+                "session=abc; Path=/; HttpOnly"
+            ]
+        );
+        handle.abort();
     }
 }

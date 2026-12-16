@@ -447,6 +447,8 @@ pub mod support_workspace;
 pub mod talent;
 #[cfg(feature = "existing-business")]
 pub mod talent_lifecycle;
+#[cfg(feature = "existing-business")]
+pub mod catalog_verify;
 pub mod user_management_worker;
 
 #[cfg(any(feature = "existing-business", feature = "finance-field-read"))]

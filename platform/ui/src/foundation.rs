@@ -23,9 +23,8 @@ struct Row {
     done: bool,
 }
 
-fn snapshot(inbox: &erpx_client::Inbox) -> Vec<Row> {
-    inbox
-        .items()
+fn snapshot(items: &[erpx_client::Item]) -> Vec<Row> {
+    items
         .iter()
         .map(|item| Row {
             id: item.id,
@@ -118,24 +117,24 @@ fn close_drawer(mut drawer: Signal<bool>) {
     }
 }
 
-fn complete_task(
-    mut inbox: Signal<erpx_client::Inbox>,
+fn complete_task<P: erpx_client::InboxPort + 'static>(
+    mut state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
     id: u64,
     mut selected: Signal<Option<u64>>,
     mut drawer: Signal<bool>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
 ) {
-    let title = snapshot(&inbox.read())
+    let title = snapshot(state.read().0.items())
         .into_iter()
         .find(|row| row.id == id)
         .map(|row| row.title)
         .unwrap_or_default();
-    let result = { inbox.write().complete(id) };
+    let result = { state.write().0.complete(id) };
     match result {
         Ok(()) => {
             let was_open = *drawer.read();
-            let rows = snapshot(&inbox.read());
+            let rows = snapshot(state.read().0.items());
             let next = rows
                 .iter()
                 .find(|row| !row.done && row.id != id)
@@ -157,9 +156,126 @@ fn complete_task(
     }
 }
 
+struct Live;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Live {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-sS", "-X", method, "-w", "\n%{http_code}", "--max-time", "20"]);
+        for (name, value) in headers {
+            cmd.args(["-H", &format!("{name}: {value}")]);
+        }
+        if let Some(body) = body {
+            cmd.args(["-d", body]);
+        }
+        cmd.arg(url);
+        let output = cmd.output().map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if text.is_empty() {
+                "curl failed".to_owned()
+            } else {
+                text
+            });
+        }
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let Some(split) = text.rfind('\n') else {
+            return Err("curl response is missing its status".to_owned());
+        };
+        let status: u16 = text[split + 1..]
+            .trim()
+            .parse()
+            .map_err(|_| "curl response status is invalid".to_owned())?;
+        Ok(erpx_client::TransportResponse {
+            status,
+            body: text[..split].to_owned(),
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_client::Transport for Live {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_client::Transport for Live {
+    fn get(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        Err("live inbox transport is unavailable in the browser build".to_owned())
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        Err("live inbox transport is unavailable in the browser build".to_owned())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn setting(_name: &str) -> Option<String> {
+    None
+}
+
+fn live_inbox() -> (
+    erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
+    Option<String>,
+    String,
+) {
+    let slug = setting("ERPX_HOLDING_SLUG").unwrap_or_default();
+    let base = setting("ERPX_INBOX_BASE_URL")
+        .unwrap_or_else(|| "http://127.0.0.1:3100".to_owned());
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let mut http = erpx_client::HttpInbox::new(base, slug.clone(), headers, Live);
+    let error = http.refresh().err().map(|error| error.to_string());
+    (erpx_client::Inbox::new(http), error, slug)
+}
+
 #[component]
 pub fn FoundationScreen() -> Element {
-    let inbox = use_signal(erpx_client::Inbox::sample);
+    let state = use_signal(live_inbox);
+    screen(state)
+}
+
+fn screen<P: erpx_client::InboxPort + 'static>(
+    state: Signal<(erpx_client::Inbox<P>, Option<String>, String)>,
+) -> Element {
     let mut selected = use_signal(|| None::<u64>);
     let mut filter = use_signal(|| Filter::Open);
     let mut query = use_signal(String::new);
@@ -168,7 +284,14 @@ pub fn FoundationScreen() -> Element {
     let mut error = use_signal(|| None::<String>);
     let notice = use_signal(|| None::<String>);
 
-    let rows = snapshot(&inbox.read());
+    let rows = snapshot(state.read().0.items());
+    let load_error = state.read().1.clone();
+    let slug = state.read().2.clone();
+    let user = if slug.is_empty() {
+        "ERPX Shell".to_owned()
+    } else {
+        slug
+    };
     let total = rows.len();
     let done_count = rows.iter().filter(|row| row.done).count();
     let open_count = total - done_count;
@@ -200,9 +323,9 @@ pub fn FoundationScreen() -> Element {
                 div { class: "fx-hero-inner",
                     div { class: "fx-top",
                         strong { class: "fx-brand", i { aria_hidden: "true" } "ERPX" }
-                        span { class: "fx-user", "Acme / Operations" }
+                        span { class: "fx-user", "{user}" }
                     }
-                    p { class: "fx-eyebrow", "Sample workspace" }
+                    p { class: "fx-eyebrow", "Shell workspace" }
                     h1 { class: "fx-title", "My inbox" }
                 }
             }
@@ -256,6 +379,9 @@ pub fn FoundationScreen() -> Element {
                         h2 { class: "fx-h2", "Tasks" }
                         p { class: "fx-muted fx-inbox-meta", "{open_count} open · {done_count} completed" }
                     }
+                    if let Some(message) = load_error.clone() {
+                        p { class: "fx-error", role: "alert", "{message}" }
+                    }
                     div { class: "fx-search",
                         label { r#for: "fx-query", "Search tasks" }
                         input {
@@ -297,7 +423,7 @@ pub fn FoundationScreen() -> Element {
                             match evt.key() {
                                 Key::Named(NamedKey::ArrowDown) => {
                                     evt.prevent_default();
-                                    let rows_now = snapshot(&inbox.read());
+                                    let rows_now = snapshot(state.read().0.items());
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
                                     let next = step(&vis_now, active_id, true);
                                     selected.set(next);
@@ -307,7 +433,7 @@ pub fn FoundationScreen() -> Element {
                                 }
                                 Key::Named(NamedKey::ArrowUp) => {
                                     evt.prevent_default();
-                                    let rows_now = snapshot(&inbox.read());
+                                    let rows_now = snapshot(state.read().0.items());
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
                                     let next = step(&vis_now, active_id, false);
                                     selected.set(next);
@@ -385,7 +511,7 @@ pub fn FoundationScreen() -> Element {
                                 disabled: active_done,
                                 onclick: move |_| {
                                     if let Some(id) = active_id {
-                                        complete_task(inbox, id, selected, drawer_open, error, notice);
+                                        complete_task(state, id, selected, drawer_open, error, notice);
                                     }
                                 },
                                 if active_done { "Completed" } else { "Complete task" }
@@ -477,7 +603,7 @@ pub fn FoundationScreen() -> Element {
                             onfocus: move |_| drawer_focus.set(2),
                             onclick: move |_| {
                                 if let Some(id) = active_id {
-                                    complete_task(inbox, id, selected, drawer_open, error, notice);
+                                    complete_task(state, id, selected, drawer_open, error, notice);
                                 }
                             },
                             if active_done { "Completed" } else { "Complete task" }
@@ -504,7 +630,7 @@ mod tests {
     }
 
     fn sample_rows() -> Vec<Row> {
-        snapshot(&erpx_client::Inbox::sample())
+        snapshot(erpx_client::Inbox::sample().items())
     }
 
     #[test]
@@ -534,7 +660,7 @@ mod tests {
         assert_eq!(inbox.complete(3), Ok(()));
 
         assert_eq!(
-            ids(&visible(&snapshot(&inbox), Filter::Open, "")),
+            ids(&visible(&snapshot(inbox.items()), Filter::Open, "")),
             vec![1, 2, 4, 5]
         );
     }
@@ -544,7 +670,7 @@ mod tests {
         let mut inbox = erpx_client::Inbox::sample();
         assert_eq!(inbox.complete(3), Ok(()));
 
-        assert_eq!(ids(&visible(&snapshot(&inbox), Filter::Done, "")), vec![3]);
+        assert_eq!(ids(&visible(&snapshot(inbox.items()), Filter::Done, "")), vec![3]);
     }
 
     #[test]
@@ -553,7 +679,7 @@ mod tests {
         assert_eq!(inbox.complete(3), Ok(()));
 
         assert_eq!(
-            ids(&visible(&snapshot(&inbox), Filter::All, "")),
+            ids(&visible(&snapshot(inbox.items()), Filter::All, "")),
             vec![1, 2, 3, 4, 5]
         );
     }
@@ -616,7 +742,7 @@ mod tests {
     fn visible_search_applies_within_the_selected_filter() {
         let mut inbox = erpx_client::Inbox::sample();
         assert_eq!(inbox.complete(1), Ok(()));
-        let rows = snapshot(&inbox);
+        let rows = snapshot(inbox.items());
 
         assert!(visible(&rows, Filter::Open, "payroll").is_empty());
         assert_eq!(ids(&visible(&rows, Filter::Done, "payroll")), vec![1]);
@@ -797,7 +923,7 @@ mod tests {
     fn counts_after_completing_one_task_are_four_open_and_one_done() {
         let mut inbox = erpx_client::Inbox::sample();
         assert_eq!(inbox.complete(3), Ok(()));
-        let rows = snapshot(&inbox);
+        let rows = snapshot(inbox.items());
 
         assert_eq!(counts(&rows), (5, 4, 1));
         assert_eq!(
@@ -813,15 +939,15 @@ mod tests {
             assert_eq!(inbox.complete(id), Ok(()));
         }
 
-        assert_eq!(counts(&snapshot(&inbox)), (5, 0, 5));
+        assert_eq!(counts(&snapshot(inbox.items())), (5, 0, 5));
     }
 
     #[test]
     fn snapshot_after_a_completion_keeps_every_row_in_order_with_titles_and_contexts_intact() {
         let mut inbox = erpx_client::Inbox::sample();
-        let before = snapshot(&inbox);
+        let before = snapshot(inbox.items());
         assert_eq!(inbox.complete(2), Ok(()));
-        let after = snapshot(&inbox);
+        let after = snapshot(inbox.items());
 
         assert_eq!(ids(&after), ids(&before));
         assert_eq!(
@@ -841,20 +967,20 @@ mod tests {
     #[test]
     fn snapshot_rows_do_not_change_when_the_inbox_is_completed_later() {
         let mut inbox = erpx_client::Inbox::sample();
-        let before = snapshot(&inbox);
+        let before = snapshot(inbox.items());
         assert_eq!(inbox.complete(1), Ok(()));
 
         assert_eq!(counts(&before), (5, 5, 0));
-        assert_eq!(counts(&snapshot(&inbox)), (5, 4, 1));
+        assert_eq!(counts(&snapshot(inbox.items())), (5, 4, 1));
     }
 
     #[test]
     fn a_fresh_sample_restores_five_open_rows_after_completions() {
         let mut inbox = erpx_client::Inbox::sample();
-        let original = snapshot(&inbox);
+        let original = snapshot(inbox.items());
         assert_eq!(inbox.complete(1), Ok(()));
         assert_eq!(inbox.complete(2), Ok(()));
-        assert_eq!(counts(&snapshot(&inbox)), (5, 3, 2));
+        assert_eq!(counts(&snapshot(inbox.items())), (5, 3, 2));
 
         let restored = sample_rows();
 
@@ -929,5 +1055,111 @@ mod tests {
             current = trap_next(current, targets.len(), true);
             assert_eq!(current, expected);
         }
+    }
+
+    struct Mock {
+        get: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
+        post: std::cell::RefCell<Vec<Result<erpx_client::TransportResponse, String>>>,
+    }
+
+    impl Mock {
+        fn new(
+            get: Vec<Result<erpx_client::TransportResponse, String>>,
+            post: Vec<Result<erpx_client::TransportResponse, String>>,
+        ) -> Self {
+            Self {
+                get: std::cell::RefCell::new(get),
+                post: std::cell::RefCell::new(post),
+            }
+        }
+    }
+
+    impl erpx_client::Transport for Mock {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            let mut queue = self.get.borrow_mut();
+            if queue.is_empty() {
+                return Err("no canned GET response".into());
+            }
+            queue.remove(0)
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            let mut queue = self.post.borrow_mut();
+            if queue.is_empty() {
+                return Err("no canned POST response".into());
+            }
+            queue.remove(0)
+        }
+    }
+
+    fn ok(body: &str) -> Result<erpx_client::TransportResponse, String> {
+        Ok(erpx_client::TransportResponse {
+            status: 200,
+            body: body.to_owned(),
+        })
+    }
+
+    const PAGE: &str = r#"{"data":{"items":[{"id":"n-1","eventId":"e-1","category":"work","message":"Approve the March payroll run","href":null,"createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","eventId":"e-2","category":"finance","message":"Issue invoice INV-1","href":"/x","createdAt":1710000001,"readAt":1710000100,"archivedAt":null,"sourceType":"invoice","sourceId":"inv-1","source":null}],"nextCursor":null,"hasMore":false}}"#;
+
+    fn http_inbox(
+        get: Vec<Result<erpx_client::TransportResponse, String>>,
+        post: Vec<Result<erpx_client::TransportResponse, String>>,
+    ) -> erpx_client::Inbox<erpx_client::HttpInbox<Mock>> {
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(get, post),
+        );
+        let _ = http.refresh();
+        erpx_client::Inbox::new(http)
+    }
+
+    #[test]
+    fn http_adapter_rows_reach_the_ui_snapshot_and_filters() {
+        let inbox = http_inbox(vec![ok(PAGE)], vec![]);
+        let rows = snapshot(inbox.items());
+
+        assert_eq!(ids(&rows), vec![1, 2]);
+        assert_eq!(rows[0].title, "Approve the March payroll run");
+        assert_eq!(rows[0].context, "work · payroll_run");
+        assert!(!rows[0].done);
+        assert_eq!(rows[1].title, "Issue invoice INV-1");
+        assert!(rows[1].done);
+        assert_eq!(counts(&rows), (2, 1, 1));
+        assert_eq!(ids(&visible(&rows, Filter::Open, "")), vec![1]);
+        assert_eq!(ids(&visible(&rows, Filter::Done, "")), vec![2]);
+    }
+
+    #[test]
+    fn http_adapter_load_failure_leaves_the_ui_empty_without_sample_rows() {
+        let inbox = http_inbox(vec![Err("connection refused".into())], vec![]);
+        let rows = snapshot(inbox.items());
+
+        assert!(rows.is_empty());
+        assert_eq!(counts(&rows), (0, 0, 0));
+        assert!(visible(&rows, Filter::All, "").is_empty());
+    }
+
+    #[test]
+    fn completing_through_the_http_adapter_marks_the_ui_row_done() {
+        let receipt = r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#;
+        let mut inbox = http_inbox(vec![ok(PAGE)], vec![ok(receipt)]);
+
+        assert_eq!(inbox.complete(1), Ok(()));
+
+        let rows = snapshot(inbox.items());
+        assert_eq!(counts(&rows), (2, 0, 2));
+        assert!(rows[0].done);
+        assert_eq!(ids(&visible(&rows, Filter::Open, "")), Vec::<u64>::new());
     }
 }

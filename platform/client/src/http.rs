@@ -1,0 +1,524 @@
+use std::fmt;
+
+use crate::{InboxPort, Item};
+
+pub struct TransportResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+pub trait Transport {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String>;
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String>;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HttpError {
+    Transport(String),
+    Status {
+        status: u16,
+        code: String,
+        message: String,
+    },
+    Malformed(String),
+    Invalid(String),
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HttpError::Transport(message) => write!(f, "transport: {message}"),
+            HttpError::Status {
+                status,
+                code,
+                message,
+            } => write!(f, "http {status} {code}: {message}"),
+            HttpError::Malformed(message) => write!(f, "malformed response: {message}"),
+            HttpError::Invalid(message) => write!(f, "invalid request: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for HttpError {}
+
+pub struct HttpInbox<T: Transport> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    transport: T,
+    items: Vec<Item>,
+    wire_ids: Vec<String>,
+    next_cursor: Option<String>,
+    has_more: bool,
+}
+
+impl<T: Transport> HttpInbox<T> {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Self {
+        Self {
+            base: base_url.into().trim_end_matches('/').to_owned(),
+            slug: holding_slug.into(),
+            headers,
+            transport,
+            items: Vec::new(),
+            wire_ids: Vec::new(),
+            next_cursor: None,
+            has_more: false,
+        }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub fn next_cursor(&self) -> Option<&str> {
+        self.next_cursor.as_deref()
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.has_more
+    }
+
+    pub fn wire_id(&self, id: u64) -> Option<&str> {
+        self.items
+            .iter()
+            .position(|item| item.id == id)
+            .map(|index| self.wire_ids[index].as_str())
+    }
+
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let done = self.items.iter().filter(|item| item.done).count();
+        (self.items.len(), self.items.len() - done, done)
+    }
+
+    fn url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/inbox{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn send_headers(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
+        let mut headers = self.headers.clone();
+        headers.extend(extra.iter().cloned());
+        headers
+    }
+
+    pub fn refresh(&mut self) -> Result<(), HttpError> {
+        if self.slug.is_empty() {
+            return Err(HttpError::Invalid("holding slug is required".into()));
+        }
+        let url = self.url("/notifications?limit=100");
+        let response = self
+            .transport
+            .get(&url, &self.send_headers(&[]))
+            .map_err(HttpError::Transport)?;
+        ensure_ok(&response)?;
+        let page = parse_page(&response.body)?;
+        self.items = page
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, wire)| Item {
+                id: index as u64 + 1,
+                title: wire.message.clone(),
+                context: format!("{} · {}", wire.category, wire.source_type),
+                done: wire.read_at.is_some() || wire.archived_at.is_some(),
+            })
+            .collect();
+        self.wire_ids = page.items.iter().map(|wire| wire.id.clone()).collect();
+        self.next_cursor = page.next_cursor;
+        self.has_more = page.has_more;
+        Ok(())
+    }
+}
+
+impl<T: Transport> InboxPort for HttpInbox<T> {
+    fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    fn complete(&mut self, id: u64) -> Result<(), String> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or_else(|| format!("inbox item {id} was not found"))?;
+        if self.items[index].done {
+            return Err(format!("inbox item {id} is already completed"));
+        }
+        let wire_id = self.wire_ids[index].clone();
+        let key = format!("erpx-client-{wire_id}");
+        let extra = vec![
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key),
+        ];
+        let url = self.url(&format!("/notifications/{}/state", escape(&wire_id)));
+        let response = self
+            .transport
+            .post(&url, &self.send_headers(&extra), "{\"read\":true}")
+            .map_err(|error| HttpError::Transport(error).to_string())?;
+        ensure_ok(&response).map_err(|error| error.to_string())?;
+        let root = parse_json(&response.body).map_err(|error| error.to_string())?;
+        let receipt = root
+            .get("data")
+            .ok_or_else(|| HttpError::Malformed("missing data envelope".into()).to_string())?;
+        if let Some(receipt_id) = receipt.get("id").and_then(Json::as_str)
+            && receipt_id != wire_id
+        {
+            return Err(HttpError::Malformed(format!(
+                "state receipt id {receipt_id} does not match {wire_id}"
+            ))
+            .to_string());
+        }
+        self.items[index].done = true;
+        Ok(())
+    }
+}
+
+fn ensure_ok(response: &TransportResponse) -> Result<(), HttpError> {
+    if (200..300).contains(&response.status) {
+        return Ok(());
+    }
+    let (code, message) = parse_error(&response.body);
+    Err(HttpError::Status {
+        status: response.status,
+        code,
+        message,
+    })
+}
+
+fn parse_error(body: &str) -> (String, String) {
+    let fallback = || {
+        (
+            "HTTP_ERROR".to_owned(),
+            format!("request failed with status body: {body}"),
+        )
+    };
+    let Ok(root) = parse_json(body) else {
+        return fallback();
+    };
+    let Some(error) = root.get("error") else {
+        return fallback();
+    };
+    let code = error
+        .get("code")
+        .and_then(Json::as_str)
+        .unwrap_or("HTTP_ERROR")
+        .to_owned();
+    let message = error
+        .get("message")
+        .and_then(Json::as_str)
+        .unwrap_or("request failed")
+        .to_owned();
+    (code, message)
+}
+
+fn escape(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+struct WireItem {
+    id: String,
+    category: String,
+    message: String,
+    source_type: String,
+    read_at: Option<i64>,
+    archived_at: Option<i64>,
+}
+
+struct WirePage {
+    items: Vec<WireItem>,
+    next_cursor: Option<String>,
+    has_more: bool,
+}
+
+fn parse_page(body: &str) -> Result<WirePage, HttpError> {
+    let root = parse_json(body)?;
+    let data = root
+        .get("data")
+        .ok_or_else(|| HttpError::Malformed("missing data envelope".into()))?;
+    let raw_items = data
+        .get("items")
+        .and_then(Json::as_arr)
+        .ok_or_else(|| HttpError::Malformed("missing items array".into()))?;
+    let mut items = Vec::new();
+    for raw in raw_items {
+        let id = raw
+            .get("id")
+            .and_then(Json::as_str)
+            .ok_or_else(|| HttpError::Malformed("item missing id".into()))?
+            .to_owned();
+        let message = raw
+            .get("message")
+            .and_then(Json::as_str)
+            .ok_or_else(|| HttpError::Malformed("item missing message".into()))?
+            .to_owned();
+        items.push(WireItem {
+            id,
+            category: raw
+                .get("category")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            message,
+            source_type: raw
+                .get("sourceType")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            read_at: raw.get("readAt").and_then(Json::as_i64),
+            archived_at: raw.get("archivedAt").and_then(Json::as_i64),
+        });
+    }
+    Ok(WirePage {
+        items,
+        next_cursor: data
+            .get("nextCursor")
+            .and_then(Json::as_str)
+            .map(str::to_owned),
+        has_more: data.get("hasMore").and_then(Json::as_bool).unwrap_or(false),
+    })
+}
+
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(pairs) => pairs.iter().find(|(name, _)| name == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_arr(&self) -> Option<&Vec<Json>> {
+        match self {
+            Json::Arr(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Num(value) if value.is_finite() => Some(*value as i64),
+            _ => None,
+        }
+    }
+}
+
+fn parse_json(body: &str) -> Result<Json, HttpError> {
+    let mut parser = Parser {
+        chars: body.chars().collect(),
+        index: 0,
+    };
+    let value = parser.value().map_err(HttpError::Malformed)?;
+    parser.ws();
+    if parser.index != parser.chars.len() {
+        return Err(HttpError::Malformed("trailing characters".into()));
+    }
+    Ok(value)
+}
+
+struct Parser {
+    chars: Vec<char>,
+    index: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.index).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.index += 1;
+        Some(ch)
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            self.index += 1;
+        }
+    }
+
+    fn expect(&mut self, want: char) -> Result<(), String> {
+        match self.next() {
+            Some(ch) if ch == want => Ok(()),
+            other => Err(format!("expected {want:?}, found {other:?}")),
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        self.ws();
+        match self.peek() {
+            Some('{') => {
+                self.index += 1;
+                let mut pairs = Vec::new();
+                self.ws();
+                if self.peek() == Some('}') {
+                    self.index += 1;
+                    return Ok(Json::Obj(pairs));
+                }
+                loop {
+                    self.ws();
+                    let Json::Str(key) = self.value()? else {
+                        return Err("object key must be a string".into());
+                    };
+                    self.ws();
+                    self.expect(':')?;
+                    let value = self.value()?;
+                    pairs.push((key, value));
+                    self.ws();
+                    match self.next() {
+                        Some(',') => continue,
+                        Some('}') => break,
+                        other => return Err(format!("expected , or }}, found {other:?}")),
+                    }
+                }
+                Ok(Json::Obj(pairs))
+            }
+            Some('[') => {
+                self.index += 1;
+                let mut values = Vec::new();
+                self.ws();
+                if self.peek() == Some(']') {
+                    self.index += 1;
+                    return Ok(Json::Arr(values));
+                }
+                loop {
+                    values.push(self.value()?);
+                    self.ws();
+                    match self.next() {
+                        Some(',') => continue,
+                        Some(']') => break,
+                        other => return Err(format!("expected , or ], found {other:?}")),
+                    }
+                }
+                Ok(Json::Arr(values))
+            }
+            Some('"') => Ok(Json::Str(self.string()?)),
+            Some('t') => self.literal("true", Json::Bool(true)),
+            Some('f') => self.literal("false", Json::Bool(false)),
+            Some('n') => self.literal("null", Json::Null),
+            Some(ch) if ch == '-' || ch.is_ascii_digit() => self.number(),
+            other => Err(format!("unexpected {other:?}")),
+        }
+    }
+
+    fn literal(&mut self, word: &str, value: Json) -> Result<Json, String> {
+        for want in word.chars() {
+            if self.next() != Some(want) {
+                return Err(format!("invalid literal, expected {word}"));
+            }
+        }
+        Ok(value)
+    }
+
+    fn number(&mut self) -> Result<Json, String> {
+        let start = self.index;
+        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E'))
+        {
+            self.index += 1;
+        }
+        let text: String = self.chars[start..self.index].iter().collect();
+        text.parse::<f64>()
+            .map(Json::Num)
+            .map_err(|_| format!("invalid number {text}"))
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.expect('"')?;
+        let mut out = String::new();
+        loop {
+            match self.next() {
+                None => return Err("unterminated string".into()),
+                Some('"') => break,
+                Some('\\') => out.push(self.escape()?),
+                Some(ch) => out.push(ch),
+            }
+        }
+        Ok(out)
+    }
+
+    fn escape(&mut self) -> Result<char, String> {
+        match self.next() {
+            Some('"') => Ok('"'),
+            Some('\\') => Ok('\\'),
+            Some('/') => Ok('/'),
+            Some('b') => Ok('\u{0008}'),
+            Some('f') => Ok('\u{000c}'),
+            Some('n') => Ok('\n'),
+            Some('r') => Ok('\r'),
+            Some('t') => Ok('\t'),
+            Some('u') => self.unicode(),
+            other => Err(format!("invalid escape {other:?}")),
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let ch = self.next().ok_or("unterminated unicode escape")?;
+            value = value * 16 + ch.to_digit(16).ok_or("invalid unicode escape")?;
+        }
+        Ok(value)
+    }
+
+    fn unicode(&mut self) -> Result<char, String> {
+        let first = self.hex4()?;
+        if (0xd800..0xdc00).contains(&first) {
+            if self.next() == Some('\\') && self.peek() == Some('u') {
+                self.index += 1;
+                let second = self.hex4()?;
+                if (0xdc00..0xe000).contains(&second) {
+                    let combined = 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
+                    return char::from_u32(combined).ok_or_else(|| "invalid unicode escape".to_owned());
+                }
+                return Err("invalid surrogate pair".into());
+            }
+            return Err("unpaired surrogate".into());
+        }
+        char::from_u32(first).ok_or_else(|| "invalid unicode escape".to_owned())
+    }
+}

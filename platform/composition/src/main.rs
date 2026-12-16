@@ -1,7 +1,20 @@
 //! Thin executable composition. Owner implementations never depend on this crate.
+#[cfg(feature = "existing-business")]
+use erpx_identity_access_server::public::{
+    Argon2Passwords, FirstAdmin, PostgresFirstAdmin, SystemAccountClock,
+    SystemAuthenticationSecrets,
+};
+#[cfg(feature = "existing-business")]
+use erpx_platform_runtime_server::public::postgres::{
+    DatabaseConfig, DatabasePool, LeasedDevelopmentDatabase, PoolLimits, connect_pool,
+};
 use erpx_platform_runtime_server::public::{
     EmbeddedMigrationInventory, inspect_migration, validate_foundation_address,
 };
+#[cfg(feature = "existing-business")]
+use erpx_platform_shared_server::public::Clock;
+#[cfg(feature = "existing-business")]
+use std::sync::Arc;
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     match run_cli(std::env::args().skip(1)).await {
@@ -183,6 +196,22 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
             )
             .await
             .map_err(str::to_owned)
+        }
+        #[cfg(feature = "existing-business")]
+        [
+            command,
+            config_flag,
+            path,
+            email_flag,
+            email,
+            name_flag,
+            name,
+        ] if command == "first-admin"
+            && config_flag == "--development-config"
+            && email_flag == "--email"
+            && name_flag == "--name" =>
+        {
+            run_first_admin_file(std::path::Path::new(path), email, name).await
         }
         #[cfg(feature = "private-development-api")]
         [command, option, path]
@@ -539,6 +568,11 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
                     " | erpx-server sales-notification-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server sales-notification-worker --once --notification <id> --database-manifest /absolute/databases-jobs.json | erpx-server customer-portal-invitation-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server position-gpo-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 | erpx-server user-management-worker --once --database-manifest /absolute/databases-jobs.json --company c001 | erpx-server request-ai-drain-worker --once --database-manifest /absolute/databases-jobs.json --holding h001 [--request <id>] | erpx-server executive-generation-worker --once --database-manifest /absolute/databases-jobs.json --holding h001",
                 );
             }
+            if cfg!(feature = "existing-business") {
+                usage.push_str(
+                    " | erpx-server first-admin --development-config /absolute/private.json --email <addr> --name <name>",
+                );
+            }
             if cfg!(feature = "production-api") {
                 usage.push_str(
                     " | erpx-server production-api --production-config /absolute/private.json | erpx-server production-worker --production-config /absolute/private.json",
@@ -564,4 +598,261 @@ async fn shutdown() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+#[cfg(feature = "existing-business")]
+async fn run_first_admin_file(
+    path: &std::path::Path,
+    email: &str,
+    name: &str,
+) -> Result<(), String> {
+    let password = std::env::var("ERPX_FIRST_ADMIN_PASSWORD")
+        .map_err(|_| "FIRST_ADMIN_PASSWORD_REQUIRED".to_owned())?;
+    if password.is_empty() {
+        return Err("FIRST_ADMIN_PASSWORD_REQUIRED".to_owned());
+    }
+    let json = first_admin_config_text(path)?;
+    let document: serde_json::Value =
+        serde_json::from_str(&json).map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    let mode = document
+        .get("mode")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    #[cfg(feature = "private-field-api")]
+    match mode {
+        "development" => {
+            let _ = erpx_platform_composition::private_development_api::DevelopmentApiConfiguration::from_file(path)
+                .map_err(str::to_owned)?;
+        }
+        "test" => {
+            let _ = erpx_platform_composition::private_development_api::DevelopmentApiConfiguration::from_test_file(path)
+                .map_err(str::to_owned)?;
+        }
+        _ => {}
+    }
+    let environment = match (
+        mode,
+        document
+            .get("environment")
+            .and_then(serde_json::Value::as_str),
+    ) {
+        ("development", None | Some("development")) => "development",
+        ("test", Some("development")) => "development",
+        _ => return Err("PRIVATE_API_ENVIRONMENT_INVALID".to_owned()),
+    };
+    let workers = document
+        .get("passwordWorkers")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    let workers =
+        usize::try_from(workers).map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    if !(1..=8).contains(&workers) {
+        return Err("PRIVATE_API_CONFIGURATION_INVALID".to_owned());
+    }
+    let control = document
+        .get("control")
+        .ok_or_else(|| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    let url = control
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    let lease_token = control
+        .get("leaseToken")
+        .and_then(serde_json::Value::as_str);
+    let direct = control
+        .get("direct")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let browser = control
+        .get("browser")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let limits = PoolLimits {
+        max_connections: 3,
+        acquire_timeout: std::time::Duration::from_secs(5),
+    };
+    let pool = match mode {
+        "test" => {
+            if lease_token.is_some() || direct || browser || !first_admin_test_control(url) {
+                return Err("EXACT_TEST_DATABASE_REQUIRED".to_owned());
+            }
+            first_admin_durable_pool(url, limits, "EXACT_TEST_DATABASE_REQUIRED").await?
+        }
+        "development" if browser => {
+            if direct || lease_token.is_some() {
+                return Err("DEVELOPMENT_DATABASE_SELECTION_CONFLICT".to_owned());
+            }
+            if !first_admin_browser_control(url)? {
+                return Err("EXACT_BROWSER_DATABASE_REQUIRED".to_owned());
+            }
+            first_admin_durable_pool(url, limits, "EXACT_BROWSER_DATABASE_REQUIRED").await?
+        }
+        "development" if direct => {
+            if lease_token.is_some() {
+                return Err("DEVELOPMENT_DATABASE_SELECTION_CONFLICT".to_owned());
+            }
+            if !first_admin_direct_control(url) {
+                return Err("EXACT_DEVELOPMENT_DATABASE_REQUIRED".to_owned());
+            }
+            first_admin_durable_pool(url, limits, "EXACT_DEVELOPMENT_DATABASE_REQUIRED").await?
+        }
+        "development" => {
+            let token =
+                lease_token.ok_or_else(|| "EXACT_LEASED_API_DATABASE_REQUIRED".to_owned())?;
+            LeasedDevelopmentDatabase::parse(url, token)
+                .map_err(|_| "EXACT_LEASED_API_DATABASE_REQUIRED".to_owned())?
+                .connect(limits)
+                .await
+                .map_err(|_| "PRIVATE_API_DATABASE_UNAVAILABLE".to_owned())?
+        }
+        "production" => return Err("EXPLICIT_PRIVATE_PRODUCTION_API_REQUIRED".to_owned()),
+        _ => return Err("EXPLICIT_LEASED_DEVELOPMENT_API_REQUIRED".to_owned()),
+    };
+    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemAccountClock);
+    let passwords = Arc::new(Argon2Passwords::new(workers).map_err(|error| error.code.to_owned())?);
+    let repository = Arc::new(
+        PostgresFirstAdmin::from_control_database(
+            pool.clone(),
+            environment.to_owned(),
+            clock.clone(),
+        )
+        .map_err(|error| error.code.to_owned())?,
+    );
+    let first_admin = FirstAdmin::new(
+        repository,
+        passwords,
+        Arc::new(SystemAuthenticationSecrets),
+        clock,
+    );
+    let created = first_admin
+        .create(name.to_owned(), email, password)
+        .await
+        .map_err(|error| error.code.to_owned())?;
+    println!(
+        "{}",
+        serde_json::json!({"user_id": created.user_id, "assignment_id": created.assignment_id})
+    );
+    pool.close().await;
+    Ok(())
+}
+#[cfg(feature = "existing-business")]
+fn first_admin_config_text(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    if !path.is_absolute() {
+        return Err("PRIVATE_ABSOLUTE_API_CONFIGURATION_REQUIRED".to_owned());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "PRIVATE_API_CONFIGURATION_REQUIRED".to_owned())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "PRIVATE_API_CONFIGURATION_REQUIRED".to_owned())?;
+    if !meta.is_file() || meta.len() > 32 * 1024 {
+        return Err("PRIVATE_API_CONFIGURATION_REQUIRED".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err("PRIVATE_API_CONFIGURATION_REQUIRED".to_owned());
+        }
+    }
+    let mut json = String::new();
+    file.take(32 * 1024 + 1)
+        .read_to_string(&mut json)
+        .map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID".to_owned())?;
+    Ok(json)
+}
+#[cfg(feature = "existing-business")]
+async fn first_admin_durable_pool(
+    url: &str,
+    limits: PoolLimits,
+    invalid_code: &str,
+) -> Result<DatabasePool, String> {
+    let configuration = DatabaseConfig::from_url(url).map_err(|_| invalid_code.to_owned())?;
+    connect_pool(&configuration, limits)
+        .await
+        .map_err(|_| "PRIVATE_API_DATABASE_UNAVAILABLE".to_owned())
+}
+#[cfg(feature = "existing-business")]
+fn first_admin_endpoint(url: &str, user: &str) -> Option<url::Url> {
+    let endpoint = url::Url::parse(url).ok()?;
+    if !matches!(endpoint.scheme(), "postgres" | "postgresql")
+        || endpoint.host_str() != Some("127.0.0.1")
+        || endpoint.port() != Some(5432)
+        || endpoint.username() != user
+        || endpoint.password().is_none_or(str::is_empty)
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return None;
+    }
+    Some(endpoint)
+}
+#[cfg(feature = "existing-business")]
+fn first_admin_test_control(url: &str) -> bool {
+    let Some(endpoint) = first_admin_endpoint(url, "erpx_test_admin") else {
+        return false;
+    };
+    let database = endpoint.path().trim_matches('/');
+    let Some(rest) = database.strip_prefix("erpx_test_") else {
+        return false;
+    };
+    let Some((token, slot)) = rest.split_once('_') else {
+        return false;
+    };
+    token.len() == 10 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) && slot == "control_db"
+}
+#[cfg(feature = "existing-business")]
+fn first_admin_direct_control(url: &str) -> bool {
+    let Ok(endpoint) = url::Url::parse(url) else {
+        return false;
+    };
+    let database = endpoint.path().trim_matches('/');
+    let role = endpoint.username();
+    let role_allowed = role == format!("{database}_app")
+        || (database.ends_with("_read") && role == format!("{database}_jobs"));
+    let exact_database = matches!(
+        database,
+        "erpx_dev_control"
+            | "erpx_dev_control_read"
+            | "erpx_dev_h001_write"
+            | "erpx_dev_h001_read"
+            | "erpx_dev_h002_write"
+            | "erpx_dev_h002_read"
+            | "erpx_dev_h003_write"
+            | "erpx_dev_h003_read"
+            | "erpx_dev_h004_write"
+            | "erpx_dev_h004_read"
+    );
+    matches!(endpoint.scheme(), "postgres" | "postgresql")
+        && endpoint.host_str() == Some("127.0.0.1")
+        && endpoint.port() == Some(5432)
+        && role_allowed
+        && !endpoint.password().is_none_or(str::is_empty)
+        && exact_database
+        && endpoint.query().is_none()
+        && endpoint.fragment().is_none()
+}
+#[cfg(feature = "existing-business")]
+fn first_admin_browser_control(url: &str) -> Result<bool, String> {
+    let run = std::env::var("ERPX_BROWSER_SIMULATION_RUN_ID")
+        .map_err(|_| "EXACT_BROWSER_DATABASE_RUN_REQUIRED".to_owned())?;
+    if run.len() != 12
+        || !run
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err("EXACT_BROWSER_DATABASE_RUN_REQUIRED".to_owned());
+    }
+    let Some(endpoint) = first_admin_endpoint(url, "erpx_test_admin") else {
+        return Ok(false);
+    };
+    Ok(endpoint.path().trim_matches('/') == format!("erpx_browser_{run}_control_db"))
 }

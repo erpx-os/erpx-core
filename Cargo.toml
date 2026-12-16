@@ -49,6 +49,7 @@ erpx-projects-server = { path = "modules/projects/server" }
 erpx-inventory-server = { path = "modules/inventory/server" }
 erpx-platform-shared-server = { path = "platform/shared/server" }
 erpx-platform-runtime-server = { path = "platform/runtime/server" }
+erpx-catalog = { path = "platform/catalog" }
 erpx-finance-server = { path = "modules/finance/server" }
 erpx-identity-access-server = { path = "modules/identity-access/server" }
 erpx-organization-server = { path = "modules/organization/server" }
