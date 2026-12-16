@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50857,
+    "revision": 50891,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261216-muse-lead-r18",
       "agentId": "muse-lead",
       "startedAt": "2026-12-16T03:35:06.837Z",
-      "heartbeatAt": "2026-12-16T04:16:52.582Z",
-      "expiresAt": "2026-12-16T04:46:52.582Z",
+      "heartbeatAt": "2026-12-16T05:25:58.394Z",
+      "expiresAt": "2026-12-16T05:55:58.394Z",
       "generation": 366,
       "tokenHash": "953f96efb0808ae9f066060766b9088d6e16e74f1d5bd424ca408fd31ab2aab7"
     },
@@ -304266,8 +304266,8 @@
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T03:36:26.954Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
           "generation": 366
         },
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
@@ -455602,8 +455602,8 @@
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T03:36:22.656Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
           "generation": 366
         },
         "baseSha": null,
@@ -495447,8 +495447,8 @@
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T03:36:24.363Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
           "generation": 366
         },
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
@@ -496907,8 +496907,8 @@
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T03:36:23.527Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
           "generation": 366
         },
         "baseSha": null,
@@ -496944,7 +496944,7 @@
         "resources": [
           "owner:finance-catchall"
         ],
-        "nextAction": "R1 subset landed (5 GET exports + census 63 GET/62 POST). R2 worker: implement TS-only POST families (consolidation/accrual/refunds/assets writes + remaining TS rows per REPORT r18-finance census); assess 19 DG families (restore HEAD vs reimplement) with recommendation; keep RR families mount-ready. Lead binds/pins/stamps after R2."
+        "nextAction": "R2 package received (REPORT-R2.md, cargo check finance-server pass); R3 worker main/r18-finance-r3/16 spawned for remaining owner gaps; lead restore 19 DG POST families from HEAD + composition binds + pins at finance integration"
       },
       {
         "goalId": "G4",
@@ -497170,24 +497170,43 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "ready_for_integration",
-        "claim": {
-          "runId": "run-20261216-muse-lead-r18",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-16T03:36:27.791Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
-          "generation": 366
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "a53aceb128637ba3cc576d0d5476e51f1c283410",
+        "lastPushedSha": "a53aceb128637ba3cc576d0d5476e51f1c283410",
         "checks": [
           {
             "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-pos-server (unit+integration subset)",
             "result": "passed",
             "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
             "evidence": ".scratch/dev/lanes/r18-pos/REPORT.md: 509 unit passed incl real-Postgres Pg test; integration suites passed; TS scoped 738 passed"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-platform-composition --features private-development-api,existing-business,business-http,files-scan-worker",
+            "result": "passed",
+            "sourceSha": "a53aceb128637ba3cc576d0d5476e51f1c283410",
+            "evidence": "WT production-features check green at lead integration (OAuth begin/finish + images + initial-stock mounts); repairs bf7ec3049/c80317eb3a + 6f298e323f restore owner symbols for HEAD bind tree"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts pos.catchall-stock-route-gone.unit pos.stripe-webhook-route-gone.unit",
+            "result": "passed",
+            "sourceSha": "a53aceb128637ba3cc576d0d5476e51f1c283410",
+            "evidence": "11/11 passed (8 catchall-stock + 3 stripe-webhook) after catalogue registration"
+          },
+          {
+            "command": "git archive HEAD + cargo check composition (production features)",
+            "result": "blocked",
+            "sourceSha": "fd1a3c40e015c8e63dd4bc07f4ad10362fc0cffd",
+            "evidence": "Pre-existing HEAD drift from uncommitted lanes: manufacturing_production_subtrees RD_MFG re-exports, PDA legal_queue_administration, commerce_reads finance_enforcement_mode privacy, files-scan probe — none introduced by pos bind; tracked as WAIVER W-ARCHIVE in register"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pos/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "a53aceb128637ba3cc576d0d5476e51f1c283410",
+            "evidence": "git ls-tree .ts census under modules/pos/server/src identical at base fd1a3c40e0 and bind a53aceb128 (114 files; git diff empty — server TS untouched; SQL-verb census 0->0; deletions were route handlers in pos-ui/product-admin/apps/pos/apps/admin); flatBoundOk via retire.pos.pos-core",
+            "before": 114,
+            "after": 114
           }
         ],
         "retainedLegacy": [],
@@ -497212,7 +497231,8 @@
         "resources": [
           "owner:pos-catchall"
         ],
-        "nextAction": "Owner work complete (REPORT r18-pos). Lead: composition backends+mounts OAuth/images/initial-stock, pins pos/day/report+oauth pair, workspace-command slash-URL builder + 6 missing NATIVE_POS_COMMANDS ops (client), 2 stale integration-test fixes specified in REPORT, TS deletions, stamp."
+        "nextAction": "pos catch-all retired 241/248: OAuth pair + product images + initial-stock mounted, 3 pins, TS catch-alls deleted (bind a53aceb128, register 2943c208bd); browser parity probes owed (W-PARITY); next family pms dispatch",
+        "retireTaskId": "retire.pos.pos-core"
       },
       {
         "goalId": "G4",
@@ -497224,8 +497244,8 @@
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T03:36:26.077Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
           "generation": 366
         },
         "baseSha": null,
@@ -497466,8 +497486,8 @@
           "runId": "run-20261216-muse-lead-r18",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-16T03:36:28.668Z",
-          "heartbeatAt": "2026-12-16T04:16:52.582Z",
-          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
           "generation": 366
         },
         "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
@@ -501178,6 +501198,240 @@
         "nextAction": "stamped retired in register stamp(218/248) public marketing form at 787e0d3851; evidence in checks",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.r18.people-catchall-spec",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "people-payroll",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Prep: people catch-all bind/pin/test spec per subpath",
+        "scope": "Read-only prep pack in scratch; lead integrates serially (composition/gateway/register/ledger/TS deletions lead-only).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-prep-people/**"
+        ],
+        "resources": [
+          "census:people-catchall"
+        ],
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T04:29:05.446Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
+          "generation": 366
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "deliverables": [
+          ".scratch/dev/lanes/r18-prep-people/REPORT.md"
+        ],
+        "nextAction": "Prep spec delivered REPORT.md (484 lines) in .scratch/dev/lanes/r18-prep-people/; people integration after explorer-detail terminal; Table D owner lanes/waivers + Table A/B mounts/pins lead-side",
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.r18.finance-pin-audit",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "finance",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Prep: finance pin/bind audit per subpath family",
+        "scope": "Read-only prep pack in scratch; lead integrates serially (composition/gateway/register/ledger/TS deletions lead-only).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-prep-finance/**"
+        ],
+        "resources": [
+          "census:finance-pins"
+        ],
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T04:29:06.310Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
+          "generation": 366
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "deliverables": [
+          ".scratch/dev/lanes/r18-prep-finance/REPORT.md"
+        ],
+        "nextAction": "Prep delivered; see lane REPORT.md + drafts; lead integrates serially at family turn (pos now, finance/front later)",
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.r18.explorer-bind-spec",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "people-payroll",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Prep: explorer composition bind spec (ports/mount/wrap)",
+        "scope": "Read-only prep pack in scratch; lead integrates serially (composition/gateway/register/ledger/TS deletions lead-only).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-prep-explorer/**"
+        ],
+        "resources": [
+          "census:explorer-bind"
+        ],
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T04:29:07.200Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
+          "generation": 366
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "deliverables": [
+          ".scratch/dev/lanes/r18-prep-explorer/REPORT.md"
+        ],
+        "nextAction": "Prep delivered; see lane REPORT.md; lead integrates serially at family turn",
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.r18.front-pos-pms-spec",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "work-projection",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Prep: front S1-S2 pos/pms leg backend specs",
+        "scope": "Read-only prep pack in scratch; lead integrates serially (composition/gateway/register/ledger/TS deletions lead-only).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-prep-front-a/**"
+        ],
+        "resources": [
+          "census:front-pos-pms"
+        ],
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T04:29:08.082Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
+          "generation": 366
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "deliverables": [
+          ".scratch/dev/lanes/r18-prep-front-a/REPORT.md"
+        ],
+        "nextAction": "Prep delivered; see lane REPORT.md + drafts; lead integrates serially at family turn (pos now, finance/front later)",
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.r18.front-rest-spec",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "work-projection",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Prep: front S3-S6 social/money/files/quick-access specs",
+        "scope": "Read-only prep pack in scratch; lead integrates serially (composition/gateway/register/ledger/TS deletions lead-only).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-prep-front-b/**"
+        ],
+        "resources": [
+          "census:front-rest"
+        ],
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T04:29:08.934Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
+          "generation": 366
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "deliverables": [
+          ".scratch/dev/lanes/r18-prep-front-b/REPORT.md"
+        ],
+        "nextAction": "Prep delivered; see lane REPORT.md; lead integrates serially at family turn",
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.r18.pos-oauth-images-spec",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "pos",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Prep: pos OAuth+images composition backend drafts",
+        "scope": "Read-only prep pack in scratch; lead integrates serially (composition/gateway/register/ledger/TS deletions lead-only).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-prep-pos/**"
+        ],
+        "resources": [
+          "census:pos-oauth-images"
+        ],
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T04:29:09.829Z",
+          "heartbeatAt": "2026-12-16T05:25:58.394Z",
+          "expiresAt": "2026-12-16T05:55:58.394Z",
+          "generation": 366
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "deliverables": [
+          ".scratch/dev/lanes/r18-prep-pos/REPORT.md"
+        ],
+        "nextAction": "Prep delivered; see lane REPORT.md + drafts; lead integrates serially at family turn (pos now, finance/front later)",
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -501186,21 +501440,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 4009,
-      "migratedPackets": 3704,
+      "totalPackets": 4015,
+      "migratedPackets": 3705,
       "statusCounts": {
         "pending": 1,
         "in_progress": 1,
-        "ready_for_integration": 30,
+        "ready_for_integration": 35,
         "integrating": 0,
-        "migrated": 3704,
+        "migrated": 3705,
         "blocked": 273,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 366,
-    "updatedAt": "2026-12-16T04:16:52.592Z",
+    "updatedAt": "2026-12-16T05:27:19.341Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
