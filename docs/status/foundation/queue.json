@@ -514,7 +514,12 @@
     {
       "id": "P05-PROJECTS-02",
       "title": "Standalone use",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "products/projects/ui"
+      ]
     },
     {
       "id": "P05-PROJECTS-03",
