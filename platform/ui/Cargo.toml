@@ -17,6 +17,7 @@ erpx-sales-product-ui = { path = "../../products/sales/ui" }
 erpx-assets-product-ui = { path = "../../products/assets/ui" }
 erpx-pos-product-ui = { path = "../../products/pos/ui" }
 erpx-projects-product-ui = { path = "../../products/projects/ui" }
+erpx-support-product-ui = { path = "../../products/support/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "=0.3.104", features = ["Location", "Window"] }
