@@ -50,4 +50,115 @@ No journey above is invented: J02–J09 cite an `it` intent `case_id` and a page
 - **Two URL generations coexist.** Nested `/administration/technology/...` pages are canonical in the trace register, while `technologyHref` still builds `${base}/technology?view=&section=` URLs and the legacy presenter redirects `view=attributes` and entity queries. `-02` must preserve both forms (canonical route plus redirect) or prove the legacy form unused; do not silently drop either.
 - **Technology API mount unverified.** The contract endpoint table (`/api/v1/holdings/:slug/technology`, `/technology/organization`, `/technology/gpo-rules`) has no Next handler file in this tree (empty catch-all directory; no workplace `technology` API folder). Whether the gateway/Rust composition mounts these paths live is unknown from the tree alone and gates `-02` client wiring.
 
+## 3. Release review submission (P05-IT-05)
+
+Appended for `P05-IT-05` ("Submit for release review") on `codex/erpx-dioxus-foundation` (checkout HEAD `4832027a36` at submission; the `it` crate was swept at `4c7f8928b1`). This document previously held scope only (§1–§2) and had no §3/§4 implementation or retirement sections, so this submission is appended as §3 without renumbering anything. Submission for review is not certification and not release authorization: anything marked unproven below must be treated as unproven by the reviewer.
+
+The pattern slice is read-only. `ItPort` (`products/it/ui/src/port.rs`) exposes exactly four methods — `list_entries`, `get_entry`, `list_assignments`, `get_assignment` — implemented by `HttpItPort` over `GET` only: `GET /api/v1/holdings/{slug}/people/access/entries` (optional `?cursor=`), `GET /api/v1/holdings/{slug}/people/access/objects/{id}`, and `GET /api/v1/holdings/{slug}/iam/assignments`. There is no `GET /iam/assignments/{id}` route (the identity-access router registers the list read and the revoke POST only), so `get_assignment` derives the picked row from the list response. Screens (`products/it/ui/src/screens.rs`) are `ItHome`, `EntryList`, `EntryRecord`, `AssignmentList`, `AssignmentRecord`. Evidence is in `products/it/ui/tests/screen_tests.rs` (recording `Rec` transport and an in-memory `Mock` port, 24 tests); screens have no rendered-DOM tests, only pure-helper tests. No test touches PostgreSQL, a live gateway, or a browser.
+
+### 3.1 Journey-to-evidence table (§2 journeys J01–J09)
+
+Verdicts: **Covered (slice)** means the port method and screen exist and the cited tests prove found, not-found, malformed, denied and transport behavior at the port/helper level. **Partial** means a named sub-surface exists but the journey as inventoried is mostly absent. **Absent remainder** means no port kind, screen or write exists in this crate. No §2 journey is fully covered: the slice proves two read surfaces (access entries, assignments), and every journey below is Partial or Absent against its inventoried form.
+
+| Journey | Verdict | Port method / screen | Evidence (test names) or remainder |
+| --- | --- | --- | --- |
+| J01 shared Admin entry (not `it`-owned) | Absent remainder | none; denial text only | No sign-in, launch, work-role or shell screen in this crate. |
+| J02 technology area indexes | Partial | `ItHome` count tiles over `list_entries(None)` + `list_assignments()` | No `DestinationIndex`, no area navigation, no organization-unit/resources/settings index screens. |
+| J03 organization explorer lists (8 kinds) | Partial | `list_entries` / `EntryList` over mixed person/group/identity-shaped entry rows | Fixtures exercise person and directory-group rows only (`mock_entry_list_then_record_selection`, `http_list_entries_parse_page`). Companies, branches, departments, teams, organization levels, positions and unassigned-people kinds, and the organization workspace itself, are absent. |
+| J04 organization records (8 kinds) | Partial (person only) | `get_entry` / `EntryRecord` over `/people/access/objects/{id}` | Person-shaped detail proven (`http_get_entry_parse_detail`); the other seven record kinds are absent. |
+| J05 explorer sections (`policies`/`directory`/`delivery`) | Absent remainder | none | No section surface; the entry detail is not an explorer section, and no section gate (`directory` requires `iam.read`) exists client-side. |
+| J06 directory lists (connections, mappings, objects & OUs, work & verification) | Partial | entry rows carrying `connection_id`/`external_id`, `linked` identities in the detail | Group/identity-shaped rows proven (`http_get_entry_parse_detail`, mock group row); connections, field-mappings and work lists absent. |
+| J07 resources lists (accounts, groups, packages, policies, tasks) | Partial | entries read (accounts-adjacent) | Groups/policies (user-management), packages and tasks have no port method or screen. |
+| J08 access settings lists (attributes, roles & permissions, access matrix, group mappings, reviews & audit) | Partial | `list_assignments` / `AssignmentList` (role-bearing rows) | Attributes, roles/matrix/groups/reviews consoles absent; no `iam.roles.manage` invitation surface. |
+| J09 IAM record sections (group/assignment `overview` under six areas) | Partial (assignment overview only) | `get_assignment` derived from the assignments list; `AssignmentRecord` | Derivation proven (`http_get_assignment_derives_picked_row_from_list`); `iam_group` records, the six area mounts and section variants absent. |
+
+Found, not-found, malformed, denied and transport proof for the two covered reads, all against the recording transport or the mock:
+
+- Found: `http_list_entries_parse_page`, `http_list_entries_request_shape` (cursor escaping, context headers replacing stale caller values, branch sent and department omitted when absent), `http_get_entry_parse_detail`, `http_list_assignments_parse_workspace`, `http_get_assignment_derives_picked_row_from_list`, `mock_entry_list_then_record_selection`, `mock_assignment_list_then_record_selection`.
+- Absent means `Ok(None)`: detail 404 for entries (`http_not_found_detail_is_none`), a 200 list without the assignment id (`http_get_assignment_missing_id_is_none`), and — flagged in §3.4 — a list 404 on the derived assignment read (`http_get_assignment_list_not_found_is_none`). A list 404 on `list_assignments` itself stays an error (`http_not_found_detail_is_none`).
+- Malformed payloads fail `Unavailable`, never partial data: `http_list_entries_missing_items_is_unavailable`, `http_list_assignments_missing_assignments_is_unavailable`, `http_get_assignment_missing_assignments_is_unavailable`, `http_get_entry_malformed_entry_is_unavailable`, `http_get_entry_missing_detail_lists_is_unavailable`.
+- Denied: `http_unauthorized_maps_to_error` (401 and 403 → `Unauthorized` on entries and entry detail), `http_assignment_reads_denied_are_unauthorized` (403 on the assignments list and on the derived read).
+- Transport/server failure: `http_unavailable_on_transport_and_server_errors`, `http_get_entry_transport_failure_is_unavailable`, `http_get_assignment_transport_failure_is_unavailable`, `mock_failure_surfaces_error`. Local validation sends nothing: `http_validation_errors_stay_local` (empty slug/id → `Invalid`, zero recorded calls). Helpers: `empty_pages_have_no_rows`, `error_lines_and_retry_flags`.
+
+### 3.2 Allowed and denied roles
+
+Server gates (code-read, not exercised live in this run): the people-access reads (`entries`, `objects/{id}`) pass `actor()` header validation and then require `iam.read` in `with_data` (`modules/people-payroll/.../native_r3_people_access/http.rs`; denied → 403). The assignments workspace read requires `iam.read` through `AssignmentActor::require_read` (`modules/identity-access/.../domain/assignment.rs`, `platform.iam.read` on the platform twin), invoked on the read path (`application/assignment.rs`). Client mapping is proven by recording-transport tests only: 401/403 → `ItError::Unauthorized`, which screens render as the sign-in-required block with retry.
+
+Grant gap: the legacy module-compatibility table maps the `identity_access` section to actors holding `iam.read` only, and no ordinary business role is seeded that section/permission today — so the Technology destination is unreachable for ordinary roles until the server grants it. That is a server grant gap, not a slice defect, but it means allowed-role evidence exists only as synthetic 200 payloads; no live allowed role, wrong-holding denial, or finer §2 role split (directory `iam.read`, `iam.directory.apply`, `iam.roles.manage`) is proven here. Unproven: every live authorization decision.
+
+### 3.3 Data round trips
+
+Proven: recording-transport round trips only. `HttpItPort` builds the exact GET shapes above with slug escaping, cursor escaping, context-header replacement (`x-erpx-context-company/assignment/revision/assignment-version`, workspace branch/department) and `accept: application/json`, and the tests assert the recorded URL, headers and parsed page/detail values against canned `{data}` envelopes matching the server reply shapes. The recording transport's `post` fails by construction ("post is not used by reads"): the slice contains no write of any kind, so no mutation round trip exists to prove.
+
+Still owed and unproven: a live round trip against the running server and PostgreSQL (entries list → object detail, assignments list → derived detail, denied role sees the refusal, other-holding actor sees no data). One concrete blocker is already visible in code: people-access `actor()` requires gateway-injected `x-erpx-context-user`, `x-erpx-context-permissions` and scope headers, which the browser port cannot send (it is not the identity authority) — gateway stamping for these `/people/access/*` subpaths (and for `/iam/assignments`) is unverified in this submission, and without stamping `actor()` fails validation before the `iam.read` gate is reached. Screens also fetch the first page only (`list_entries(None)`); `next_cursor` is shown as a caption and never followed, so entries past page one are unreachable in the UI.
+
+### 3.4 Server gaps and template residuals
+
+- **No assignment detail route.** There is no `GET /iam/assignments/{id}`; `get_assignment` fetches the whole assignments list and picks the row client-side, so detail cost and failure mode are the list's. Its list-404 → `None` behavior is precedent-inherited through `get_opt` and is flagged: an unmounted route or unknown tenant reads as "assignment not found" rather than as an error (contrast `list_assignments`, whose 404 stays `NotFound`). Reviewers should not read `http_get_assignment_list_not_found_is_none` as server not-found semantics.
+- **Id-less rows are dropped silently.** `entry_of`/`assignment_of` return `None` without a string `id`, and the list parsers `filter_map` over them, so a malformed row shrinks the page (and can disagree with `total`) instead of failing it; no test covers an id-less row.
+- **Label/role fallbacks.** An entry with an empty `label` displays its id, and an assignment with an empty `role` displays its id (`entry_of`, `assignment_of`); the fallback is presentation, not server data.
+- **Detail-only fields without a trait home.** `EntryDetail` carries only `entry` + `assignments` + `linked`; `Entry` drops server fields such as `nodes`, and `Assignment` keeps 7 of the 26 workspace row fields (company/branch/scope-node, validity window, revocation, person/connection and identity-status fields are dropped), so screens cannot show them and future kinds inherit the loss unless the trait grows.
+- **§2 gaps stand.** The slice is read-only: directory Preview → Apply, provisioning, GPO rules, IAM writes, package application and invitations (no intent rows, §2) remain entirely absent, as do J05 sections and every write path. The `/technology` API mount question from §2 is unaffected by this slice, which reads the people-access and iam surfaces instead; live-host verification of those mounts through the gateway is unproven here.
+
+### 3.5 Test evidence (verbatim)
+
+Command (Foundation container `erpx-foundation-erpx-3595247530-arm64-workspace-1`, `DOCKER_CONTEXT=colima-erpx-foundation`, `ERPX_FOUNDATION_KEY=erpx-3595247530-arm64`):
+
+```text
+cargo test --locked -p erpx-it-product-ui
+```
+
+Result:
+
+```text
+    Finished `test` profile [unoptimized] target(s) in 33.27s
+     Running unittests src/lib.rs (target/debug/deps/erpx_it_product_ui-aa65abff3a52c688)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-bc9e1ae69d4aa616)
+
+running 24 tests
+test empty_pages_have_no_rows ... ok
+test error_lines_and_retry_flags ... ok
+test http_assignment_reads_denied_are_unauthorized ... ok
+test http_get_assignment_derives_picked_row_from_list ... ok
+test http_get_assignment_list_not_found_is_none ... ok
+test http_get_assignment_missing_assignments_is_unavailable ... ok
+test http_get_assignment_transport_failure_is_unavailable ... ok
+test http_get_assignment_missing_id_is_none ... ok
+test http_get_entry_malformed_entry_is_unavailable ... ok
+test http_get_entry_missing_detail_lists_is_unavailable ... ok
+test http_get_entry_parse_detail ... ok
+test http_get_entry_transport_failure_is_unavailable ... ok
+test http_list_assignments_missing_assignments_is_unavailable ... ok
+test http_list_assignments_parse_workspace ... ok
+test http_list_entries_missing_items_is_unavailable ... ok
+test http_list_entries_parse_page ... ok
+test http_list_entries_request_shape ... ok
+test http_not_found_detail_is_none ... ok
+test http_unauthorized_maps_to_error ... ok
+test http_validation_errors_stay_local ... ok
+test mock_assignment_list_then_record_selection ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test mock_entry_list_then_record_selection ... ok
+test mock_failure_surfaces_error ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests erpx_it_product_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+Code issues found, not fixed (docs-only task): HTTP 403 maps to the same "session has expired / sign in again" copy as 401 (`ItError::Unauthorized`, `error_line`), so a user denied for lack of `iam.read` is told to sign in rather than that access is refused; the browser port cannot supply the `x-erpx-context-user`/permissions/scope headers people-access `actor()` requires (§3.3); screens never follow `next_cursor`; and id-less list rows are dropped without a failure (§3.4).
+
+### 3.6 Recommendation
+
+**Go for release review of the pattern slice; no-go for IT family release or certification.** The entries and assignments read pattern is proven at the port layer (found, absent, malformed, denied, transport and local-validation states) and is a sound template for the remaining kinds. Blockers before family release: build the J03 organization kinds/workspace, J05 sections, J06 directory lists, J07 resources and J08 settings surfaces, and J09 group records with their section mounts; follow `next_cursor` beyond page one; fix the 403 sign-in copy and decide the derived-assignment 404 semantics (server detail route preferred); seed or otherwise resolve the `identity_access` grant gap so ordinary roles can reach the destination; verify gateway header stamping for `/people/access/*` and `/iam/assignments`; and execute the live server/PostgreSQL round trip (allowed and denied roles, other-holding denial) that this submission leaves unproven. No write-path claim is made anywhere in this section.
+
 
