@@ -50,11 +50,28 @@ pub struct FlowHttpRequest<'a> {
 #[derive(Clone, Debug)]
 pub struct FlowHttpResponse {
     pub data: Value,
+    /// Retained-route `command:{id,version}` acknowledgement on the
+    /// native special branches (field journal/invoice, service count).
+    pub command: Option<Value>,
+    /// Extra response headers from those branches
+    /// (`X-ERPX-Native-Flow`, `X-ERPX-Native-Count`).
+    pub headers: Vec<(&'static str, &'static str)>,
 }
 
 impl FlowHttpResponse {
+    pub fn data(data: Value) -> Self {
+        Self {
+            data,
+            command: None,
+            headers: Vec::new(),
+        }
+    }
+
     pub fn value(self) -> Value {
-        serde_json::json!({"data": self.data})
+        match self.command {
+            Some(command) => serde_json::json!({"data": self.data, "command": command}),
+            None => serde_json::json!({"data": self.data}),
+        }
     }
 }
 
@@ -142,7 +159,16 @@ fn error_response(error: BusinessError) -> Response {
     )
         .into_response()
 }
-fn bounded(body: Value) -> Response {
+fn bounded(reply: FlowHttpResponse) -> Response {
+    let FlowHttpResponse {
+        data,
+        command,
+        headers: extra,
+    } = reply;
+    let body = match command {
+        Some(command) => serde_json::json!({"data": data, "command": command}),
+        None => serde_json::json!({"data": data}),
+    };
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
@@ -152,6 +178,14 @@ fn bounded(body: Value) -> Response {
         response
             .headers_mut()
             .insert(name, HeaderValue::from_static(value));
+    }
+    for (name, value) in extra {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            response.headers_mut().insert(name, value);
+        }
     }
     response
 }
@@ -229,7 +263,7 @@ async fn resolve_flow(
     }
     .await;
     match result {
-        Ok(reply) => bounded(reply.value()),
+        Ok(reply) => bounded(reply),
         Err(error) => error_response(error),
     }
 }
@@ -268,7 +302,7 @@ async fn assign_flow(
     }
     .await;
     match result {
-        Ok(reply) => bounded(reply.value()),
+        Ok(reply) => bounded(reply),
         Err(error) => error_response(error),
     }
 }
@@ -294,9 +328,9 @@ mod tests {
                             .lock()
                             .unwrap()
                             .push(format!("resolve:{}:{id}", kind.as_str()));
-                        Ok(FlowHttpResponse {
-                            data: serde_json::json!({"kind": kind.as_str(), "id": id}),
-                        })
+                        Ok(FlowHttpResponse::data(
+                            serde_json::json!({"kind": kind.as_str(), "id": id}),
+                        ))
                     }
                     FlowHttpCommand::Assign {
                         kind,
@@ -312,8 +346,16 @@ mod tests {
                             input.record_version,
                             key
                         ));
-                        Ok(FlowHttpResponse {
-                            data: serde_json::json!({"id": id, "version": input.expected_version + 1}),
+                        Ok(if *kind == FlowKind::Journal {
+                            FlowHttpResponse {
+                                data: serde_json::json!({"id": id, "version": input.expected_version + 1}),
+                                command: Some(serde_json::json!({"id": id, "version": input.expected_version + 1})),
+                                headers: vec![("X-ERPX-Native-Flow", "field-journal")],
+                            }
+                        } else {
+                            FlowHttpResponse::data(
+                                serde_json::json!({"id": id, "version": input.expected_version + 1}),
+                            )
                         })
                     }
                 }
@@ -399,6 +441,32 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             ["resolve:order:ord-1", "assign:leave:leave-1:review:u2:3:k1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn special_assign_carries_command_and_native_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen).await;
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let raw = post(
+            "/api/v1/holdings/acme/flows/journal/j1",
+            &[("Idempotency-Key", "k1")],
+            GOOD,
+        );
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        assert!(text.contains("x-erpx-native-flow: field-journal"), "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            serde_json::json!({
+                "data": {"id": "j1", "version": 5},
+                "command": {"id": "j1", "version": 5}
+            })
         );
     }
 

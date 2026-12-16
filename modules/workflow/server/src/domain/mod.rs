@@ -15,6 +15,7 @@ pub(crate) mod service_invoice_flow;
 
 pub(crate) mod field_journal_flow;
 pub mod flow_command_target;
+pub mod native_r3_routing_attention;
 pub mod routing_attention;
 pub mod task_cancel;
 pub mod task_decision;
@@ -30,4 +31,3 @@ pub(crate) mod source_ordered_json;
 pub mod staff_override;
 pub mod work_review_flow;
 pub(crate) mod workflow_wave3;
-pub mod native_r3_routing_attention;

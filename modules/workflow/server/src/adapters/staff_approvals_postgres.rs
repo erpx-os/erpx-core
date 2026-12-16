@@ -13,8 +13,10 @@
 //! ledger unit together with the authority/staff/role guards, the
 //! route-version assertion, the expense authority-snapshot guard (pool
 //! steps) and replay, exactly as TS `rerouteApproval` stages them.
+use crate::adapters::staff_approval::ApprovalInstance;
 use crate::domain::staff_approvals::{
-    StaffApprovalQueueRow, StaffRerouteInstanceRow, StaffReroutePlan, StaffRerouteStepRow,
+    StaffApprovalQueueRow, StaffRerouteInstanceRow, StaffReroutePlan, StaffRerouteStepFullRow,
+    StaffRerouteStepRow,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
@@ -142,6 +144,95 @@ pub async fn expense_preparer_is(
     Ok(found.is_some())
 }
 
+/// `$n` form of `wf_native_work_ui_beta_approval`
+/// (`workflow_wave3.rs`): the instance exists for this company as an
+/// expense approval (the beta-tenant reroute gate).
+pub const STAFF_BETA_APPROVAL_SQL: &str =
+    "SELECT 1 FROM approval_instances WHERE id=$1 AND company_id=$2 AND record_type='expense'";
+
+pub async fn staff_beta_approval_exists(
+    connection: &mut PgConnection,
+    id: &str,
+    company_id: &str,
+) -> Result<bool, Error> {
+    let found: Option<i64> = sqlx::query_scalar(STAFF_BETA_APPROVAL_SQL)
+        .bind(id)
+        .bind(company_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(found.is_some())
+}
+
+pub const STAFF_REROUTE_INSTANCE_FULL_SQL: &str = "SELECT id,company_id,branch_id,\
+ department_id,record_type,record_id,phase,cycle,requester_user_id,assignee_user_id,\
+ state,current_step,blocked_reason,version,created_at FROM approval_instances \
+ WHERE id=$1 AND company_id=$2";
+
+/// Full instance read (`ApprovalInstance` shape) for role/step-block
+/// fact filling. The narrow planner read above is unchanged.
+pub async fn staff_reroute_instance_full(
+    connection: &mut PgConnection,
+    id: &str,
+    company_id: &str,
+) -> Result<Option<ApprovalInstance>, Error> {
+    let row = sqlx::query(STAFF_REROUTE_INSTANCE_FULL_SQL)
+        .bind(id)
+        .bind(company_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    row.map(|row| {
+        Ok(ApprovalInstance {
+            id: row.try_get("id")?,
+            company_id: row.try_get("company_id")?,
+            branch_id: row.try_get("branch_id")?,
+            department_id: row.try_get("department_id")?,
+            record_type: row.try_get("record_type")?,
+            record_id: row.try_get("record_id")?,
+            phase: row.try_get("phase")?,
+            cycle: row.try_get("cycle")?,
+            requester_user_id: row.try_get("requester_user_id")?,
+            assignee_user_id: row.try_get("assignee_user_id")?,
+            state: row.try_get("state")?,
+            current_step: row.try_get("current_step")?,
+            blocked_reason: row.try_get("blocked_reason")?,
+            version: row.try_get("version")?,
+            created_at: row.try_get("created_at")?,
+        })
+    })
+    .transpose()
+}
+
+pub const STAFF_REROUTE_STEPS_FULL_SQL: &str = "SELECT id,ordinal,approver_user_id,\
+ authority,approver_pool_json,stage,route_snapshot_json,state,required_role \
+ FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal";
+
+/// Full step read: narrow planner fields plus `state`/`required_role`
+/// for cross-owner fact resolution.
+pub async fn staff_reroute_steps_full(
+    connection: &mut PgConnection,
+    instance_id: &str,
+) -> Result<Vec<StaffRerouteStepFullRow>, Error> {
+    let rows = sqlx::query(STAFF_REROUTE_STEPS_FULL_SQL)
+        .bind(instance_id)
+        .fetch_all(&mut *connection)
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(StaffRerouteStepFullRow {
+                id: row.try_get("id")?,
+                ordinal: row.try_get("ordinal")?,
+                approver_user_id: row.try_get("approver_user_id")?,
+                authority: row.try_get("authority")?,
+                approver_pool_json: row.try_get("approver_pool_json")?,
+                stage: row.try_get("stage")?,
+                route_snapshot_json: row.try_get("route_snapshot_json")?,
+                state: row.try_get("state")?,
+                required_role: row.try_get("required_role")?,
+            })
+        })
+        .collect()
+}
+
 pub const REROUTE_FLOW_SQL: &str = "UPDATE flow_routes SET \
  steps_json=jsonb_set(steps_json::jsonb,ARRAY[$1::text,'primaryUserId'],to_jsonb($2::text),true)::text,\
  version=version+1 WHERE company_id=$3 AND kind=$4 AND record_id=$5";
@@ -156,7 +247,7 @@ pub const REROUTE_NOTIFICATION_SQL: &str = "INSERT INTO staff_notifications(id,c
  user_id,record_type,record_id,record_version,message,created_at) \
  VALUES($1,$2,$3,$4,$5,$6,'Approval rerouted to you',$7)";
 
-fn record_revision_sql(record_type: &str) -> Option<&'static str> {
+pub(crate) fn record_revision_sql(record_type: &str) -> Option<&'static str> {
     // People-payroll `pp_approval_revision_*` statements, verbatim.
     Some(match record_type {
         "leave" | "leave_cancellation" => {

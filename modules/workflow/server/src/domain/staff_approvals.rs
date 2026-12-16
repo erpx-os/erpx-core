@@ -197,6 +197,22 @@ pub struct StaffRerouteStepRow {
     pub route_snapshot_json: Option<String>,
 }
 
+/// Full step row: planner fields plus `state`/`required_role`, which
+/// cross-owner pool/department fact resolution needs
+/// (`ApprovalStepInfo` alone is insufficient for those ports).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StaffRerouteStepFullRow {
+    pub id: String,
+    pub ordinal: i64,
+    pub approver_user_id: String,
+    pub authority: String,
+    pub approver_pool_json: Option<String>,
+    pub stage: Option<String>,
+    pub route_snapshot_json: Option<String>,
+    pub state: String,
+    pub required_role: Option<String>,
+}
+
 /// Cross-owner facts composition resolves before planning (mirrors the TS
 /// ports): expense preparer match, `stepBlock` verdict for the replacement,
 /// and optional authority/snapshot rewrites from the department-policy and

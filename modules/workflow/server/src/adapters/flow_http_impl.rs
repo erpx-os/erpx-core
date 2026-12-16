@@ -2,11 +2,18 @@
 //! the combined resolver and the generic assign executor. Guard and
 //! assign ports are injected because the owning crates depend on this
 //! crate (no reverse edge); composition supplies the real guards,
-//! actor closure and mounts. Native stock-count/journal/invoice
-//! branches stay composition-side (their wire projections live
-//! there), mirroring the retained TS dispatch order.
+//! actor closure and mounts. The retained TS special branches
+//! (service-owned stock_count, field journal, service invoice) are
+//! dispatched ahead of the generic resolver when composition binds a
+//! [`FlowSpecialPort`] via [`FlowHttpPortImpl::with_special`]; their
+//! wire projections stay composition-side over the existing native
+//! owner endpoints, mirroring the retained TS dispatch order. Unbound
+//! (the current composition), those three kinds use the generic
+//! resolver exactly like the TS fallback branches.
 use crate::adapters::flow_assign::{FlowAssignPorts, assign_flow_primary};
-use crate::adapters::flow_http_postgres::{FlowHttpContext, FlowHttpPort};
+use crate::adapters::flow_http_postgres::{
+    FlowHttpContext, FlowHttpPort, FlowSpecialPort, SpecialFlowResult,
+};
 use crate::adapters::flow_resolution::{
     PgCombinedFlowResolver, PgExpenseFlowResolver, PgInventoryFlowResolver, PgInvoiceFlowResolver,
     PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
@@ -23,6 +30,7 @@ use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -93,6 +101,7 @@ pub struct FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P> {
     resolver: Combined<I, W, J, G, F, V, S, E, FE, RF, A>,
     ports: P,
     production: bool,
+    special: Option<Arc<dyn FlowSpecialPort>>,
 }
 
 impl<I, W, J, G, F, V, S, E, FE, RF, A, P> FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P>
@@ -118,7 +127,15 @@ where
             resolver: combined(guards),
             ports,
             production,
+            special: None,
         }
+    }
+
+    /// Bind the composition special branches (service stock_count,
+    /// field journal, service invoice) ahead of the generic resolver.
+    pub fn with_special(mut self, special: Arc<dyn FlowSpecialPort>) -> Self {
+        self.special = Some(special);
+        self
     }
 }
 
@@ -182,6 +199,34 @@ where
             )
             .await
         })
+    }
+
+    fn resolve_special<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a FlowHttpContext,
+        kind: FlowKind,
+        id: &'a str,
+    ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError> {
+        match &self.special {
+            Some(special) => special.resolve_special(connection, context, kind, id),
+            None => Box::pin(async { Ok(None) }),
+        }
+    }
+
+    fn assign_special<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a FlowHttpContext,
+        kind: FlowKind,
+        id: &'a str,
+        input: &'a AssignFlowInput,
+        key: &'a str,
+    ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError> {
+        match &self.special {
+            Some(special) => special.assign_special(connection, context, kind, id, input, key),
+            None => Box::pin(async { Ok(None) }),
+        }
     }
 }
 

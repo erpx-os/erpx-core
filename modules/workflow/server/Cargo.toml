@@ -114,3 +114,7 @@ path = "../../../tests/integration/workflow/rust-approval-planning-postgres.test
 [[test]]
 name = "flow_assign_postgres"
 path = "tests/flow_assign_postgres.test.rs"
+
+[[test]]
+name = "staff_reroute"
+path = "../../../tests/unit/workflow/rust-staff-reroute.test.rs"

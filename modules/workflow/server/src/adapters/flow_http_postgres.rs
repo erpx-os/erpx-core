@@ -28,6 +28,54 @@ pub struct FlowHttpContext {
     pub cookie: Option<String>,
 }
 
+/// Payload of a retained-route special branch: the flow view plus the
+/// branch's `command:{id,version}` acknowledgement and native headers
+/// (`X-ERPX-Native-Flow`, `X-ERPX-Native-Count`). Mirrors the TS route
+/// branches ahead of the generic fallback — service-owned
+/// `stock_count`, field-origin `journal`, service `invoice` — whose
+/// wire projections are bound by composition over the existing native
+/// owner endpoints. `None` from a special port means the record is not
+/// special-owned and the generic resolver serves it.
+#[derive(Clone, Debug)]
+pub struct SpecialFlowResult {
+    pub data: Value,
+    pub command: Option<Value>,
+    pub headers: Vec<(&'static str, &'static str)>,
+}
+
+impl From<SpecialFlowResult> for FlowHttpResponse {
+    fn from(result: SpecialFlowResult) -> Self {
+        Self {
+            data: result.data,
+            command: result.command,
+            headers: result.headers,
+        }
+    }
+}
+
+/// Composition-bound special branches, tried in retained TS dispatch
+/// order before the generic resolver for `stock_count` (service-owner
+/// probe first), `journal` and `invoice`. Implementations stage on
+/// the caller's connection/transaction exactly like the generic port.
+pub trait FlowSpecialPort: Send + Sync {
+    fn resolve_special<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a FlowHttpContext,
+        kind: FlowKind,
+        id: &'a str,
+    ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError>;
+    fn assign_special<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a FlowHttpContext,
+        kind: FlowKind,
+        id: &'a str,
+        input: &'a AssignFlowInput,
+        key: &'a str,
+    ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError>;
+}
+
 pub trait FlowHttpPort: Send + Sync {
     fn resolve<'a>(
         &'a self,
@@ -45,6 +93,37 @@ pub trait FlowHttpPort: Send + Sync {
         input: &'a AssignFlowInput,
         key: &'a str,
     ) -> PgWorkFuture<'a, Value, BusinessError>;
+    /// Special-branch read ahead of [`Self::resolve`]; default `None`
+    /// (generic resolver serves the kind).
+    fn resolve_special<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _context: &'a FlowHttpContext,
+        _kind: FlowKind,
+        _id: &'a str,
+    ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Special-branch assign ahead of [`Self::assign`]; default `None`
+    /// (generic assign executor serves the kind).
+    fn assign_special<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _context: &'a FlowHttpContext,
+        _kind: FlowKind,
+        _id: &'a str,
+        _input: &'a AssignFlowInput,
+        _key: &'a str,
+    ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+fn special_kind(kind: FlowKind) -> bool {
+    matches!(
+        kind,
+        FlowKind::StockCount | FlowKind::Journal | FlowKind::Invoice
+    )
 }
 
 pub type FlowHttpActorOf =
@@ -86,12 +165,27 @@ impl<P: FlowHttpPort> FlowHttpBackend for PgFlowHttpBackend<P> {
         Box::pin(async move {
             let context = (self.actor_of)(request.headers)?;
             let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
-            let data = match &request.command {
-                FlowHttpCommand::Resolve { kind, id } => self
-                    .port
-                    .resolve(&mut connection, &context, *kind, id)
-                    .await
-                    .map_err(business)?,
+            let reply = match &request.command {
+                FlowHttpCommand::Resolve { kind, id } => {
+                    // Retained TS dispatch order: special branches
+                    // (stock_count service probe, field journal,
+                    // service invoice) ahead of the generic resolver.
+                    if special_kind(*kind)
+                        && let Some(special) = self
+                            .port
+                            .resolve_special(&mut connection, &context, *kind, id)
+                            .await
+                            .map_err(business)?
+                    {
+                        return Ok(special.into());
+                    }
+                    FlowHttpResponse::data(
+                        self.port
+                            .resolve(&mut connection, &context, *kind, id)
+                            .await
+                            .map_err(business)?,
+                    )
+                }
                 FlowHttpCommand::Assign {
                     kind,
                     id,
@@ -99,16 +193,26 @@ impl<P: FlowHttpPort> FlowHttpBackend for PgFlowHttpBackend<P> {
                     key,
                 } => {
                     let mut tx = connection.begin().await.map_err(|_| unavailable())?;
+                    if special_kind(*kind)
+                        && let Some(special) = self
+                            .port
+                            .assign_special(&mut tx, &context, *kind, id, input, key)
+                            .await
+                            .map_err(business)?
+                    {
+                        tx.commit().await.map_err(|_| unavailable())?;
+                        return Ok(special.into());
+                    }
                     let data = self
                         .port
                         .assign(&mut tx, &context, *kind, id, input, key)
                         .await
                         .map_err(business)?;
                     tx.commit().await.map_err(|_| unavailable())?;
-                    data
+                    FlowHttpResponse::data(data)
                 }
             };
-            Ok(FlowHttpResponse { data })
+            Ok(reply)
         })
     }
 }
@@ -210,6 +314,31 @@ mod tests {
         let error = backend.execute(request(&headers)).await.unwrap_err();
         assert_eq!(error.code, "UNAUTHENTICATED");
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn special_kinds_are_exactly_the_retained_branches() {
+        // Retained TS route order: stock_count (service probe),
+        // journal (field), invoice (service) ahead of generic.
+        for kind in [
+            FlowKind::StockCount,
+            FlowKind::Journal,
+            FlowKind::Invoice,
+        ] {
+            assert!(special_kind(kind), "{}", kind.as_str());
+        }
+        for kind in [
+            FlowKind::Expense,
+            FlowKind::Leave,
+            FlowKind::StaffTask,
+            FlowKind::Request,
+            FlowKind::Transfer,
+            FlowKind::Order,
+            FlowKind::Payroll,
+            FlowKind::Record,
+        ] {
+            assert!(!special_kind(kind), "{}", kind.as_str());
+        }
     }
 
     #[tokio::test]

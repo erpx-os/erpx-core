@@ -485,6 +485,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staff_paths_are_not_registered() {
+        // Standalone split (r15w35 f.3): this router owns approvals
+        // only; staff paths belong to the work-projection staff router.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        for path in [
+            "/api/v1/holdings/acme/staff",
+            "/api/v1/holdings/acme/staff/settings",
+        ] {
+            let (status, _) = http(addr, &get(path, &[])).await;
+            assert_eq!(status, 404, "staff must not be registered here: {path}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn reroute_validation_matches_ts_status_and_codes() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let addr = start(seen.clone()).await;

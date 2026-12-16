@@ -12,8 +12,10 @@
 //! `APPROVAL_INSTANCE_NOT_FOUND` reaches the router untouched for its
 //! retained fallback and persistence failures surface as
 //! `NATIVE_OPERATIONS_UNAVAILABLE` for its 503 mapping. The retained
-//! `Reroute` arm returns the pinned `STAFF_APPROVAL_REROUTE_UNAVAILABLE`
-//! until lane B lands its ledger unit. Session/context refusal (for
+//! `Reroute` arm delegates to the composition-bound
+//! [`StaffReroutePort`] (the owner ledger executor in
+//! `super::staff_reroute`); the unbound default returns the pinned
+//! `STAFF_APPROVAL_REROUTE_UNAVAILABLE`. Session/context refusal (for
 //! example a non-Holding audience ⇒ 404 `NOT_FOUND`) stays with the
 //! composition-supplied resolver, mirroring the oversight backend
 //! context; task-reroute authority stays with the port's operations
@@ -23,7 +25,7 @@ use crate::adapters::staff_approvals_http::{
     StaffApprovalHttpRequest, StaffApprovalHttpResponse,
 };
 use crate::adapters::staff_approvals_postgres::staff_approval_queue_rows;
-use crate::domain::staff_approvals::staff_queue_payload;
+use crate::domain::staff_approvals::{StaffRerouteInput, staff_queue_payload};
 use crate::domain::task_reroute::TaskRerouteInput;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -80,6 +82,37 @@ impl StaffTaskReroutePort for () {
     }
 }
 
+/// Retained-reroute delegation bound by composition to
+/// `execute_staff_reroute` on the caller's transaction (ledger
+/// authority, clock, identifiers, facts and guard ports stay
+/// composition-side). Business errors pass through verbatim;
+/// persistence failures map to `STAFF_APPROVAL_REROUTE_UNAVAILABLE`.
+pub trait StaffReroutePort: Send + Sync {
+    fn reroute<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a StaffApprovalActor,
+        id: &'a str,
+        input: &'a StaffRerouteInput,
+        key: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError>;
+}
+
+/// Unbound default: the retained ledger unit is not configured,
+/// surfacing as `STAFF_APPROVAL_REROUTE_UNAVAILABLE` (503).
+impl StaffReroutePort for () {
+    fn reroute<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _actor: &'a StaffApprovalActor,
+        _id: &'a str,
+        _input: &'a StaffRerouteInput,
+        _key: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError> {
+        Box::pin(async { Err(retained_unavailable().into()) })
+    }
+}
+
 fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -124,23 +157,43 @@ fn require_company_authority(actor: &StaffApprovalActor) -> Result<(), BusinessE
     }
 }
 
-pub struct PgStaffApprovalBackend<P> {
+pub struct PgStaffApprovalBackend<P, R = ()> {
     pool: PgPool,
     port: P,
+    reroute: R,
     actor_of: StaffApprovalActorOf,
 }
 
-impl<P: StaffTaskReroutePort> PgStaffApprovalBackend<P> {
+impl<P: StaffTaskReroutePort> PgStaffApprovalBackend<P, ()> {
     pub fn new(pool: PgPool, port: P, actor_of: StaffApprovalActorOf) -> Self {
         Self {
             pool,
             port,
+            reroute: (),
             actor_of,
         }
     }
 }
 
-impl<P: StaffTaskReroutePort> StaffApprovalHttpBackend for PgStaffApprovalBackend<P> {
+impl<P: StaffTaskReroutePort, R: StaffReroutePort> PgStaffApprovalBackend<P, R> {
+    pub fn with_reroute_port(
+        pool: PgPool,
+        port: P,
+        reroute: R,
+        actor_of: StaffApprovalActorOf,
+    ) -> Self {
+        Self {
+            pool,
+            port,
+            reroute,
+            actor_of,
+        }
+    }
+}
+
+impl<P: StaffTaskReroutePort, R: StaffReroutePort> StaffApprovalHttpBackend
+    for PgStaffApprovalBackend<P, R>
+{
     fn execute<'a>(
         &'a self,
         request: StaffApprovalHttpRequest<'a>,
@@ -161,10 +214,28 @@ impl<P: StaffTaskReroutePort> StaffApprovalHttpBackend for PgStaffApprovalBacken
                     .map_err(queue_business)?;
                     staff_queue_payload(rows)
                 }
-                StaffApprovalHttpCommand::Reroute { .. } => {
+                StaffApprovalHttpCommand::Reroute { id, input, key } => {
                     let actor = (self.actor_of)(request.headers, true)?;
                     require_company_authority(&actor)?;
-                    return Err(retained_unavailable());
+                    let mut connection = self
+                        .pool
+                        .acquire()
+                        .await
+                        .map_err(|_| retained_unavailable())?;
+                    let mut tx = connection
+                        .begin()
+                        .await
+                        .map_err(|_| retained_unavailable())?;
+                    let data = self
+                        .reroute
+                        .reroute(&mut tx, &actor, id, input, key)
+                        .await
+                        .map_err(|error| match error {
+                            PgTransactionError::Business(error) => error,
+                            PgTransactionError::Persistence(_) => retained_unavailable(),
+                        })?;
+                    tx.commit().await.map_err(|_| retained_unavailable())?;
+                    data
                 }
                 StaffApprovalHttpCommand::TaskReroute { id, body, key } => {
                     let actor = (self.actor_of)(request.headers, true)?;
@@ -408,5 +479,77 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "STAFF_APPROVAL_REROUTE_UNAVAILABLE");
+    }
+
+    struct ReroutePort {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StaffReroutePort for ReroutePort {
+        fn reroute<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _actor: &'a StaffApprovalActor,
+            id: &'a str,
+            input: &'a StaffRerouteInput,
+            key: &'a str,
+        ) -> PgWorkFuture<'a, Value, BusinessError> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("reroute:{id}:{}:{key}", input.expected_version));
+            Box::pin(async move {
+                Ok(serde_json::json!({"id": "rec-1", "instanceId": id, "version": 5}))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_reroute_port_is_gated_before_pool_and_never_called_on_dead_pool() {
+        let headers = HeaderMap::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
+        let denied = PgStaffApprovalBackend::with_reroute_port(
+            pool.clone(),
+            Port {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+            ReroutePort { seen: seen.clone() },
+            Arc::new(|_headers, _mutation| Ok(actor(false))),
+        );
+        let error = denied
+            .execute(request(
+                &headers,
+                StaffApprovalHttpCommand::Reroute {
+                    id: "inst-1".into(),
+                    input: reroute_input(),
+                    key: "key-1".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+        let allowed = PgStaffApprovalBackend::with_reroute_port(
+            pool,
+            Port {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+            ReroutePort { seen: seen.clone() },
+            Arc::new(|_headers, _mutation| Ok(actor(true))),
+        );
+        let error = allowed
+            .execute(request(
+                &headers,
+                StaffApprovalHttpCommand::Reroute {
+                    id: "inst-1".into(),
+                    input: reroute_input(),
+                    key: "key-1".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "STAFF_APPROVAL_REROUTE_UNAVAILABLE");
+        assert!(seen.lock().unwrap().is_empty());
     }
 }
