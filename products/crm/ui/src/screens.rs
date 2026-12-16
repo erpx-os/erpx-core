@@ -145,6 +145,10 @@ pub fn pick_activity(page: &ActivityPage, id: &str) -> Pick {
     }
 }
 
+pub fn activities_lead(picked: &Option<String>) -> Option<String> {
+    picked.clone()
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -275,6 +279,20 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct ActivitiesPort(Arc<dyn CrmPort>);
+
+impl PartialEq for ActivitiesPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn LeadActivities(port: ActivitiesPort, holding_slug: String, lead_id: String) -> Element {
+    ActivityList(port.0, holding_slug, lead_id)
+}
+
 #[allow(non_snake_case)]
 pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -302,6 +320,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let activities_id = activities_lead(&want);
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -345,7 +364,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            if let Some(id) = &want {
+            if let Some(id) = &activities_id {
                 section { class: "crm-card", aria_label: "Lead record",
                     h2 { class: "crm-h2", "Lead {id}" }
                     match view((*got_record).as_ref()) {
@@ -354,6 +373,14 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                         View::Ready(Some(lead)) => lead_detail(lead),
                         View::Ready(None) => not_found("Lead not found"),
                     }
+                }
+            }
+            if let Some(id) = &activities_id {
+                LeadActivities {
+                    key: "{id}",
+                    port: ActivitiesPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
                 }
             }
         }

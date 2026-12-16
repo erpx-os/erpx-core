@@ -7,8 +7,8 @@ use erpx_crm_product_ui::port::{
     Activity, ActivityPage, CrmError, CrmPort, Fut, HttpCrmPort, Lead, LeadPage,
 };
 use erpx_crm_product_ui::screens::{
-    Pick, activity_rows, error_line, find_activity, find_lead, lead_rows, money, pick_activity,
-    pick_lead, qualified_count, retryable,
+    Pick, activities_lead, activity_rows, error_line, find_activity, find_lead, lead_rows, money,
+    pick_activity, pick_lead, qualified_count, retryable,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -149,6 +149,7 @@ struct Mock {
     leads: Vec<Lead>,
     activities: Vec<Activity>,
     fail: Option<CrmError>,
+    act_leads: Arc<Mutex<Vec<String>>>,
 }
 
 impl Mock {
@@ -191,6 +192,7 @@ impl Mock {
                 outcome: String::new(),
             }],
             fail: None,
+            act_leads: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -221,7 +223,11 @@ impl CrmPort for Mock {
         })
     }
 
-    fn list_activities<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, ActivityPage> {
+    fn list_activities<'a>(&'a self, lead_id: &'a str) -> Fut<'a, ActivityPage> {
+        self.act_leads
+            .lock()
+            .expect("act leads lock")
+            .push(lead_id.to_owned());
         let page = ActivityPage {
             items: self.activities.clone(),
         };
@@ -298,6 +304,39 @@ fn mock_activity_list_then_record_selection() {
         found.map(|activity| activity.lead_title),
         Some("Acme expansion".to_owned())
     );
+}
+
+#[test]
+fn picked_lead_mounts_activities_for_picked_id() {
+    assert_eq!(activities_lead(&None), None);
+    let mock = Mock::sample();
+    let picked = Some("lead1".to_owned());
+    let lead_id = activities_lead(&picked).expect("picked lead id");
+    assert_eq!(lead_id, "lead1");
+    let page = run(mock.list_activities(&lead_id)).expect("activity page");
+    let rows = activity_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Call Niran");
+    assert_eq!(
+        mock.act_leads.lock().expect("act leads lock").clone(),
+        vec!["lead1".to_owned()]
+    );
+    let picked = Some("lead2".to_owned());
+    let lead_id = activities_lead(&picked).expect("picked lead id");
+    let _page = run(mock.list_activities(&lead_id)).expect("activity page");
+    assert_eq!(
+        mock.act_leads.lock().expect("act leads lock").clone(),
+        vec!["lead1".to_owned(), "lead2".to_owned()]
+    );
+}
+
+#[test]
+fn picked_empty_lead_id_is_port_error_not_empty_page() {
+    let picked = Some(String::new());
+    assert_eq!(activities_lead(&picked), Some(String::new()));
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.list_activities("")).expect_err("empty lead id must fail");
+    assert_eq!(err, CrmError::Invalid("lead id is required".to_owned()));
 }
 
 #[test]
