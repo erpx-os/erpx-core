@@ -653,7 +653,12 @@
     {
       "id": "P05-SERVICE-02",
       "title": "Standalone use",
-      "status": "planned"
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-service.md",
+      "resources": [
+        "products/service/ui-dioxus"
+      ]
     },
     {
       "id": "P05-SERVICE-03",

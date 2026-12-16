@@ -1,0 +1,483 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_service_product_ui::port::{
+    Exception, ExceptionPage, Fut, HttpServicePort, Job, JobPage, ServiceError, ServicePort,
+};
+use erpx_service_product_ui::screens::{
+    Pick, error_line, exception_rows, find_exception, find_job, job_rows, pick_exception,
+    pick_job, retryable, stamp,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    jobs: Vec<Job>,
+    exceptions: Vec<Exception>,
+    fail: Option<ServiceError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            jobs: vec![
+                Job {
+                    id: "job1".to_owned(),
+                    issue: "Compressor fault".to_owned(),
+                    site: "Plant 2".to_owned(),
+                    status: "open".to_owned(),
+                    technician: "tech1".to_owned(),
+                    scheduled_at: Some(1_700_003_600_000),
+                    version: 3,
+                    exception_reason: String::new(),
+                },
+                Job {
+                    id: "job2".to_owned(),
+                    issue: String::new(),
+                    site: "Depot".to_owned(),
+                    status: "assigned".to_owned(),
+                    technician: "tech2".to_owned(),
+                    scheduled_at: None,
+                    version: 1,
+                    exception_reason: "late".to_owned(),
+                },
+            ],
+            exceptions: vec![Exception {
+                id: "exc1".to_owned(),
+                title: "Visit overdue".to_owned(),
+                issue: "No visit recorded".to_owned(),
+                status: "open".to_owned(),
+                priority: "high".to_owned(),
+                area: "field_service".to_owned(),
+                source_id: "job1".to_owned(),
+                version: 2,
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl ServicePort for Mock {
+    fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
+        let page = JobPage {
+            items: self.jobs.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_job<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Job>> {
+        let found = self.jobs.iter().find(|job| job.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
+        let page = ExceptionPage {
+            items: self.exceptions.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_exception<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Exception>> {
+        let found = self.exceptions.iter().find(|exc| exc.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_jobs()).expect("job page");
+    let rows = job_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Compressor fault");
+    assert_eq!(rows[0].sub, "Plant 2 · tech1");
+    assert_eq!(rows[0].tag, "open");
+    assert_eq!(rows[1].title, "job2");
+    assert_eq!(pick_job(&page, "job2"), Pick::Show("job2".to_owned()));
+    assert_eq!(
+        pick_job(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    let found = run(mock.get_job("job1")).expect("job read");
+    assert_eq!(found.map(|job| job.site), Some("Plant 2".to_owned()));
+    let absent = run(mock.get_job("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert!(find_job(&page, "job1").is_some());
+}
+
+#[test]
+fn mock_exception_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_exceptions()).expect("exception page");
+    let rows = exception_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Visit overdue");
+    assert_eq!(rows[0].sub, "No visit recorded · field_service · open");
+    assert_eq!(rows[0].tag, "high");
+    assert_eq!(
+        pick_exception(&page, "exc1"),
+        Pick::Show("exc1".to_owned())
+    );
+    assert_eq!(
+        pick_exception(&page, "nope"),
+        Pick::Missing("nope".to_owned())
+    );
+    assert!(find_exception(&page, "exc1").is_some());
+    let found = run(mock.get_exception("exc1")).expect("exception read");
+    assert_eq!(found.map(|exc| exc.source_id), Some("job1".to_owned()));
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let jobs = JobPage {
+        items: Vec::new(),
+    };
+    let exceptions = ExceptionPage {
+        items: Vec::new(),
+    };
+    assert!(job_rows(&jobs).is_empty());
+    assert!(exception_rows(&exceptions).is_empty());
+    assert_eq!(pick_job(&jobs, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(
+        pick_exception(&exceptions, "x"),
+        Pick::Missing("x".to_owned())
+    );
+}
+
+#[test]
+fn stamp_formats_schedule() {
+    assert_eq!(stamp(&Some(1_700_003_600_000)), "1700003600000");
+    assert_eq!(stamp(&None), "—");
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&ServiceError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&ServiceError::Unauthorized));
+    assert_eq!(
+        error_line(&ServiceError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&ServiceError::NotFound));
+    assert_eq!(
+        error_line(&ServiceError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&ServiceError::Unavailable("down".to_owned())));
+    assert!(!retryable(&ServiceError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(ServiceError::Unavailable("down".to_owned()));
+    let err = run(mock.list_jobs()).expect_err("page must fail");
+    assert_eq!(err, ServiceError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpServicePort<Rec> {
+    HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn http_list_jobs_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_jobs()).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_jobs_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[{"id":"job1","version":3,"status":"open","technician_id":"tech1","created_by":"u1","updated_at":1700000000000,"scheduled_at":1700003600000,"technician_eligible":1,"can_review":0,"can_work":1,"can_release_billing":0,"issue":"Compressor fault","site":"Plant 2","exception_reason":null},{"version":1,"status":"open"}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_jobs()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let job = &page.items[0];
+    assert_eq!(job.id, "job1");
+    assert_eq!(job.issue, "Compressor fault");
+    assert_eq!(job.site, "Plant 2");
+    assert_eq!(job.status, "open");
+    assert_eq!(job.technician, "tech1");
+    assert_eq!(job.scheduled_at, Some(1_700_003_600_000));
+    assert_eq!(job.version, 3);
+    assert_eq!(job.exception_reason, "");
+}
+
+#[test]
+fn http_list_exceptions_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"exceptions":[{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2}],"actorId":"u1","canWrite":true,"canReview":false,"summary":{"active":1,"awaitingReview":0,"escalated":0,"overdue":0,"byArea":{}}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_exceptions()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let exc = &page.items[0];
+    assert_eq!(exc.title, "Visit overdue");
+    assert_eq!(exc.priority, "high");
+    assert_eq!(exc.source_id, "job1");
+    assert_eq!(exc.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations"
+    );
+}
+
+#[test]
+fn http_get_job_parse_detail() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"order":{"id":"job1","version":3,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_job("job1")).expect("job");
+    let job = got.expect("some job");
+    assert_eq!(job.issue, "Compressor fault");
+    assert_eq!(job.technician, "tech1");
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
+    );
+}
+
+#[test]
+fn http_get_exception_parse_detail() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"exc1","title":"Visit overdue","issue":"No visit recorded","area":"field_service","priority":"high","status":"open","source_id":"job1","version":2},"source":{"kind":"field_service_order","id":"job1"},"history":[],"canWrite":true,"canReview":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_exception("exc1")).expect("exception");
+    let exc = got.expect("some exception");
+    assert_eq!(exc.title, "Visit overdue");
+    assert_eq!(exc.version, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_jobs()).expect_err("must be unauthorized");
+    assert_eq!(err, ServiceError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_exception("exc1")).expect_err("must be unauthorized");
+    assert_eq!(err, ServiceError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Job not found"}}"#,
+    ));
+    assert_eq!(run(port.get_job("job9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Exception not found"}}"#,
+    ));
+    assert_eq!(run(port.get_exception("exc9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_exceptions()).expect_err("list 404 must fail");
+    assert_eq!(err, ServiceError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_exceptions()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"FIELD_SERVICE_READ_UNAVAILABLE","message":"The Service workspace could not be read."}}"#,
+    ));
+    let err = run(port.list_jobs()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable("The Service workspace could not be read.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpServicePort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_jobs()).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        ServiceError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_job("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        ServiceError::Invalid("job id is required".to_owned())
+    );
+    let err = run(port.get_exception("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        ServiceError::Invalid("exception id is required".to_owned())
+    );
+}
