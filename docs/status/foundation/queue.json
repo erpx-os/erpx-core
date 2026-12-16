@@ -229,8 +229,9 @@
     {
       "id": "P06-RETRY",
       "title": "Test single-database transaction rollback and automated cross-server result verification",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
+      "evidence": "delivery/p06-retry.md",
       "resources": [
         "tests/integration/pos",
         "docs/status/foundation/delivery/p06-retry.md"
