@@ -254,6 +254,16 @@ fn needs_recovery(work: Option<&erpx_client::WorkContext>) -> bool {
     work.is_some_and(|work| !work.valid())
 }
 
+fn workspace_label(work: Option<&erpx_client::WorkContext>) -> Option<String> {
+    let work = work.filter(|work| work.valid())?;
+    let parts: Vec<&str> = [work.role(), work.branch_slug()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 fn last_checked_line(checked: Option<i64>) -> Option<String> {
     checked.map(|ms| format!("Last checked {} UTC", format_ms(ms)))
 }
@@ -1608,6 +1618,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     } else {
         slug
     };
+    let workspace = workspace_label(work.as_ref());
     let total = rows.len();
     let done_count = rows.iter().filter(|row| row.done).count();
     let open_count = total - done_count;
@@ -1669,6 +1680,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     div { class: "fx-top",
                         strong { class: "fx-brand", i { aria_hidden: "true" } "ERPX" }
                         span { class: "fx-user", "{user}" }
+                        if let Some(workspace) = &workspace {
+                            span { class: "fx-user", "{workspace}" }
+                        }
                     }
                     p { class: "fx-eyebrow", "Shell workspace" }
                     h1 { class: "fx-title", "My inbox" }
@@ -2273,6 +2287,26 @@ mod tests {
 
         assert!(needs_recovery(Some(&work)));
         assert!(area_tiles(Some(&work)).is_empty());
+    }
+
+    #[test]
+    fn workspace_label_joins_the_held_role_and_branch() {
+        let work = work_context(true, &["finance.read"]);
+
+        assert_eq!(
+            workspace_label(Some(&work)).as_deref(),
+            Some("payroll_approver · bangkok")
+        );
+    }
+
+    #[test]
+    fn workspace_label_is_absent_without_a_valid_held_context() {
+        let invalid = work_context(false, &["finance.read"]);
+        let bare = erpx_client::WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None);
+
+        assert_eq!(workspace_label(None), None);
+        assert_eq!(workspace_label(Some(&invalid)), None);
+        assert_eq!(workspace_label(Some(&bare)), None);
     }
 
     #[test]
