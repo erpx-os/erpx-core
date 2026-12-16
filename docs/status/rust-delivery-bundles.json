@@ -10000,17 +10000,17 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50803,
+    "revision": 50857,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
-      "runId": "run-20261215-muse-lead-r15",
+      "runId": "run-20261216-muse-lead-r18",
       "agentId": "muse-lead",
-      "startedAt": "2026-12-15T19:07:00.265Z",
-      "heartbeatAt": "2026-12-15T19:07:00.265Z",
-      "expiresAt": "2026-12-15T19:37:00.265Z",
-      "generation": 363,
-      "tokenHash": "3e7c269a5600759c7bb69e068e7bae39b252e16d6bad6abb5fd8820657e857d8"
+      "startedAt": "2026-12-16T03:35:06.837Z",
+      "heartbeatAt": "2026-12-16T04:16:52.582Z",
+      "expiresAt": "2026-12-16T04:46:52.582Z",
+      "generation": 366,
+      "tokenHash": "953f96efb0808ae9f066060766b9088d6e16e74f1d5bd424ca408fd31ab2aab7"
     },
     "coordinationPolicy": {
       "updatedAt": "2026-12-12T18:01:06.328Z",
@@ -47390,14 +47390,14 @@
             "removalCondition": "Native composed citation preserves complete law/document payload and current IAM, purchase modes and Files/source evidence through the audit transaction; SSR and native-seeded HTTP tests switch, then delete replaced TS adapter/application exports and direct TS tests."
           }
         ],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "nextAction": "Lead-held residual claim released to free owner:legal for C3 wave (r10w77). Re-claim for the residual-retirement slice after legal C3 cutover lands; PDA 3197 config restore still required for smokes.",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
+          "runId": "run-20261215-muse-lead-r15",
           "agentId": "muse-lead",
-          "at": "2026-12-15T02:33:05.082Z",
+          "at": "2026-12-15T21:11:17.049Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "Lead-held residual claim released to free owner:legal for C3 wave (r10w77). Re-claim for the residual-retirement slice after legal C3 cutover lands; PDA 3197 config restore still required for smokes."
         },
         "procedureRef": "executionPlan.sliceProcedure",
@@ -62056,14 +62056,14 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "nextAction": "r10w37 W2 complete (.scratch/dev/lanes/r10w37/REPORT.md + census-files.txt): Rust assertion path verified complete (commerce plan_commerce_dynamic + owner_write on caller DB); primed boundary helper + public client delivered WT (primePurchaseBoundary, zero TS statement text; vitest 31/31, cargo 12+4+1 pass, tsc clean). Census 226 external importers (drifted from 234). Waves: C1 files hospitality + talent purchases/attachment-purchases adoption (unblocks talent rows 7guard+8), C2 big owners, C3 remainder, A/B specifier-only swaps, D lead deletion (r10w04 patch). Lead commits helper in train r10-3.",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w37",
-          "at": "2026-12-15T02:07:43.816Z",
+          "runId": "run-20261215-muse-lead-r15",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T21:11:17.049Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "r10w37 W2 complete (.scratch/dev/lanes/r10w37/REPORT.md + census-files.txt): Rust assertion path verified complete (commerce plan_commerce_dynamic + owner_write on caller DB); primed boundary helper + public client delivered WT (primePurchaseBoundary, zero TS statement text; vitest 31/31, cargo 12+4+1 pass, tsc clean). Census 226 external importers (drifted from 234). Waves: C1 files hospitality + talent purchases/attachment-purchases adoption (unblocks talent rows 7guard+8), C2 big owners, C3 remainder, A/B specifier-only swaps, D lead deletion (r10w04 patch). Lead commits helper in train r10-3."
         },
         "procedureRef": "executionPlan.sliceProcedure",
@@ -123800,14 +123800,14 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "nextAction": "Lead consumer cutover: mount generic executive-evidence search/open dispatch behind native gateway route or planning-metric bypass in platform/runtime executive/evidence.ts:179 + application evidence.ts:2959 + barrels/exports outside stamp (W145; census 0, tests pass).",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
+          "runId": "run-20261215-muse-lead-r15",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:33:30.601Z",
+          "at": "2026-12-15T21:11:17.049Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "Lead consumer cutover: mount generic executive-evidence search/open dispatch behind native gateway route or planning-metric bypass in platform/runtime executive/evidence.ts:179 + application evidence.ts:2959 + barrels/exports outside stamp (W145; census 0, tests pass)."
         },
         "scopeRefinementRequired": false
@@ -266071,13 +266071,13 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w26",
-          "at": "2026-12-15T02:02:19.450Z",
+          "runId": "run-20261215-muse-lead-r15",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T21:11:17.049Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "r10w26 parity PASS (.scratch/dev/lanes/r10w26/REPORT.md): 9 inbox_parity_* signed-PG cases green (collaboration_pg 13/13, inbox lib 219/219, drop 4/4); TS reader untouched. Deletion blocked: 3 live work-projection writer importers (publishInboxEvent calendar/reminders, markStaffNotificationRead staff-api) outside lane paths. Patch A read-surface (~-190 lines) + Patch B whole-file in report. Lead: work-projection writer cutover slice, then Patch A in train."
         },
         "scopeRefinementRequired": false,
@@ -304258,17 +304258,37 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
-        "baseSha": null,
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:26.954Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
+        "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-legal-server --lib legal",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-legal/REPORT.md: 319 passed"
+          },
+          {
+            "command": "vitest legal-catchall-route-gone",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": "16 passed via scratch vitest config; catalogue registration owed by lead"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -304288,7 +304308,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Lead composition fragment/lock plan route mounts 5 remaining sync SEL sites (access visibility, runtime-gate predicate, record-purchases, r29 sources, native-legal-lock) like fam27 read/guard/write; or reassign to retire.legal.residual. Dead listClause cut committed (W129)."
+        "nextAction": "Owner-side done, 319 cargo + 16 vitest pass (REPORT r18-legal). Lead: composition mounts/bindings (Files upload ports), exact missing pins table, catalogue-register route-gone suite, rewrite 3 handler-importing tests, delete handler+re-export+lib/native-legal, stamp+commit+push."
       },
       {
         "goalId": "G4",
@@ -342816,13 +342836,13 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
+          "runId": "run-20261215-muse-lead-r15",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:06:11.838Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-15T21:11:17.050Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "Lead composition slice (platform/composition files_system_scan): claim_and_prepare uses claim_non_field_attachment_scan for generic worker; generalize next_project_candidate beyond owner_type=project; ungate project/generic scan assembly from field_files_providers-only branch (field_files.rs:73); then cut TS drainAttachmentScans/scanAttachmentNow consumers (W105; non-field postgres cases 3/3 pass)."
         },
         "scopeRefinementRequired": false,
@@ -369251,13 +369271,13 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w03",
-          "at": "2026-12-15T01:46:46.462Z",
+          "runId": "run-20261215-muse-lead-r15",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T21:11:17.050Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "r10w03 complete (.scratch/dev/lanes/r10w03/REPORT.md): workforce kinds published (+21 pub names control_read_plan.rs + public re-exports applied in worktree), in-owner reads rewired to args twin (builder sites 3->0), r31 18/18 + r19/r32/r33/r34/r36 pass, cargo workforce_actor_scope 2 pass. No gateway pins (owner-internal). Remaining lead waves: 25 args-only calls/21 files swap + 12 .where calls/8 files need native fragments. r35 1 pre-existing HEAD fail (stale snapshot pin); admin-workspace 11 env fails rerun via runner at integration. NOTE public/mod.rs pre-dirty from another lane — re-apply names onto clean base if cherry-picking."
         },
         "aggregate": false
@@ -428990,13 +429010,13 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
+          "runId": "run-20261215-muse-lead-r15",
           "agentId": "muse-lead",
-          "at": "2026-12-15T01:48:32.519Z",
+          "at": "2026-12-15T21:11:17.050Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "Lead r10 split: deletion blocked on caller cutover. Subtasks: cutover.talent.transport-callers-internal (7 in-owner callers), cutover.files.talent-sensitive-policy (1), cutover.runtime.talent-evidence-metrics (2); people-payroll x3 under ports.people-account-link (r10w27 running). After all cutovers land, lead applies .scratch/dev/lanes/r10w02/deletion.patch (apply-check OK), removes 5 package exports, flips census block, stamps migrated. Package evidence: .scratch/dev/lanes/r10w02/REPORT.md (kind parity 66/66, vitest 18, cargo 11)."
         },
         "scopeRefinementRequired": false,
@@ -445142,13 +445162,13 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w25",
-          "at": "2026-12-15T01:48:33.259Z",
+          "runId": "run-20261215-muse-lead-r15",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T21:11:17.050Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "r10w25 package ready (.scratch/dev/lanes/r10w25/REPORT.md): all 4 families (review/summary/reports/me page-layouts) have complete native Rust routes at HEAD, cargo 49 pass, but ZERO mounted/pinned in composition. Lead atomic train: implement WorkIntakeReviewBackend(13 fn)/WorkSummaryBackend(7)/WorkReportsBackend(15) + MeLayoutAuthority/MeLayoutCommandAuthority, mount 4 routers, pin 4 paths, land sibling empty-widget-allowlists fence fix, then git rm 56 route files (14 apps x4) + 3 work-review TS files. Summary/reports/me TS stacks retained for in-process consumers by design. Expected: route files -60, register routes retired 4."
         },
         "scopeRefinementRequired": false,
@@ -445241,13 +445261,13 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
+          "runId": "run-20261215-muse-lead-r15",
           "agentId": "muse-lead",
-          "at": "2026-12-15T01:47:58.037Z",
+          "at": "2026-12-15T21:11:17.050Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "Lead r10 decomposition (.scratch/dev/lanes/r10w08/REPORT.md + probes): POS PgStartupWorkspacePorts full impl exists (startup_port_facts.rs:2015, needs &mut PgConnection unit). Finance: PgPosStartupReferences impls ReferencesPort; Lease/Authority/Purchase/State PG impls NOT found (blanket PosStartupPorts at application:255 needs all 5). Commerce: NO production PG port impls (only Deny/Fake) — sources/leases/purchases/finance-authority PG implementations must be written. Actor: PDA trusted x-erpx-context headers pattern (pos_owner_writes browser_company). Multi-turn composition slice; do not half-wire. Then mount pos_startup_router + pin GET pos/startup + delete ui/app routes + package export + route-gone test."
         },
         "scopeRefinementRequired": false,
@@ -449357,14 +449377,14 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
         "nextAction": "r10w95 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w95/REPORT.md",
         "handoff": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w95",
-          "at": "2026-12-15T02:51:07.078Z",
+          "runId": "run-20261215-muse-lead-r15",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T21:11:17.050Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: operator goal continuation: session feather-coma resumes muse-lead; inspected branch==origin 0df324a0ae, dirty fleet WIP preserved unmodified, previous run r15 stopped (lease expired, no heartbeat), all in-flight tasks handed off by recovery",
           "nextAction": "r10w95 verdict neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w95/REPORT.md"
         },
         "scopeRefinementRequired": false
@@ -455577,14 +455597,28 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:22.656Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-pms-server --lib",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-pms/REPORT.md: 650 passed 0 failed; records:: 4 passed"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i18",
@@ -455604,7 +455638,7 @@
         "resources": [
           "owner:pms-get-views"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f15/REPORT.md /pms entry: implement remaining GET views in pms crate (composition currently serves only Setup/Report GET + reservation.create) with real SQL parity per TS map. Tests + cargo test pms filter. Write .scratch/dev/lanes/r12i18/REPORT.md."
+        "nextAction": "Owner package complete (650 tests). Lead BLOCKER: composition workspace_command dispatch (11 families) + workspace read flip + records wiring per REPORT r18-pms lead follow-ups 1-7; waivers adopted: W3/W4 provider exact-reject, D7/D10/D12, 18 NotYetNative fail-closed 503. Pins GET/POST pms + TS deletions after dispatch. Proof-of-life 30min missed: dispatch is lead composition work, not pin-only."
       },
       {
         "goalId": "G4",
@@ -495408,14 +495442,28 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
-        "baseSha": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:24.363Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
+        "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-people-payroll-server --lib explorer",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-explorer/REPORT.md: 20 passed 0 failed (WT)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r15w13",
@@ -495439,7 +495487,7 @@
         "resources": [
           "impl:r15w13"
         ],
-        "nextAction": "Implement owner-local Rust route for the named register handler; REPORT.md carries gateway pins, TS files to delete, route-gone test. Lead integrates mount+pin+deletion+register"
+        "nextAction": "Package verified (REPORT r18-explorer). Lead: pick in-owner router, delete sibling native_r3_explorer_detail duplicate, composition mount bounded_people_explorer_ports + 7 cross-owner bindings + canonical_destination_links wrap, delete handler/re-export/pkg export, route-gone test, register+ledger stamp, commit+push."
       },
       {
         "goalId": "G4",
@@ -496854,14 +496902,28 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:23.527Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo check -p erpx-finance-server",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-finance/REPORT.md: PASS (49 baseline warnings); cargo test blocked pre-change by inventory WT breakage E0425 CAPABILITIES"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r16w09",
@@ -496875,9 +496937,14 @@
         "owner": "finance",
         "kind": "migration",
         "title": "impl.r16w09.finance-catchall",
-        "allowedPaths": [],
-        "resources": [],
-        "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+        "allowedPaths": [
+          "modules/finance/server/src/**",
+          "tests/unit/finance/**"
+        ],
+        "resources": [
+          "owner:finance-catchall"
+        ],
+        "nextAction": "R1 subset landed (5 GET exports + census 63 GET/62 POST). R2 worker: implement TS-only POST families (consolidation/accrual/refunds/assets writes + remaining TS rows per REPORT r18-finance census); assess 19 DG families (restore HEAD vs reimplement) with recommendation; keep RR families mount-ready. Lead binds/pins/stamps after R2."
       },
       {
         "goalId": "G4",
@@ -496944,14 +497011,52 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+        "implementedCommit": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
+        "lastPushedSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
+        "checks": [
+          {
+            "command": "vitest native-commerce-catchall-route-gone + commerce-route-branches",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-commerce/REPORT.md: 13/13 + 12/12 passed"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-commerce-server",
+            "result": "blocked",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": "blocked by concurrent inventory/identity-access WIP compile breaks; lead rerun at integration"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/commerce/native-commerce-catchall-route-gone.test.ts tests/unit/commerce/commerce-route-branches.test.ts",
+            "result": "passed",
+            "sourceSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
+            "evidence": "17/17 passed"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-commerce-server",
+            "result": "passed",
+            "sourceSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
+            "evidence": "all suites ok (303 lib + integration targets)"
+          },
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo check -p erpx-platform-composition --features private-development-api,existing-business",
+            "result": "passed",
+            "sourceSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "f2fcb59fada0f5717492e2b2036cb824952e0bf3",
+            "before": 30,
+            "after": 30,
+            "evidence": "git grep -o SQL verbs in owner TS glob at base 1790b5e1 vs bind f2fcb59f; flatBoundOk via retire.commerce.*"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r16w12",
@@ -496965,9 +497070,15 @@
         "owner": "commerce",
         "kind": "migration",
         "title": "impl.r16w12.commerce-catchall",
-        "allowedPaths": [],
-        "resources": [],
-        "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+        "allowedPaths": [
+          "modules/commerce/server/src/**",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce-catchall"
+        ],
+        "nextAction": "Migrated: commerce catch-all retired (240/248). Linked-purchase handoff port + browser probes tracked as register waivers. Next: pms composition dispatch.",
+        "retireTaskId": "retire.commerce.commerce"
       },
       {
         "goalId": "G4",
@@ -497059,14 +497170,28 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:27.791Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-pos-server (unit+integration subset)",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-pos/REPORT.md: 509 unit passed incl real-Postgres Pg test; integration suites passed; TS scoped 738 passed"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r16w15",
@@ -497080,23 +497205,42 @@
         "owner": "pos",
         "kind": "migration",
         "title": "impl.r16w15.pos-catchall-stock",
-        "allowedPaths": [],
-        "resources": [],
-        "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+        "allowedPaths": [
+          "modules/pos/server/src/**",
+          "tests/unit/pos/**"
+        ],
+        "resources": [
+          "owner:pos-catchall"
+        ],
+        "nextAction": "Owner work complete (REPORT r18-pos). Lead: composition backends+mounts OAuth/images/initial-stock, pins pos/day/report+oauth pair, workspace-command slash-URL builder + 6 missing NATIVE_POS_COMMANDS ops (client), 2 stale integration-test fixes specified in REPORT, TS deletions, stamp."
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:26.077Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "CARGO_BUILD_JOBS=2 cargo test -p erpx-identity-access-server --lib technology/field/evidence filters",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-technology/REPORT.md: lib 7+13+4, suites 10+5+14, vitest 13 passed; gpo_rules_http pre-existing sibling-WIP red documented"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r16w16",
@@ -497110,9 +497254,14 @@
         "owner": "technology",
         "kind": "migration",
         "title": "impl.r16w16.technology-catchall",
-        "allowedPaths": [],
-        "resources": [],
-        "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+        "allowedPaths": [
+          "modules/identity-access/server/src/**",
+          "tests/unit/identity_access/**"
+        ],
+        "resources": [
+          "owner:identity-access-technology"
+        ],
+        "nextAction": "Owner executors done (REPORT r18-technology). Lead: composition wiring of fail-closed arms, evidence PDA mount/admission + files generic prepare, organization PDA alias, PP public registry exports, base GET technology pin, register/gateway sync, TS deletions, stamp."
       },
       {
         "goalId": "G4",
@@ -497312,14 +497461,28 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
-        "baseSha": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261216-muse-lead-r18",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-16T03:36:28.668Z",
+          "heartbeatAt": "2026-12-16T04:16:52.582Z",
+          "expiresAt": "2026-12-16T04:46:52.582Z",
+          "generation": 366
+        },
+        "baseSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "census: 46-row front subpath census (JSON-validated)",
+            "result": "passed",
+            "sourceSha": "1790b5e1e734769290e40b17d428a0a3bad6edab",
+            "evidence": ".scratch/dev/lanes/r18-front/REPORT.md + census.json"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: operator-directed continuation 15Dec: r12 lease expired during snapshot waits; WIP reviewed (HEAD=origin, dirty tree preserved, lanes w69-w76 running owner-local); new run r13 generation+1",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r12",
           "agentId": "r16w22",
@@ -497333,9 +497496,13 @@
         "owner": "identity-access",
         "kind": "migration",
         "title": "impl.r16w22.front-catchall",
-        "allowedPaths": [],
-        "resources": [],
-        "nextAction": "r16w01 owner-local deletion-ready package; see lane objective"
+        "allowedPaths": [
+          ".scratch/dev/lanes/r18-front/**"
+        ],
+        "resources": [
+          "census:front-catchall"
+        ],
+        "nextAction": "Census+design complete (S0-S7 plan, blocks B1-B8, REPORT r18-front). Lead: add S-slice tasks per REPORT; front impl train after pms/explorer/people per goal order."
       },
       {
         "goalId": "G4",
@@ -501020,20 +501187,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 4009,
-      "migratedPackets": 3703,
+      "migratedPackets": 3704,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 0,
-        "ready_for_integration": 24,
+        "in_progress": 1,
+        "ready_for_integration": 30,
         "integrating": 0,
-        "migrated": 3703,
-        "blocked": 281,
+        "migrated": 3704,
+        "blocked": 273,
         "deferred": 0,
         "done": 0
       }
     },
-    "lastCoordinatorGeneration": 363,
-    "updatedAt": "2026-12-15T19:07:00.275Z",
+    "lastCoordinatorGeneration": 366,
+    "updatedAt": "2026-12-16T04:16:52.592Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
@@ -501069,10 +501236,10 @@
       }
     },
     "lastRecovery": {
-      "previousRunId": "run-20261215-muse-lead-r14",
-      "runId": "run-20261215-muse-lead-r15",
-      "at": "2026-12-15T19:07:00.265Z",
-      "reason": "operator-directed continuation 2026-12-15: previous run lease expired (heartbeat 17:16Z), no tasks in_progress, branch==origin a17c0b239a, dirty WIP ~827 paths inspected and preserved (fleet lane packs under .scratch/dev/lanes), register 230/248",
+      "previousRunId": "run-20261216-muse-lead-r17",
+      "runId": "run-20261216-muse-lead-r18",
+      "at": "2026-12-16T03:35:06.838Z",
+      "reason": "Operator goal G4/G3 takeover (session bay-dione): inspected branch==origin codex/rust-backend-migration at 1790b5e1e7, dirty 1102 entries (161 D/737 M/204 untracked) preserved unmodified as fleet WIP; HEAD register 239/248 retired vs WT draft 226/22 stale; ledger validate passed, activeTasks=0, ready=24; previous run run-20261216-muse-lead-r17 lease expired 2026-12-15T22:27Z with no heartbeat, process, or peer session; retained TS consumers unchanged (platform/runtime jobs.ts/postgres.ts untouched); next action: reconcile register to HEAD, bind+claim tasks for 9 remaining handlers, close pms first then per-family",
       "wipReviewed": true,
       "previousRunStopped": true
     },
