@@ -487,7 +487,6 @@
     "./routes/book/[holdingSlug]/layout": "./src/routes/book/[holdingSlug]/layout.tsx",
     "./routes/error": "./src/routes/error.tsx",
     "./routes/api/v1/holdings/[holdingSlug]/media-publications/route": "./src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/pms/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts",

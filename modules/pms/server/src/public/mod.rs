@@ -46,3 +46,8 @@ pub mod stripe_refund;
 pub mod native_r3_hospitality_setup_properties {
     pub use crate::adapters::native_r3_hospitality_setup_properties::*;
 }
+pub mod guest;
+pub mod inventory;
+pub mod property;
+pub mod records;
+pub mod stay_lifecycle;

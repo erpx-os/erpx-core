@@ -461,6 +461,14 @@
     },
     {
       "method": "GET",
+      "path": "pms"
+    },
+    {
+      "method": "POST",
+      "path": "pms"
+    },
+    {
+      "method": "GET",
       "path": "pms/rooms"
     },
     {

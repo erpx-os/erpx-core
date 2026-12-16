@@ -139,6 +139,27 @@ use erpx_pms_server::public::stay_room::{
     PmsStayRoomHttpBackend, PmsStayRoomHttpCommandRequest, PmsStayRoomHttpContext,
     PmsStayRoomHttpFuture, PmsStayRoomHttpResponse,
 };
+use erpx_pms_server::public::guest::{
+    PgPmsGuestRepository, PmsGuestActor, PmsGuestCommand, PmsGuestHttpResponse,
+    decode_guest_command, lock_guest_sources, pms_guest,
+};
+use erpx_pms_server::public::inventory::{
+    PgPmsInventoryRepository, PmsInventoryActor, PmsInventoryCommand, PmsInventoryHttpResponse,
+    decode_inventory_command, lock_inventory_sources, pms_inventory,
+};
+use erpx_pms_server::public::records::{
+    PgPmsRecordsRepository, PmsRecordsActor, PmsRecordsCommand, PmsRecordsHttpResponse,
+    decode_records_command, lock_records_sources, pms_records,
+};
+use erpx_pms_server::public::property::{
+    PgPmsPropertyPorts, PgPmsPropertyRepository, PmsPropertyActor, PmsPropertyCommand,
+    PmsPropertyHttpResponse, decode_property_command, lock_property_sources, pms_property,
+};
+use erpx_pms_server::public::stay_lifecycle::{
+    PgPmsStayLifecycleRepository, PmsStayLifecycleActor, PmsStayLifecycleCommand,
+    PmsStayLifecycleEntitlementPort, PmsStayLifecycleHttpResponse, decode_stay_lifecycle_command,
+    lock_stay_lifecycle_sources, pms_stay_lifecycle,
+};
 use erpx_pms_server::public::stripe_payment::{
     CounterIntentFacts, CounterPaymentProvider, CounterPaymentRow, CounterPurchaseGuard,
     CounterRefundFacts, PgPmsCounterPaymentRepository,
@@ -269,6 +290,66 @@ struct PmsCashierSources;
 impl HoldingWorkSourcePreparation for PmsCashierSources {
     fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move { lock_cashier_sources(c).await })
+    }
+}
+#[derive(Clone, Copy)]
+struct PmsStayLifecycleSources;
+
+impl HoldingWorkSourcePreparation for PmsStayLifecycleSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { lock_stay_lifecycle_sources(c).await })
+    }
+}
+#[derive(Clone, Copy)]
+struct PmsGuestSources;
+
+impl HoldingWorkSourcePreparation for PmsGuestSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { lock_guest_sources(c).await })
+    }
+}
+#[derive(Clone, Copy)]
+struct PmsInventorySources;
+
+impl HoldingWorkSourcePreparation for PmsInventorySources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { lock_inventory_sources(c).await })
+    }
+}
+#[derive(Clone, Copy)]
+struct PmsRecordsSources;
+
+impl HoldingWorkSourcePreparation for PmsRecordsSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { lock_records_sources(c).await })
+    }
+}
+#[derive(Clone, Copy)]
+struct PmsPropertySources;
+
+impl HoldingWorkSourcePreparation for PmsPropertySources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { lock_property_sources(c).await })
+    }
+}
+
+/// Stay-lifecycle settlement entitlement: same disabled contract as the
+/// stay-room family (no enforced package document for PMS today).
+struct PmsStayLifecycleEntitlementImpl;
+
+impl PmsStayLifecycleEntitlementPort for PmsStayLifecycleEntitlementImpl {
+    type Error = BusinessError;
+    fn entitlement<'a>(
+        &'a mut self,
+        _company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsStayRoomEntitlement, Self::Error>
+    {
+        Box::pin(async {
+            Ok(PmsStayRoomEntitlement {
+                enforced: false,
+                settle_existing_allowed: true,
+            })
+        })
     }
 }
 
@@ -6470,6 +6551,362 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             )
             .await
     }
+    /// Apply one bare-workspace stay-lifecycle command over PMS-owned rows.
+    pub async fn workspace_stay_lifecycle(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsStayLifecycleCommand,
+    ) -> Result<PmsStayLifecycleHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsStayLifecycleSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            command.operation().as_str(),
+                            now,
+                        )
+                        .await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsStayLifecycleActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsStayLifecycleRepository::new(connection);
+                        let mut entitlement = PmsStayLifecycleEntitlementImpl;
+                        let result = pms_stay_lifecycle(&actor, &key, &command, &mut repository, &mut entitlement, now).await?;
+                        Ok(PmsStayLifecycleHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace guest command over PMS-owned rows.
+    pub async fn workspace_guest(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsGuestCommand,
+    ) -> Result<PmsGuestHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsGuestSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            command.operation().as_str(),
+                            now,
+                        )
+                        .await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsGuestActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsGuestRepository::new(connection);
+                        
+                        let result = pms_guest(&actor, &key, &command, &mut repository, now).await?;
+                        Ok(PmsGuestHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace inventory configuration command over PMS-owned rows.
+    pub async fn workspace_inventory(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsInventoryCommand,
+    ) -> Result<PmsInventoryHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsInventorySources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            command.operation().as_str(),
+                            now,
+                        )
+                        .await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsInventoryActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsInventoryRepository::new(connection);
+                        
+                        let result = pms_inventory(&actor, &key, &command, &mut repository, now).await?;
+                        Ok(PmsInventoryHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace stock-record command over PMS-owned rows. The stock effect rides the outbox payload; posting to the stock port stays downstream (waiver at family close).
+    pub async fn workspace_records(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsRecordsCommand,
+    ) -> Result<PmsRecordsHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsRecordsSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            command.operation().as_str(),
+                            now,
+                        )
+                        .await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsRecordsActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                        };
+                        let mut repository = PgPmsRecordsRepository::new(connection);
+                        
+                        let result = pms_records(&actor, &key, &command, &mut repository, now).await?;
+                        Ok(PmsRecordsHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+    /// Apply one bare-workspace property-configuration command over PMS-owned rows.
+    pub async fn workspace_property(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        command: PmsPropertyCommand,
+    ) -> Result<PmsPropertyHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let permission = command.operation().permission();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsPropertySources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission(permission)?;
+                        let board = pms_actor(current)?;
+                        pms_workspace_branch_gate(&board, current.beta())?;
+                        let now = clock.now().get();
+                        pms_workspace_purchase_gate(
+                            connection,
+                            &company,
+                            command.operation().as_str(),
+                            now,
+                        )
+                        .await?;
+                        let selected = current.selection();
+                        let assignment = selected.assignment();
+                        let actor = PmsPropertyActor {
+                            board,
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: assignment.role.clone(),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
+                            person_ids: current
+                                .command_iam_metadata()
+                                .person_user_ids
+                                .iter()
+                                .map(|id| id.as_str().to_owned())
+                                .collect(),
+                        };
+                        let mut repository = PgPmsPropertyRepository::new(connection);
+                        let mut ports = PgPmsPropertyPorts::new();
+                        let result = pms_property(&actor, &key, &command, &mut repository, &mut ports, now).await?;
+                        Ok(PmsPropertyHttpResponse {
+                            data: serde_json::to_value(result)
+                                .map_err(|_| Error::from(unavailable()))?,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
 }
 
 pub struct PmsBackend<C> {
@@ -6958,6 +7395,106 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         data: reply.data,
                         context: reply.context,
                     }
+                }
+                "credit.request" | "credit.approve" | "credit.reject" | "shift.open" | "shift.close" | "shift.review" | "cash.move" => {
+                    let command = decode_cashier_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_cashier(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "stay.cancel" | "stay.no_show" | "stay.guest" | "stay.route_guest_account" | "stay.check_in" | "stay.check_out" | "stay.preview_checkout" => {
+                    let command = decode_stay_lifecycle_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_stay_lifecycle(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "guest.save" | "guest.service_request" => {
+                    let command = decode_guest_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_guest(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "rate.save" | "rate.calendar" | "item.save" => {
+                    let command = decode_inventory_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_inventory(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "minibar.charge" | "supply.consume" | "linen.receive" | "linen.issue" | "linen.return" | "linen.wash" | "linen.clean" | "linen.loss" | "lost.save" | "lost.release" => {
+                    let command = decode_records_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_records(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "property.create" | "property.save" | "property.enable" | "accounting.save" | "accounting.bootstrap" | "accounting.approve" | "booking.save" | "booking.retry_email" | "booking_fees.prepare" | "booking_fees.approve" | "online_accounting.prepare" | "online_accounting.approve" => {
+                    let command = decode_property_command(workspace_flat_command(
+                        &request.command,
+                        request.operation,
+                    ))?;
+                    let reply = self
+                        .service
+                        .workspace_property(request.host, proof, selection, key, command)
+                        .await
+                        .map_err(business)?;
+                    PmsHttpResponse {
+                        data: reply.data,
+                        context: reply.context,
+                    }
+                }
+                "stay.replace" | "booking.cancellation_fee" | "payment.stripe"
+                | "payment.stripe_deposit" | "payment.stripe_refund"
+                | "payment.stripe_deposit_refund" | "payment.refund_reserve"
+                | "payment.refund_liability" | "payment.refund_settle" | "payment.unallocated" => {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "PMS_PROVIDER_AUTHORITY",
+                        "Provider authority is required for this command.",
+                    ));
                 }
                 _ => {
                     return Err(BusinessError::new(

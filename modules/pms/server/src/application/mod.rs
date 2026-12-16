@@ -30,3 +30,8 @@ pub(crate) mod reservation;
 pub(crate) mod room_command;
 pub(crate) mod stay_room;
 pub(crate) mod hospitality_setup;
+pub(crate) mod guest;
+pub(crate) mod inventory;
+pub(crate) mod property;
+pub(crate) mod records;
+pub(crate) mod stay_lifecycle;
