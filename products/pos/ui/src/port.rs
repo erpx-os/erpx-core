@@ -275,8 +275,26 @@ fn data_of(body: &str) -> Result<Value, PosError> {
         .ok_or_else(|| PosError::Unavailable("missing data envelope".into()))
 }
 
-fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {
-    data.get(key).unwrap_or(data)
+fn rows_of<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a Vec<Value>, PosError> {
+    value
+        .and_then(Value::as_array)
+        .ok_or_else(|| PosError::Unavailable(format!("missing {label} list")))
+}
+
+fn sales_of(rows: &[Value]) -> Result<Vec<Sale>, PosError> {
+    rows.iter()
+        .map(|row| {
+            sale_of(row).ok_or_else(|| PosError::Unavailable("malformed sale row".to_owned()))
+        })
+        .collect()
+}
+
+fn shifts_of(rows: &[Value]) -> Result<Vec<Shift>, PosError> {
+    rows.iter()
+        .map(|row| {
+            shift_of(row).ok_or_else(|| PosError::Unavailable("malformed shift row".to_owned()))
+        })
+        .collect()
 }
 
 impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
@@ -291,13 +309,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
             let page = data.get("salesPage");
-            let rows = page
-                .and_then(|page| page.get("items"))
-                .or_else(|| data.get("sales"))
-                .and_then(Value::as_array);
-            let items = rows
-                .map(|rows| rows.iter().filter_map(sale_of).collect())
-                .unwrap_or_default();
+            let rows = match page {
+                Some(page) => rows_of(page.get("items"), "sales")?,
+                None => rows_of(data.get("sales"), "sales")?,
+            };
+            let items = sales_of(rows)?;
             Ok(SalePage {
                 items,
                 next_cursor: page
@@ -318,7 +334,15 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(sale_of(nested(&data, "sale")))
+            let raw = data
+                .get("sale")
+                .ok_or_else(|| PosError::Unavailable("missing sale".to_owned()))?;
+            let sale = sale_of(raw)
+                .ok_or_else(|| PosError::Unavailable("malformed sale".to_owned()))?;
+            if sale.id != id {
+                return Err(PosError::Unavailable("sale id mismatch".to_owned()));
+            }
+            Ok(Some(sale))
         })
     }
 
@@ -326,11 +350,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         Box::pin(async move {
             let reply = self.get("?tab=shifts")?;
             let data = data_of(&reply.body)?;
-            let items = data
-                .get("shifts")
-                .and_then(Value::as_array)
-                .map(|rows| rows.iter().filter_map(shift_of).collect())
-                .unwrap_or_default();
+            let items = shifts_of(rows_of(data.get("shifts"), "shifts")?)?;
             Ok(ShiftPage {
                 items,
                 next_cursor: None,

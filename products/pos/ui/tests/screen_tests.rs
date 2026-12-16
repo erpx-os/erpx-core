@@ -515,3 +515,100 @@ fn http_port_omits_stamp_when_context_has_none() {
     assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
     assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
 }
+
+#[test]
+fn http_get_sale_malformed_success_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sale":null,"lines":[],"payments":[]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("null sale must fail"),
+        PosError::Unavailable("malformed sale".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"lines":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("missing sale must fail"),
+        PosError::Unavailable("missing sale".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sale":{"id":"s2","number":"S-2","state":"open","total_minor":5000,"currency":"THB","business_date":"2026-12-16"}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("mismatched sale must fail"),
+        PosError::Unavailable("sale id mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_lists_missing_rows_are_unavailable() {
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("missing sales must fail"),
+        PosError::Unavailable("missing sales list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"nextCursor":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("missing page items must fail"),
+        PosError::Unavailable("missing sales list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.list_shifts()).expect_err("missing shifts must fail"),
+        PosError::Unavailable("missing shifts list".to_owned())
+    );
+}
+
+#[test]
+fn http_lists_malformed_row_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sales":[{"number":"S-1"}],"salesPage":{"items":[{"number":"S-1"}],"nextCursor":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("id-less sale must fail"),
+        PosError::Unavailable("malformed sale row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"register_name":"Counter 1"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_shifts()).expect_err("id-less shift must fail"),
+        PosError::Unavailable("malformed shift row".to_owned())
+    );
+}
+
+#[test]
+fn http_record_reads_propagate_transport_and_denied() {
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("denied must fail"),
+        PosError::Unauthorized
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_shifts()).expect_err("denied list must fail"),
+        PosError::Unauthorized
+    );
+}
