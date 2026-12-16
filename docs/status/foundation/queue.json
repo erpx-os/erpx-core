@@ -363,7 +363,8 @@
       "worker": "muse-lead",
       "evidence": "delivery/p05-pms.md",
       "resources": [
-        "products/pms/ui"
+        "products/pms/ui",
+        "apps/launcher/src/main.rs"
       ]
     },
     {
@@ -795,7 +796,7 @@
     {
       "id": "P05-MANUFACTURING-02",
       "title": "Standalone use",
-      "status": "in_progress",
+      "status": "review",
       "worker": "muse-lead",
       "evidence": "delivery/p05-manufacturing.md",
       "resources": [
