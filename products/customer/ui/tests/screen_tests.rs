@@ -1,0 +1,471 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_customer_product_ui::port::{
+    Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut, HttpCustomerPort,
+    TimelineItem, TimelinePage,
+};
+use erpx_customer_product_ui::screens::{
+    Pick, customer_rows, doc_rows, error_line, find_customer, find_doc, pick_customer, pick_doc,
+    retryable, timeline_rows,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+}
+
+struct Mock {
+    customers: Vec<Customer>,
+    timelines: Vec<TimelinePage>,
+    docs: Vec<Doc>,
+    fail: Option<CustomerError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        let acme = Customer {
+            id: "c1".to_owned(),
+            name: "Acme".to_owned(),
+            code: "ACM-1".to_owned(),
+        };
+        Self {
+            timelines: vec![TimelinePage {
+                customer: acme.clone(),
+                items: vec![TimelineItem {
+                    id: "order:o1".to_owned(),
+                    source_id: "o1".to_owned(),
+                    source_type: "order".to_owned(),
+                    title: "Order 1001".to_owned(),
+                    status: "fulfilled".to_owned(),
+                    version: 2,
+                    at: 1_700_000_000_000,
+                    href: "/orders/o1".to_owned(),
+                }],
+                next_cursor: None,
+            }],
+            customers: vec![
+                acme,
+                Customer {
+                    id: "c2".to_owned(),
+                    name: "Northstar".to_owned(),
+                    code: "NOR-2".to_owned(),
+                },
+            ],
+            docs: vec![Doc {
+                id: "b1".to_owned(),
+                number: "INV-9".to_owned(),
+                kind: "invoice".to_owned(),
+                state: "shared".to_owned(),
+                due_date: "2026-01-15".to_owned(),
+                currency: "THB".to_owned(),
+                shared_files: 2,
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl CustomerPort for Mock {
+    fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+        let page = CustomerPage {
+            items: self.customers.clone(),
+            next_cursor: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_customer<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+        let found = self
+            .timelines
+            .iter()
+            .find(|page| page.customer.id == id)
+            .cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+        let page = DocPage {
+            items: self.docs.clone(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
+        let found = self.docs.iter().find(|doc| doc.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_customer_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_customers(None)).expect("customer page");
+    let rows = customer_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Acme");
+    assert_eq!(rows[0].sub, "ACM-1");
+    assert_eq!(pick_customer(&page, "c2"), Pick::Show("c2".to_owned()));
+    assert_eq!(
+        pick_customer(&page, "gone"),
+        Pick::Missing("gone".to_owned())
+    );
+    assert!(find_customer(&page, "c1").is_some());
+    let found = run(mock.get_customer("c1")).expect("timeline read");
+    let timeline = found.expect("some timeline");
+    assert_eq!(timeline.customer.name, "Acme");
+    let rows = timeline_rows(&timeline);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Order 1001");
+    assert_eq!(rows[0].sub, "order · fulfilled");
+    assert_eq!(run(mock.get_customer("gone")).expect("missing read"), None);
+}
+
+#[test]
+fn mock_doc_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_docs()).expect("doc page");
+    let rows = doc_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "INV-9");
+    assert_eq!(rows[0].sub, "invoice · shared");
+    assert_eq!(rows[0].amount, "2026-01-15");
+    assert_eq!(pick_doc(&page, "b1"), Pick::Show("b1".to_owned()));
+    assert_eq!(pick_doc(&page, "nope"), Pick::Missing("nope".to_owned()));
+    assert!(find_doc(&page, "b1").is_some());
+    let found = run(mock.get_doc("b1")).expect("doc read");
+    assert_eq!(found.map(|doc| doc.shared_files), Some(2));
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let customers = CustomerPage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    let docs = DocPage { items: Vec::new() };
+    assert!(customer_rows(&customers).is_empty());
+    assert!(doc_rows(&docs).is_empty());
+    assert_eq!(pick_customer(&customers, "x"), Pick::Missing("x".to_owned()));
+    assert_eq!(pick_doc(&docs, "x"), Pick::Missing("x".to_owned()));
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&CustomerError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&CustomerError::Unauthorized));
+    assert_eq!(
+        error_line(&CustomerError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&CustomerError::NotFound));
+    assert_eq!(
+        error_line(&CustomerError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&CustomerError::Unavailable("down".to_owned())));
+    assert!(!retryable(&CustomerError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(CustomerError::Unavailable("down".to_owned()));
+    let err = run(mock.list_customers(None)).expect_err("page must fail");
+    assert_eq!(err, CustomerError::Unavailable("down".to_owned()));
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpCustomerPort<Rec> {
+    HttpCustomerPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn http_list_customers_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"hasMore":false,"nextCursor":null}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_customers(Some("cur/1"))).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customers?cursor=cur%2F1"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_customers_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"c1","name":"Acme","code":"ACM-1"}],"hasMore":true,"nextCursor":"cur2"}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_customers(None)).expect("page");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    assert_eq!(page.items.len(), 1);
+    let customer = &page.items[0];
+    assert_eq!(customer.id, "c1");
+    assert_eq!(customer.name, "Acme");
+    assert_eq!(customer.code, "ACM-1");
+}
+
+#[test]
+fn http_get_customer_parse_timeline() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"items":[{"id":"order:o1","source_id":"o1","source_type":"order","title":"Order 1001","status":"fulfilled","version":2,"at":1700000000000,"href":"/orders/o1"}],"hasMore":false,"nextCursor":null,"coverage":[],"limitations":"staff"},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_customer("c1")).expect("timeline");
+    let timeline = got.expect("some timeline");
+    assert_eq!(timeline.customer.name, "Acme");
+    assert_eq!(timeline.items.len(), 1);
+    assert_eq!(timeline.items[0].source_type, "order");
+    assert_eq!(timeline.items[0].status, "fulfilled");
+    assert_eq!(timeline.next_cursor, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customers/c1/timeline"
+    );
+}
+
+#[test]
+fn http_list_docs_parse_projection() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"binding_id":"b1","binding_version":1,"order_id":"o1","number":"INV-9","kind":"invoice","state":"shared","due_date":"2026-01-15","currency":"THB","updated_at":1700000000000,"fulfillments":[],"actions":[],"sharedFiles":[{"linkId":"l1","label":"Invoice","previewAvailable":true},{"linkId":"l2","label":"Receipt","previewAvailable":true}]}],"projectionVersion":"v1"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_docs()).expect("page");
+    assert_eq!(page.items.len(), 1);
+    let doc = &page.items[0];
+    assert_eq!(doc.id, "b1");
+    assert_eq!(doc.number, "INV-9");
+    assert_eq!(doc.kind, "invoice");
+    assert_eq!(doc.state, "shared");
+    assert_eq!(doc.due_date, "2026-01-15");
+    assert_eq!(doc.currency, "THB");
+    assert_eq!(doc.shared_files, 2);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customer-portal"
+    );
+}
+
+#[test]
+fn http_get_doc_without_route_is_unavailable() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.get_doc("b1")).expect_err("record route must be absent");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("portal document record is not available".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_customers(None)).expect_err("must be unauthorized");
+    assert_eq!(err, CustomerError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_customer("c1")).expect_err("must be unauthorized");
+    assert_eq!(err, CustomerError::Unauthorized);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Customer not found"}}"#,
+    ));
+    assert_eq!(run(port.get_customer("c9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_docs()).expect_err("list 404 must fail");
+    assert_eq!(err, CustomerError::NotFound);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_docs()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"CUSTOMER_360_UNAVAILABLE","message":"The Customer 360 workspace is unavailable."}}"#,
+    ));
+    let err = run(port.list_customers(None)).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("The Customer 360 workspace is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpCustomerPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_customers(None)).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        CustomerError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_customer("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        CustomerError::Invalid("customer id is required".to_owned())
+    );
+    let err = run(port.get_doc("")).expect_err("empty id must fail");
+    assert_eq!(
+        err,
+        CustomerError::Invalid("portal document id is required".to_owned())
+    );
+}
