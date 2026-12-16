@@ -246,3 +246,11 @@ The Files dispatcher now routes talent targets to the native lease reader and ex
 | --- | --- |
 | Shell tiles fetch + G4 minimal | Pass: work-context fetch (`/context` with `/current` 404-fallback only), valid presentation stamps the P1 context set, `valid:false` renders recovery (never cached tiles), zero-permission valid renders an empty tiles section over a working inbox, 401 sign-in state, 403 origin surface. Client 54 tests, UI 93 tests, clippy clean, wasm check passes. |
 | SSO-start handler (P03-CUT) | Delivered and lead-wired: workplace handler + route (31 vitest), package export, launcher re-export, compiled into the running launcher app (`route.js` present in `.next/dev`). Live probes fail closed: gateway intercepts `/sso/*` to native when configured, and the Next handler's native call has no reachable native SSO service in the current dev profile, so responses stay generic 404 with no redirects or cookies leaked. Remaining unblock is running the native account SSO service under the dev profile (mounts already exist at `account_sso_http.rs`). |
+
+### Batch M addendum — 2026-12-16 (v2.2 lead session, wave nine integration)
+
+| Gate | Result |
+| --- | --- |
+| G2 probe gate (lane 2) | Pass: typed `ClientProbe` from `GET /api/health`, zero-POST write blocking on incompatible/unavailable probes, strict client-file config. Client 66 tests, UI 107 tests, clippy clean, wasm check passes. Lane 1's `client` object verified live in the gateway health payload (`schemaVersion 468`, `writesAllowed true`, HTTP 200 after environment repair). |
+| Native SSO in dev profile | Pass: dev-native-api spawner derives an `accountBootstrap:true` config (0600, operator file untouched) when a read target exists; public `/sso/start` probe returns validated 303 to Account authorize with `code` stripped and SSO cookie set; wrong-audience authorize stays generic 404. One pending control migration (`0045`) was applied to the dev cluster by the lane with receipt. P03-CUT moves to review pending the browser cookie matrix. |
+| Environment repair | ClamAV definitions refreshed (were >24h stale), `erpx-render-preview` rebuilt and `.env.local` repointed from the deleted `/tmp` target, dev jobs restarted. Gateway health back to 200 `ok` with scanner/preview/jobs ready. |

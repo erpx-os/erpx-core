@@ -150,12 +150,8 @@
     {
       "id": "P03-CUT",
       "title": "Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO",
-      "status": "in_progress",
-      "worker": "w-sso2",
-      "resources": [
-        "scripts/local",
-        "platform/composition/src/private_development_api.rs"
-      ]
+      "status": "review",
+      "evidence": "delivery/p03.md"
     },
     {
       "id": "P03-DEV",
@@ -196,12 +192,8 @@
     {
       "id": "P04-LOCAL",
       "title": "Test macOS Local, Server, and free LAN sharing modes",
-      "status": "in_progress",
-      "worker": "w-g2probe",
-      "resources": [
-        "platform/client",
-        "platform/ui/src/foundation.rs"
-      ]
+      "status": "review",
+      "evidence": "delivery/p04-local.md"
     },
     {
       "id": "P04-READY",

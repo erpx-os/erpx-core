@@ -1,7 +1,8 @@
 use std::cell::RefCell;
 
 use erpx_client::{
-    Context, Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse, WorkContext,
+    ClientProbe, Context, Counts, HttpError, HttpInbox, InboxPort, Transport, TransportResponse,
+    WorkContext,
 };
 
 struct Call {
@@ -15,6 +16,8 @@ struct Mock {
     get: RefCell<Vec<Result<TransportResponse, String>>>,
     post: RefCell<Vec<Result<TransportResponse, String>>>,
     calls: RefCell<Vec<Call>>,
+    health: RefCell<Vec<Result<TransportResponse, String>>>,
+    probes: RefCell<Vec<Call>>,
 }
 
 impl Mock {
@@ -26,12 +29,32 @@ impl Mock {
             get: RefCell::new(get),
             post: RefCell::new(post),
             calls: RefCell::new(Vec::new()),
+            health: RefCell::new(Vec::new()),
+            probes: RefCell::new(Vec::new()),
         }
+    }
+
+    fn with_health(self, health: Vec<Result<TransportResponse, String>>) -> Self {
+        *self.health.borrow_mut() = health;
+        self
     }
 }
 
 impl Transport for Mock {
     fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        if url.ends_with("/api/health") {
+            self.probes.borrow_mut().push(Call {
+                method: "GET",
+                url: url.to_owned(),
+                headers: headers.to_vec(),
+                body: String::new(),
+            });
+            let mut queue = self.health.borrow_mut();
+            if queue.is_empty() {
+                return ok(HEALTH_OK);
+            }
+            return queue.remove(0);
+        }
         self.calls.borrow_mut().push(Call {
             method: "GET",
             url: url.to_owned(),
@@ -98,6 +121,50 @@ const OPEN_PAGE: &str = r#"{"data":{"items":[{"id":"n-1","category":"work","mess
 const READ_PAGE: &str = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":1710000200,"archivedAt":null,"sourceType":"work"},{"id":"n-2","category":"work","message":"Two","readAt":1710000201,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
 
 const PAGE: &str = r#"{"data":{"items":[{"id":"n-1","eventId":"e-1","category":"work","message":"Approve the March payroll run","href":null,"createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","eventId":"e-2","category":"finance","message":"Issue invoice INV-1","href":"/x","createdAt":1710000001,"readAt":1710000100,"archivedAt":null,"sourceType":"invoice","sourceId":"inv-1","source":null}],"nextCursor":"cur-2","hasMore":true}}"#;
+
+const HEALTH_OK: &str = r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true},"attachments":{}}"#;
+
+fn health_client(
+    api_min: i64,
+    api_max: i64,
+    schema_version: i64,
+    schema_min: i64,
+    schema_max: i64,
+    writes_allowed: bool,
+) -> Result<TransportResponse, String> {
+    ok(&format!(
+        r#"{{"status":"ok","client":{{"apiMin":{api_min},"apiMax":{api_max},"schemaVersion":{schema_version},"schemaMin":{schema_min},"schemaMax":{schema_max},"writesAllowed":{writes_allowed}}},"attachments":{{}}}}"#
+    ))
+}
+
+fn health_status(
+    status: u16,
+    api_min: i64,
+    api_max: i64,
+    schema_version: i64,
+    schema_min: i64,
+    schema_max: i64,
+    writes_allowed: bool,
+) -> Result<TransportResponse, String> {
+    let mut response = health_client(
+        api_min,
+        api_max,
+        schema_version,
+        schema_min,
+        schema_max,
+        writes_allowed,
+    )?;
+    response.status = status;
+    Ok(response)
+}
+
+fn posts(mock: &Mock) -> usize {
+    mock.calls
+        .borrow()
+        .iter()
+        .filter(|call| call.method == "POST")
+        .count()
+}
 
 fn inbox(mock: Mock) -> HttpInbox<Mock> {
     HttpInbox::new(
@@ -1185,4 +1252,309 @@ fn fetch_context_missing_envelope_is_malformed_without_fallback() {
     );
     assert_eq!(inbox.work_context(), None);
     assert_eq!(inbox.transport().calls.borrow().len(), 1);
+}
+
+#[test]
+fn probe_pass_lets_refresh_fetch_and_complete_post() {
+    let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![receipt("n-1")]));
+    assert_eq!(inbox.probe(), None);
+    assert!(!inbox.writes_allowed());
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.probe(),
+        Some(&ClientProbe {
+            compatible: true,
+            writes_allowed: true,
+            reason: String::new(),
+        })
+    );
+    assert!(inbox.writes_allowed());
+    let probes = inbox.transport().probes.borrow();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0].method, "GET");
+    assert_eq!(probes[0].url, "https://acme.example.test/api/health");
+    assert_eq!(
+        probes[0].headers,
+        vec![("cookie".to_owned(), "session=test".to_owned())]
+    );
+    drop(probes);
+
+    assert_eq!(inbox.complete(1), Ok(()));
+    assert_eq!(posts(inbox.transport()), 1);
+}
+
+#[test]
+fn probe_overlap_boundaries_decide_compatibility() {
+    for (api_min, api_max, compatible) in [
+        (1, 1, true),
+        (0, 1, true),
+        (1, 9, true),
+        (0, 9, true),
+        (2, 2, false),
+        (0, 0, false),
+        (3, 5, false),
+    ] {
+        let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![]).with_health(vec![
+            health_client(api_min, api_max, 1, 1, 1, true),
+        ]));
+
+        let result = inbox.refresh();
+
+        assert_eq!(
+            inbox.probe().map(|probe| probe.compatible),
+            Some(compatible),
+            "server api {api_min}..{api_max}"
+        );
+        assert_eq!(result.is_ok(), compatible, "server api {api_min}..{api_max}");
+    }
+}
+
+#[test]
+fn probe_schema_boundaries_decide_compatibility() {
+    for (schema_version, schema_min, schema_max, compatible) in [
+        (1, 1, 1, true),
+        (2, 2, 5, true),
+        (5, 2, 5, true),
+        (1, 2, 5, false),
+        (6, 2, 5, false),
+    ] {
+        let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![]).with_health(vec![
+            health_client(1, 1, schema_version, schema_min, schema_max, true),
+        ]));
+
+        let result = inbox.refresh();
+
+        assert_eq!(
+            inbox.probe().map(|probe| probe.compatible),
+            Some(compatible),
+            "schema {schema_version} in {schema_min}..{schema_max}"
+        );
+        assert_eq!(result.is_ok(), compatible);
+    }
+}
+
+#[test]
+fn no_overlap_refresh_keeps_rows_and_blocks_complete_with_zero_posts() {
+    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+        health_client(1, 1, 1, 1, 1, true),
+        health_client(2, 3, 1, 1, 1, true),
+    ]));
+    inbox.refresh().unwrap();
+    let checked = inbox.last_checked();
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::Blocked(
+            "client api 1..1 does not overlap server api 2..3".into()
+        ))
+    );
+
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.last_checked(), checked);
+    assert_eq!(
+        inbox.complete(1),
+        Err("writes blocked: client api 1..1 does not overlap server api 2..3".to_string())
+    );
+    assert!(!inbox.items()[0].done);
+    assert!(inbox.pending_completions().is_empty());
+    assert_eq!(posts(inbox.transport()), 0);
+    assert_eq!(inbox.transport().probes.borrow().len(), 2);
+}
+
+#[test]
+fn writes_not_allowed_blocks_refresh_and_complete_with_zero_posts() {
+    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+        health_client(1, 1, 1, 1, 1, true),
+        health_client(1, 1, 1, 1, 1, false),
+    ]));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::Blocked(
+            "server reports writes are not allowed".into()
+        ))
+    );
+    assert_eq!(
+        inbox.probe(),
+        Some(&ClientProbe {
+            compatible: true,
+            writes_allowed: false,
+            reason: "server reports writes are not allowed".into(),
+        })
+    );
+    assert_eq!(inbox.items().len(), 2);
+
+    assert_eq!(
+        inbox.complete(2),
+        Err("writes blocked: server reports writes are not allowed".to_string())
+    );
+    assert_eq!(posts(inbox.transport()), 0);
+    assert!(inbox.pending_completions().is_empty());
+}
+
+#[test]
+fn schema_out_of_range_blocks_complete_with_zero_posts() {
+    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+        health_client(1, 1, 1, 1, 1, true),
+        health_client(1, 1, 9, 1, 3, true),
+    ]));
+    inbox.refresh().unwrap();
+
+    assert!(matches!(inbox.refresh(), Err(HttpError::Blocked(_))));
+    assert_eq!(
+        inbox.complete(1),
+        Err("writes blocked: server schema 9 outside supported range 1..3".to_string())
+    );
+    assert_eq!(posts(inbox.transport()), 0);
+    assert!(!inbox.items()[0].done);
+}
+
+#[test]
+fn degraded_503_with_valid_client_object_passes_the_gate() {
+    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![receipt("n-1")]).with_health(vec![
+        health_status(503, 1, 1, 1, 1, 1, true),
+    ]));
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.probe(),
+        Some(&ClientProbe {
+            compatible: true,
+            writes_allowed: true,
+            reason: "server degraded".into(),
+        })
+    );
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.complete(1), Ok(()));
+    assert_eq!(posts(inbox.transport()), 1);
+}
+
+#[test]
+fn degraded_503_without_writes_allowed_blocks_writes() {
+    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+        health_status(503, 1, 1, 1, 1, 1, false),
+    ]));
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::Blocked(
+            "server reports writes are not allowed".into()
+        ))
+    );
+    assert!(inbox.items().is_empty());
+    assert_eq!(posts(inbox.transport()), 0);
+}
+
+#[test]
+fn malformed_or_incomplete_probe_is_unverified_and_issues_no_business_fetch() {
+    let bodies: Vec<Result<TransportResponse, String>> = vec![
+        ok("not json"),
+        ok(r#"{"status":"ok","attachments":{}}"#),
+        ok(r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"writesAllowed":true}}"#),
+        ok(r#"{"status":"ok","client":{"apiMin":-1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#),
+        ok(r#"{"status":"ok","client":{"apiMin":1.5,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#),
+        ok(r#"{"status":"ok","client":{"apiMin":3,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#),
+        ok(r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":4,"schemaMax":2,"writesAllowed":true}}"#),
+        ok(r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1}}"#),
+    ];
+    for body in bodies {
+        let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![]).with_health(vec![body]));
+
+        let error = inbox.refresh().unwrap_err();
+
+        assert!(matches!(error, HttpError::Blocked(_)), "{error:?}");
+        let reason = inbox
+            .probe()
+            .map(|probe| probe.reason.clone())
+            .unwrap_or_default();
+        assert!(reason.starts_with("version unverified"), "{reason}");
+        assert!(inbox.items().is_empty());
+        assert_eq!(inbox.transport().calls.borrow().len(), 0);
+        assert_eq!(posts(inbox.transport()), 0);
+    }
+}
+
+#[test]
+fn unreachable_or_non_2xx_probe_blocks_writes() {
+    let mut down = inbox(
+        Mock::new(vec![ok(PAGE)], vec![]).with_health(vec![Err("connection refused".into())]),
+    );
+
+    assert_eq!(
+        down.refresh(),
+        Err(HttpError::Blocked(
+            "server unavailable: connection refused".into()
+        ))
+    );
+    assert!(!down.writes_allowed());
+    assert_eq!(down.transport().calls.borrow().len(), 0);
+
+    let mut failed = inbox(
+        Mock::new(vec![ok(PAGE)], vec![]).with_health(vec![health_status(500, 1, 1, 1, 1, 1, true)]),
+    );
+
+    assert_eq!(
+        failed.refresh(),
+        Err(HttpError::Blocked("server unavailable: http 500".into()))
+    );
+    assert_eq!(failed.transport().calls.borrow().len(), 0);
+    assert_eq!(posts(failed.transport()), 0);
+}
+
+#[test]
+fn blocked_gate_keeps_pending_flush_and_retry_from_posting() {
+    let mut inbox = inbox(
+        Mock::new(vec![ok(OPEN_PAGE)], vec![Err("connection refused".into())]).with_health(vec![
+            health_client(1, 1, 1, 1, 1, true),
+            health_client(1, 1, 1, 1, 1, false),
+        ]),
+    );
+    inbox.refresh().unwrap();
+    assert!(inbox.complete(1).is_err());
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert_eq!(posts(inbox.transport()), 1);
+
+    assert_eq!(
+        inbox.refresh(),
+        Err(HttpError::Blocked(
+            "server reports writes are not allowed".into()
+        ))
+    );
+    assert_eq!(
+        inbox.flush_pending(),
+        Err(HttpError::Blocked(
+            "server reports writes are not allowed".into()
+        ))
+    );
+    assert_eq!(
+        inbox.retry_pending(1),
+        Err(HttpError::Blocked(
+            "server reports writes are not allowed".into()
+        ))
+    );
+
+    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert!(!inbox.items()[0].done);
+    assert_eq!(posts(inbox.transport()), 1);
+}
+
+#[test]
+fn probe_rechecked_on_every_refresh_episode() {
+    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE), ok(READ_PAGE)], vec![]).with_health(vec![
+        health_client(1, 1, 1, 1, 1, true),
+        health_client(1, 1, 1, 1, 1, true),
+        health_client(0, 0, 1, 1, 1, true),
+    ]));
+    inbox.refresh().unwrap();
+    inbox.refresh().unwrap();
+
+    assert!(inbox.refresh().is_err());
+
+    assert_eq!(inbox.transport().probes.borrow().len(), 3);
+    assert_eq!(inbox.items()[0].title, "One");
+    assert!(!inbox.writes_allowed());
 }

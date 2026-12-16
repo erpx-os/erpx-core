@@ -638,13 +638,38 @@ fn reflect_url(filter: Filter, query: &str) {
     let _ = needs_replace("", filter, query);
 }
 
-fn live_slug() -> String {
-    let env_slug = setting("ERPX_HOLDING_SLUG");
+#[cfg(target_arch = "wasm32")]
+fn location_origin() -> Option<String> {
+    web_sys::window()?
+        .location()
+        .origin()
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+fn live_config() -> Result<ClientConfig, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = match setting("ERPX_CLIENT_CONFIG") {
+        Some(path) => Some(read_client_file(std::path::Path::new(&path))?),
+        None => None,
+    };
+    #[cfg(target_arch = "wasm32")]
+    let file: Option<ClientFile> = None;
     #[cfg(target_arch = "wasm32")]
     let host = location_host();
     #[cfg(not(target_arch = "wasm32"))]
     let host: Option<String> = None;
-    slug_from(env_slug.as_deref(), host.as_deref())
+    #[cfg(target_arch = "wasm32")]
+    let origin = location_origin();
+    #[cfg(not(target_arch = "wasm32"))]
+    let origin: Option<String> = None;
+    resolve_config(
+        setting("ERPX_INBOX_BASE_URL"),
+        setting("ERPX_HOLDING_SLUG"),
+        file,
+        host,
+        origin,
+    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -659,6 +684,466 @@ fn default_base() -> String {
 
 fn inbox_base(env_base: Option<String>) -> String {
     env_base.unwrap_or_else(default_base)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    #[cfg(not(target_arch = "wasm32"))]
+    Native,
+    #[cfg(target_arch = "wasm32")]
+    Browser,
+}
+
+fn transport_kind() -> Kind {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Kind::Browser
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Kind::Native
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClientConfig {
+    base: String,
+    slug: String,
+    anchor: String,
+    api_min: i64,
+    api_max: i64,
+    kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClientFile {
+    base: Option<String>,
+    slug: Option<String>,
+    anchor: Option<String>,
+    fingerprint: Option<String>,
+}
+
+fn parse_port(digits: &str) -> Option<u16> {
+    if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u16>().ok()
+}
+
+fn split_authority(authority: &str) -> Option<(String, String, Option<u16>)> {
+    let lower = authority.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        if host.is_empty() {
+            return None;
+        }
+        let tail = &rest[end + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(parse_port(tail.strip_prefix(':')?)?)
+        };
+        return Some((format!("[{host}]"), host.to_owned(), port));
+    }
+    match lower.rsplit_once(':') {
+        Some((host, digits)) => {
+            let port = parse_port(digits)?;
+            if host.is_empty() {
+                return None;
+            }
+            Some((host.to_owned(), host.to_owned(), Some(port)))
+        }
+        None => {
+            if lower.is_empty() {
+                return None;
+            }
+            Some((lower.clone(), lower, None))
+        }
+    }
+}
+
+fn origin_parts(value: &str) -> Option<(String, String, String)> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = value.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    if rest.contains('@') || rest.contains('?') || rest.contains('#') {
+        return None;
+    }
+    let authority = rest.split('/').next()?;
+    let (display, host, port) = split_authority(authority)?;
+    let default_port = if scheme == "http" { 80 } else { 443 };
+    let normalized = match port {
+        Some(port) if port != default_port => format!("{display}:{port}"),
+        _ => display,
+    };
+    Some((scheme, host, normalized))
+}
+
+fn origin_of(value: &str) -> Option<String> {
+    let (scheme, _, authority) = origin_parts(value)?;
+    Some(format!("{scheme}://{authority}"))
+}
+
+fn loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn build_config(
+    base: &str,
+    slug: &str,
+    anchor: &str,
+    fingerprint: Option<&str>,
+    api_min: i64,
+    api_max: i64,
+) -> Result<ClientConfig, String> {
+    let base_parts = if base.is_empty() {
+        None
+    } else {
+        Some(origin_parts(base).ok_or_else(|| "invalid base URL".to_owned())?)
+    };
+    if slug.is_empty() || slug.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("holding slug is required".into());
+    }
+    if anchor.matches('/').count() != 2 {
+        return Err("invalid trust anchor".into());
+    }
+    let anchor_parts = origin_parts(anchor).ok_or_else(|| "invalid trust anchor".to_owned())?;
+    if let Some((scheme, host, authority)) = &base_parts {
+        let expected = format!("{scheme}://{authority}");
+        let actual = format!("{}://{}", anchor_parts.0, anchor_parts.2);
+        if actual != expected {
+            return Err("trust anchor does not match base URL".into());
+        }
+        if loopback_host(host) && !loopback_host(&anchor_parts.1) {
+            return Err("trust anchor does not match base URL".into());
+        }
+    }
+    if fingerprint.is_some() {
+        return Err("trust anchor fingerprint is not supported".into());
+    }
+    if api_min < 0 || api_max < api_min {
+        return Err("invalid client API version range".into());
+    }
+    Ok(ClientConfig {
+        base: base.trim_end_matches('/').to_owned(),
+        slug: slug.to_owned(),
+        anchor: format!("{}://{}", anchor_parts.0, anchor_parts.2),
+        api_min,
+        api_max,
+        kind: transport_kind(),
+    })
+}
+
+fn resolve_config(
+    env_base: Option<String>,
+    env_slug: Option<String>,
+    file: Option<ClientFile>,
+    host: Option<String>,
+    origin: Option<String>,
+) -> Result<ClientConfig, String> {
+    let base = inbox_base(env_base.or_else(|| file.as_ref().and_then(|item| item.base.clone())));
+    let preferred = env_slug.or_else(|| file.as_ref().and_then(|item| item.slug.clone()));
+    let slug = slug_from(preferred.as_deref(), host.as_deref());
+    let anchor = file
+        .as_ref()
+        .and_then(|item| item.anchor.clone())
+        .or_else(|| origin_of(&base))
+        .or(origin)
+        .unwrap_or_default();
+    let fingerprint = file.and_then(|item| item.fingerprint);
+    build_config(
+        &base,
+        &slug,
+        &anchor,
+        fingerprint.as_deref(),
+        erpx_client::CLIENT_MIN_API_VERSION,
+        erpx_client::CLIENT_MAX_API_VERSION,
+    )
+}
+
+fn probe_line(probe: Option<&erpx_client::ClientProbe>) -> Option<String> {
+    let probe = probe?;
+    if probe.allows_writes() {
+        if probe.reason.is_empty() {
+            None
+        } else {
+            Some(probe.reason.clone())
+        }
+    } else {
+        Some(format!("Writes blocked: {}", probe.reason))
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+enum FileValue {
+    Text(String),
+    Number(String),
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+struct FileParser {
+    chars: Vec<char>,
+    index: usize,
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+impl FileParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.index).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.index += 1;
+        Some(ch)
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            self.index += 1;
+        }
+    }
+
+    fn expect(&mut self, want: char) -> Result<(), String> {
+        match self.next() {
+            Some(ch) if ch == want => Ok(()),
+            _ => Err("invalid client configuration".into()),
+        }
+    }
+
+    fn value(&mut self) -> Result<FileValue, String> {
+        self.ws();
+        match self.peek() {
+            Some('"') => Ok(FileValue::Text(self.string()?)),
+            Some(ch) if ch == '-' || ch.is_ascii_digit() => Ok(FileValue::Number(self.number()?)),
+            _ => Err("invalid client configuration".into()),
+        }
+    }
+
+    fn number(&mut self) -> Result<String, String> {
+        let start = self.index;
+        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E')) {
+            self.index += 1;
+        }
+        if self.index == start {
+            return Err("invalid client configuration".into());
+        }
+        Ok(self.chars[start..self.index].iter().collect())
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.expect('"')?;
+        let mut out = String::new();
+        loop {
+            match self.next() {
+                None => return Err("invalid client configuration".into()),
+                Some('"') => break,
+                Some('\\') => out.push(self.escape()?),
+                Some(ch) if !ch.is_control() => out.push(ch),
+                Some(_) => return Err("invalid client configuration".into()),
+            }
+        }
+        Ok(out)
+    }
+
+    fn escape(&mut self) -> Result<char, String> {
+        match self.next() {
+            Some('"') => Ok('"'),
+            Some('\\') => Ok('\\'),
+            Some('/') => Ok('/'),
+            Some('b') => Ok('\u{0008}'),
+            Some('f') => Ok('\u{000c}'),
+            Some('n') => Ok('\n'),
+            Some('r') => Ok('\r'),
+            Some('t') => Ok('\t'),
+            Some('u') => self.unicode(),
+            _ => Err("invalid client configuration".into()),
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let ch = self
+                .next()
+                .ok_or_else(|| "invalid client configuration".to_owned())?;
+            value = value * 16
+                + ch.to_digit(16)
+                    .ok_or_else(|| "invalid client configuration".to_owned())?;
+        }
+        Ok(value)
+    }
+
+    fn unicode(&mut self) -> Result<char, String> {
+        let first = self.hex4()?;
+        if (0xd800..0xdc00).contains(&first) {
+            if self.next() == Some('\\') && self.peek() == Some('u') {
+                self.index += 1;
+                let second = self.hex4()?;
+                if (0xdc00..0xe000).contains(&second) {
+                    let combined =
+                        0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
+                    return char::from_u32(combined)
+                        .ok_or_else(|| "invalid client configuration".to_owned());
+                }
+                return Err("invalid client configuration".into());
+            }
+            return Err("invalid client configuration".into());
+        }
+        char::from_u32(first).ok_or_else(|| "invalid client configuration".to_owned())
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn file_text(value: FileValue, key: &str) -> Result<String, String> {
+    match value {
+        FileValue::Text(text) => Ok(text),
+        FileValue::Number(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn parse_client_file(text: &str) -> Result<ClientFile, String> {
+    if text.len() > 32 * 1024 {
+        return Err("client configuration is too large".into());
+    }
+    let mut parser = FileParser {
+        chars: text.chars().collect(),
+        index: 0,
+    };
+    parser.ws();
+    parser.expect('{')?;
+    let mut version: Option<FileValue> = None;
+    let mut file = ClientFile {
+        base: None,
+        slug: None,
+        anchor: None,
+        fingerprint: None,
+    };
+    parser.ws();
+    if parser.peek() == Some('}') {
+        parser.index += 1;
+    } else {
+        loop {
+            parser.ws();
+            let key = parser.string()?;
+            parser.ws();
+            parser.expect(':')?;
+            let value = parser.value()?;
+            match key.as_str() {
+                "version" => {
+                    if version.replace(value).is_some() {
+                        return Err("duplicate version field".into());
+                    }
+                }
+                "baseUrl" => {
+                    let text = file_text(value, "baseUrl")?;
+                    if file.base.replace(text).is_some() {
+                        return Err("duplicate baseUrl field".into());
+                    }
+                }
+                "holdingSlug" => {
+                    let text = file_text(value, "holdingSlug")?;
+                    if file.slug.replace(text).is_some() {
+                        return Err("duplicate holdingSlug field".into());
+                    }
+                }
+                "trustAnchor" => {
+                    let text = file_text(value, "trustAnchor")?;
+                    if file.anchor.replace(text).is_some() {
+                        return Err("duplicate trustAnchor field".into());
+                    }
+                }
+                "trustAnchorFingerprint" => {
+                    let text = file_text(value, "trustAnchorFingerprint")?;
+                    if file.fingerprint.replace(text).is_some() {
+                        return Err("duplicate trustAnchorFingerprint field".into());
+                    }
+                }
+                _ => return Err(format!("unknown field {key}")),
+            }
+            parser.ws();
+            match parser.next() {
+                Some(',') => continue,
+                Some('}') => break,
+                _ => return Err("invalid client configuration".into()),
+            }
+        }
+    }
+    parser.ws();
+    if parser.index != parser.chars.len() {
+        return Err("invalid client configuration".into());
+    }
+    match version {
+        Some(FileValue::Number(raw)) if raw == "1" => {}
+        Some(_) => return Err("client configuration version is unsupported".into()),
+        None => return Err("client configuration version is required".into()),
+    }
+    Ok(file)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_client_file(path: &std::path::Path) -> Result<ClientFile, String> {
+    use std::io::Read;
+    if !path.is_absolute() {
+        return Err("client configuration path must be absolute".into());
+    }
+    let unavailable = || "client configuration is unavailable".to_owned();
+    let link = std::fs::symlink_metadata(path).map_err(|_| unavailable())?;
+    if link.file_type().is_symlink() || !link.is_file() || link.len() > 32 * 1024 {
+        return Err(unavailable());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if link.permissions().mode() & 0o077 != 0 {
+            return Err(unavailable());
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(target_os = "linux")]
+        options.custom_flags(131_072);
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        options.custom_flags(256);
+    }
+    let file = options.open(path).map_err(|_| unavailable())?;
+    let meta = file.metadata().map_err(|_| unavailable())?;
+    if !meta.is_file() || meta.len() > 32 * 1024 {
+        return Err(unavailable());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(unavailable());
+        }
+    }
+    let mut text = String::new();
+    file.take(32 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| "invalid client configuration".to_owned())?;
+    parse_client_file(&text)
 }
 
 fn context_from_env(
@@ -695,13 +1180,25 @@ fn live_inbox() -> (
     Option<String>,
     String,
 ) {
-    let slug = live_slug();
-    let base = inbox_base(setting("ERPX_INBOX_BASE_URL"));
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let mut http = erpx_client::HttpInbox::new(base, slug.clone(), headers, live_transport());
+    let config = match live_config() {
+        Ok(config) => config,
+        Err(message) => {
+            let http = erpx_client::HttpInbox::new(
+                default_base(),
+                String::new(),
+                headers,
+                live_transport(),
+            );
+            return (erpx_client::Inbox::new(http), Some(message), String::new());
+        }
+    };
+    let slug = config.slug.clone();
+    let mut http =
+        erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, live_transport());
     if let Some(context) = live_context() {
         http = http.with_context(context);
     }
@@ -740,6 +1237,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let rows = snapshot_with_pending(state.read().0.items(), &pending_ids);
     let load_error = state.read().1.clone();
     let checked_line = last_checked_line(state.read().0.last_checked());
+    let probe_text = probe_line(state.read().0.probe());
     let expired = state.read().0.session_expired()
         || load_error.as_deref().is_some_and(is_expiry_message)
         || state
@@ -911,6 +1409,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         h2 { class: "fx-h2", "Tasks" }
                         p { class: "fx-muted fx-inbox-meta", "{meta}" }
                         if let Some(line) = checked_line.clone() {
+                            p { class: "fx-muted fx-last-checked", "{line}" }
+                        }
+                        if let Some(line) = probe_text.clone() {
                             p { class: "fx-muted fx-last-checked", "{line}" }
                         }
                     }
@@ -1794,9 +2295,12 @@ mod tests {
     impl erpx_client::Transport for Mock {
         fn get(
             &self,
-            _url: &str,
+            url: &str,
             _headers: &[(String, String)],
         ) -> Result<erpx_client::TransportResponse, String> {
+            if url.ends_with("/api/health") {
+                return ok(HEALTH_OK);
+            }
             let mut queue = self.get.borrow_mut();
             if queue.is_empty() {
                 return Err("no canned GET response".into());
@@ -1826,6 +2330,8 @@ mod tests {
     }
 
     const PAGE: &str = r#"{"data":{"items":[{"id":"n-1","eventId":"e-1","category":"work","message":"Approve the March payroll run","href":null,"createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","eventId":"e-2","category":"finance","message":"Issue invoice INV-1","href":"/x","createdAt":1710000001,"readAt":1710000100,"archivedAt":null,"sourceType":"invoice","sourceId":"inv-1","source":null}],"nextCursor":null,"hasMore":false}}"#;
+
+    const HEALTH_OK: &str = r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true},"attachments":{}}"#;
 
     fn http_inbox(
         get: Vec<Result<erpx_client::TransportResponse, String>>,
@@ -2442,5 +2948,314 @@ mod tests {
             ),
             erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None)
         );
+    }
+
+    fn file_with(base: Option<&str>, slug: Option<&str>, anchor: Option<&str>) -> ClientFile {
+        ClientFile {
+            base: base.map(str::to_owned),
+            slug: slug.map(str::to_owned),
+            anchor: anchor.map(str::to_owned),
+            fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn build_config_holds_validated_fields_and_compiled_versions() {
+        let config = build_config(
+            "https://acme.example.test/",
+            "acme",
+            "https://acme.example.test:443",
+            None,
+            1,
+            1,
+        )
+        .unwrap();
+
+        assert_eq!(config.base, "https://acme.example.test");
+        assert_eq!(config.slug, "acme");
+        assert_eq!(config.anchor, "https://acme.example.test");
+        assert_eq!(config.api_min, erpx_client::CLIENT_MIN_API_VERSION);
+        assert_eq!(config.api_max, erpx_client::CLIENT_MAX_API_VERSION);
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(config.kind, Kind::Native);
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(config.kind, Kind::Browser);
+    }
+
+    #[test]
+    fn build_config_rejects_invalid_base_urls() {
+        for base in [
+            "https://user@acme.example.test",
+            "https://acme.example.test?x=1",
+            "https://acme.example.test#frag",
+            "ftp://acme.example.test",
+            "acme.example.test",
+            "https://",
+            "https://acme.example.test:99999",
+            "https://acme.example.test:port",
+        ] {
+            assert!(
+                build_config(base, "acme", "https://acme.example.test", None, 1, 1).is_err(),
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_config_rejects_empty_slug_anchor_mismatch_and_fingerprint() {
+        assert!(build_config("https://acme.example.test", "", "https://acme.example.test", None, 1, 1).is_err());
+        assert!(build_config("https://acme.example.test", "a cme", "https://acme.example.test", None, 1, 1).is_err());
+        assert!(build_config("https://acme.example.test", "acme", "https://other.example.test", None, 1, 1).is_err());
+        assert!(build_config("https://acme.example.test", "acme", "https://acme.example.test/path", None, 1, 1).is_err());
+        assert!(build_config("http://127.0.0.1:3100", "acme", "https://acme.example.test", None, 1, 1).is_err());
+        assert!(build_config("https://acme.example.test", "acme", "https://acme.example.test", Some("ab12"), 1, 1).is_err());
+        assert!(build_config("https://acme.example.test", "acme", "https://acme.example.test", None, 2, 1).is_err());
+    }
+
+    #[test]
+    fn build_config_accepts_same_origin_empty_base_with_location_anchor() {
+        let config = build_config(
+            "",
+            "acme",
+            "https://acme.jesadakorn.com",
+            None,
+            1,
+            1,
+        )
+        .unwrap();
+
+        assert_eq!(config.base, "");
+        assert_eq!(config.anchor, "https://acme.jesadakorn.com");
+    }
+
+    #[test]
+    fn resolve_config_prefers_env_over_file_per_field() {
+        let config = resolve_config(
+            Some("https://env.example.test".to_owned()),
+            Some("envslug".to_owned()),
+            Some(file_with(
+                Some("https://file.example.test"),
+                Some("fileslug"),
+                Some("https://env.example.test"),
+            )),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.base, "https://env.example.test");
+        assert_eq!(config.slug, "envslug");
+        assert_eq!(config.anchor, "https://env.example.test");
+
+        let config = resolve_config(
+            None,
+            None,
+            Some(file_with(
+                Some("https://file.example.test"),
+                Some("fileslug"),
+                None,
+            )),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.base, "https://file.example.test");
+        assert_eq!(config.slug, "fileslug");
+        assert_eq!(config.anchor, "https://file.example.test");
+
+        assert!(resolve_config(
+            Some("https://env.example.test".to_owned()),
+            None,
+            Some(file_with(
+                None,
+                None,
+                Some("https://file.example.test"),
+            )),
+            None,
+            None,
+        )
+        .is_err());
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn resolve_config_uses_host_slug_and_location_origin_without_env_or_file() {
+        let config = resolve_config(
+            None,
+            None,
+            None,
+            Some("acme.jesadakorn.com".to_owned()),
+            Some("https://acme.jesadakorn.com".to_owned()),
+        )
+        .unwrap();
+
+        assert_eq!(config.base, "");
+        assert_eq!(config.slug, "acme");
+        assert_eq!(config.anchor, "https://acme.jesadakorn.com");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn resolve_config_defaults_to_the_dev_gateway_on_native() {
+        let config = resolve_config(
+            None,
+            Some("acme".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(config.base, "http://127.0.0.1:3100");
+        assert_eq!(config.anchor, "http://127.0.0.1:3100");
+    }
+
+    #[test]
+    fn resolve_config_rejects_missing_slug_and_file_fingerprint() {
+        assert!(resolve_config(None, None, None, None, None).is_err());
+        let mut file = file_with(None, Some("acme"), None);
+        file.fingerprint = Some("ab12".to_owned());
+        assert!(resolve_config(
+            Some("https://acme.example.test".to_owned()),
+            None,
+            Some(file),
+            None,
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn probe_line_reports_blocked_and_degraded_status_only() {
+        assert_eq!(probe_line(None), None);
+        assert_eq!(
+            probe_line(Some(&erpx_client::ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: String::new(),
+            })),
+            None
+        );
+        assert_eq!(
+            probe_line(Some(&erpx_client::ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: "server degraded".into(),
+            })),
+            Some("server degraded".to_owned())
+        );
+        assert_eq!(
+            probe_line(Some(&erpx_client::ClientProbe {
+                compatible: false,
+                writes_allowed: false,
+                reason: "server unavailable: connection refused".into(),
+            })),
+            Some("Writes blocked: server unavailable: connection refused".to_owned())
+        );
+    }
+
+    #[test]
+    fn parse_client_file_accepts_the_flat_schema() {
+        let file = parse_client_file(
+            r#"{"version":1,"baseUrl":"http://127.0.0.1:3100","holdingSlug":"acme","trustAnchor":"http://127.0.0.1:3100"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(file.base.as_deref(), Some("http://127.0.0.1:3100"));
+        assert_eq!(file.slug.as_deref(), Some("acme"));
+        assert_eq!(file.anchor.as_deref(), Some("http://127.0.0.1:3100"));
+        assert_eq!(file.fingerprint, None);
+    }
+
+    #[test]
+    fn parse_client_file_rejects_unknown_cookie_and_typed_fields() {
+        for text in [
+            r#"{"version":1,"cookie":"session=test"}"#,
+            r#"{"version":1,"database":{"url":"postgres://secret"}}"#,
+            r#"{"version":1,"minApiVersion":1}"#,
+            r#"{"version":1,"baseUrl":3100}"#,
+            r#"{"version":1,"holdingSlug":true}"#,
+            r#"{"version":1,"holdingSlug":["acme"]}"#,
+        ] {
+            assert!(parse_client_file(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn parse_client_file_requires_version_one_without_duplicates() {
+        for text in [
+            r#"{"holdingSlug":"acme"}"#,
+            r#"{"version":2}"#,
+            r#"{"version":"1"}"#,
+            r#"{"version":1.5}"#,
+            r#"{"version":1,"version":1}"#,
+            r#"{"version":1,"holdingSlug":"acme","holdingSlug":"other"}"#,
+            r#"{"version":1} trailing"#,
+            "",
+            "[]",
+        ] {
+            assert!(parse_client_file(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn parse_client_file_rejects_oversize_documents() {
+        let mut text = String::from(r#"{"version":1,"holdingSlug":""#);
+        text.push_str(&"a".repeat(32 * 1024));
+        text.push_str(r#""}"#);
+
+        assert_eq!(
+            parse_client_file(&text),
+            Err("client configuration is too large".to_owned())
+        );
+    }
+
+    #[cfg(unix)]
+    fn temp_config_path(name: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "erpx-client-config-{}-{serial}-{name}.json",
+            std::process::id()
+        ))
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn read_client_file_enforces_permissions_symlink_and_relative_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_config_path("strict");
+        let body = r#"{"version":1,"holdingSlug":"acme"}"#;
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_client_file(&path).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read_client_file(&path).unwrap().slug.as_deref(),
+            Some("acme")
+        );
+
+        let link = temp_config_path("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_client_file(&link).is_err());
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(read_client_file(std::path::Path::new("relative.json")).is_err());
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn read_client_file_rejects_oversize_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_config_path("oversize");
+        let mut body = String::from(r#"{"version":1,"holdingSlug":""#);
+        body.push_str(&"a".repeat(32 * 1024));
+        body.push_str(r#""}"#);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(read_client_file(&path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

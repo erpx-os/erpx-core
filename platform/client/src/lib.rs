@@ -1,6 +1,9 @@
 pub mod http;
 
-pub use http::{HttpError, HttpInbox, Transport, TransportResponse};
+pub use http::{
+    ClientProbe, HttpError, HttpInbox, Transport, TransportResponse, CLIENT_MAX_API_VERSION,
+    CLIENT_MIN_API_VERSION,
+};
 
 #[cfg(target_arch = "wasm32")]
 pub use http::Browser;
@@ -237,6 +240,10 @@ pub trait InboxPort {
         false
     }
 
+    fn probe(&self) -> Option<&ClientProbe> {
+        None
+    }
+
     fn work_context(&self) -> Option<&WorkContext> {
         None
     }
@@ -394,6 +401,10 @@ impl<P: InboxPort> Inbox<P> {
 
     pub fn session_expired(&self) -> bool {
         self.inner.session_expired()
+    }
+
+    pub fn probe(&self) -> Option<&ClientProbe> {
+        self.inner.probe()
     }
 
     pub fn has_more(&self) -> bool {

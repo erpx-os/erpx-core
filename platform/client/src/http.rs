@@ -90,6 +90,7 @@ pub enum HttpError {
     },
     Malformed(String),
     Invalid(String),
+    Blocked(String),
 }
 
 impl HttpError {
@@ -114,11 +115,40 @@ impl fmt::Display for HttpError {
             } => write!(f, "http {status} {code}: {message}"),
             HttpError::Malformed(message) => write!(f, "malformed response: {message}"),
             HttpError::Invalid(message) => write!(f, "invalid request: {message}"),
+            HttpError::Blocked(message) => write!(f, "writes blocked: {message}"),
         }
     }
 }
 
 impl std::error::Error for HttpError {}
+
+pub const CLIENT_MIN_API_VERSION: i64 = 1;
+pub const CLIENT_MAX_API_VERSION: i64 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientProbe {
+    pub compatible: bool,
+    pub writes_allowed: bool,
+    pub reason: String,
+}
+
+impl ClientProbe {
+    fn blocked(reason: String) -> Self {
+        Self {
+            compatible: false,
+            writes_allowed: false,
+            reason,
+        }
+    }
+
+    fn unverified(detail: &str) -> Self {
+        Self::blocked(format!("version unverified: {detail}"))
+    }
+
+    pub fn allows_writes(&self) -> bool {
+        self.compatible && self.writes_allowed
+    }
+}
 
 #[derive(Clone)]
 struct Pending {
@@ -142,6 +172,7 @@ pub struct HttpInbox<T: Transport> {
     pending: Vec<Pending>,
     last_checked: Option<i64>,
     expired: bool,
+    probe: Option<ClientProbe>,
 }
 
 impl<T: Transport> HttpInbox<T> {
@@ -167,6 +198,7 @@ impl<T: Transport> HttpInbox<T> {
             pending: Vec::new(),
             last_checked: None,
             expired: false,
+            probe: None,
         }
     }
 
@@ -280,6 +312,34 @@ impl<T: Transport> HttpInbox<T> {
         self.expired
     }
 
+    pub fn probe(&self) -> Option<&ClientProbe> {
+        self.probe.as_ref()
+    }
+
+    pub fn writes_allowed(&self) -> bool {
+        self.probe.as_ref().is_some_and(ClientProbe::allows_writes)
+    }
+
+    fn gate(&self) -> Result<(), HttpError> {
+        match &self.probe {
+            Some(probe) if probe.allows_writes() => Ok(()),
+            Some(probe) => Err(HttpError::Blocked(probe.reason.clone())),
+            None => Err(HttpError::Blocked(
+                "version unverified: no probe has completed".into(),
+            )),
+        }
+    }
+
+    fn run_probe(&mut self) -> ClientProbe {
+        let url = format!("{}/api/health", self.base);
+        let probe = match self.transport.get(&url, &self.send_headers(&[])) {
+            Ok(response) => evaluate_probe(&response),
+            Err(message) => ClientProbe::blocked(format!("server unavailable: {message}")),
+        };
+        self.probe = Some(probe.clone());
+        probe
+    }
+
     pub fn pending_completions(&self) -> Vec<u64> {
         self.pending
             .iter()
@@ -315,6 +375,7 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     fn post_state(&mut self, wire_id: &str, key: &str) -> Result<(), HttpError> {
+        self.gate()?;
         let extra = vec![
             ("content-type".to_owned(), "application/json".to_owned()),
             ("idempotency-key".to_owned(), key.to_owned()),
@@ -464,6 +525,10 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn refresh(&mut self) -> Result<(), HttpError> {
+        let probe = self.run_probe();
+        if !probe.allows_writes() {
+            return Err(HttpError::Blocked(probe.reason));
+        }
         self.flush_pending()?;
         let page = match self.fetch(None) {
             Ok(page) => page,
@@ -542,6 +607,10 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         HttpInbox::session_expired(self)
     }
 
+    fn probe(&self) -> Option<&ClientProbe> {
+        HttpInbox::probe(self)
+    }
+
     fn work_context(&self) -> Option<&WorkContext> {
         HttpInbox::work_context(self)
     }
@@ -568,6 +637,9 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         let wire_id = self.wire_ids[index].clone();
         if self.pending.iter().any(|entry| entry.wire_id == wire_id) {
             return Err(format!("inbox item {id} completion is already pending"));
+        }
+        if let Err(error) = self.gate() {
+            return Err(error.to_string());
         }
         let key = format!("erpx-client-{wire_id}");
         match self.post_state(&wire_id, &key) {
@@ -600,6 +672,90 @@ fn ensure_ok(response: &TransportResponse) -> Result<(), HttpError> {
         code,
         message,
     })
+}
+
+fn int_field(client: &Json, key: &str) -> Option<i64> {
+    match client.get(key) {
+        Some(Json::Num(value))
+            if value.is_finite()
+                && value.fract() == 0.0
+                && *value >= 0.0
+                && *value <= 9_007_199_254_740_991.0 =>
+        {
+            Some(*value as i64)
+        }
+        _ => None,
+    }
+}
+
+fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
+    let degraded = response.status == 503;
+    if response.status != 200 && !degraded {
+        return ClientProbe::blocked(format!(
+            "server unavailable: http {}",
+            response.status
+        ));
+    }
+    let root = match parse_json(&response.body) {
+        Ok(root) => root,
+        Err(_) => return ClientProbe::unverified("malformed health response"),
+    };
+    let Some(client) = root.get("client") else {
+        return ClientProbe::unverified("missing client object");
+    };
+    let fields = [
+        ("apiMin", int_field(client, "apiMin")),
+        ("apiMax", int_field(client, "apiMax")),
+        ("schemaVersion", int_field(client, "schemaVersion")),
+        ("schemaMin", int_field(client, "schemaMin")),
+        ("schemaMax", int_field(client, "schemaMax")),
+    ];
+    let mut values = [0i64; 5];
+    for (index, (key, value)) in fields.iter().enumerate() {
+        match value {
+            Some(value) => values[index] = *value,
+            None => {
+                return ClientProbe::unverified(&format!("missing or invalid {key}"));
+            }
+        }
+    }
+    let [api_min, api_max, schema_version, schema_min, schema_max] = values;
+    if api_min > api_max {
+        return ClientProbe::unverified("server api range is inverted");
+    }
+    if schema_min > schema_max {
+        return ClientProbe::unverified("server schema range is inverted");
+    }
+    let writes_allowed = match client.get("writesAllowed").and_then(Json::as_bool) {
+        Some(value) => value,
+        None => return ClientProbe::unverified("missing or invalid writesAllowed"),
+    };
+    if api_min > CLIENT_MAX_API_VERSION || CLIENT_MIN_API_VERSION > api_max {
+        return ClientProbe::blocked(format!(
+            "client api {CLIENT_MIN_API_VERSION}..{CLIENT_MAX_API_VERSION} does not overlap server api {api_min}..{api_max}"
+        ));
+    }
+    if schema_version < schema_min || schema_version > schema_max {
+        return ClientProbe::blocked(format!(
+            "server schema {schema_version} outside supported range {schema_min}..{schema_max}"
+        ));
+    }
+    if !writes_allowed {
+        return ClientProbe {
+            compatible: true,
+            writes_allowed: false,
+            reason: "server reports writes are not allowed".into(),
+        };
+    }
+    ClientProbe {
+        compatible: true,
+        writes_allowed: true,
+        reason: if degraded {
+            "server degraded".into()
+        } else {
+            String::new()
+        },
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
