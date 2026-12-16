@@ -217,7 +217,9 @@ impl BillingAdminCommandHttpState {
                 ));
             }
         }
-        Ok(Self { targets: configured })
+        Ok(Self {
+            targets: configured,
+        })
     }
 
     fn target<'a>(
@@ -266,7 +268,10 @@ impl BillingAdminCommandHttpState {
         body: &[u8],
         kind: Kind,
     ) -> Response {
-        match self.dispatch_inner(headers, holding_slug, query, body, kind).await {
+        match self
+            .dispatch_inner(headers, holding_slug, query, body, kind)
+            .await
+        {
             Ok(response) => response,
             Err(error) => error_response(error),
         }

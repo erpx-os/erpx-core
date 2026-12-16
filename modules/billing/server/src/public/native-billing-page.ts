@@ -117,9 +117,10 @@ export async function nativeBillingHoldingTarget(
  * and legacy-subscription ports. `change-plan`, `cancel-hosted`,
  * `withdraw`, `revise-plan` and `assign-target` are native-authoritative
  * on the same gates through the mounted enrollment and admin routers.
- * The remaining Stripe payment actions (`portal`, `setup`,
- * `resolve-legacy`, `payment-mode`) stay on the TypeScript command until
- * composition mounts the native payment router.
+ * The Stripe payment actions (`portal`, `setup`, `resolve-legacy`,
+ * `payment-mode`) dispatch on the same terms to the native payment
+ * router behind the `require_payment_command` gate; their receipts may
+ * carry the validated Stripe session `url`.
  */
 export async function nativeBillingCostCommand(
   actor: Omit<NativeBillingPageContext, 'holdingSlug'>,

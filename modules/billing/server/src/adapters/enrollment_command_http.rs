@@ -229,7 +229,9 @@ impl BillingEnrollmentCommandHttpState {
                 ));
             }
         }
-        Ok(Self { targets: configured })
+        Ok(Self {
+            targets: configured,
+        })
     }
 
     fn target<'a>(
@@ -289,7 +291,10 @@ impl BillingEnrollmentCommandHttpState {
         body: &[u8],
         kind: Kind,
     ) -> Response {
-        match self.dispatch_inner(headers, holding_slug, query, body, kind).await {
+        match self
+            .dispatch_inner(headers, holding_slug, query, body, kind)
+            .await
+        {
             Ok(response) => response,
             Err(error) => error_response(error),
         }
@@ -476,10 +481,9 @@ mod tests {
         ) -> BillingEnrollmentCommandHttpFuture<'a, BillingEnrollmentCommandHttpResponse> {
             Box::pin(async move {
                 let label = match &request.command {
-                    BillingEnrollmentCommand::ChangePlan(c) => format!(
-                        "change-plan:{}",
-                        c.plan_id.as_deref().unwrap_or_default()
-                    ),
+                    BillingEnrollmentCommand::ChangePlan(c) => {
+                        format!("change-plan:{}", c.plan_id.as_deref().unwrap_or_default())
+                    }
                     BillingEnrollmentCommand::CancelHosted(_) => "cancel-hosted".into(),
                     BillingEnrollmentCommand::Withdraw(_) => "withdraw".into(),
                 };
@@ -534,8 +538,10 @@ mod tests {
     const NOT_FOUND: (&str, &str) = ("NOT_FOUND", "Not found.");
     const ORIGIN_FORBIDDEN: (&str, &str) = ("ORIGIN_FORBIDDEN", "Use the application origin.");
     // Both the HTTP transport layer and domain validation share this code.
-    const REQUEST_INVALID: (&str, &str) =
-        ("BILLING_REQUEST_INVALID", "Use one bounded Billing request.");
+    const REQUEST_INVALID: (&str, &str) = (
+        "BILLING_REQUEST_INVALID",
+        "Use one bounded Billing request.",
+    );
     const COMMAND_KEY_REQUIRED: (&str, &str) = (
         "COMMAND_KEY_REQUIRED",
         "Use a valid Idempotency-Key for this action.",
@@ -883,14 +889,12 @@ mod tests {
     const ORIGIN: &str = "http://127.0.0.1:3102";
 
     async fn serve_router(fake: Arc<Fake>) -> std::net::SocketAddr {
-        let router = billing_enrollment_command_router(vec![
-            BillingEnrollmentCommandHttpTarget {
-                host: HOST.into(),
-                holding_slug: "acme".into(),
-                origin: ORIGIN.into(),
-                backend: fake,
-            },
-        ])
+        let router = billing_enrollment_command_router(vec![BillingEnrollmentCommandHttpTarget {
+            host: HOST.into(),
+            holding_slug: "acme".into(),
+            origin: ORIGIN.into(),
+            backend: fake,
+        }])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -959,14 +963,22 @@ mod tests {
 
         // House convention across the billing routers: absent Origin is
         // served, present Origin must be exact.
-        let (status, _, text) =
-            http_raw(addr, raw_post(CHANGE_ROUTE, None, Some("billing:change:1"), change)).await;
+        let (status, _, text) = http_raw(
+            addr,
+            raw_post(CHANGE_ROUTE, None, Some("billing:change:1"), change),
+        )
+        .await;
         assert_eq!(status, 200);
         assert_eq!(text, OK_BODY);
 
         let (status, _, text) = http_raw(
             addr,
-            raw_post(CHANGE_ROUTE, Some("https://evil.test"), Some("billing:change:1"), change),
+            raw_post(
+                CHANGE_ROUTE,
+                Some("https://evil.test"),
+                Some("billing:change:1"),
+                change,
+            ),
         )
         .await;
         assert_eq!(status, 403);
@@ -983,7 +995,12 @@ mod tests {
         let oversized = "x".repeat(BODY_LIMIT + 1);
         let (status, _, text) = http_raw(
             addr,
-            raw_post(CHANGE_ROUTE, Some(ORIGIN), Some("billing:change:1"), &oversized),
+            raw_post(
+                CHANGE_ROUTE,
+                Some(ORIGIN),
+                Some("billing:change:1"),
+                &oversized,
+            ),
         )
         .await;
         assert_eq!(status, 422);

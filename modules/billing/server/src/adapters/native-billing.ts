@@ -375,7 +375,6 @@ const stripeSessionUrl = (value: unknown): value is string => {
   const host = (authority.split("@").pop() ?? "").split(":")[0];
   return host === "checkout.stripe.com" || host === "billing.stripe.com";
 };
-
 const planId = (value: unknown): value is string =>
   typeof value === "string" &&
   ["infrastructure", "standard", "priority", "platform_usage"].includes(value);

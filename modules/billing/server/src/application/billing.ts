@@ -275,6 +275,77 @@ async function billingCommand(
         await advanceBilling(c, holdingId, now);
         break;
       }
+      case "portal":
+      case "resolve-legacy":
+      case "setup": {
+        const id = await customer();
+        const setup = input.action === "setup";
+        const s = await stripe(
+          setup ? "checkout/sessions" : "billing_portal/sessions",
+          setup
+            ? {
+                customer: id,
+                mode: "setup",
+                currency: "thb",
+                "payment_method_types[0]": "card",
+                success_url: returnUrl,
+                cancel_url: returnUrl,
+                "setup_intent_data[metadata][holding_id]": holdingId,
+              }
+            : { customer: id, return_url: returnUrl },
+          `erpx-billing-link-${key}`,
+        );
+        result.url =
+          stripeUrl(s.url, ["checkout.stripe.com", "billing.stripe.com"]) ??
+          undefined;
+        break;
+      }
+      case "payment-mode": {
+        if (!input.paymentMode)
+          fail("MODE_REQUIRED", "Choose manual or auto payment.");
+        if (input.paymentMode === "auto") {
+          if (input.consent !== true)
+            fail("CONSENT_REQUIRED", "Explicit Auto-pay consent is required.");
+          const card = stripeList(
+            await stripe(
+              `payment_methods?customer=${encodeURIComponent(await customer())}&type=card&limit=1`,
+            ),
+          )[0];
+          if (!card)
+            fail("CARD_REQUIRED", "Save a test card with Stripe first.");
+          testObject(card);
+          await stripe(
+            `customers/${a.customer_id}`,
+            { "invoice_settings[default_payment_method]": card.id },
+            `erpx-billing-card-${key}`,
+          );
+          const details = z
+            .object({
+              brand: z.string(),
+              last4: z.string(),
+              exp_month: z.number(),
+              exp_year: z.number(),
+            })
+            .parse(card.card);
+          await c.retainConsentedCard(holdingId,JSON.stringify({ id: card.id, ...details }),now,actor.userId);
+        } else {
+          // Pause each open automatic invoice before acknowledging withdrawal. Stable keys survive retries.
+          const open = (
+            await c.automaticOpenInvoices(holdingId)
+          ).rows;
+          for (const inv of open) {
+            await stripe(
+              `invoices/${inv.stripe_id}`,
+              { auto_advance: "false" },
+              `erpx-stop-auto-${key}-${inv.id}`,
+            );
+            await c.queueManualInvoice(`manual-${inv.id}-${key}`,holdingId,inv.id,now);
+          }
+          await c.withdrawConsent(holdingId);
+        }
+        await c.setPaymentMode(holdingId,input.paymentMode);
+        break;
+      }
       case "approve-target": {
         if (!input.targetMonth) fail("TARGET_MONTH_REQUIRED", "Choose a target billing month.");
         // Projection refresh locks this snapshot row before replacing source
